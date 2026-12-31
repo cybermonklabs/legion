@@ -1081,6 +1081,10 @@ func main() {
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
 
+	sessionLiveWindow, sessionGoneHorizon, err := envconf.SessionWindows(logger.Slog(), os.LookupEnv)
+	if err != nil {
+		fatalListener(err)
+	}
 	registryOptions := []store.OpenOption{store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects),
 		store.WithRequestWait(storeRequestWait()),
 		store.WithReaperCounters(checkCounters.reaper()),
@@ -1094,7 +1098,7 @@ func main() {
 			return time.Time{}
 		})}
 	if deliveryLease != nil {
-		registryOptions = append(registryOptions, store.WithSharedRenewalFailures(consumer))
+		registryOptions = append(registryOptions, store.WithSharedRenewalFailures(consumer, sessionLiveWindow))
 	}
 	registry := openStartStore(client, logger, grantName(edge), "interest registry", []string{bus.InterestBucket, bus.RoleClaimBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*store.Registry, error) {
 		return openExisting(awaitBuckets, func() (*store.Registry, error) {
@@ -1118,10 +1122,6 @@ func main() {
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
 
-	sessionLiveWindow, sessionGoneHorizon, err := envconf.SessionWindows(logger.Slog(), os.LookupEnv)
-	if err != nil {
-		fatalListener(err)
-	}
 	sessionReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_REAP_INTERVAL", defaultSessionReapInterval)
 	if err != nil {
 		fatalListener(err)

@@ -532,7 +532,7 @@ An agent wake's id is shared instead: it names the session and the message, so a
 
 The failed renewals of role claims are shared across the machine's pods as well.
 Each pod that records one also writes it to `envoy_listener` under the machine's key of that role and session (`renewal.<durable>.<digest>`, `bus.ListenerRenewalFailurePrefix` and `store.RenewalFailureDigest`), from a writer beside the requests, so no request waits on that bucket.
-The writer reads the key and writes at the revision it read, so a late write of an older failure never replaces a newer one another pod wrote, and it writes each failure the pod still holds again every 10 minutes, half the bucket's age.
+The writer reads the key and writes at the revision it read, so a late write of an older failure never replaces a newer one another pod wrote, and it writes each failure the pod still holds again every 10 minutes, half the bucket's age, after it drops from the pod's own record each failure one live window old.
 A write that fails is logged at WARN (`listener renewal failure record not shared with the machine's other pods; writing it again`) and sent again with a backoff from 1 s to 30 s for as long as the pod holds the failure.
 The guard that refuses a role to a second process of its live holder's session (`roleOwnSessionVerdict`) reads the pod's own record and then that key (`store.Registry.RenewalFailedFor`), so once the recording pod's write lands, a second process gets the same answer from each pod, whichever pod's renewals failed.
 While that write fails the recording pod logs the WARN above, and the other pods answer from their own records.

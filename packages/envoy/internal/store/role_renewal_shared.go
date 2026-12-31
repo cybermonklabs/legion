@@ -21,12 +21,15 @@ import (
 )
 
 const (
-	sharedRenewalRetryFirst = time.Second
-	sharedRenewalRetryMost  = 30 * time.Second
 	sharedRenewalDeniedHold = time.Minute
+	sharedRenewalAttempts   = 3
 )
 
-var sharedRenewalRefresh = topology.ListenerStateMaxAge / 2
+var (
+	sharedRenewalRetryFirst = time.Second
+	sharedRenewalRetryMost  = 30 * time.Second
+	sharedRenewalRefresh    = topology.ListenerStateMaxAge / 2
+)
 
 // WithSharedRenewalFailures makes the registry share its record of the failed renewals of role
 // claims (RenewalFailedWithin) with every listener pod of the machine whose delivery durable is
@@ -35,14 +38,17 @@ var sharedRenewalRefresh = topology.ListenerStateMaxAge / 2
 // (bus.ListenerRenewalFailurePrefix and RenewalFailureDigest), by a writer that runs beside the
 // requests, so no request waits on that bucket. The writer writes a record again after a write that
 // failed, while this registry still holds it, and every 10 minutes, half the bucket's age
-// (topology.ListenerStateMaxAge), so a record stands for as long as a pod holds the failure. A write
+// (topology.ListenerStateMaxAge), so a record stands for as long as a pod holds the failure. Each of
+// those rewrites first drops from the registry's own record every failure liveWindow or more old, as
+// the role claim reaper does on the lease holder, so a pod that runs no reaper rewrites no failure
+// past the window. A write
 // never replaces a newer failure another pod wrote: it reads the key and writes at the revision it
 // read. RenewalFailedFor reads that key where this registry
 // holds no failure of its own. cmd/listener passes it on each listener that opened the delivery
 // lease's bucket. An edge listener passes none: it runs one pod per machine, its grant holds no key of
 // that bucket, and it keeps the record in its own memory alone.
-func WithSharedRenewalFailures(durable string) OpenOption {
-	return func(o *openOpts) { o.sharedFailures = durable }
+func WithSharedRenewalFailures(durable string, liveWindow time.Duration) OpenOption {
+	return func(o *openOpts) { o.sharedFailures, o.sharedWindow = durable, liveWindow }
 }
 
 // RenewalFailureDigest is the key token of the shared record of the failed renewals of role's claim
@@ -100,6 +106,7 @@ type sharedRenewalFailures struct {
 	conn     func() *nats.Conn
 	recorded func(renewalFailureKey) (RenewalFailure, bool)
 	held     func() []renewalFailureKey
+	prune    func()
 	wait     time.Duration
 	log      *slog.Logger
 	stop     context.CancelFunc
@@ -116,7 +123,7 @@ type sharedRenewalFailures struct {
 	deniedAt time.Time
 }
 
-func newSharedRenewalFailures(r *Registry, opened *nats.Conn, durable string) *sharedRenewalFailures {
+func newSharedRenewalFailures(r *Registry, opened *nats.Conn, durable string, liveWindow time.Duration) *sharedRenewalFailures {
 	ctx, stop := context.WithCancel(context.Background())
 	s := &sharedRenewalFailures{
 		prefix: bus.ListenerRenewalFailurePrefix(durable),
@@ -128,6 +135,7 @@ func newSharedRenewalFailures(r *Registry, opened *nats.Conn, durable string) *s
 		},
 		recorded: r.renewalFailures.get,
 		held:     r.renewalFailures.keys,
+		prune:    func() { r.renewalFailures.prune(r.now(), liveWindow) },
 		wait:     r.requestWait,
 		log:      r.log,
 		stop:     stop,
@@ -177,6 +185,7 @@ func (s *sharedRenewalFailures) run(ctx context.Context) {
 		case <-s.wake:
 		case <-again:
 		case <-refresh.C:
+			s.prune()
 			s.mu.Lock()
 			for _, key := range s.held() {
 				s.pending[key] = struct{}{}
@@ -271,7 +280,7 @@ func (s *sharedRenewalFailures) put(ctx context.Context, key renewalFailureKey, 
 		return err
 	}
 	name := s.key(key)
-	for {
+	for attempt := 1; ; attempt++ {
 		entry, err := kv.GetWithin(ctx, name)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
@@ -286,7 +295,7 @@ func (s *sharedRenewalFailures) put(ctx context.Context, key renewalFailureKey, 
 			}
 			_, err = kv.UpdateWithin(ctx, name, value, entry.Revision())
 		}
-		if err == nil || !bus.IsCASConflict(err) {
+		if err == nil || !bus.IsCASConflict(err) || attempt == sharedRenewalAttempts {
 			return err
 		}
 	}

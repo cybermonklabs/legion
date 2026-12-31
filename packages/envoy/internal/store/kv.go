@@ -158,6 +158,7 @@ type openOpts struct {
 	unreadable     *metrics.Counter
 	scanIdle       time.Duration
 	sharedFailures string
+	sharedWindow   time.Duration
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -296,7 +297,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, interestWatch...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
 	if opts.sharedFailures != "" {
-		r.sharedFailures = newSharedRenewalFailures(r, conn, opts.sharedFailures)
+		r.sharedFailures = newSharedRenewalFailures(r, conn, opts.sharedFailures, opts.sharedWindow)
 	}
 	r.watcher.Start()
 	r.roleWatcher.Start()

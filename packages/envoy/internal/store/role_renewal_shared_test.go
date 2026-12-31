@@ -54,7 +54,7 @@ func openPodOn(t *testing.T, conn *natsgo.Conn, clock *clocktest.Fake, machineID
 	t.Helper()
 	options := append([]OpenOption{WithClock(clock.Now)}, more...)
 	if machineID != "" {
-		options = append(options, WithSharedRenewalFailures(bus.ListenerDurable(machineID)))
+		options = append(options, WithSharedRenewalFailures(bus.ListenerDurable(machineID), sharedWindow))
 	}
 	if logs != nil {
 		options = append(options, WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
@@ -276,7 +276,8 @@ func TestAPodWhoseGrantRefusesTheSharedRecordAnswersFromItsOwn(t *testing.T) {
 }
 
 func TestALateWriteOfAnOlderFailureLeavesTheNewerOneEveryPodReads(t *testing.T) {
-	t.Parallel()
+	sharedRenewalRetryFirst, sharedRenewalRetryMost = time.Hour, time.Hour
+	t.Cleanup(func() { sharedRenewalRetryFirst, sharedRenewalRetryMost = time.Second, 30*time.Second })
 	clock := clocktest.New(registryClockStart)
 	logs := &logtest.Buffer{}
 	a := openPod(t, clock, "m1", logs)
@@ -296,6 +297,10 @@ func TestALateWriteOfAnOlderFailureLeavesTheNewerOneEveryPodReads(t *testing.T) 
 		failure, failed := sharedFailure(t, c, sharedRole, sharedHolder)
 		return failure.At, failed && failure.At.Equal(newer)
 	})
+	if strings.Contains(logs.String(), "shared with the machine's other pods again") {
+		t.Fatalf("pod A's older failure was written before pod B's newer one, so the case did not order the writes:\n%s", logs.String())
+	}
+	a.sharedFailures.share(renewalFailureKey{role: sharedRole, sessionID: sharedHolder})
 	testwait.Until(t, "pod A's write of its older failure to land after pod B's", func() (string, bool) {
 		text := logs.String()
 		return text, strings.Contains(text, "shared with the machine's other pods again")
@@ -338,4 +343,10 @@ func TestAPodWritesAgainAFailureItHoldsBeforeTheBucketRemovesIt(t *testing.T) {
 		t.Fatalf("remove the record as the bucket's age would: %v", err)
 	}
 	awaitSharedFailure(t, b, sharedRole, sharedHolder)
+
+	clock.Advance(sharedWindow)
+	testwait.Until(t, "pod A's refresh to drop its failure once it is one window old, with no reaper and no guard read", func() (bool, bool) {
+		_, held := a.renewalFailures.get(renewalFailureKey{role: sharedRole, sessionID: sharedHolder})
+		return held, !held
+	})
 }

@@ -261,7 +261,7 @@ func TestAMachinesPodsShareTheirRenewalFailuresUnderItsGrant(t *testing.T) {
 			t.Fatalf("open the listener state bucket under %s's grant: %v", machineID, err)
 		}
 		registry, err := store.Open(t.Context(), conn, store.WithReplicas(1), store.WithRequestWait(listenerStateRequestWait),
-			store.WithSharedRenewalFailures(bus.ListenerDurable(machineID)))
+			store.WithSharedRenewalFailures(bus.ListenerDurable(machineID), contracts.SessionLiveWindow))
 		if err != nil {
 			t.Fatalf("open a pod's registry under %s's grant: %v", machineID, err)
 		}
