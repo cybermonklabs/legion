@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
@@ -21,6 +22,7 @@ import (
 type withdrawalParentStore struct {
 	indexes   map[string]codegraphbases.Index
 	readErrs  map[string]error
+	download  func(stage string) error
 	mu        sync.Mutex
 	downloads []string
 }
@@ -33,8 +35,68 @@ func (s *withdrawalParentStore) Download(_ context.Context, bucket, _ string, _ 
 	s.mu.Lock()
 	s.downloads = append(s.downloads, bucket+"/"+entry.Generation)
 	s.mu.Unlock()
+	if s.download != nil {
+		return 0, s.download(stage)
+	}
 	contents := "parent database " + entry.Generation
 	return int64(len(contents)), os.WriteFile(filepath.Join(stage, "codegraph.db"), []byte(contents), 0600)
+}
+
+func breakStagingCleanup(t *testing.T, scratch, stage string) {
+	t.Helper()
+	if err := os.Rename(scratch, scratch+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(scratch), scratch); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(stage); !errors.Is(err, syscall.ELOOP) {
+		t.Fatalf("control: removing the staging directory returned %v, want too many levels of symbolic links", err)
+	}
+}
+
+// Ruling 145: a parent download whose integrity error quotes manifest bytes keeps them out of
+// installParent's error also when a local step fails with it: when removing the staging directory
+// fails, and when the integrity error also wraps a local path error. The error still matches the
+// store's integrity failure and the local error.
+func TestInstallParentWithholdsIntegrityTextWhenALocalStepFails(t *testing.T) {
+	const plantedPath = "example-private/source/hidden.go"
+	const generation = "5d2e8f14-7a3b-4c6d-9e0f-1a2b3c4d5e6f"
+	for _, tc := range []struct {
+		name     string
+		download func(t *testing.T, scratch, stage string) error
+		local    error
+	}{
+		{name: "staging cleanup fails", local: syscall.ELOOP, download: func(t *testing.T, scratch, stage string) error {
+			breakStagingCleanup(t, scratch, stage)
+			return fmt.Errorf("%w: malformed manifest member %q", codegraphbases.ErrObjectIntegrity, plantedPath)
+		}},
+		{name: "integrity error wraps a local path error", local: syscall.ENOENT, download: func(t *testing.T, scratch, stage string) error {
+			return fmt.Errorf("%w: manifest member %q: %w", codegraphbases.ErrObjectIntegrity, plantedPath,
+				&os.PathError{Op: "open", Path: filepath.Join(stage, "manifest.json"), Err: syscall.ENOENT})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			scratch := filepath.Join(t.TempDir(), "scratch")
+			if err := os.Mkdir(scratch, 0700); err != nil {
+				t.Fatal(err)
+			}
+			store := &withdrawalParentStore{
+				indexes:  map[string]codegraphbases.Index{"example-west": {Entries: []codegraphbases.Entry{{Generation: generation}}}},
+				download: func(stage string) error { return tc.download(t, scratch, stage) },
+			}
+			req := Request{Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: publicationEngine(),
+				Buckets: codegraphbases.BucketPair{"us-west1": "example-west"}}
+			parent, _, _, err := installParent(t.Context(), store, req, scratch, t.TempDir())
+			if parent != nil || !errors.Is(err, tc.local) || !errors.Is(err, codegraphbases.ErrObjectIntegrity) {
+				t.Fatalf("installParent = %+v, %v; want no parent and an error that matches %v and the integrity failure", parent, err, tc.local)
+			}
+			if strings.Contains(err.Error(), plantedPath) {
+				t.Errorf("installParent error holds the planted manifest path:\n%v", err)
+			}
+		})
+	}
 }
 
 // Rulings 196 and 196b and requirement R20: a generation that any index
