@@ -11,26 +11,34 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// Store uses one storage connection and one kind's fixed request places.
+// Store uses one storage connection and one kind's fixed request places, for one call or for one pass of a duty.
 // Successive connections of the same replica must share their Places.
 type Store struct {
 	conn    *nats.Conn
 	places  *Places
 	kind    Kind
+	asks    *bus.LeaderAsks
 	api     bus.JetStreamAPI
 	infoAPI bus.JetStreamAPI
 }
 
 // New uses a connection with reconnect buffering disabled so an old conditional write cannot
 // be sent on a later connection. It creates no stream, bucket or consumer.
-func New(conn *nats.Conn, places *Places, kind Kind) (*Store, error) {
+//
+// asks belongs to one call, or to one pass of a duty: once one of its reads of a message has asked for a whole
+// second and no server that leads the stream answered, its later ones take the first answer. With asks that
+// live longer, they would do so for good. A stream's state goes by what Places remembers of the stream.
+func New(conn *nats.Conn, places *Places, kind Kind, asks *bus.LeaderAsks) (*Store, error) {
 	if conn == nil || conn.Opts.ReconnectBufSize >= 0 {
 		return nil, errors.New("stores: use a connection with nats.ReconnectBufSize(-1)")
+	}
+	if asks == nil {
+		return nil, errors.New("stores: a store needs the LeaderAsks of its call or of its duty's pass")
 	}
 	if _, err := places.channel(kind); err != nil {
 		return nil, err
 	}
-	s := &Store{conn: conn, places: places, kind: kind}
+	s := &Store{conn: conn, places: places, kind: kind, asks: asks}
 	s.api = bus.JetStreamAPI{Requests: s}
 	s.infoAPI = bus.JetStreamAPI{Requests: infoRequests{store: s}}
 	return s, nil

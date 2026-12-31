@@ -35,10 +35,12 @@ type UnexplainedProject struct {
 
 // PrivateProjectsSync is what a Sync did: whether it read both stores, also where a write failed
 // after that, the project keys it wrote and deleted, and the projects it left as they were because
-// no switch explains them.
+// no switch explains them. Rewritten names the keys that it wrote again as they stood, a deletion as a
+// deletion, because the stream's leader listed them and did not give them.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Put, Deleted []string
+	Rewritten    []string
 	Unexplained  []UnexplainedProject
 }
 
@@ -89,7 +91,7 @@ func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Contex
 		}
 		return says, nil
 	})
-	result := PrivateProjectsSync{Compared: synced.Compared, Put: synced.Put, Deleted: synced.Deleted}
+	result := PrivateProjectsSync{Compared: synced.Compared, Put: synced.Put, Deleted: synced.Deleted, Rewritten: synced.Rewritten}
 	for _, project := range synced.Unexplained {
 		result.Unexplained = append(result.Unexplained, UnexplainedProject(project))
 	}
