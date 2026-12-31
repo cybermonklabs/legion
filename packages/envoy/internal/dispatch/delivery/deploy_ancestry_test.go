@@ -509,16 +509,18 @@ func TestALastMergeWithoutAKnownCommitChangesNoDeploy(t *testing.T) {
 
 // TestRowsMergedAtOnceAtTwoCommitsHaveOneMerge: the two rows of a pull request have one time of the merge
 // and two commits. In whichever order they were stored, the merge is that of the row whose spelling comes
-// first, so the pass lists that row alone.
+// first, so the pass lists that row alone. Where that row's commit is not known, it is the other row's.
 func TestRowsMergedAtOnceAtTwoCommitsHaveOneMerge(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
 	merged := time.Now().Add(-48 * time.Hour)
-	for number, repos := range [][]string{1: {"Acme/Widgets", "acme/widgets"}, 2: {"acme/widgets", "Acme/Widgets"}} {
+	for number, repos := range [][]string{1: {"Acme/Widgets", "acme/widgets"}, 2: {"acme/widgets", "Acme/Widgets"}, 3: {"Acme/Widgets", "acme/widgets"}} {
 		for _, repo := range repos {
 			commit := commitNumbered(100 + number)
 			if repo == "acme/widgets" {
 				commit = commitNumbered(200 + number)
+			} else if number == 3 {
+				commit = ""
 			}
 			rig.merged(t, repo, number, commit, merged)
 		}
@@ -532,7 +534,7 @@ func TestRowsMergedAtOnceAtTwoCommitsHaveOneMerge(t *testing.T) {
 	for _, pr := range listed {
 		merges[pr.number] += pr.merge
 	}
-	if want := map[int]string{1: commitNumbered(101), 2: commitNumbered(102)}; !maps.Equal(merges, want) {
+	if want := map[int]string{1: commitNumbered(101), 2: commitNumbered(102), 3: commitNumbered(203)}; !maps.Equal(merges, want) {
 		t.Errorf("the pass lists the merges %v, want %v", merges, want)
 	}
 }

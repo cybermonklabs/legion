@@ -207,6 +207,51 @@ func TestARowTakesTheDeployOfAnotherRowOnlyForTheLastMerge(t *testing.T) {
 	}
 }
 
+// TestEachRowWhoseDeployChangesIsInTheChangeLog: a pull request has a row for each spelling of its
+// repository. A pass finds the deploy for both. Then one row is left without it, and a pass gives it back.
+// Then the second merge, stored in the other row, clears both. Each time the row is in the change log, so
+// the open pages learn of it.
+func TestEachRowWhoseDeployChangesIsInTheChangeLog(t *testing.T) {
+	t.Parallel()
+	const one, other = "acme/widgets", "Acme/Widgets"
+	rig := newAttributionRig(t)
+	merged := time.Now().Add(-48 * time.Hour)
+	for _, repo := range []string{one, other} {
+		rig.merged(t, repo, 1, commitNumbered(101), merged)
+	}
+	deploy := rig.deployed(t, one, "renderer", commitNumbered(1), merged.Add(time.Hour))
+	rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
+	for _, step := range []struct {
+		when string
+		do   func()
+		rows []string
+		want int64
+	}{
+		{when: "a pass finds the deploy", do: func() { rig.pass(t) }, rows: []string{one, other}, want: deploy},
+		{when: "a pass gives a row the other one's deploy", do: func() {
+			rig.leftWithDeploy(t, other, nil)
+			rig.pass(t)
+		}, rows: []string{other}, want: deploy},
+		{when: "the second merge clears the deploy", do: func() {
+			rig.merged(t, one, 1, commitNumbered(102), merged.Add(2*time.Hour))
+		}, rows: []string{other}},
+	} {
+		before := map[string]int{}
+		for _, repo := range step.rows {
+			before[repo] = rig.changesOf(t, repo)
+		}
+		step.do()
+		if shown := rig.shownDeploys(t); shown[one] != step.want || shown[other] != step.want {
+			t.Fatalf("%s: the pull request shows the deploys %v, want %d in both rows", step.when, shown, step.want)
+		}
+		for _, repo := range step.rows {
+			if rig.changesOf(t, repo) == before[repo] {
+				t.Errorf("%s: the change of %s#1 is not in the change log", step.when, repo)
+			}
+		}
+	}
+}
+
 // TestARowTakesNoDeployThatASecondMergeClears: a pass is about to give a pull request's one row the deploy
 // of the other. In that time the second merge is stored in the other row, which clears its deploy. The row
 // takes nothing, and the next pass gives both rows the deploy that holds the second merge.
