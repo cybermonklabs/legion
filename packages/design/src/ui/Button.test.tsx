@@ -47,9 +47,12 @@ test("a small secondary button takes the shared target and focus ring, and keeps
   expect(button.className).toContain("whitespace-nowrap");
 });
 
-test.each(["success", "danger"] as const)(
+test.each([
+  ["success", ["not-aria-disabled:hover:text-success-hover"]],
+  ["danger", []],
+] as const)(
   "a %s-outline button has a line and words in its colour, no fill, and the size of the other buttons",
-  (role) => {
+  (role, underThePointer) => {
     render(
       <>
         <Button variant={`${role}-outline`}>Decide</Button>
@@ -61,6 +64,7 @@ test.each(["success", "danger"] as const)(
     expect(words.filter((word) => !other.includes(word))).toEqual([
       `border-callout-${role}-line`,
       `text-${role}`,
+      ...underThePointer,
     ]);
     expect(other.filter((word) => !words.includes(word))).toEqual([
       "border-transparent",
