@@ -3495,7 +3495,7 @@ A holder's claim drains each of the role's lanes, the default lane and each keep
 Each pass of a lane runs in turn, and a lane whose next pass must wait - a read or a walk that failed, or the default lane under another walk's claim, each on the lane's own widening pauses (`roleKeepDrainBackoff`), which outlast that claim - waits while the role's other lanes are walked, so no lane holds another back.
 A walk reads its lane's head again and starts after the cursor.
 It takes the next copy that the listener's walk found on the lane (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds that copy and the message the walk runs to, each with its stored time, and searches for it, or waits for a walk that does, where there is none (below).
-A walked copy of the lane that the server cannot read fails the pass, so no later copy goes before it.
+A walked copy of the lane that the server cannot read fails the pass, and the loop walks its stretch again, so the next pass knows whether the server cannot read that copy alone or a whole part of the stream (below).
 A walk's end that it cannot read costs only the walk: the drain searches, since every role's drain rests on that one message.
 A copy that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's part, the second left to that walk and the sweep.
 Copies of one lane reach the holder in stream order, and two lanes carry no order between them.
@@ -3611,6 +3611,23 @@ can still run beside the next one.
 Dispatch's outbox searches with no turns. The handovers behind the keeps of one role in a batch share five
 seconds of reading (`keptHandoverBound`), and the read of the next expiry notice has two seconds
 (`probeTimeout`), so a wait for each other would use that time up.
+
+A search that comes to a storage block which the server cannot open gets no answer, wherever it would have
+gone on. So the walk asks from further and further ahead until the server answers
+(`bus.Client.UnreadKeptThrough`), keeps the stretch in `keptWalks` for as long as the same leader leads, and
+reads on behind it. Then the loop reads the kept messages from the stream's first on and has the stream count
+those of each lane (`countUnreadKept`). A lane that lacks none has nothing in the stretch, and its drain goes
+past it. A lane that lacks some gets a gap in its cursor there, at most `keptGapsMax` for a lane; past that its
+drain stops at the block. The drains wait for the count, and what only looks at a lane does not: a send of
+Dispatch's, a daemon's hand-over and the scan for wakes read on behind the stretch.
+
+At its start a drain takes what a walk has listed inside the gaps, from a gap's start on and only as far as one
+walk read without a break (`nextKeptCopyInGap`). It neither searches nor waits for it. A gap ends once such a
+walk has read all of it and lists nothing more, or once the stream's first message lies behind it. Each pass of
+the sweep asks once from each noted stretch on. Where the server answers, the walks that went past it count no
+more, and the pass begins at the stream's start. Where the cursor record of a lane lies in the stretch, a write
+that expects no record is refused with that record's sequence (`bus.Client.UnreadCursorSequence`), and the new
+record names it in the gap. Its `kept` is the gap's start once a walk has read as far as that record.
 
 A walk is what one leader read on its own disk, and another can hold whole a message that was damaged
 there (`bus.StreamLeader`). So after a drain has read a copy that the walk names, and before it takes
