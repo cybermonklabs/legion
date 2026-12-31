@@ -566,6 +566,15 @@ func (a *AgentListener) keepEndedRunLanding(ctx context.Context, tx pgx.Tx, req 
 			return l.Answer, nil
 		}
 	}
+	if state != "done" && state != "unknown" {
+		approved, err := goingplan.RowApproved(ctx, tx, req.Run, landing.Plan, landing.Row)
+		if err != nil {
+			return none, err
+		}
+		if approved {
+			return none, pgx.ErrNoRows
+		}
+	}
 	if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state); err != nil {
 		return none, err
 	}
