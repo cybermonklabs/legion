@@ -197,7 +197,7 @@ func (tr *editTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data 
 	now := time.Now()
 	traced.trace.ends(conn, editStatement{sql: data.SQL, own: traced.own, took: now.Sub(*traced.last)}, data.Err)
 	*traced.last = now
-	if traced.own && data.Err == nil && data.SQL == store.OwnerLockStatement {
+	if traced.own && data.Err == nil && (data.SQL == store.OwnerLockStatement || data.SQL == store.OwnerTryStatement && data.CommandTag.RowsAffected() > 0) {
 		traced.trace.grants(conn, data.Args)
 	}
 }

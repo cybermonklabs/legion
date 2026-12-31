@@ -245,3 +245,6 @@ func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 func SessionUseStatementsForTest() (limit, known, record string) {
 	return limitSessionUse, sessionKnown, recordSessionUse
 }
+
+// OwnerTryStatement is the statement that tries the locks of a write's owners.
+const OwnerTryStatement = ownersTryLock
