@@ -77,7 +77,17 @@ Each pack holds the specified commit and its tree without ancestor history.
 Stage the packs as immutable objects and pass `--input "daemon-pack=$daemon_object#$daemon_generation@$daemon_sha256"` and `--input "dispatch-pack=$dispatch_object#$dispatch_generation@$dispatch_sha256"` to the Job.
 `import-daemon-dispatch-skew-pack.sh` verifies each pack's commit, tree and reachable objects before importing it into the scratch repository.
 `daemon-dispatch-skew-live.sh` creates that repository, runs both arms and sends SIGTERM if the test container's working set exceeds 30 GiB.
-`daemon-dispatch-skew-docker.sh` uses the declared local image, records PostgreSQL's effective limits and samples its database counters.
+`daemon-dispatch-skew-docker.sh` uses the declared local image and samples PostgreSQL's database counters.
+It checks the limits that Docker records for the container, and then the limits that the kernel applies inside the container.
+The test Docker of a `--grade-docker` Job cannot start a process in a running container: `docker exec` fails there with `error executing setns process`.
+So the wrapper reads PostgreSQL only with `psql` over Docker's bridge network, with the password from the script's env file.
+It answers the script's `pg_isready` probe with a query.
+It reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the container's `cpu.max`, `memory.max` and `memory.peak` with `pg_read_file` in the server process.
+Docker must record a private cgroup namespace for the container, so `/sys/fs/cgroup` in the server is the container's own cgroup.
+The tmpfs at `/var/lib/postgresql` must serve PostgreSQL's `data_directory`, and a 1 GiB tmpfs must serve `/dev/shm`.
+The wrapper finds the mount that serves each path as the kernel does: from the root mount through each parent directory, by parent mount ID, so a mount on an ancestor directory or stacked on top hides the mounts below it.
+Two mounts that could serve one step fail the check, and the evidence keeps the whole `mountinfo`.
+The run fails by name if a value is wrong, and it records a value that it cannot read as UNKNOWN.
 Use `--mem 32Gi --shm 1Gi` for the test container and its shared memory.
 The target runs one named database test and then a selector that matches no Go tests to exercise failure cleanup.
 The Job's Bazel evidence archive holds both cleanup reports, the effective limits, the database samples and the named Go test's result.
