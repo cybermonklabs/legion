@@ -359,6 +359,61 @@ func TestAWorkerWithTheGateOffRecordsHistoricalMail(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrControllerDeliveryUninitialized, "recording custody installs no delivery projection")
 }
 
+// TestAGateOffWorkerStartedWhileNATSIsDownRecordsHistoricalMailOnceNATSAnswers starts the gate-off
+// worker's service while its NATS URL refuses every connection. The start returns, nothing answers
+// record-historical-mail while the URL is down, and once the URL takes connections the service
+// answers it and writes the copy to custody.
+func TestAGateOffWorkerStartedWhileNATSIsDownRecordsHistoricalMailOnceNATSAnswers(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	_, url := testnats.Start(t)
+	client := connectDispatchPublisher(t, url, url)
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	js, err := jetstream.New(admin)
+	require.NoError(t, err)
+	ack, err := js.PublishMsg(ctx, &nats.Msg{
+		Subject: contracts.LegacyAgentSubject(historicalTestSession),
+		Data:    []byte(historicalTestBody),
+		Header:  nats.Header{nats.MsgIdHdr: {"original-transport-id"}},
+	})
+	require.NoError(t, err)
+	streamID, err := client.StreamID(ctx)
+	require.NoError(t, err)
+
+	down := testnats.StartProxy(t, url)
+	down.Cut()
+	startup := startupState{
+		env: bootEnvironment(nil), ctx: ctx, natsClient: client, database: database,
+		boot: bootConfig{Roles: dispatchroles.All},
+	}
+	stop, err := startup.startControllerDeliveryService("gate-off-late-worker", []string{down.URL()})
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	record := func() (bus.ControllerHistoricalMailAnswer, error) {
+		return bus.ControllerDeliveryRequest[bus.ControllerHistoricalMailAnswer](ctx, client, bus.ControllerHistoricalMailOperation,
+			bus.ControllerHistoricalMailRequest{SessionID: historicalTestSession, StreamID: streamID, Sequence: ack.Sequence, Quarantined: true})
+	}
+	_, err = record()
+	require.ErrorIs(t, err, nats.ErrNoResponders, "nothing answers record-historical-mail while the service's NATS URL is down")
+
+	down.Restore()
+	var answer bus.ControllerHistoricalMailAnswer
+	err = testwait.Until(t, "the custody service to answer record-historical-mail once its NATS URL takes connections", func() (error, bool) {
+		recorded, requestErr := record()
+		answer = recorded
+		return requestErr, !errors.Is(requestErr, nats.ErrNoResponders)
+	})
+	require.NoError(t, err)
+	require.True(t, answer.Recorded)
+	require.True(t, answer.Created)
+	var subject string
+	require.NoError(t, database.Pool.QueryRow(ctx, `select subject from historical_dispatch_mail where stream_id = $1 and stream_sequence = $2`,
+		streamID, ack.Sequence).Scan(&subject))
+	require.Equal(t, contracts.LegacyAgentSubject(historicalTestSession), subject)
+}
+
 func TestHistoricalDispatchMailOperator(t *testing.T) {
 	t.Parallel()
 	t.Run("operator reads the brokers selected fresh durable", func(t *testing.T) {
