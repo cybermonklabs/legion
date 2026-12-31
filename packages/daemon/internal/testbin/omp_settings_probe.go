@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The value of retry.maxRetries in each of the probe's settings files, and that of async.maxJobs,
-// which only the operator's file sets.
 const (
 	OperatorMaxRetries = 11
 	RoleMaxRetries     = 12

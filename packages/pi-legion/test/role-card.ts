@@ -21,7 +21,6 @@ function sessionOf(requests: readonly Request[]): string {
   return named;
 }
 
-/** Sends each summary as an Envoy card for `role` to the session that `requests` last registered. */
 export function roleCards(
   cleanup: Cleanup,
   nats: string,
