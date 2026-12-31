@@ -41,8 +41,9 @@ type Nudge struct {
 
 const roleWakePrefix = "legion.wake.role."
 
-// HasNewGap says that messages of the role ended unread a moment ago.
-func (f Facts) HasNewGap() bool { return f.Now.Sub(f.Lease.GapAt) < gapPush }
+// HasNewGap says that messages of the role ended unread a moment ago, or that the store of its group was
+// restored then.
+func (f Facts) HasNewGap() bool { return f.Now.Sub(f.Lease.Gap(f.RestoredAt, f.Now)) < gapPush }
 
 // NudgeFor says whom to tell of the mail of one role, in stored order: of the one message that a send has
 // stored, or of all that waits in a minute pass. It is nil if nothing waits that somebody could see, and for a
