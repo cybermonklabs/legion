@@ -39,9 +39,14 @@ func parkedRoot(t *testing.T, pool *pgxpool.Pool) {
 
 func parkRoot(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
+	parkRootIn(t, pool, key, "backlog")
+}
+
+func parkRootIn(t *testing.T, pool *pgxpool.Pool, key, status string) {
+	t.Helper()
 	until := fixedNow.Add(72 * time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Tree: key, Project: testProject, Title: "root", Phase: phase.Done,
-		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+		Generation: 1, Status: status, Rank: "A", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 }
 
 // keptOf names each decision kept for tree as its issue, ref, kind and actor, in order.
@@ -182,30 +187,38 @@ func TestAPersonsReplyOnAParkedChildIsKeptForItsTree(t *testing.T) {
 
 func TestARootReadmittedAfterAKeptDecisionStartsItsArchitectNamingIt(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, nil)
-	parkedRoot(t, pool)
-	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "dispatch-41",
-		intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: "question", State: "answered", Actor: alice}, admission.engine, admission); err != nil {
-		t.Fatalf("apply the answer: %v", err)
+	for _, parked := range []string{"backlog", "icebox"} {
+		t.Run(parked, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			parkRootIn(t, pool, "LEGION-ROOT", parked)
+			if _, err := applyRankedFact(t, ctx, pool, "dispatch", "dispatch-41",
+				intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: "question", State: "answered", Actor: alice}, admission.engine, admission); err != nil {
+				t.Fatalf("apply the answer: %v", err)
+			}
+			if got := effects(t, pool); len(got) != 0 {
+				t.Fatalf("the answer on the %s root queued %#v, want no row: no start, no controller notice and no other row", parked, got)
+			}
+			readmitRoot(t, pool, admission)
+			starts := architectStartRows(t, pool)
+			if len(starts) != 1 || starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT",
+				"While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: "+
+					"dispatch://LEGION-ROOT/ask/ask-1 (ask-answered by user:alice). Read each before you continue.") {
+				t.Fatalf("architect starts %#v, want one naming dispatch://LEGION-ROOT/ask/ask-1", starts)
+			}
+			if kept := starts[0].Kept; kept == nil || len(kept.Decisions) != 1 || kept.Decisions[0].Ref != "dispatch://LEGION-ROOT/ask/ask-1" ||
+				!kept.Decisions[0].At.Equal(fixedNow) || kept.Approved != 0 {
+				t.Fatalf("the start's kept record %#v, want the one decision it named, at %s", kept, fixedNow)
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				if kept, err := record.NewStore().ParkedDecisions(ctx, tx, "LEGION-ROOT"); err != nil || len(kept) != 1 {
+					t.Fatalf("kept after the start %#v, %v; want the decision still kept until the start is delivered", kept, err)
+				}
+			})
+		})
 	}
-	readmitRoot(t, pool, admission)
-	starts := architectStartRows(t, pool)
-	if len(starts) != 1 || starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT",
-		"While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: "+
-			"dispatch://LEGION-ROOT/ask/ask-1 (ask-answered by user:alice). Read each before you continue.") {
-		t.Fatalf("architect starts %#v, want one naming dispatch://LEGION-ROOT/ask/ask-1", starts)
-	}
-	if kept := starts[0].Kept; kept == nil || len(kept.Decisions) != 1 || kept.Decisions[0].Ref != "dispatch://LEGION-ROOT/ask/ask-1" ||
-		!kept.Decisions[0].At.Equal(fixedNow) || kept.Approved != 0 {
-		t.Fatalf("the start's kept record %#v, want the one decision it named, at %s", kept, fixedNow)
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		if kept, err := record.NewStore().ParkedDecisions(ctx, tx, "LEGION-ROOT"); err != nil || len(kept) != 1 {
-			t.Fatalf("kept after the start %#v, %v; want the decision still kept until the start is delivered", kept, err)
-		}
-	})
 }
 
 // If this test fails because it is brittle, delete it.
