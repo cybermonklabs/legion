@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { addCardMarks, readCardMarks } from "@legion/envoy-client/host/card-correlation"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
 import {
   MOD_MIN_CLAUDE_VERSION,
@@ -594,37 +595,64 @@ test("a line that comes while the server is asked about a card goes first, and t
   ])
 })
 
-test("a message that the next server repeats while its line waits for its save goes back to Envoy from that server", async () => {
-  const words = "Not that file."
+const WORDS = "Not that file."
+
+async function lineWaitsForItsSave() {
   const { clock, passes } = heldClock()
-  const { directory, engine, enters, events, run, server, startServer } = await startMod({
+  const rig = await startMod({
     clock,
-    observe: (event) => session.observe(event),
-    attribute: (row) => session.attributeRow(row),
+    observe: (event) => own.session.observe(event),
+    attribute: (row) => own.session.attributeRow(row),
     submit: async ({ text }) => ({ text }),
   })
-  let session: ModSession = modSession({ link: server, warn: () => undefined })
+  const own: { session: ModSession } = {
+    session: modSession({ link: rig.server, warn: () => undefined }),
+  }
   const sends = () =>
-    session.deliver({
-      text: words,
+    own.session.deliver({
+      text: WORDS,
       messageId: "m1",
-      content: [{ type: "text", text: words }],
+      content: [{ type: "text", text: WORDS }],
       eventId: "e1",
       saveAttempt: async () => undefined,
       attribute: async () => undefined,
     })
-  await run("session.start", { cwd: directory, isInteractive: true })
-  await run("turn.start", { text: "go", turnId: "turn" })
-  const first = await sends()
-  first.end?.catch(() => undefined)
-  await server.close()
-  const save = holdsRequest(engine, MOD_ROUTE_ROW_ATTRIBUTION, server.socketPath)
-  const line = enters({ text: words, uuid: "line" })
-  const next = await startServer()
-  session = modSession({ link: next, warn: () => undefined })
-  const again = sends()
-  expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
-  const { end } = await again
+  await rig.run("session.start", { cwd: rig.directory, isInteractive: true })
+  await rig.run("turn.start", { text: "go", turnId: "turn" })
+  const { end } = await sends()
+  const save = holdsRequest(rig.engine, MOD_ROUTE_ROW_ATTRIBUTION, rig.server.socketPath)
+  const line = rig.enters({ text: WORDS, uuid: "line" })
+  await until("the line to wait for its save", save.isHeld)
+  return {
+    ...rig,
+    end,
+    line,
+    save,
+    sends,
+    unread: async () => (await own.session.stopState(30_000)).unread,
+    async startsAgain<Answer>(asks: () => Promise<Answer>): Promise<Answer> {
+      await rig.server.close()
+      const next = await rig.startServer()
+      own.session = modSession({ link: next, warn: () => undefined })
+      const answer = asks()
+      expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+      return await answer
+    },
+    async turnEnds(): Promise<void> {
+      await rig.run("turn.complete", {
+        answer: "",
+        durationMs: 1,
+        isAborted: false,
+        reason: "answer",
+        turnId: "turn",
+      })
+    },
+  }
+}
+
+test("a message that the next server repeats while its line waits for its save goes back to Envoy from that server", async () => {
+  const { events, line, save, sends, startsAgain, turnEnds } = await lineWaitsForItsSave()
+  const { end } = await startsAgain(sends)
   let ended = "never"
   void end?.then(
     (as) => {
@@ -635,14 +663,8 @@ test("a message that the next server repeats while its line waits for its save g
     },
   )
   save.goesOn()
-  const hasWords = (await line).includes(words)
-  await run("turn.complete", {
-    answer: "",
-    durationMs: 1,
-    isAborted: false,
-    reason: "answer",
-    turnId: "turn",
-  })
+  const hasWords = (await line).includes(WORDS)
+  await turnEnds()
   await until("the mod to give the message back", () =>
     events.some(({ kind }) => kind === "rows-given-back"),
   )
@@ -653,3 +675,34 @@ test("a message that the next server repeats while its line waits for its save g
     ended: "goes back",
   })
 })
+
+test("the next server hears that a message whose line waits for its save is unread", async () => {
+  useRowGuard(30_000)
+  const { line, save, startsAgain, unread } = await lineWaitsForItsSave()
+  const waiting = await startsAgain(unread)
+  save.goesOn()
+  await line
+  expect(waiting).toEqual(["m1"])
+}, 30_000)
+
+test("a message is unread until the save of its line is answered, and that line is then read once", async () => {
+  useRowGuard(30_000)
+  const { end, events, line, request, save, submits, turnEnds, unread } =
+    await lineWaitsForItsSave()
+  const waiting = await unread()
+  save.goesOn()
+  const text = await line
+  const left = await unread()
+  await request("turn")
+  await turnEnds()
+  const ended = await end
+  const read = events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+  expect({ waiting, text, left, ended, read, prompts: submits.length }).toEqual({
+    waiting: ["m1"],
+    text: WORDS,
+    left: [],
+    ended: "taken",
+    read: ["line"],
+    prompts: 1,
+  })
+}, 30_000)
