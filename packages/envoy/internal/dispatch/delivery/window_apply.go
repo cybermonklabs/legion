@@ -471,61 +471,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, runs legacyCheck
 
 func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, source windowSource, queueAt *time.Time) error {
 	if len(source.wakes) > 0 {
-		// A ruleset change can change what each pull request's GitHub facts answer: a review
-		// decision or the runs a read kept answer the rules read with them. So the change drops the
-		// rules each observation was read under and GitHub's review decision, which no reader then
-		// takes as current (the window's judgment, a workflow task's readiness, whose write trigger
-		// owes the task a new answer), and owes a readiness read of each pull request of the woken
-		// repositories, one with no observation yet too: the read stores facts only under rules
-		// read after this invalidation, and after the settle margin past it
-		// (storeReadinessSubject).
-		//
-		// The wake first takes, shared, the lock each repository's record of its default branch holds
-		// alone (LockRepositoryHeadWrites), the record that creates the repository's merge window
-		// row (writeRepositoryBranch): a row created before the wake is seen by the wake's row lock,
-		// and one created after waits for the wake's fence. The repository's row is locked next, as
-		// a push to its default branch locks it before the facts rows (recordWindowPush, then
-		// invalidateWindowReadiness), so the two wait in one order. A readiness write holds the row
-		// shared from before it inserts a pull request's first facts row until it commits, and
-		// stores nothing without the row (storeReadinessSubject): a write that committed first is
-		// among the rows this wake drops, and one that waits reads this wake's fence. Facts rows
-		// lock in key order, as every other writer of them takes them.
-		if err := LockRepositoryHeadWrites(ctx, tx, source.wakes); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `select from merge_window_repositories where repo = any($1::text[])
-			order by repo for no key update`, source.wakes); err != nil {
-			return err
-		}
-		const drop = `with owed as (
-				select repo, number from pull_request_window_facts
-				where repo = any($3::text[])
-				order by repo, number for update),
-			invalidated as (
-				update pull_request_window_facts f
-				set github_readiness = jsonb_set(jsonb_set(f.github_readiness, '{rules}', 'null'::jsonb), '{review}', 'null'::jsonb),
-					github_readiness_invalidated_at = clock_timestamp()
-				from owed where f.repo = owed.repo and f.number = owed.number)
-			select pg_notify($1, repo), pg_notify($2, repo) from unnest($3::text[]) repo`
-		if _, err := tx.Exec(ctx, drop, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel, source.wakes); err != nil {
-			return err
-		}
-		// The repository's own fence holds the wake for a pull request with no facts row yet, whose
-		// first read may have begun before it, and times the settle margin. The rules recorded on
-		// the repository's row are unread until a read of them after the margin
-		// (mergewindow.recordBranchRules): until then the intake journals each status, not only
-		// those of the checks the old rules required. The row takes the reserved ruleset id and a
-		// deleted ruleset's witness, the form the release before this one reads as met
-		// (mergewindow.RulesetWakeFenceID).
-		if _, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
-			select repo, $2::bigint, clock_timestamp(), jsonb_build_object('action', 'deleted', 'id', $2::bigint) from unnest($1::text[]) repo
-			on conflict (repo, ruleset_id) do update set recorded_at = greatest(p.recorded_at, excluded.recorded_at)`,
-			source.wakes, mergewindow.RulesetWakeFenceID); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `update merge_window_repositories set reviews_read = false where repo = any($1::text[]) and reviews_read`,
-			source.wakes)
-		return err
+		return writeRulesetWake(ctx, tx, source)
 	}
 	if source.owes != "" || source.readinessStatus != nil {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
