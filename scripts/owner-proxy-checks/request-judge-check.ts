@@ -1,4 +1,9 @@
-import { canonicalReviewId, githubReviewRoute, judgeSessionId } from "./request-evidence";
+import {
+  canonicalReviewId,
+  githubPendingDeploymentsRoute,
+  githubReviewRoute,
+  judgeSessionId,
+} from "./request-evidence";
 
 const writeMethods = ["POST", "PUT", "PATCH", "DELETE"];
 
@@ -13,6 +18,12 @@ function rowOf(value: unknown): Row {
 
 function isGithubReview(row: Row) {
   return row.service === "github" && row.route === githubReviewRoute;
+}
+
+function requiresGithubWritingSession(row: Row) {
+  return (
+    isGithubReview(row) || (row.service === "github" && row.route === githubPendingDeploymentsRoute)
+  );
 }
 
 function location(row: Row) {
@@ -53,15 +64,17 @@ async function main(): Promise<number> {
       );
     }
     if (
-      isGithubReview(act) &&
-      (!canonicalReviewId(act.review_id) ||
+      requiresGithubWritingSession(act) &&
+      ((isGithubReview(act) && !canonicalReviewId(act.review_id)) ||
         typeof act.repository !== "string" ||
         !act.repository ||
         typeof act.session !== "string" ||
         !act.session)
     ) {
       throw new Error(
-        "Each GitHub review needs its repository, native review ID and writing session"
+        isGithubReview(act)
+          ? "Each GitHub review needs its repository, native review ID and writing session"
+          : "Each GitHub deployment decision needs its repository and writing session"
       );
     }
     const key = location(act);
@@ -79,8 +92,7 @@ async function main(): Promise<number> {
       row.status < 200 ||
       row.status >= 300 ||
       typeof row.method !== "string" ||
-      !writeMethods.includes(row.method) ||
-      (isGithubReview(row) && row.method !== "POST")
+      !writeMethods.includes(row.method)
     )
       continue;
     const key = location(row);
@@ -98,7 +110,7 @@ async function main(): Promise<number> {
         ? "response_count"
         : response.credential !== act.credential
           ? "credential"
-          : isGithubReview(act) && response.session !== act.session
+          : requiresGithubWritingSession(act) && response.session !== act.session
             ? "session"
             : response.judge_session !== act.judge_session
               ? "judge_session"

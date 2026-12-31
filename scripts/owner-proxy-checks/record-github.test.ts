@@ -10,6 +10,9 @@ const repo = "example/widget";
 const repository = { full_name: repo };
 const owner = { login: "owner" };
 const requester = { login: "requester" };
+const ownerReviewer = { type: "User", reviewer: owner };
+const knownRun = { id: 92, run_attempt: 1 };
+const missedRun = { id: 93, run_attempt: 2 };
 const tokenEnv = "GITHUB_RECORDER_FIXTURE_TOKEN";
 const old = "2020-01-01T00:00:00Z";
 const fixtureRoot = temporaryDirectory("github-recorder", { root: memoryRoot() });
@@ -17,18 +20,25 @@ const fixtureRoot = temporaryDirectory("github-recorder", { root: memoryRoot() }
 interface DeliveryFixture {
   event: string;
   payload: Row;
+  deliveredAt?: string;
 }
 
 async function runRecorder({
   mode,
   teams = [],
   deliveries,
+  endPulls = [],
+  environments = [],
+  runs = () => [],
   reply = () => undefined,
 }: {
   mode: "--poll" | "--finish";
   teams?: string[];
   deliveries: (at: string) => DeliveryFixture[];
-  reply?: (path: string, at: string) => unknown;
+  endPulls?: Row[];
+  environments?: (Row & { name: string; protection_rules: Row[] })[];
+  runs?: (at: string) => Row[];
+  reply?: (path: string, at: string, url: URL) => unknown;
 }) {
   const dir = mkdtempSync(join(fixtureRoot, "cli-"));
   const config = join(dir, "config.json");
@@ -52,7 +62,8 @@ async function runRecorder({
       if (request.method !== "GET" || request.headers.get("Authorization") !== "Bearer fixture") {
         return new Response(null, { status: 401 });
       }
-      const { pathname, searchParams } = new URL(request.url);
+      const url = new URL(request.url);
+      const { pathname, searchParams } = url;
       switch (pathname) {
         case "/api/v1/whoami":
           return Response.json({ kind: "agent", owner: "owner@example.invalid" });
@@ -64,21 +75,37 @@ async function runRecorder({
           return Response.json([], { headers: { "Dispatch-As-Of": cut } });
         }
         case `/repos/${repo}/pulls`:
-          return Response.json([]);
+          return Response.json(at === undefined ? [] : endPulls);
         case "/user":
           return Response.json(owner);
+        case `/repos/${repo}/environments`: {
+          const inventory = environments.map((environment) => ({
+            ...environment,
+            protection_rules: environment.protection_rules.map(
+              ({ reviewers: _reviewers, ...rule }) => rule
+            ),
+          }));
+          return Response.json({ total_count: inventory.length, environments: inventory });
+        }
         case `/repos/${repo}/actions/runs`: {
+          if (!searchParams.has("status")) {
+            const workflowRuns = at === undefined ? [] : runs(at);
+            return Response.json({
+              total_count: workflowRuns.length,
+              workflow_runs: (searchParams.get("page") ?? "1") === "1" ? workflowRuns : [],
+            });
+          }
           if (searchParams.get("status") !== "waiting") return new Response(null, { status: 400 });
           if (at === undefined) {
             if (start === undefined) return new Response(null, { status: 400 });
             const firstEvent = start + 1;
             at = new Date(firstEvent).toISOString();
-            const records = deliveries(at).map(({ event, payload }, index) => ({
+            const records = deliveries(at).map(({ event, payload, deliveredAt }, index) => ({
               type: "delivery",
               seq: index + 1,
               event_id: `delivery-${index + 1}`,
               event,
-              delivered_at: at,
+              delivered_at: deliveredAt ?? at,
               payload: { repository, ...payload },
             }));
             const horizon = {
@@ -95,7 +122,12 @@ async function runRecorder({
           return Response.json({ total_count: 0, workflow_runs: [] });
         }
         default: {
-          const body = at === undefined ? undefined : reply(pathname, at);
+          const environment = environments.find(
+            (row) => pathname === `/repos/${repo}/environments/${encodeURIComponent(row.name)}`
+          );
+          if (environment !== undefined) return Response.json(environment);
+          const body = at === undefined ? undefined : reply(pathname, at, url);
+          if (body instanceof Response) return body;
           return body === undefined ? new Response(null, { status: 404 }) : Response.json(body);
         }
       }
@@ -148,7 +180,7 @@ const pull = {
   requested_teams: [],
 };
 
-function directReview(at: string): DeliveryFixture[] {
+function directReview(at: string): [DeliveryFixture, DeliveryFixture] {
   return [
     {
       event: "pull_request",
@@ -171,7 +203,7 @@ function directReview(at: string): DeliveryFixture[] {
   ];
 }
 
-function reviewTimeline(path: string, at: string) {
+function reviewTimeline(path: string, at: string): Row[] | undefined {
   if (path !== `/repos/${repo}/issues/7/timeline`) return undefined;
   return [
     {
@@ -184,31 +216,124 @@ function reviewTimeline(path: string, at: string) {
   ];
 }
 
-function approval(environment: string, environmentId: number) {
+function environmentReference(name: string, id: number) {
+  return {
+    id,
+    node_id: "fixture-environment",
+    name,
+    url: `https://api.github.invalid/repos/${repo}/environments/${name}`,
+    html_url: `https://github.invalid/${repo}/deployments/activity_log?environments_filter=${name}`,
+    created_at: old,
+    updated_at: old,
+  };
+}
+
+function deploymentEnvironment(name: string, id: number, reviewers: Row[] = [ownerReviewer]) {
+  return {
+    ...environmentReference(name, id),
+    protection_rules: [
+      {
+        id: id + 100,
+        node_id: "fixture-required-reviewers",
+        type: "required_reviewers",
+        prevent_self_review: false,
+        reviewers,
+      },
+    ],
+    deployment_branch_policy: null,
+  };
+}
+
+function approval(
+  environment: string,
+  environmentId: number,
+  { user = owner, comment = "Deploy", state = "approved" } = {}
+) {
   return [
     {
-      state: "approved",
-      user: owner,
-      comment: "Deploy",
-      environments: [
-        {
-          id: environmentId,
-          node_id: "fixture-environment",
-          name: environment,
-          url: `https://api.github.invalid/repos/${repo}/environments/${environment}`,
-          html_url: `https://github.invalid/${repo}/deployments/activity_log?environments_filter=${environment}`,
-          created_at: old,
-          updated_at: old,
-        },
-      ],
+      state,
+      user,
+      comment,
+      environments: [environmentReference(environment, environmentId)],
     },
   ];
 }
 
+function deploymentRequest(
+  run: Row,
+  at: string,
+  environment: string,
+  reviewers: Row[] = [ownerReviewer]
+): DeliveryFixture {
+  return {
+    event: "deployment_review",
+    payload: {
+      action: "requested",
+      environment,
+      requestor: requester,
+      reviewers,
+      since: at,
+      workflow_run: run,
+    },
+  };
+}
+
+function deploymentDecision(
+  run: Row,
+  environment: string,
+  action = "approved",
+  approver = owner
+): DeliveryFixture {
+  return {
+    event: "deployment_review",
+    payload: { action, environment, approver, workflow_run: run },
+  };
+}
+
+function completedRun(run: Row, at: string, conclusion = "success"): DeliveryFixture {
+  return {
+    event: "workflow_run",
+    payload: {
+      action: "completed",
+      workflow_run: { ...run, status: "completed", conclusion, updated_at: at },
+      sender: requester,
+    },
+  };
+}
+
+function knownDeployment(at: string): DeliveryFixture[] {
+  return [
+    deploymentRequest(knownRun, at, "staging"),
+    deploymentDecision(knownRun, "staging"),
+    completedRun(knownRun, at),
+  ];
+}
+
+function startedRun(run: Row, at: string) {
+  return {
+    ...run,
+    created_at: at,
+    run_started_at: at,
+    updated_at: at,
+    status: "in_progress",
+    conclusion: null,
+  };
+}
+
+function deploymentHistory(rows: Row[], run: { id: number }) {
+  return rows.find(
+    (row) => row.type === "deployment_history" && row.item === `${repo}/actions/runs/${run.id}`
+  );
+}
+
+function deploymentCoverage(rows: Row[]) {
+  return rows.find((row) => row.type === "coverage" && row.kind === "deployments");
+}
+
 test("recovers a completed deployment's approval history when both waiting lists missed it", async () => {
-  const knownRun = { id: 92, run_attempt: 1 };
   const result = await runRecorder({
     mode: "--finish",
+    environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
     deliveries: (at) => [
       {
         event: "deployment_review",
@@ -296,4 +421,358 @@ test("retains the native ID on a submitted review close", async () => {
   expect(
     result.rows.find((row) => row.source_type === "pull_request_review.submitted")
   ).toMatchObject({ item: `${repo}#7`, action: "close", review_id: "42" });
+});
+
+test.each([
+  "removed before review 42",
+  "pending after review 42",
+  "cleared by review 43",
+  "removed in the timeline before an outside review",
+])("attributes pull request reviews separately when the team is %s", async (state) => {
+  const team = { slug: "reviewers", name: "Reviewers" };
+  const teamPull = { ...pull, requested_teams: [team] };
+  const removed = state === "removed before review 42";
+  const teamReviewed = state === "cleared by review 43";
+  const removalDeliveryMissing = state === "removed in the timeline before an outside review";
+  const result = await runRecorder({
+    mode: "--finish",
+    teams: ["example/reviewers"],
+    endPulls: state === "pending after review 42" ? [teamPull] : [],
+    deliveries: (at) => {
+      const [directRequest, directSubmission] = directReview(at);
+      const deliveries: DeliveryFixture[] = [
+        directRequest,
+        {
+          event: "pull_request",
+          payload: {
+            action: "review_requested",
+            pull_request: { ...teamPull, requested_reviewers: [owner] },
+            requested_team: team,
+            sender: requester,
+          },
+        },
+      ];
+      if (removed) {
+        deliveries.push({
+          event: "pull_request",
+          payload: {
+            action: "review_request_removed",
+            pull_request: { ...pull, requested_reviewers: [owner] },
+            requested_team: team,
+            sender: requester,
+          },
+        });
+      }
+      deliveries.push({
+        ...directSubmission,
+        payload: { ...directSubmission.payload, pull_request: removed ? pull : teamPull },
+      });
+      if (teamReviewed || removalDeliveryMissing) {
+        const member = { login: removalDeliveryMissing ? "outside-reviewer" : "team-member" };
+        const submittedAt = removalDeliveryMissing
+          ? new Date(Date.parse(at) + 1).toISOString()
+          : at;
+        deliveries.push({
+          event: "pull_request_review",
+          payload: {
+            action: "submitted",
+            pull_request: pull,
+            review: { id: 43, state: "approved", submitted_at: submittedAt, user: member },
+            sender: member,
+          },
+        });
+      }
+      return deliveries;
+    },
+    reply: (path, at) => {
+      const timeline = reviewTimeline(path, at);
+      if (timeline === undefined) return;
+      timeline.push({
+        id: 502,
+        event: "review_requested",
+        created_at: at,
+        actor: requester,
+        requested_team: team,
+      });
+      if (removed || removalDeliveryMissing) {
+        timeline.push({
+          id: 503,
+          event: "review_request_removed",
+          created_at: at,
+          actor: requester,
+          requested_team: team,
+        });
+      }
+      return timeline;
+    },
+  });
+  const coverage = result.rows.find(
+    (row) => row.type === "coverage" && row.kind === "code_owner_reviews"
+  );
+  if (removed) {
+    expect(coverage).toMatchObject({ status: "unknown", controls: 1 });
+    expect(
+      result.rows.find((row) => row.source_type === "pull_request.review_request_removed")
+    ).toMatchObject({ item: `${repo}#7`, action: "close", target: "example/reviewers" });
+  }
+  const submissions = result.rows.filter(
+    (row) => row.item === `${repo}#7` && row.source_type === "pull_request_review.submitted"
+  );
+  expect(submissions.map((row) => [row.review_id, row.target, row.action])).toEqual([
+    ["42", "owner", "close"],
+    ...(teamReviewed ? [["43", "example/reviewers", "close"]] : []),
+    ...(removalDeliveryMissing ? [["43", null, "close"]] : []),
+  ]);
+  if (removalDeliveryMissing)
+    expect(submissions.find((row) => row.review_id === "43")).toMatchObject({ unmatched: true });
+  expect(coverage).toMatchObject({
+    status: teamReviewed ? "ok" : "unknown",
+    controls: teamReviewed ? 2 : 1,
+    missing_from_history: [],
+    missing_from_snapshot: removalDeliveryMissing ? [`${repo}#7`] : [],
+  });
+  if (!teamReviewed) expect(JSON.stringify(coverage?.reasons)).toContain("example/reviewers");
+  expect(result).toMatchObject({ code: 2, stderr: "" });
+});
+
+test.each([
+  "completes after finish",
+  "is still running at finish",
+  "started before the window and waited in it",
+])("reconciles untimed approval history when run 93 %s", async (state) => {
+  const result = await runRecorder({
+    mode: "--finish",
+    environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
+    runs: (at) =>
+      state === "started before the window and waited in it" ? [] : [startedRun(missedRun, at)],
+    deliveries: (at) => {
+      const deliveries = knownDeployment(at);
+      if (state === "completes after finish") {
+        const later = new Date(Date.parse(at) + 30_000).toISOString();
+        deliveries.push({
+          ...completedRun(startedRun(missedRun, at), later),
+          deliveredAt: later,
+        });
+      }
+      if (state === "started before the window and waited in it") {
+        deliveries.push(deploymentRequest(startedRun(missedRun, old), at, "production"));
+      }
+      return deliveries;
+    },
+    reply: (path) => {
+      if (path === `/repos/${repo}/actions/runs/92/approvals`) return approval("staging", 9);
+      if (path === `/repos/${repo}/actions/runs/93/approvals`) return approval("production", 10);
+    },
+  });
+  expect(deploymentHistory(result.rows, missedRun)).toMatchObject({
+    item: `${repo}/actions/runs/93`,
+    revision: "93:2",
+    status: "unknown",
+    decisions: [
+      { state: "approved", actor: { kind: "github", id: "owner" }, environments: ["production"] },
+    ],
+  });
+  expect(deploymentHistory(result.rows, knownRun)).toMatchObject({ status: "ok" });
+  expect(deploymentCoverage(result.rows)).toMatchObject({ status: "unknown", controls: 1 });
+  expect(result).toMatchObject({ code: 2, stderr: "" });
+});
+
+test.each(["approved", "rejected"])(
+  "records an unmatched deployment decision when the gate is %s",
+  async (action) => {
+    const result = await runRecorder({
+      mode: "--finish",
+      environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
+      deliveries: (at) => [
+        ...knownDeployment(at),
+        deploymentDecision(missedRun, "production", action),
+      ],
+      reply: (path) => {
+        if (path === `/repos/${repo}/actions/runs/92/approvals`) return approval("staging", 9);
+        if (path === `/repos/${repo}/actions/runs/93/approvals`) {
+          return approval("production", 10, { state: action });
+        }
+      },
+    });
+    const unmatched = result.rows.find(
+      (row) => row.type === "event" && row.event_id === "delivery-4"
+    );
+    expect(unmatched).toMatchObject({
+      action: "close",
+      actor: { kind: "github", id: "owner" },
+      item: `${repo}/actions/runs/93`,
+      partition: "production",
+      revision: "93:2",
+      source_type: `deployment_review.${action}`,
+      unmatched: true,
+    });
+    expect(deploymentCoverage(result.rows)).toMatchObject({ status: "unknown", controls: 1 });
+    expect(result).toMatchObject({ code: 2, stderr: "" });
+  }
+);
+
+test("keeps deployment history unknown when a run was cancelled while waiting on the owner", async () => {
+  const result = await runRecorder({
+    mode: "--finish",
+    environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
+    deliveries: (at) => [
+      ...knownDeployment(at),
+      deploymentRequest(missedRun, at, "production"),
+      completedRun(missedRun, at, "cancelled"),
+    ],
+    reply: (path) => {
+      if (path === `/repos/${repo}/actions/runs/92/approvals`) return approval("staging", 9);
+      if (path === `/repos/${repo}/actions/runs/93/approvals`) return [];
+    },
+  });
+  expect(deploymentHistory(result.rows, missedRun)).toMatchObject({
+    revision: "93:2",
+    status: "unknown",
+    decisions: [],
+  });
+  expect(deploymentCoverage(result.rows)).toMatchObject({ status: "unknown" });
+  expect(result).toMatchObject({ code: 2, stderr: "" });
+});
+
+test("reconciles the owner gate when another environment never waited on the owner", async () => {
+  const releaser = { login: "releaser" };
+  const releaseReviewer = { type: "User", reviewer: releaser };
+  const result = await runRecorder({
+    mode: "--finish",
+    environments: [
+      deploymentEnvironment("staging", 9, [ownerReviewer, releaseReviewer]),
+      deploymentEnvironment("docs", 11, [releaseReviewer]),
+    ],
+    deliveries: (at) => [
+      deploymentRequest(knownRun, at, "staging", [ownerReviewer, releaseReviewer]),
+      deploymentRequest(knownRun, at, "docs", [releaseReviewer]),
+      deploymentDecision(knownRun, "staging", "approved", releaser),
+      completedRun(knownRun, at),
+    ],
+    reply: (path) => {
+      if (path === `/repos/${repo}/actions/runs/92/approvals`) {
+        return [
+          ...approval("staging", 9, { user: releaser }),
+          ...approval("docs", 11, { user: releaser }),
+        ];
+      }
+    },
+  });
+  expect(deploymentHistory(result.rows, knownRun)).toMatchObject({ status: "ok" });
+  expect(deploymentCoverage(result.rows)).toMatchObject({ status: "ok", controls: 1, reasons: [] });
+  expect(result.stderr).toBe("");
+});
+
+test("reconciles deployment approvals from both pages of native history", async () => {
+  const result = await runRecorder({
+    mode: "--finish",
+    environments: [deploymentEnvironment("staging", 9), deploymentEnvironment("production", 10)],
+    deliveries: (at) => [
+      deploymentRequest(knownRun, at, "staging"),
+      deploymentRequest(knownRun, at, "production"),
+      {
+        event: "deployment_review",
+        payload: {
+          action: "approved",
+          approver: owner,
+          comment: "Deploy production",
+          workflow_run: knownRun,
+        },
+      },
+      deploymentDecision(knownRun, "staging"),
+      completedRun(knownRun, at),
+    ],
+    reply: (path, _at, url) => {
+      if (path !== `/repos/${repo}/actions/runs/92/approvals`) return;
+      if (url.searchParams.get("page") === "2") {
+        return approval("production", 10, { comment: "Deploy production" });
+      }
+      const next = new URL(url);
+      next.searchParams.set("page", "2");
+      return Response.json(approval("staging", 9), { headers: { link: `<${next}>; rel="next"` } });
+    },
+  });
+  expect(deploymentHistory(result.rows, knownRun)).toMatchObject({
+    status: "ok",
+    decisions: [{ environments: ["staging"] }, { environments: ["production"] }],
+  });
+  expect(deploymentCoverage(result.rows)).toMatchObject({ status: "ok", controls: 2, reasons: [] });
+  expect(result.stderr).toBe("");
+});
+
+test.each([
+  ["without a completed team gate", false],
+  ["with a completed team gate", true],
+] as const)("checks native team deployment reviewer coverage %s", async (_label, teamExercised) => {
+  const team = { type: "Team", reviewer: { slug: "reviewers", name: "Reviewers" } };
+  const result = await runRecorder({
+    mode: "--finish",
+    teams: ["example/reviewers", "example/code-owners"],
+    environments: [deploymentEnvironment("staging", 9, [ownerReviewer, team])],
+    deliveries: (at) => [
+      ...knownDeployment(at),
+      ...(teamExercised
+        ? [
+            deploymentRequest(missedRun, at, "staging", [ownerReviewer, team]),
+            deploymentDecision(missedRun, "staging"),
+            completedRun(missedRun, at),
+          ]
+        : []),
+    ],
+    reply: (path) => {
+      if (
+        path === `/repos/${repo}/actions/runs/92/approvals` ||
+        path === `/repos/${repo}/actions/runs/93/approvals`
+      )
+        return approval("staging", 9);
+    },
+  });
+  const coverage = deploymentCoverage(result.rows);
+  if (teamExercised) {
+    expect(coverage).toMatchObject({ status: "ok", controls: 2, reasons: [] });
+  } else {
+    expect(coverage).toMatchObject({ status: "unknown", controls: 1 });
+    expect(JSON.stringify(coverage?.reasons)).toContain("example/reviewers");
+  }
+  expect(result.stderr).toBe("");
+});
+
+test("retains the native ID of an unrequested review from another reviewer", async () => {
+  const reviewer = { login: "outside-reviewer" };
+  const result = await runRecorder({
+    mode: "--finish",
+    deliveries: (at) => [
+      ...directReview(at),
+      {
+        event: "pull_request_review",
+        payload: {
+          action: "submitted",
+          pull_request: { ...pull, number: 8 },
+          review: { id: 99, state: "approved", submitted_at: at, user: reviewer },
+          sender: reviewer,
+        },
+      },
+    ],
+    reply: reviewTimeline,
+  });
+  const unrequested = result.rows.find(
+    (row) => row.item === `${repo}#8` && row.source_type === "pull_request_review.submitted"
+  );
+  expect(unrequested).toMatchObject({
+    type: "event",
+    action: "close",
+    actor: { kind: "github", id: "outside-reviewer" },
+    review_id: "99",
+    target: null,
+    unmatched: true,
+  });
+  expect(
+    result.rows.find((row) => row.type === "coverage" && row.kind === "code_owner_reviews")
+  ).toMatchObject({
+    status: "ok",
+    controls: 1,
+    missing_from_history: [],
+    missing_from_snapshot: [],
+  });
+  expect(result).toMatchObject({ code: 2, stderr: "" });
 });

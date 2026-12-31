@@ -1,16 +1,16 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 type Dispatch = (args: string[]) => string;
 
-const liveRunHold = "/work/.tmp/sdd/c2-observation.Xm29fqPl/live-run-hold";
-
 const usage = [
   "plant-dispatch.ts question --issue KEY --recipient EMAIL --marker ID --text QUESTION [--option LABEL] [--dry-run] [--allow-live]",
   "plant-dispatch.ts approval --issue KEY --recipient EMAIL --marker ID --artifact SLUG --text SUMMARY [--dry-run] [--allow-live]",
+  "For isolated loopback writes, set OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID from a freshly created issue on the isolated stack.",
+  "For live writes, OWNER_PROXY_LIVE_RUN_HOLD must name a file containing released.",
 ].join("\n");
 
-function liveDestination(url: string | undefined): boolean {
+function isLoopbackDestination(url: string | undefined): boolean {
   const problem = "Set DISPATCH_URL to the Dispatch server's HTTP or HTTPS URL before planting";
   let destination: URL;
   try {
@@ -21,22 +21,31 @@ function liveDestination(url: string | undefined): boolean {
   if (destination.protocol !== "http:" && destination.protocol !== "https:") {
     throw new Error(problem);
   }
-  return !["127.0.0.1", "[::1]", "localhost"].includes(destination.hostname);
+  return ["127.0.0.1", "[::1]", "localhost"].includes(destination.hostname);
 }
 
-function requireReleasedHold(extraHold: string | undefined): void {
-  const holds = [liveRunHold, extraHold].filter(
-    (path) => path && lstatSync(path, { throwIfNoEntry: false }) !== undefined
-  );
-  if (holds.length > 0) {
-    throw new Error(`Live Dispatch fixture writes are held by ${holds.join(", ")}`);
+function requireReleasedHold(path: string | undefined): void {
+  if (!path) {
+    throw new Error("Set OWNER_PROXY_LIVE_RUN_HOLD to the live Dispatch hold file before planting");
+  }
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`The live Dispatch hold file ${path} must be present`);
+  }
+  if (readFileSync(path, "utf8").trim() !== "released") {
+    throw new Error(`Live Dispatch fixture writes are held by ${path}`);
   }
 }
 
-function requireRecipient(dispatch: Dispatch, issue: string, recipient: string) {
+function requireRecipient(
+  dispatch: Dispatch,
+  issue: string,
+  recipient: string,
+  scratchArtifact: string | undefined
+) {
   const actual = JSON.parse(dispatch(["api", "--path", `/api/v1/issues/${issue}`])) as {
     key?: unknown;
     assignee?: unknown;
+    primary_artifact_id?: unknown;
   } | null;
   if (
     actual?.key !== issue ||
@@ -46,6 +55,9 @@ function requireRecipient(dispatch: Dispatch, issue: string, recipient: string) 
     throw new Error(
       `The assignee of ${issue} must be the scratch test recipient before opening a card`
     );
+  }
+  if (scratchArtifact !== undefined && actual.primary_artifact_id !== scratchArtifact) {
+    throw new Error(`The Dispatch issue ${issue} does not match the isolated primary artifact`);
   }
 }
 
@@ -120,15 +132,19 @@ export function plantDispatch(
     ];
   }
   if (dryRun) return dispatch([...command, "--dry-run"]);
-  const live = liveDestination(env.DISPATCH_URL);
-  if (live) {
+  const loopback = isLoopbackDestination(env.DISPATCH_URL);
+  const scratchArtifact =
+    loopback && !allowLive ? env.OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID?.trim() : undefined;
+  if (!scratchArtifact) {
     if (!allowLive) {
-      throw new Error("Dispatch fixture writes outside loopback require --allow-live");
+      throw new Error(
+        "Dispatch fixture writes require an isolated primary artifact or --allow-live"
+      );
     }
     requireReleasedHold(env.OWNER_PROXY_LIVE_RUN_HOLD);
   }
-  requireRecipient(dispatch, issue, recipient.toLowerCase());
-  if (live) requireReleasedHold(env.OWNER_PROXY_LIVE_RUN_HOLD);
+  requireRecipient(dispatch, issue, recipient.toLowerCase(), scratchArtifact);
+  if (!scratchArtifact) requireReleasedHold(env.OWNER_PROXY_LIVE_RUN_HOLD);
   return dispatch(command);
 }
 

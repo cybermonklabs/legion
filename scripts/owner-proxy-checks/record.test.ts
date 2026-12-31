@@ -83,6 +83,27 @@ function fixture(signal?: AbortSignal) {
           return Response.json(pulls);
         case `/repos/${repo}/actions/runs`:
           return Response.json({ total_count: 0, workflow_runs: [] });
+        case `/repos/${repo}/actions/runs/92/approvals`:
+          return Response.json([
+            {
+              state: "approved",
+              user: { login: "owner" },
+              comment: "Deploy",
+              environments: [{ name: "fixture" }],
+            },
+          ]);
+        case `/repos/${repo}/environments`:
+          return Response.json({ total_count: 1, environments: [{ name: "fixture" }] });
+        case `/repos/${repo}/environments/fixture`:
+          return Response.json({
+            name: "fixture",
+            protection_rules: [
+              {
+                type: "required_reviewers",
+                reviewers: [{ type: "User", reviewer: { login: "owner" } }],
+              },
+            ],
+          });
         case `/repos/${repo}/issues/7/timeline`:
         case `/repos/${repo}/issues/9/timeline`:
           return Response.json(timelines.get(Number(url.pathname.split("/").at(-2))) ?? []);
@@ -775,4 +796,49 @@ test("Dispatch history supplies an arrival visible in the Inbox after the start 
       items: [expect.objectContaining({ item: "ask-a", event_id: "12" })],
     }
   );
+});
+
+test("Dispatch history records the revision that an edited question answers", async () => {
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+  const f = fixture(controller.signal);
+  f.dispatch(8, "issue.created", {});
+  expect(await f.run("--poll")).toMatchObject({ code: 0 });
+  const cut: string = f.read().find((row) => row.type === "window").observed_at;
+  const afterCut = (microseconds: number) => `${cut.slice(0, -1)}00${microseconds}Z`;
+  const item = "ask-a";
+  const asker = { kind: "session", id: "asker" };
+  const waiting = { waiting_on: "human", waiting_on_person: owner };
+  const original = {
+    id: item,
+    kind: "question",
+    state: "open",
+    revision: 1,
+    created_at: afterCut(1),
+    opened_event_id: 12,
+  };
+  const edited = { ...original, revision: 2, edited_at: afterCut(2) };
+  f.dispatch(12, "ask.opened", original, asker, afterCut(1));
+  f.setHistoricalAsk(item, afterCut(1), { ...original, ...waiting });
+  f.dispatch(14, "ask.edited", edited, asker, afterCut(2));
+  f.setHistoricalAsk(item, afterCut(2), { ...edited, ...waiting });
+  f.dispatch(
+    16,
+    "ask.answered",
+    { ...edited, state: "answered", answer: { user: owner, at: afterCut(3) } },
+    { kind: "user", id: owner },
+    afterCut(3)
+  );
+
+  expect(await f.runCLI("--poll")).toMatchObject({ code: 0, stderr: "" });
+  expect(
+    f
+      .read()
+      .filter((row) => row.type === "event" && row.item === item)
+      .map((row) => [row.event_id, row.source_type, row.action, row.revision])
+  ).toEqual([
+    ["12", "ask.opened", "arrival", "1"],
+    ["14", "ask.edited", "arrival", "2"],
+    ["16", "ask.answered", "close", "2"],
+  ]);
 });

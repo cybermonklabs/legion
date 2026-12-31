@@ -1,10 +1,13 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
-) + ["//packages/test-fixtures:srcs"]
+) + [
+    "//packages/contracts:srcs",
+    "//packages/test-fixtures:srcs",
+]
 
 _TESTS = glob(["**/*.test.ts"])
 _BUN_TESTS = [
@@ -73,6 +76,7 @@ bun_script_test(
     ],
     data = _DATA + _TESTS,
     directory = "",
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 

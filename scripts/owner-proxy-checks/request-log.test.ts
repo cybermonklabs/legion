@@ -97,6 +97,13 @@ function through(url: string, key: string, path: string, init: RequestInit = {})
   return fetch(`${url}${path}`, { ...init, headers });
 }
 
+function evidenceRows(evidence: string) {
+  return evidence
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
 const credentialId = "00c6ea02-7b5b-4c32-a782-25f49ccbdadd";
 const credentialOwner = "fixture-private-owner";
 const credentialRepo = "fixture-private-repo";
@@ -527,13 +534,193 @@ test("CLI joins a submitted GitHub review by native ID and authenticated writing
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(rows.find((row) => row.phase === "response" && row.item === "2")).toMatchObject({
+    const submitted = rows.find((row) => row.phase === "response" && row.item === "2");
+    expect(submitted).toMatchObject({
       session: "session-a",
       judge_session: firstJudge,
       review_id: "43",
-      reply: { schema: "review", id: "43" },
     });
     expect(evidence).not.toContain(responsePayload);
+    expect(submitted?.reply).toEqual({ schema: "review" });
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI records the GitHub workflow run status filter", async () => {
+  const repository = "example/widget";
+  const path = `/repos/${repository}/actions/runs`;
+  const runs = {
+    waiting: { id: 92, status: "waiting", name: responsePayload },
+    completed: { id: 93, status: "completed", name: responsePayload },
+  };
+  const upstream = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      const url = new URL(request.url);
+      const status = url.searchParams.get("status");
+      if (
+        request.method !== "GET" ||
+        url.pathname !== path ||
+        url.searchParams.get("token") !== queryToken
+      )
+        return new Response(null, { status: 400 });
+      if (status !== "waiting" && status !== "completed")
+        return new Response(null, { status: 422 });
+      return Response.json({ total_count: 1, workflow_runs: [runs[status]] });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch(
+      { github: { origin: upstream.url.origin } },
+      {
+        repositories: [repository],
+        credentials: [{ service: "github", id: "shared-credential", env: "FIXTURE_BEARER" }],
+      }
+    );
+    for (const status of ["waiting", "completed"] as const) {
+      const response = await through(
+        run.url,
+        keyA,
+        `/github${path}?status=${status}&token=${queryToken}`
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ total_count: 1, workflow_runs: [runs[status]] });
+    }
+    const invalid = await through(
+      run.url,
+      keyA,
+      `/github${path}?status=${queryToken}&token=${queryToken}`
+    );
+    expect(invalid.status).toBe(422);
+    const evidence = await readFile(run.log, "utf8");
+    expect(evidence).not.toContain(queryToken);
+    expect(evidence).not.toContain(responsePayload);
+    expect(evidenceRows(evidence).filter((row) => row.phase === "response")).toMatchObject([
+      {
+        repository,
+        route: "/repos/{repository}/actions/runs",
+        params: { status: ["waiting"] },
+        redactedQueryCount: 1,
+        reply: { schema: "runs", count: 1 },
+      },
+      {
+        repository,
+        route: "/repos/{repository}/actions/runs",
+        params: { status: ["completed"] },
+        redactedQueryCount: 1,
+        reply: { schema: "runs", count: 1 },
+      },
+      {
+        repository,
+        route: "/repos/{repository}/actions/runs",
+        params: {},
+        redactedQueryCount: 2,
+        reply: { schema: "no-body" },
+      },
+    ]);
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI checks the authenticated writing session for GitHub deployment decisions", async () => {
+  const repository = "example/widget";
+  const route = "/repos/{repository}/actions/runs/{id}/pending_deployments";
+  const submissions = [
+    { item: "91", key: keyA, session: "session-a" },
+    { item: "92", key: keyB, session: "session-b" },
+  ].map((submission) => ({
+    ...submission,
+    path: `/repos/${repository}/actions/runs/${submission.item}/pending_deployments`,
+  }));
+  const payload = JSON.stringify({
+    environment_ids: [7],
+    state: "approved",
+    comment: requestPayload,
+  });
+  const upstream = Bun.serve({
+    ...loopback,
+    async fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      if (
+        request.method !== "POST" ||
+        !submissions.some(({ path }) => path === pathname) ||
+        request.headers.get("authorization") !== authorization ||
+        request.headers.has("x-owner-proxy-judge-session") ||
+        (await request.text()) !== payload
+      )
+        return new Response(null, { status: 400 });
+      return Response.json([{ id: 7, description: responsePayload }]);
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch(
+      { github: { origin: upstream.url.origin } },
+      {
+        repositories: [repository],
+        credentials: [{ service: "github", id: "shared-credential", env: "FIXTURE_BEARER" }],
+      }
+    );
+    const expected = join(dirname(run.log), "expected-deployment-judges.json");
+    await writeFile(
+      expected,
+      JSON.stringify(
+        submissions.map(({ item }) => ({
+          service: "github",
+          repository,
+          route,
+          item,
+          credential: "shared-credential",
+          judge_session: firstJudge,
+          session: "session-a",
+        }))
+      )
+    );
+    for (const { path, key } of submissions) {
+      const response = await through(run.url, key, `/github${path}`, {
+        method: "POST",
+        body: payload,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Owner-Proxy-Judge-Session": firstJudge,
+        },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([{ id: 7, description: responsePayload }]);
+    }
+    const evidence = await readFile(run.log, "utf8");
+    expect(evidenceRows(evidence).filter((row) => row.phase === "response")).toMatchObject(
+      submissions.map(({ item, session }) => ({
+        repository,
+        route,
+        item,
+        session,
+        credential: "shared-credential",
+        judge_session: firstJudge,
+        status: 200,
+      }))
+    );
+    for (const privateValue of [authorization.slice(7), requestPayload, responsePayload]) {
+      expect(evidence).not.toContain(privateValue);
+    }
+    const check = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "request-judge-check.ts"), expected, run.log],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    const [status, stdout] = await Promise.all([check.exited, new Response(check.stdout).text()]);
+    expect(JSON.parse(stdout)).toEqual({
+      checked: 2,
+      mismatches: 1,
+      failures: [{ item: "92", reason: "session", responses: 1 }],
+    });
+    expect(status).toBe(1);
   } finally {
     run?.cli.kill();
     await run?.cli.exited;
@@ -677,7 +864,166 @@ test("CLI records destination and native replay for Dispatch comment and artifac
   }
 });
 
+test("CLI redacts a notice key that repeats a bearer credential", async () => {
+  const token = authorization.slice(7);
+  const path = "/api/v1/issues/SCRATCH-5/comments";
+  const received: Array<[string | null, string | null]> = [];
+  const upstream = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      if (request.method !== "POST" || new URL(request.url).pathname !== path)
+        return new Response(null, { status: 400 });
+      received.push([request.headers.get("authorization"), request.headers.get("idempotency-key")]);
+      return Response.json({ id: questionId }, { status: 201 });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    for (const headers of [
+      { "Idempotency-Key": token, Connection: "close" },
+      { "Idempotency-Key": token, Connection: "authorization" },
+      { "Idempotency-Key": "redacted", Connection: "close" },
+    ]) {
+      const response = await through(run.url, keyA, `/dispatch${path}`, {
+        method: "POST",
+        headers,
+      });
+      expect(response.status).toBe(201);
+    }
+    expect(received).toEqual([
+      [authorization, token],
+      [null, token],
+      [authorization, "redacted"],
+    ]);
+    const evidence = await readFile(run.log, "utf8");
+    expect(evidence.includes(token)).toBe(false);
+    const responses = evidenceRows(evidence).filter((row) => row.phase === "response");
+    expect(responses.map((row) => [row.idempotency_key, row.idempotency_key_redacted])).toEqual([
+      [undefined, true],
+      [undefined, true],
+      ["redacted", undefined],
+    ]);
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI redacts a notice key that repeats a Dispatch session cookie", async () => {
+  const session = `2.Zml4dHVyZUBleGFtcGxlLmludmFsaWQ.1.0.${"0".repeat(64)}`;
+  const principal = `p1.fixture-run.${"1".repeat(64)}`;
+  const cookie = `theme=dark; dsession=${session}; dprincipal="${principal}"; locale=en`;
+  const noticeKey = "wake.6:comment";
+  const path = "/api/v1/issues/SCRATCH-5/comments";
+  const received: Array<[string | null, string | null]> = [];
+  const upstream = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      if (
+        request.method !== "POST" ||
+        new URL(request.url).pathname !== path ||
+        request.headers.has("authorization")
+      )
+        return new Response(null, { status: 400 });
+      received.push([request.headers.get("cookie"), request.headers.get("idempotency-key")]);
+      return Response.json({ id: questionId }, { status: 201 });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    for (const [key, connection] of [
+      [session, "close"],
+      [session, "cookie"],
+      [principal, "close"],
+      [noticeKey, "close"],
+    ]) {
+      const response = await fetch(`${run.url}/dispatch${path}`, {
+        method: "POST",
+        headers: {
+          "X-Request-Log-Key": keyA,
+          Cookie: cookie,
+          "Idempotency-Key": key,
+          Connection: connection,
+        },
+      });
+      expect(response.status).toBe(201);
+      expect(await response.json()).toEqual({ id: questionId });
+    }
+    expect(received).toEqual([
+      [cookie, session],
+      [null, session],
+      [cookie, principal],
+      [cookie, noticeKey],
+    ]);
+    const evidence = await readFile(run.log, "utf8");
+    expect(evidence.includes(session)).toBe(false);
+    expect(evidence.includes(principal)).toBe(false);
+    const responses = evidenceRows(evidence).filter((row) => row.phase === "response");
+    expect(responses.map((row) => [row.idempotency_key, row.idempotency_key_redacted])).toEqual([
+      [undefined, true],
+      [undefined, true],
+      [undefined, true],
+      [noticeKey, undefined],
+    ]);
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI records a notice key only when it forwards the header", async () => {
+  const noticeKey = "wake.6:comment";
+  const path = "/api/v1/issues/SCRATCH-5/comments";
+  const received: Array<string | null> = [];
+  const upstream = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      if (request.method !== "POST" || new URL(request.url).pathname !== path)
+        return new Response(null, { status: 400 });
+      received.push(request.headers.get("idempotency-key"));
+      return Response.json({ id: questionId }, { status: 201 });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    const replies: Response[] = [];
+    for (const connection of ["idempotency-key", "close"]) {
+      replies.push(
+        await through(run.url, keyA, `/dispatch${path}`, {
+          method: "POST",
+          headers: { "Idempotency-Key": noticeKey, Connection: connection },
+        })
+      );
+    }
+    expect(replies.map((reply) => reply.status)).toEqual([201, 201]);
+    expect(received).toEqual([null, noticeKey]);
+    const rows = evidenceRows(await readFile(run.log, "utf8"));
+    const responses = rows.filter((row) => row.phase === "response");
+    expect(responses.map((row) => [row.idempotency_key, row.idempotency_key_redacted])).toEqual([
+      [undefined, undefined],
+      [noticeKey, undefined],
+    ]);
+    const strippedId = replies[0]?.headers.get("x-request-log-id");
+    const strippedRows = rows.filter((row) => row.id === strippedId);
+    expect(strippedRows.some((row) => row.phase === "response")).toBe(true);
+    for (const row of strippedRows) {
+      expect(row).not.toHaveProperty("idempotency_key");
+      expect(row).not.toHaveProperty("idempotency_key_redacted");
+    }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
 test("CLI keeps native v2 Inbox scopes and counts the returned entry types", async () => {
+  const atCut = "2026-01-01T00:00:00Z";
   const counts = {
     asks_waiting: 3,
     threads_unread: 0,
@@ -695,6 +1041,7 @@ test("CLI keeps native v2 Inbox scopes and counts the returned entry types", asy
         (type !== "question" && type !== "approval")
       )
         return new Response(null, { status: 400 });
+      if (url.searchParams.get("as_of") === atCut) return Response.json({ items: [], counts: {} });
       if (url.searchParams.get("shape") === "counts") return Response.json({ items: [], counts });
       const total = url.searchParams.has("issue") ? 0 : type === "question" ? 2 : 1;
       return Response.json({
@@ -726,19 +1073,27 @@ test("CLI keeps native v2 Inbox scopes and counts the returned entry types", asy
       "/dispatch/api/v2/me/inbox?type=approval&waiting_on=me&shape=counts"
     );
     expect(countsOnly.status).toBe(200);
+    expect(await countsOnly.json()).toEqual({ items: [], counts });
     const emptyList = await through(
       run.url,
       keyA,
       "/dispatch/api/v2/me/inbox?type=approval&waiting_on=me&issue=SCRATCH-5"
     );
     expect(emptyList.status).toBe(200);
+    expect(await emptyList.json()).toEqual({ items: [], counts, total: 0 });
+    const historicalInbox = `/dispatch/api/v2/me/inbox?type=approval&waiting_on=me&issue=SCRATCH-5&as_of=${atCut}`;
+    for (const suffix of ["", "&shape=list", "&shape=counts"]) {
+      const response = await through(run.url, keyA, `${historicalInbox}${suffix}`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ items: [], counts: {} });
+    }
     const evidence = await readFile(run.log, "utf8");
     const responses = evidence
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line))
       .filter((row) => row.phase === "response");
-    expect(responses).toMatchObject([
+    expect(responses.slice(0, 4)).toMatchObject([
       {
         route: "/api/v2/me/inbox",
         params: { type: ["question"], waiting_on: ["me"] },
@@ -761,6 +1116,25 @@ test("CLI keeps native v2 Inbox scopes and counts the returned entry types", asy
       },
     ]);
     expect(evidence).not.toContain(responsePayload);
+    const route = "/api/v2/me/inbox";
+    const params = { type: ["approval"], waiting_on: ["me"], issue: ["SCRATCH-5"] };
+    const historicalList = {
+      schema: "inbox",
+      count: 0,
+      kinds: { question: 0, approval: 0, decision: 0, thread: 0, unknown: 0 },
+      counts: {},
+    };
+    expect(
+      responses.slice(4).map(({ route, params, reply }) => ({ route, params, reply }))
+    ).toEqual([
+      { route, params, reply: historicalList },
+      { route, params: { ...params, shape: ["list"] }, reply: historicalList },
+      {
+        route,
+        params: { ...params, shape: ["counts"] },
+        reply: { schema: "inbox-counts", counts: {} },
+      },
+    ]);
   } finally {
     run?.cli.kill();
     await run?.cli.exited;

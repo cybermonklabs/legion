@@ -201,6 +201,7 @@ export class DispatchRecorder {
     const askRef = `/api/v1/asks/${encodeURIComponent(item)}`;
     let evidence = payload;
     let action: HistoryEvent["action"] = "close";
+    let capture = prior;
     if (!terminal) {
       if (text(payload.waiting_on) === null || text(payload.waiting_on_person) === null) {
         const atCut = object(
@@ -226,8 +227,17 @@ export class DispatchRecorder {
         required(evidence.waiting_on_person, "historical Dispatch waiting person");
       const eligible =
         evidence.waiting_on === "human" && matching(evidence.waiting_on_person, this.config.owner);
-      if (eligible === (prior !== undefined)) return undefined;
-      action = eligible ? "arrival" : "close";
+      if (eligible) {
+        capture = itemOf(evidence, this.config.owner);
+        if (
+          prior !== undefined &&
+          (event.type !== "ask.edited" ||
+            capture.revision === null ||
+            capture.revision === prior.revision)
+        )
+          return undefined;
+        action = "arrival";
+      } else if (prior === undefined) return undefined;
     }
     const a = object(event.row.actor, "Dispatch actor");
     const actor: Actor = {
@@ -239,7 +249,6 @@ export class DispatchRecorder {
     if (actingOwner !== null) actor.owner = actingOwner;
     const answer = payload.answer == null ? null : object(payload.answer, "Dispatch event answer");
     const act = answer?.act == null ? null : object(answer.act, "Dispatch answer act");
-    const capture = action === "close" ? prior : itemOf(evidence, this.config.owner);
     return {
       ...capture,
       item,

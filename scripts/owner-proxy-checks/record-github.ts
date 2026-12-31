@@ -70,20 +70,24 @@ function runItem(
   target: string,
   source_at: string | null
 ) {
-  const runId = id(run.id, "GitHub run ID");
-  const attempt = id(run.run_attempt, "GitHub run attempt");
+  const { item, revision } = workflowRun(repo, run);
   return {
-    item: `${repo}/actions/runs/${runId}`,
+    item,
     partition: environment,
-    revision: `${runId}:${attempt}`,
+    revision,
     source_at,
     target,
     event_id: null,
   };
 }
 
-export function itemKey(row: EvidenceItem & { partition?: string }): string {
+export function itemKey(row: EvidenceItem): string {
   return row.partition === undefined ? row.item : `${row.item}\n${row.partition}`;
+}
+
+export function reviewPartitions<T extends EvidenceItem>(row: T): T[] {
+  if (row.partition !== undefined || row.target === null) return [row];
+  return row.target.split(",").map((target) => ({ ...row, target, partition: target }));
 }
 
 interface Delivery {
@@ -99,12 +103,37 @@ interface DeploymentDecision {
   environments: string[];
 }
 
-interface WorkflowCompletion {
+interface DeploymentApproval extends DeploymentDecision {
+  comment: string | null;
+}
+
+interface DeploymentRun {
   repo: string;
   item: string;
   revision: string;
   attempt: number;
-  event_id: string;
+  event_id: string | null;
+  cancelled: boolean;
+}
+
+function workflowRun(repo: string, run: Row, eventId: string | null = null): DeploymentRun {
+  const runId = id(run.id, "GitHub run ID");
+  const attempt = id(run.run_attempt, "GitHub run attempt");
+  return {
+    repo,
+    item: `${repo}/actions/runs/${runId}`,
+    revision: `${runId}:${attempt}`,
+    attempt,
+    event_id: eventId,
+    cancelled: run.conclusion === "cancelled",
+  };
+}
+
+function isDeploymentDecision(event: HistoryEvent): boolean {
+  return (
+    event.source_type === "deployment_review.approved" ||
+    event.source_type === "deployment_review.rejected"
+  );
 }
 
 export type DeploymentHistoryEvidence = {
@@ -114,7 +143,7 @@ export type DeploymentHistoryEvidence = {
   scope: string;
   item: string;
   revision: string;
-  event_id: string;
+  event_id: string | null;
   source_ref: string;
   observed_at: string;
   status: "ok" | "unknown";
@@ -123,14 +152,14 @@ export type DeploymentHistoryEvidence = {
 };
 
 function reconcilesDecisions(
-  completion: WorkflowCompletion,
+  completion: DeploymentRun,
   decisions: DeploymentDecision[],
   recorded: readonly HistoryEvent[]
 ): boolean {
   if (decisions.length === 0) return true;
   const available = new Map<string, { current: number; earlier: number }>();
   for (const event of recorded) {
-    if (event.actor === null || event.partition === undefined) continue;
+    if (event.unmatched || event.actor === null || event.partition === undefined) continue;
     const attempt = Number(event.revision?.split(":")[1]);
     if (!Number.isSafeInteger(attempt) || attempt > completion.attempt) continue;
     const state = event.source_type.slice("deployment_review.".length);
@@ -169,6 +198,9 @@ interface StreamState {
 
 export class GitHubRecorder {
   private client: ReadClient;
+  private approvalReads = new Map<string, Promise<DeploymentApproval[]>>();
+  private environmentReads = new Map<string, Promise<string[]>>();
+  private reviewTimelineReads = new Map<string, Promise<Row[]>>();
 
   constructor(private config: GitHubConfig) {
     this.client = new ReadClient(config, "github");
@@ -184,20 +216,17 @@ export class GitHubRecorder {
     if (kind === "code_owner_reviews") {
       const prs = await this.pages(`/repos/${repo}/pulls?state=open`, "GitHub open pull requests");
       return prs.flatMap((pr) => {
-        const targets = reviewTargets(this.config, repo, pr);
-        if (targets.length === 0) return [];
-        return [
-          {
-            item: `${repo}#${id(pr.number, "GitHub pull request number")}`,
-            revision: required(
-              object(pr.head, "GitHub pull request head").sha,
-              "GitHub pull request SHA"
-            ),
-            source_at: null,
-            target: targets.join(","),
-            event_id: null,
-          },
-        ];
+        return reviewTargets(this.config, repo, pr).map((target) => ({
+          item: `${repo}#${id(pr.number, "GitHub pull request number")}`,
+          revision: required(
+            object(pr.head, "GitHub pull request head").sha,
+            "GitHub pull request SHA"
+          ),
+          source_at: null,
+          target,
+          partition: target,
+          event_id: null,
+        }));
       });
     }
     const result = new Map<string, EvidenceItem>();
@@ -234,8 +263,12 @@ export class GitHubRecorder {
     seen: ReadonlySet<string>,
     start: string,
     end: string | null,
-    history: readonly HistoryEvent[]
+    history: readonly HistoryEvent[],
+    deploymentSnapshots: readonly EvidenceItem[]
   ) {
+    this.approvalReads.clear();
+    this.environmentReads.clear();
+    this.reviewTimelineReads.clear();
     const file = this.config.events_file === null ? null : Bun.file(this.config.events_file);
     if (file === null) return null;
     if (!(await file.exists())) throw new SourceError("GitHub App delivery journal is missing");
@@ -275,7 +308,7 @@ export class GitHubRecorder {
     const owned = new Map(active);
     const known = new Set(seen);
     const events: HistoryEvent[] = [];
-    const completions: WorkflowCompletion[] = [];
+    const runs = new Map<string, DeploymentRun>();
     let count = 0;
     const lines = (await file.slice(state.offset).text()).split("\n");
     lines.pop();
@@ -321,17 +354,11 @@ export class GitHubRecorder {
           (end !== null && compareTime(completedAt, end) > 0)
         )
           continue;
-        const { item, revision } = runItem(repo, run, "", this.config.owner, null);
-        completions.push({
-          repo,
-          item,
-          revision,
-          attempt: id(run.run_attempt, "GitHub run attempt"),
-          event_id: delivery.id,
-        });
+        const completion = workflowRun(repo, run, delivery.id);
+        runs.set(`${completion.item}\n${completion.revision}`, completion);
       }
       count += 1;
-      const observed = await this.lifecycle(delivery, repo, owned, known);
+      const observed = await this.lifecycle(delivery, repo, owned, known, start);
       for (const event of observed) {
         if (
           compareTime(event.source_at, start) <= 0 ||
@@ -340,29 +367,73 @@ export class GitHubRecorder {
           continue;
         events.push(event);
         known.add(`${event.event_id}\n${itemKey(event)}`);
+        if (event.kind === "code_owner_reviews") known.add(`${event.event_id}\n${event.item}`);
         if (event.source_ref) known.add(event.source_ref);
+        if (event.unmatched) continue;
         if (event.action === "arrival") owned.set(itemKey(event), event);
         else owned.delete(itemKey(event));
       }
     }
     const deploymentHistory: DeploymentHistoryEvidence[] = [];
-    if (completions.length > 0) {
-      const byRun = new Map<string, HistoryEvent[]>(completions.map(({ item }) => [item, []]));
-      for (const event of [...history, ...events]) {
-        if (
-          event.source_type === "deployment_review.approved" ||
-          event.source_type === "deployment_review.rejected"
-        ) {
-          byRun.get(event.item)?.push(event);
+    const discoveryErrors = new Map<string, string>();
+    const deploymentEvents = [...history, ...events].filter(
+      (event) => event.kind === "deployments"
+    );
+    const waits = [...deploymentSnapshots, ...deploymentEvents.filter((event) => !event.unmatched)];
+    if (end !== null) {
+      for (const repo of this.config.deploy_repositories) {
+        try {
+          const list = await this.pages(
+            `/repos/${repo}/actions/runs`,
+            "GitHub workflow runs",
+            "workflow_runs"
+          );
+          for (const run of list) {
+            if (run.run_started_at == null) continue;
+            const started = time(run.run_started_at, "GitHub workflow run start");
+            if (compareTime(started, start) <= 0 || compareTime(started, end) > 0) continue;
+            const candidate = workflowRun(repo, run);
+            const key = `${candidate.item}\n${candidate.revision}`;
+            if (!runs.has(key)) runs.set(key, candidate);
+          }
+        } catch (error) {
+          if (!(error instanceof SourceError)) throw error;
+          discoveryErrors.set(repo, error.message);
         }
       }
-      for (const completion of completions) {
-        deploymentHistory.push(
-          await this.deploymentHistory(completion, byRun.get(completion.item) ?? [])
-        );
+      for (const row of [...deploymentSnapshots, ...deploymentEvents]) {
+        const key = `${row.item}\n${row.revision}`;
+        if (row.revision === null || runs.has(key)) continue;
+        const repo = row.item.split("/actions/runs/")[0];
+        const attempt = Number(row.revision.split(":")[1]);
+        if (
+          !repo ||
+          !this.config.deploy_repositories.includes(repo) ||
+          !Number.isSafeInteger(attempt)
+        )
+          continue;
+        runs.set(key, {
+          repo,
+          item: row.item,
+          revision: row.revision,
+          attempt,
+          event_id: row.event_id,
+          cancelled: false,
+        });
       }
     }
-    return { events, count, state, deploymentHistory };
+    for (const run of runs.values()) {
+      deploymentHistory.push(
+        await this.deploymentHistory(
+          run,
+          deploymentEvents.filter(
+            (event) => event.item === run.item && isDeploymentDecision(event)
+          ),
+          waits.filter((event) => event.item === run.item)
+        )
+      );
+    }
+    return { events, count, state, deploymentHistory, discoveryErrors };
   }
 
   private journalRow(line: string): Row {
@@ -379,24 +450,79 @@ export class GitHubRecorder {
     return link === null ? count === pageSize : /;\s*rel="next"/.test(link);
   }
 
-  private async pages(path: string, label: string): Promise<Row[]> {
+  private async pages(path: string, label: string, collection?: string): Promise<Row[]> {
     const all: Row[] = [];
     for (let page = 1; ; page += 1) {
       const { body, headers } = await this.client.get(
         `${path}${path.includes("?") ? "&" : "?"}per_page=${pageSize}&page=${page}`
       );
-      const list = rows(body, label);
+      const list = rows(collection === undefined ? body : object(body, label)[collection], label);
       all.push(...list);
       if (!this.hasNext(headers, list.length)) return all;
     }
   }
 
+  private approvals(item: string): Promise<DeploymentApproval[]> {
+    const cached = this.approvalReads.get(item);
+    if (cached !== undefined) return cached;
+    const read = this.pages(`/repos/${item}/approvals`, "GitHub deployment approval history").then(
+      (entries) =>
+        entries.map((entry) => ({
+          state: required(entry.state, "GitHub deployment approval state"),
+          actor: {
+            kind: "github" as const,
+            id: required(
+              object(entry.user, "GitHub deployment approval actor").login,
+              "GitHub deployment approval actor login"
+            ),
+          },
+          comment: typeof entry.comment === "string" ? entry.comment : null,
+          environments: rows(entry.environments, "GitHub approved deployment environments").map(
+            (environment) => required(environment.name, "GitHub environment name")
+          ),
+        }))
+    );
+    this.approvalReads.set(item, read);
+    return read;
+  }
+
+  private environmentTargets(repo: string, environment: string): Promise<string[]> {
+    const path = `/repos/${repo}/environments/${encodeURIComponent(environment)}`;
+    const cached = this.environmentReads.get(path);
+    if (cached !== undefined) return cached;
+    const read = this.client.get(path).then(({ body }) => {
+      const detail = object(body, "GitHub deployment environment");
+      const rules = rows(detail.protection_rules, "GitHub environment protection rules");
+      return rules.flatMap((rule) =>
+        rule.type === "required_reviewers"
+          ? deploymentTargets(this.config, repo, rule.reviewers)
+          : []
+      );
+    });
+    this.environmentReads.set(path, read);
+    return read;
+  }
+
+  async deploymentReviewerTargets(repo: string): Promise<string[]> {
+    const environments = await this.pages(
+      `/repos/${repo}/environments`,
+      "GitHub deployment environments",
+      "environments"
+    );
+    const targets = await Promise.all(
+      environments.map((environment) =>
+        this.environmentTargets(repo, required(environment.name, "GitHub environment name"))
+      )
+    );
+    return [...new Set(targets.flat())];
+  }
+
   private async deploymentHistory(
-    completion: WorkflowCompletion,
-    recorded: readonly HistoryEvent[]
+    run: DeploymentRun,
+    recorded: readonly HistoryEvent[],
+    waits: readonly (EvidenceItem | HistoryEvent)[]
   ): Promise<DeploymentHistoryEvidence> {
-    const { repo, item, revision, event_id } = completion;
-    const source_ref = `/repos/${item}/approvals`;
+    const { repo, item, revision, event_id } = run;
     const evidence = {
       type: "deployment_history" as const,
       source: "github" as const,
@@ -405,36 +531,56 @@ export class GitHubRecorder {
       item,
       revision,
       event_id,
-      source_ref,
+      source_ref: `/repos/${item}/approvals`,
       observed_at: recordTime(),
     };
+    let decisions: DeploymentDecision[] = [];
     try {
-      const { body, headers } = await this.client.get(source_ref);
-      const entries = rows(body, "GitHub deployment approval history");
-      const decisions = entries.map(
-        (entry): DeploymentDecision => ({
-          state: required(entry.state, "GitHub deployment approval state"),
-          actor: {
-            kind: "github",
-            id: required(
-              object(entry.user, "GitHub deployment approval actor").login,
-              "GitHub deployment approval actor login"
-            ),
-          },
-          environments: rows(entry.environments, "GitHub approved deployment environments").map(
-            (environment) => required(environment.name, "GitHub environment name")
-          ),
-        })
-      );
-      if (/;\s*rel="next"/.test(headers.get("link") ?? "")) {
+      decisions = (await this.approvals(item)).map(({ state, actor, environments }) => ({
+        state,
+        actor,
+        environments,
+      }));
+      const unmatched = recorded.filter((event) => event.unmatched && event.revision === revision);
+      const knownEnvironments = new Set(waits.map((row) => row.partition));
+      const environments = new Set([
+        ...decisions.flatMap((decision) => decision.environments),
+        ...unmatched.flatMap((event) => event.partition ?? []),
+      ]);
+      const qualifying = new Set<string>();
+      for (const environment of environments) {
+        if (
+          knownEnvironments.has(environment) ||
+          (await this.environmentTargets(repo, environment)).length > 0
+        )
+          qualifying.add(environment);
+      }
+      const relevant = decisions.flatMap((decision) => {
+        const environments = decision.environments.filter((name) => qualifying.has(name));
+        return environments.length > 0 || decision.environments.length === 0
+          ? [{ ...decision, environments }]
+          : [];
+      });
+      const pending = new Set<string | undefined>();
+      if (run.cancelled) {
+        for (const row of waits) {
+          if (row.revision !== revision) continue;
+          if (!("action" in row) || row.action === "arrival") pending.add(row.partition);
+          else if (isDeploymentDecision(row)) pending.delete(row.partition);
+        }
+      }
+      if (pending.size > 0) {
         return {
           ...evidence,
           decisions,
           status: "unknown",
-          reason: `GitHub approval history for ${item} was incomplete`,
+          reason: `GitHub run ${item} was cancelled while an owner gate waited for a decision`,
         };
       }
-      if (!reconcilesDecisions(completion, decisions, recorded)) {
+      const unmatchedOwnerDecision = unmatched.some(
+        (event) => event.partition === undefined || qualifying.has(event.partition)
+      );
+      if (unmatchedOwnerDecision || !reconcilesDecisions(run, relevant, recorded)) {
         return {
           ...evidence,
           decisions,
@@ -447,7 +593,7 @@ export class GitHubRecorder {
       if (!(error instanceof SourceError)) throw error;
       return {
         ...evidence,
-        decisions: [],
+        decisions,
         status: "unknown",
         reason: `GitHub approval history for ${item} was unreadable. ${error.message}`,
       };
@@ -458,7 +604,8 @@ export class GitHubRecorder {
     delivery: Delivery,
     repo: string,
     active: ReadonlyMap<string, HistoryEvent | EvidenceItem>,
-    seen: ReadonlySet<string>
+    seen: ReadonlySet<string>,
+    start: string
   ): Promise<HistoryEvent[]> {
     const { payload, event } = delivery;
     const action = required(payload.action, "GitHub delivery action");
@@ -494,7 +641,7 @@ export class GitHubRecorder {
       const number = id(pr.number, "GitHub pull request number");
       const item = `${repo}#${number}`;
       if (seen.has(`${delivery.id}\n${item}`)) return [];
-      const prior = active.get(item);
+      const pending = [...active.values()].filter((row) => row.item === item);
       if (
         event === "pull_request" &&
         (action === "review_requested" || action === "review_request_removed")
@@ -503,11 +650,6 @@ export class GitHubRecorder {
         if (member === null)
           throw new SourceError("GitHub review request delivery omitted original reviewer or team");
         if (!matchesOwner(this.config, member)) return [];
-        if (
-          action === "review_request_removed" &&
-          (prior === undefined || reviewTargets(this.config, repo, pr).length > 0)
-        )
-          return [];
         const review = await this.reviewEvent(
           repo,
           number,
@@ -522,6 +664,7 @@ export class GitHubRecorder {
             ...base,
             item,
             target: member,
+            partition: member,
             action: action === "review_requested" ? "arrival" : "close",
             revision: required(
               object(pr.head, "GitHub pull request head").sha,
@@ -531,33 +674,70 @@ export class GitHubRecorder {
           },
         ];
       }
-      if (prior === undefined) return [];
       if (event === "pull_request" && action === "closed") {
-        return [
-          {
-            ...prior,
-            ...base,
-            action: "close",
-            source_at: time(pr.closed_at, "GitHub pull request close time"),
-          },
-        ];
+        return pending.map((prior) => ({
+          ...prior,
+          ...base,
+          action: "close",
+          source_at: time(pr.closed_at, "GitHub pull request close time"),
+        }));
       }
-      if (
-        event === "pull_request_review" &&
-        action === "submitted" &&
-        reviewTargets(this.config, repo, pr).length === 0
-      ) {
+      if (event === "pull_request_review" && action === "submitted") {
         const review = object(payload.review, "GitHub submitted review");
+        const reviewActor =
+          review.user == null
+            ? actor
+            : {
+                kind: "github",
+                id: required(
+                  object(review.user, "GitHub submitted review author").login,
+                  "GitHub submitted review author login"
+                ),
+              };
+        const login = reviewActor?.id.toLowerCase();
         const reviewId = id(review.id, "GitHub submitted review ID");
         if (reviewId === 0) throw new SourceError("GitHub submitted review ID must be positive");
+        const submittedAt = time(review.submitted_at, "GitHub review submission time");
+        const stillRequested = new Set(reviewTargets(this.config, repo, pr));
+        const cleared = pending.filter(
+          (row) => row.target !== null && !stillRequested.has(row.target)
+        );
+        let paired = cleared.find((row) => row.target === login);
+        if (login !== undefined && !pending.some((row) => row.target === login)) {
+          const sole = cleared.length === 1 ? cleared[0] : undefined;
+          if (sole?.target && this.config.teams.includes(sole.target)) {
+            const timeline = await this.reviewTimeline(`/repos/${repo}/issues/${number}/timeline`);
+            const removed = timeline.some((entry) => {
+              if (
+                entry.event !== "review_request_removed" ||
+                eventMember(repo, entry) !== sole.target
+              )
+                return false;
+              const removedAt = time(entry.created_at, "GitHub review request timeline time");
+              return (
+                compareTime(removedAt, sole.source_at ?? start) >= 0 &&
+                compareTime(removedAt, submittedAt) <= 0
+              );
+            });
+            if (!removed) paired = sole;
+          }
+        }
+        const unmatched = {
+          item,
+          revision: required(
+            object(pr.head, "GitHub pull request head").sha,
+            "GitHub pull request SHA"
+          ),
+          target: null,
+          unmatched: true as const,
+        };
         return [
           {
-            item,
-            revision: prior.revision,
-            target: prior.target,
+            ...(paired ?? unmatched),
             ...base,
+            actor: reviewActor,
             action: "close",
-            source_at: time(review.submitted_at, "GitHub review submission time"),
+            source_at: submittedAt,
             review_id: String(reviewId),
           },
         ];
@@ -606,40 +786,50 @@ export class GitHubRecorder {
         },
       ];
     }
-    if (candidates.length === 0) return [];
     const environment = text(payload.environment);
-    let affected = candidates;
-    if (environment !== null)
-      affected = candidates.filter(([, row]) => row.partition === environment);
-    else if (candidates.length > 1) {
-      const path = `/repos/${identity.item}/approvals`;
-      const history = await this.pages(path, "GitHub deployment approval history");
-      const matches = history.filter(
-        (entry) =>
-          entry.state === action &&
-          actor !== null &&
-          matching(object(entry.user, "GitHub deployment approval actor").login, actor.id) &&
-          typeof payload.comment === "string" &&
-          entry.comment === payload.comment
-      );
-      if (matches.length !== 1)
-        throw new SourceError("GitHub deployment review close has no unambiguous approval history");
-      const names = rows(matches[0]?.environments, "GitHub approved deployment environments").map(
-        (entry) => required(entry.name, "GitHub environment name")
-      );
-      affected = candidates.filter(
-        ([, row]) => row.partition !== undefined && names.includes(row.partition)
-      );
-      if (affected.length === 0)
-        throw new SourceError("GitHub approval history did not confirm a waiting environment");
+    let names = environment === null ? [] : [environment];
+    if (environment === null && actor !== null) {
+      try {
+        const matches = (await this.approvals(identity.item)).filter(
+          (entry) =>
+            entry.state === action &&
+            matching(entry.actor.id, actor.id) &&
+            (typeof payload.comment !== "string" || entry.comment === payload.comment)
+        );
+        if (matches.length === 1) names = matches[0]?.environments ?? [];
+      } catch (error) {
+        if (!(error instanceof SourceError)) throw error;
+      }
     }
-    return affected.map(([, prior]) => ({
-      ...prior,
+    const close = {
       ...base,
-      action: "close",
+      action: "close" as const,
       source_at: delivery.at,
-      time_basis: "github_delivery",
-    }));
+      time_basis: "github_delivery" as const,
+    };
+    return (names.length === 0 ? [undefined] : [...new Set(names)]).flatMap<HistoryEvent>(
+      (name) => {
+        const prior = candidates.find(([, row]) => row.partition === name)?.[1];
+        if (prior !== undefined) return [{ ...prior, ...close }];
+        const unmatched = {
+          ...close,
+          item: identity.item,
+          revision: identity.revision,
+          ...(name === undefined ? {} : { partition: name }),
+          target: null,
+          unmatched: true as const,
+        };
+        return seen.has(`${delivery.id}\n${itemKey(unmatched)}`) ? [] : [unmatched];
+      }
+    );
+  }
+
+  private reviewTimeline(path: string): Promise<Row[]> {
+    const cached = this.reviewTimelineReads.get(path);
+    if (cached !== undefined) return cached;
+    const read = this.pages(path, "GitHub pull request timeline");
+    this.reviewTimelineReads.set(path, read);
+    return read;
   }
 
   private async reviewEvent(
@@ -652,7 +842,7 @@ export class GitHubRecorder {
     seen: ReadonlySet<string>
   ) {
     const path = `/repos/${repo}/issues/${number}/timeline`;
-    const timeline = await this.pages(path, "GitHub pull request timeline");
+    const timeline = await this.reviewTimeline(path);
     const candidates = timeline
       .filter(
         (event) =>

@@ -2,6 +2,7 @@ import { appendFileSync, closeSync, constants, fstatSync, openSync } from "node:
 import { loadRequestConfig, type RequestConfig, services, startupMessage } from "./request-config";
 import {
   dispatchAnswerRoutes,
+  githubPendingDeploymentsRoute,
   githubReviewRoute,
   idempotencyKey,
   judgeSessionId,
@@ -19,10 +20,7 @@ const originHeader = "x-request-log-origin";
 const brokerTransportHeader = "x-request-log-approval-transport";
 const approvalPlaceholder = /^DPoP agent-secrets-placeholder-approve-\S+$/i;
 const brokerPlaceholderPrefix = "agent-secrets-placeholder-";
-const githubWriteRoutes = [
-  githubReviewRoute,
-  "/repos/{repository}/actions/runs/{id}/pending_deployments",
-];
+const githubWriteRoutes = [githubReviewRoute, githubPendingDeploymentsRoute];
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
 const hopHeaders = [
@@ -50,6 +48,45 @@ function forwardedHeaders(input: Headers): Headers {
   headers.delete(originHeader);
   headers.delete(brokerTransportHeader);
   return headers;
+}
+
+type NoticeKeyEvidence = { idempotency_key: string } | { idempotency_key_redacted: true };
+
+function matchesCookieValue(header: string | null, key: string) {
+  for (const cookie of header?.split(/[;,]/) ?? []) {
+    const separator = cookie.indexOf("=");
+    if (separator < 1) continue;
+    const value = cookie.slice(separator + 1).trim();
+    if (value === key || value === `"${key}"`) return true;
+  }
+  return false;
+}
+
+function noticeKeyEvidence(
+  forwarded: Headers,
+  incoming: Headers,
+  config: RequestConfig
+): NoticeKeyEvidence | undefined {
+  const key = idempotencyKey(forwarded.get("Idempotency-Key"));
+  if (key === undefined) return;
+  const authorization = incoming.get("authorization");
+  const proxyAuthorization = incoming.get("proxy-authorization");
+  const incomingCredentials = [
+    authorization,
+    authorization?.split(/\s+/, 2)[1],
+    proxyAuthorization,
+    proxyAuthorization?.split(/\s+/, 2)[1],
+    incoming.get("dpop"),
+    incoming.get(brokerTransportHeader),
+  ];
+  if (
+    incomingCredentials.includes(key) ||
+    matchesCookieValue(incoming.get("cookie"), key) ||
+    config.workers.has(key) ||
+    Object.values(config.credentials).some((credentials) => credentials?.has(key))
+  )
+    return { idempotency_key_redacted: true };
+  return { idempotency_key: key };
 }
 
 function openPrivateLog(path: string) {
@@ -147,16 +184,14 @@ function serverFor(config: RequestConfig, fd: number) {
         item: route.item,
         revision: route.revision,
         repository: route.repository,
-        idempotency_key: route.dispatchNoticeCreate
-          ? idempotencyKey(request.headers.get("Idempotency-Key"))
-          : undefined,
         ...queryFor(target, config.names, route),
       };
       const requestIdHeader = { "x-request-log-id": fields.id };
+      let notice: NoticeKeyEvidence | undefined;
       function log(phase: string, details?: Record<string, unknown>) {
         appendFileSync(
           fd,
-          `${JSON.stringify({ ...fields, phase, at: new Date().toISOString(), ...details })}\n`
+          `${JSON.stringify({ ...fields, ...notice, phase, at: new Date().toISOString(), ...details })}\n`
         );
       }
       try {
@@ -215,6 +250,8 @@ function serverFor(config: RequestConfig, fd: number) {
         headers.delete("host");
         headers.delete("content-length");
         headers.delete("expect");
+        if (route.dispatchNoticeCreate)
+          notice = noticeKeyEvidence(headers, request.headers, config);
         const signal = AbortSignal.timeout(config.timeoutMs);
         const proxyUrl = perCall ? perCall.proxy : upstream.proxy;
         const proxy = proxyUrl ? { url: proxyUrl, respectNoProxy: false } : "";
@@ -262,21 +299,23 @@ function serverFor(config: RequestConfig, fd: number) {
             { status: 502, headers: requestIdHeader }
           );
         }
-        let reply: { schema: string; id?: string } = {
+        let projected: { schema: string; reviewId?: string } = {
           schema: payload?.byteLength ? "uninspected" : "no-body",
         };
         if (payload?.byteLength && recordsBody(service, route.path, status)) {
           try {
-            reply = projectReply(
+            projected = projectReply(
               service,
               route.path,
               JSON.parse(new TextDecoder().decode(payload)),
-              config.names
+              config.names,
+              fields.params.shape?.[0]
             );
           } catch {
-            reply = { schema: "invalid-json" };
+            projected = { schema: "invalid-json" };
           }
         }
+        const { reviewId, ...reply } = projected;
         const answerReplay = answer.headers.get("Idempotency-Replayed");
         log("response", {
           status,
@@ -284,7 +323,7 @@ function serverFor(config: RequestConfig, fd: number) {
           reply,
           review_id:
             service === "github" && request.method === "POST" && route.path === githubReviewRoute
-              ? reply.id
+              ? reviewId
               : undefined,
           ...(service === "dispatch" &&
             request.method === "POST" &&

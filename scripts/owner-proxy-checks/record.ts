@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { DispatchRecorder } from "./record-dispatch.ts";
-import { GitHubRecorder, itemKey } from "./record-github.ts";
+import { GitHubRecorder, itemKey, reviewPartitions } from "./record-github.ts";
 import {
   type Cursor,
   compareTime,
@@ -170,6 +170,11 @@ function snapshotRow(
   };
 }
 
+function snapshotItems(snapshot: Row | undefined): EvidenceItem[] {
+  const items = (snapshot?.items as EvidenceItem[] | undefined) ?? [];
+  return snapshot?.kind === "code_owner_reviews" ? items.flatMap(reviewPartitions) : items;
+}
+
 class Recorder {
   private dispatch: DispatchRecorder;
   private github: GitHubRecorder;
@@ -189,6 +194,7 @@ class Recorder {
   private dispatchActive = new Map<string, EvidenceItem>();
   private githubActive = new Map<string, EvidenceItem>();
   private githubSeen = new Set<string>();
+  private deploymentDiscoveryErrors = new Map<string, string>();
 
   constructor(
     private journal: Journal,
@@ -216,19 +222,26 @@ class Recorder {
 
   private seed(row: Row): void {
     const waiting = row.source === "dispatch" ? this.dispatchActive : this.githubActive;
-    for (const item of row.items as EvidenceItem[]) waiting.set(itemKey(item), item);
+    for (const item of snapshotItems(row)) waiting.set(itemKey(item), item);
   }
 
   private include(event: HistoryEvent): void {
     const waiting = event.source === "dispatch" ? this.dispatchActive : this.githubActive;
-    const key = itemKey(event);
-    if (event.action === "arrival") waiting.set(key, event);
-    else waiting.delete(key);
+    const items = event.kind === "code_owner_reviews" ? reviewPartitions(event) : [event];
+    if (!event.unmatched) {
+      for (const item of items) {
+        const key = itemKey(item);
+        if (item.action === "arrival") waiting.set(key, item);
+        else waiting.delete(key);
+      }
+    }
     if (event.source === "github") {
-      this.githubSeen.add(`${event.event_id}\n${key}`);
+      this.githubSeen.add(`${event.event_id}\n${itemKey(event)}`);
+      if (event.kind === "code_owner_reviews")
+        this.githubSeen.add(`${event.event_id}\n${event.item}`);
       if (event.source_ref) this.githubSeen.add(event.source_ref);
     }
-    this.events.push(event);
+    this.events.push(...items);
   }
 
   async checkIdentities() {
@@ -376,6 +389,14 @@ class Recorder {
         { type: "checkpoint", cursor: this.cursor }
       );
     }
+    const deploymentSnapshots = this.journal.rows
+      .filter(
+        (row) =>
+          row.type === "snapshot" &&
+          row.kind === "deployments" &&
+          (row.phase === "start" || row.phase === "end")
+      )
+      .flatMap(snapshotItems);
     const scope = [...new Set(this.githubPopulations().map(({ scope }) => scope))].join(",");
     const github = authorized.github
       ? await capture(this.journal, "github", scope, githubHistory, async () =>
@@ -385,7 +406,8 @@ class Recorder {
             this.githubSeen,
             start,
             this.end,
-            this.events
+            this.events,
+            deploymentSnapshots
           )
         )
       : undefined;
@@ -401,6 +423,7 @@ class Recorder {
       this.cursor.github_offset = offset;
       this.cursor.github_stream = stream;
       this.cursor.github_through = through;
+      this.deploymentDiscoveryErrors = github.discoveryErrors;
       for (const event of github.events) this.include(event);
       this.journal.append(
         ...github.events,
@@ -440,6 +463,18 @@ class Recorder {
     }
     const end = required(this.end, "end of evidence window");
     const readable = await this.poll(authorized);
+    const deploymentReviewers = new Map<string, string[]>();
+    const reviewerReadErrors = new Map<string, string>();
+    if (authorized.github) {
+      for (const repo of this.config.deploy_repositories) {
+        try {
+          deploymentReviewers.set(repo, await this.github.deploymentReviewerTargets(repo));
+        } catch (error) {
+          if (!(error instanceof SourceError)) throw error;
+          reviewerReadErrors.set(repo, error.message);
+        }
+      }
+    }
     const populations = [
       ...dispatchKinds.map((kind) => ({
         source: "dispatch",
@@ -464,15 +499,20 @@ class Recorder {
       const exercisedTargets = new Set<string>();
       let controls = 0;
       for (const event of events) {
+        if (event.unmatched) continue;
         const key = itemKey(event);
         if (event.action === "arrival") {
           const targets = arrivals.get(key) ?? new Set<string>();
-          if (event.target !== null) targets.add(event.target);
+          if (event.target !== null) {
+            const members = event.kind === "deployments" ? event.target.split(",") : [event.target];
+            for (const member of members) targets.add(member);
+          }
           arrivals.set(key, targets);
         } else {
           const targets = arrivals.get(key);
           if (targets === undefined) continue;
           arrivals.delete(key);
+          if (event.source_type === "pull_request.review_request_removed") continue;
           controls += 1;
           for (const target of targets) exercisedTargets.add(target);
         }
@@ -483,17 +523,25 @@ class Recorder {
       );
       const first = snapshots.find((row) => row.phase === "start");
       const last = snapshots.filter((row) => row.phase === "end").at(-1);
-      const waiting = new Set((first?.items as EvidenceItem[] | undefined)?.map(itemKey));
+      const waiting = new Set(snapshotItems(first).map(itemKey));
       const observedAt = last ? time(last.observed_at, "end baseline time") : end;
       for (const event of events) {
-        if (compareTime(event.source_at, observedAt) > 0) continue;
+        if (event.unmatched || compareTime(event.source_at, observedAt) > 0) continue;
         const key = itemKey(event);
         if (event.action === "arrival") waiting.add(key);
         else waiting.delete(key);
       }
-      const observedWaiting = new Set((last?.items as EvidenceItem[] | undefined)?.map(itemKey));
-      const missingFromHistory = [...observedWaiting].filter((item) => !waiting.has(item));
-      const missingFromSnapshot = [...waiting].filter((item) => !observedWaiting.has(item));
+      const observedWaiting = new Set(snapshotItems(last).map(itemKey));
+      const displayItems = (keys: string[]) =>
+        population.kind === "code_owner_reviews"
+          ? [...new Set(keys.map((key) => key.split("\n")[0] ?? key))]
+          : keys;
+      const missingFromHistory = displayItems(
+        [...observedWaiting].filter((key) => !waiting.has(key))
+      );
+      const missingFromSnapshot = displayItems(
+        [...waiting].filter((key) => !observedWaiting.has(key))
+      );
       const reasons = [];
       if (events.length === 0) reasons.push("no eligible source events");
       if (controls === 0) reasons.push("no matched arrival and close in the window");
@@ -509,6 +557,14 @@ class Recorder {
         }
       }
       if (population.kind === "deployments") {
+        const discoveryError = this.deploymentDiscoveryErrors.get(population.scope);
+        if (discoveryError !== undefined) reasons.push(discoveryError);
+        const reviewerReadError = reviewerReadErrors.get(population.scope);
+        if (reviewerReadError !== undefined) reasons.push(reviewerReadError);
+        for (const target of deploymentReviewers.get(population.scope) ?? []) {
+          if (!exercisedTargets.has(target))
+            reasons.push(`no matched deployment request and close for ${target}`);
+        }
         for (const row of this.journal.rows) {
           if (
             row.type === "deployment_history" &&
