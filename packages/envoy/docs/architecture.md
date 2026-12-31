@@ -1824,6 +1824,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
   The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
+  A registration that tells the same gap has the same key on its answer, whichever of the two comes first and on whichever listener, so a client shows the gap once.
   Where the session answers that frame before the write ends, the wait for a further notice is over with it.
   A notice that is ready only after the session's one waiting message went out is told by its next registration.
 
@@ -1947,8 +1948,11 @@ A new consumer starts at the place that the listener gives it, which can lie pas
 Such a registration still writes the session's record once, and that write ends the notice that `delivery.confirmed_gap` names.
 For a client that confirms, it also keeps a gap of the stream's front, which the answer leaves out and a later notice tells under its key.
 
-Its key is `report` and the revision of the record that the notice was written over: `delivery.gap_key` on the answer, and `Envoy-Gap-Stream-Id` with `Envoy-Gap-Stream-Seq` on a frame.
-One write lands over a revision, so no two notices of a session share a key, which matters since a client shows nothing for a key it has confirmed.
+Its key is `delivery.gap_key` on the answer, and `Envoy-Gap-Stream-Id` with `Envoy-Gap-Stream-Seq` on a frame.
+A gap of the stream's front has the front's own key, `front:` and the stream's identity with the last sequence that had left the stream.
+Every other notice has `report` and the revision of the record that it was written over, and so has a front gap beside the notice of a record that was replaced unread: that record no longer says which fronts the session has confirmed.
+One write lands over a revision, and a front gap that the session has confirmed is not told again, so no two notices of a session share a key, which matters since a client shows nothing for a key it has confirmed.
+A gap of the front that lies behind a later one, which the session was told of and has not confirmed, gets no notice: the later one covers it (`KnownExpiry.Notice`).
 A client compares keys for equality and never for order.
 The record holds what each notice covers: a lost message by its stream identity and sequence, a loss known from the front under `after:`, the front's own gap under `front:` with the last sequence that had left the stream at the telling, a start that the relay chose after a loss under `front:start:` with the microsecond at which its consumer was made, and a record that was replaced unread under `damaged` with the revision that was replaced.
 The listener logs one INFO line for each new notice, `listener tells a session of missing messages`, whose `known_by` is `message` where the record names a lost message, and `front` where only the front says that something left.
