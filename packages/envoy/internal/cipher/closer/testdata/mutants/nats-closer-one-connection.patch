@@ -1,0 +1,14 @@
+# nats-closer-one-connection: the closer holds one connection to the hub, whatever server it landed on, and asks every server over it.
+# package: ./internal/cipher/closer/
+# must fail: TestASessionBehindABrokenLinkIsCutWithinTenSeconds
+--- a/packages/envoy/internal/cipher/closer/closer.go
++++ b/packages/envoy/internal/cipher/closer/closer.go
+@@ -128,7 +128,7 @@
+ 		return
+ 	}
+ 	name := conn.ConnectedServerName()
+-	wanted := slices.Contains(c.o.Servers, name) && c.held[name] == nil
++	wanted := slices.Contains(c.o.Servers, name) && len(c.held) == 0
+ 	if wanted {
+ 		c.held[name] = conn
+ 	}

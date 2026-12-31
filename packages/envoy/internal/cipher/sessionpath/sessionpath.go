@@ -250,8 +250,9 @@ func spanAfterAChange(build string) time.Duration {
 }
 
 // Change is one recorded change of a session's path. Place counts the session's changes, and Link is
-// the id of the path that it stored. No login that was judged by From lives at FromPathEnds: it is
-// LoginLasts and a reserve after At, and At itself for FromAny, since a restore leaves no login. From
+// the id of the path that it stored. No login that was judged by From lives at FromPathEnds, also where
+// nothing cuts it: it is LoginLasts and a reserve after At, and At itself for FromAny, since a restore
+// leaves no login. From
 // and To read StoredUnknown for a word that this release does not know.
 type Change struct {
 	Place          int64
@@ -262,10 +263,11 @@ type Change struct {
 }
 
 // Changed is the answer to a ChangeRequest: the session's path now, as State has it, the change
-// that the request made or repeats, and whether, by the database's clock, no login from before that
-// change can still live. Link is the path's new id where the request asked for one, and "" for every
-// other: the answer to a repeat shows its Change's own Link and never the one that is stored now, else
-// a run that was given up would learn it.
+// that the request made or repeats, and whether no login from before that change is left: FromPathEnds
+// is over by the database's clock, or each server of the hub has answered that it holds none. Link is
+// the path's new id where the request asked for one, and "" for every other: the answer to a repeat
+// shows its Change's own Link and never the one that is stored now, else a run that was given up would
+// learn it.
 type Changed struct {
 	Path          string
 	Link          string
@@ -308,7 +310,7 @@ type State struct {
 	Changes  []RecordedChange
 }
 
-// RecordedChange is a Change as it reads now: whether no login from before it can still live.
+// RecordedChange is a Change as it reads now: whether no login from before it is left, as in Changed.
 type RecordedChange struct {
 	Change
 	FromPathEnded bool

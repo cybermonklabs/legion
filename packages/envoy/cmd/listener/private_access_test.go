@@ -155,7 +155,11 @@ func TestAPrivateRecordFollowsTheSessionsAccess(t *testing.T) {
 		}},
 		{name: "a registration that lost it meets no list of private projects", start: both, change: func(t *testing.T, c *accessCase) {
 			c.offset.Store(int64(privateProjectsStale + time.Minute))
-			c.register(t, http.StatusServiceUnavailable, c.token(own...), append(c.topics("INFRA", "OSS"), "notifications.dispatch.issue.>")...)
+			want := http.StatusServiceUnavailable
+			if c.broad {
+				want = http.StatusOK
+			}
+			c.register(t, want, c.token(own...), append(c.topics("INFRA", "OSS"), "notifications.dispatch.issue.>")...)
 			c.offset.Store(0)
 		}},
 		{name: "a role claim's token lost it", start: both, change: func(t *testing.T, c *accessCase) {
@@ -188,7 +192,7 @@ func TestAPrivateRecordFollowsTheSessionsAccess(t *testing.T) {
 			c.register(t, http.StatusOK, c.token(both...), c.topics("INFRA", "PRIV", "OSS")...)
 			requireFrames(t, c.standIn.receive(t, 1), waiting)
 		}},
-		{name: "a service's session is refused with a token that names other projects", has: true, unfollowed: true, change: func(t *testing.T, c *accessCase) {
+		{name: "a service's session is refused with a token that names other projects", change: func(t *testing.T, c *accessCase) {
 			c.register(t, http.StatusForbidden, c.token(own...), append(c.topics("INFRA", "OSS"), refusedTopic)...)
 		}},
 	}
@@ -211,6 +215,10 @@ func TestAPrivateRecordFollowsTheSessionsAccess(t *testing.T) {
 				follows := c.topics("INFRA", "PRIV", "OSS")
 				switch {
 				case row.start == nil:
+					if !c.broad {
+						requireStatus(t, c.private.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(accessSession, "epoch-1", follows...)), http.StatusForbidden, "the service's registration of private projects' topics by name")
+						follows = c.topics("OSS")
+					}
 					requireStatus(t, c.private.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(accessSession, "epoch-1", follows...)), http.StatusOK, "the service's registration")
 				default:
 					if !row.public && !slices.Contains(row.start, "PRIV") {
@@ -222,7 +230,10 @@ func TestAPrivateRecordFollowsTheSessionsAccess(t *testing.T) {
 
 				row.change(t, c)
 
-				want := []contracts.Envelope{c.record(t, "INFRA", true)}
+				var want []contracts.Envelope
+				if record := c.record(t, "INFRA", true); row.start != nil {
+					want = append(want, record)
+				}
 				if record := c.record(t, "PRIV", true); row.has && (c.broad || !row.unfollowed) {
 					want = append(want, record)
 				}
@@ -469,7 +480,7 @@ func TestEachGateHoldsARecordToTheSessionsProjects(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			sessionID := "ses_gate_" + id.New()
-			if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: row.projects, BrokerToken: true}); err != nil {
+			if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: row.projects, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 				t.Fatal(err)
 			}
 			message := row.message

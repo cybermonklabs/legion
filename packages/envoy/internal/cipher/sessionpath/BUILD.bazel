@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/sessionpath",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
@@ -26,6 +27,7 @@ go_test(
     srcs = [
         "change_test.go",
         "concurrent_test.go",
+        "cut_test.go",
         "fence_test.go",
         "first_side_test.go",
         "refusal_test.go",
