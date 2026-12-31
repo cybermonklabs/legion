@@ -93,7 +93,8 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 
 - The AWS and Google hub assemblies build static grants in `core.HubAuthorization` and refuse static users whose publish rules admit a protected stream barrier or flow-control subject.
   A custom grant passes when its denies cover the protected subjects its allow entries admit.
-  The AWS component adapts Pulumi inputs and `envoy-infra` decodes authorization JSON. Both call the same grant builder in `core`.
+  The AWS component adapts Pulumi inputs and `envoy-infra` decodes authorization JSON.
+  Both call the same grant builder in `core`.
 
 - The AWS message cluster runs one Fargate service per member.
   Each service owns its own data directory, task definition, route identity and Cloud Map entry.
