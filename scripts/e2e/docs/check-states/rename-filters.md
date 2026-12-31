@@ -52,6 +52,9 @@ Each planted fault is run alone and changes no test file.
 7. Letting a window run re-arm the head only when the record already holds that run, so a run posted finished re-arms nothing: `filter` fails at `window-pass-wakes`.
 
 8. Letting Dispatch's CI reconcile first-mark the window's runs: `reconcile-mark` fails at `reconcile-window-ordinary`.
+
 9. Letting the listener drop another App's `Dispatch verification` run only when the record already holds a run of that name: App 5341308's run, which comes first, stays in the record, and `other-first` fails at `other-first-dropped`.
+
 10. Letting Dispatch's CI reconcile record only finished runs: the record never holds Dispatch's run in progress, and `reconcile-running` fails at `reconcile-records-running`.
+
 11. Letting a write over a stored document skip the `ci_check` rules: the next version whose `k9` names `Dispatch verification` is taken, and `cyclic-edit` fails at `edit-refused`; `cyclic`, whose documents are first versions, still passes.
