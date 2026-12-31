@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -619,6 +620,36 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 				t.Errorf("the judge fails %v, want %v", failed, row.fails)
 			}
 		})
+	}
+}
+
+func TestTheWaitsOfEachStepCountTheRequestsAboveEachBound(t *testing.T) {
+	t.Parallel()
+	d := overloadRunOf(t, func(int, string) overloadTraffic { return overloadTraffic{perSecond: 100, ms: 40} })
+	for i := range d.tries {
+		try := &d.tries[i]
+		if d.stepAt(time.Unix(0, try.sent)) != stepOverload {
+			continue
+		}
+		switch {
+		case i%1000 == 0:
+			try.waitMs = 2001
+		case i%100 == 1, i%100 == 2:
+			try.waitMs = 1001
+		case i%100 == 3:
+			try.waitMs = 1000
+		case i%100 == 4:
+			try.waitMs, try.serverMs = 9000, -1
+		}
+	}
+	route := http.MethodGet + " /api/v1/issues/{key}"
+	want := []overloadWait{
+		{Step: stepReference, Requests: 12000, Above: []int{0, 0}},
+		{Step: stepOverload, Requests: 11880, P99Ms: 1001, P999Ms: 2001, Longest: 2001, Above: []int{252, 12}, Routes: []string{route + ": 252"}},
+		{Step: "after", Requests: 18000, Above: []int{0, 0}},
+	}
+	if got := d.waits(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the waits read\n%+v, want\n%+v", got, want)
 	}
 }
 

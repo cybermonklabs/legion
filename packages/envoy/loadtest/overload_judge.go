@@ -977,6 +977,69 @@ func (d *overloadData) facts() overloadFacts {
 	return out
 }
 
+// overloadWaitBounds are the two bounds that a request's wait for a connection is measured against:
+// the first for one that has not started, the later for one that has.
+var overloadWaitBounds = []time.Duration{time.Second, 2 * time.Second}
+
+// overloadWait is how long the requests of a step waited for connections, with the waits of each
+// request added up, as its request line gives them.
+type overloadWait struct {
+	Step     string   `json:"step"`
+	Requests int      `json:"requests"`
+	P99Ms    float64  `json:"p99_ms"`
+	P999Ms   float64  `json:"p99_9_ms"`
+	Longest  float64  `json:"longest_ms"`
+	Above    []int    `json:"above"`
+	Routes   []string `json:"routes_above_the_first_bound"`
+}
+
+func (d *overloadData) waits() []overloadWait {
+	var out []overloadWait
+	for _, s := range d.steps {
+		w := overloadWait{Step: s.Name, Above: make([]int, len(overloadWaitBounds))}
+		var waits []float64
+		routes := map[string]int{}
+		for _, t := range d.tries {
+			if t.serverMs < 0 || t.sent < s.From.UnixNano() || t.sent >= s.To.UnixNano() {
+				continue
+			}
+			waits = append(waits, float64(t.waitMs))
+			for i, bound := range overloadWaitBounds {
+				if int64(t.waitMs) > bound.Milliseconds() {
+					w.Above[i]++
+					if i == 0 {
+						routes[d.entries[t.entry].name()]++
+					}
+				}
+			}
+		}
+		if w.Requests = len(waits); w.Requests > 0 {
+			slices.Sort(waits)
+			w.P99Ms, w.P999Ms, w.Longest = nearestRankOf(waits, 0.99), nearestRankOf(waits, 0.999), waits[len(waits)-1]
+		}
+		w.Routes = topCounts(routes)
+		out = append(out, w)
+	}
+	return out
+}
+
+func waitsMarkdown(waits []overloadWait) string {
+	var b strings.Builder
+	fmt.Fprint(&b, "\n## Waits for a connection, each request's added up\n\n| Step | Requests with a request line | p99 | p99.9 | Longest |")
+	for _, bound := range overloadWaitBounds {
+		fmt.Fprintf(&b, " Above %v |", bound)
+	}
+	fmt.Fprint(&b, " Routes above the first |\n| --- | --- | --- | --- | --- |"+strings.Repeat(" --- |", len(overloadWaitBounds)+1)+"\n")
+	for _, w := range waits {
+		fmt.Fprintf(&b, "| %s | %d | %.0f ms | %.0f ms | %.0f ms |", w.Step, w.Requests, w.P99Ms, w.P999Ms, w.Longest)
+		for _, n := range w.Above {
+			fmt.Fprintf(&b, " %d (%.3f %%) |", n, 100*float64(n)/float64(max(w.Requests, 1)))
+		}
+		fmt.Fprintf(&b, " %s |\n", mdCell(strings.Join(w.Routes, ", ")))
+	}
+	return b.String()
+}
+
 func topKeys[N int | float64](m map[string]N) []string {
 	keys := sortedKeys(m)
 	slices.SortStableFunc(keys, func(a, b string) int { return cmp.Compare(m[b], m[a]) })
@@ -1000,13 +1063,14 @@ type overloadVerdict struct {
 	Lines   []overloadLine   `json:"lines"`
 	Minutes []overloadMinute `json:"minutes"`
 	Facts   overloadFacts    `json:"facts"`
+	Waits   []overloadWait   `json:"waits"`
 	NotRead []string         `json:"not_read,omitempty"`
 	TooFew  []string         `json:"too_few_cpus,omitempty"`
 }
 
 func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 	minutes := d.minutes()
-	out := overloadVerdict{Run: filepath.Base(filepath.Clean(d.dir)), Pass: true, Steps: d.steps, Stalls: d.stalls, Minutes: minutes, Facts: d.facts()}
+	out := overloadVerdict{Run: filepath.Base(filepath.Clean(d.dir)), Pass: true, Steps: d.steps, Stalls: d.stalls, Minutes: minutes, Facts: d.facts(), Waits: d.waits()}
 	out.Lines = d.judge(minutes)
 	for _, name := range d.unjudged() {
 		out.NotRead = append(out.NotRead, "no line judges the limits of step "+name)
@@ -1091,6 +1155,7 @@ func (v overloadVerdict) markdown() string {
 		fmt.Fprintf(&b, "| %s | %s | %.0f | %.0f | %.1f | %.1f | %.1f | %s | %s | %.1f | %.1f | %.1f | %.1f | %s |\n", m.At.Format(time.TimeOnly), m.Step, float64(m.Sent)/60, float64(m.OK)/60, float64(m.Refused)/60, float64(m.Late)/60, float64(m.Failed)/60,
 			strings.Join(split, " / "), strings.Join(servers, " / "), m.CPUs[partPostgres], m.CPUs[partGenerator], m.CPUs[partAddress], m.CPUs[partProxy], mdCell(strings.Join(inUse, ", ")))
 	}
+	fmt.Fprint(&b, waitsMarkdown(v.Waits))
 	list := func(title string, lines []string) {
 		fmt.Fprintf(&b, "\n## %s\n\n", title)
 		if len(lines) == 0 {

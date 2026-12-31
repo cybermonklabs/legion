@@ -402,7 +402,9 @@ pool_waits() {
         all = count[pool, "+Inf"]
         if (all <= 0) continue
         for (i = 1; i <= n; i++) if (count[pool, bounds[i]] >= all) break
-        printf "%s: %d acquires, the longest wait %s\n", pool, all, bounds[i] == "+Inf" ? "above " bounds[i - 1] " s" : "at most " bounds[i] " s"
+        printf "%s: %d acquires, the longest wait %s", pool, all, bounds[i] == "+Inf" ? "above " bounds[i - 1] " s" : "at most " bounds[i] " s"
+        for (i = 1; i <= n; i++) if (bounds[i] != "+Inf" && bounds[i] >= 0.5 && all > count[pool, bounds[i]]) printf ", %d above %s s", all - count[pool, bounds[i]], bounds[i]
+        printf "\n"
       }
     }' "$1"/metrics-?-before.txt "$1"/metrics-?-after.txt | sort
 }
