@@ -156,7 +156,7 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 	engine := workflow.New(records, workflow.Config{Project: lateFailProject, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	work := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: lateFailProject, engine: engine,
 		log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

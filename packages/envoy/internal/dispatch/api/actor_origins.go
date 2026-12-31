@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -93,17 +93,6 @@ func (s *server) hiddenAgents(ctx context.Context, viewer model.Viewer, agents [
 	return func(agent contracts.DispatchWorkflowActor) bool {
 		return !own(agent) && (namesHidden(agent) || !seen[agent.ID])
 	}, err
-}
-
-func (s *server) seenSessionTitles(ctx context.Context, q core.Queryer, ids []string) (map[string]string, error) {
-	if viewer, held := core.ViewerFrom(ctx); held {
-		seen, err := s.ProjectVisibleSessions(ctx, q, ids, viewer)
-		if err != nil {
-			return nil, err
-		}
-		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !seen[id] })
-	}
-	return delivery.ResolveSessionTitles(ctx, q, ids)
 }
 
 // originWriter holds an answer that can name an agent the caller does not see. It passes the bytes
