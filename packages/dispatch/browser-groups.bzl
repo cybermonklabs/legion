@@ -2,7 +2,7 @@
 
 BROWSER_REAL_GROUPS = [
     {
-        "seconds": 40,
+        "seconds": 87,
         "specs": [
             "e2e/activity.e2e.ts",
             "e2e/ask-card-rewrite-instructions.e2e.ts",
@@ -580,6 +580,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/inbox-approval-message.e2e.ts",
             "e2e/inbox-drawer-bar.e2e.ts",
             "e2e/inbox-reading-pane.e2e.ts",
+            "e2e/inbox-second-press.e2e.ts",
         ],
     },
     {
