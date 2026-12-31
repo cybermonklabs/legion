@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -239,7 +240,7 @@ func TestTheDocumentsDeclareABodyForTheInstructedRewriteAlone(t *testing.T) {
 		var document struct {
 			Paths map[string]map[string]json.RawMessage `json:"paths"`
 		}
-		if err := json.Unmarshal(testserver.RenderOpenAPI(t, version), &document); err != nil {
+		if err := json.Unmarshal(testserver.RenderOpenAPI(t, apptest.RenderedOpenAPI, version), &document); err != nil {
 			t.Fatalf("read the /api/v%d document: %v", version, err)
 		}
 		bodyOf := func(route string) (declared, required bool) {

@@ -6,22 +6,21 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/iotest"
-
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 type layerRefusal struct {
@@ -34,8 +33,8 @@ type layerRefusal struct {
 
 func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
-	_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	tour := testserver.NewRouteTourServing(t, callerfixture.RegisterGitHubRoutes)
+	_, document := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	asPerson := func(request *http.Request) *http.Request {
 		request.Header.Set("X-Dispatch-User", "alice")
 		return request
