@@ -164,7 +164,7 @@ interface ApiAsk {
 interface ApiArtifact {
   readonly id: string;
   readonly kind?: string;
-  readonly versions?: readonly { number: number }[] | null;
+  readonly latest_version: number | null;
   readonly approval?: { reason?: string | null } | null;
 }
 
@@ -221,9 +221,9 @@ function artifactVersions(artifacts: readonly ApiArtifact[]): VersionRef[] {
   return artifacts
     .filter((artifact) => artifact.kind === "doc")
     .flatMap((artifact) =>
-      (artifact.versions ?? []).map((version) => ({
+      Array.from({ length: artifact.latest_version ?? 0 }, (_, index) => ({
         artifact: artifact.id,
-        number: version.number,
+        number: index + 1,
       }))
     );
 }
@@ -295,6 +295,25 @@ async function get<T>(config: DispatchConfig, path: string, rate: Rate, spend: S
 
 let requests = 0;
 
+async function everyArtifact(
+  config: DispatchConfig,
+  path: string,
+  rate: Rate,
+  spend: Spend
+): Promise<ApiArtifact[]> {
+  const artifacts: ApiArtifact[] = [];
+  while (true) {
+    const page = await get<{ items: ApiArtifact[]; total: number }>(
+      config,
+      `${path}?limit=200&offset=${artifacts.length}`,
+      rate,
+      spend
+    );
+    artifacts.push(...page.items);
+    if (page.items.length === 0 || artifacts.length >= page.total) return artifacts;
+  }
+}
+
 interface Unit {
   readonly unit: string;
   read(
@@ -339,9 +358,9 @@ function projectUnits(project: string): Unit[] {
     {
       unit: `project-artifacts/${project}`,
       async read(config, rate, spend) {
-        const artifacts = await get<ApiArtifact[]>(
+        const artifacts = await everyArtifact(
           config,
-          `/api/v1/projects/${encoded}/artifacts`,
+          `/api/v2/projects/${encoded}/artifacts`,
           rate,
           spend
         );
@@ -393,16 +412,13 @@ function issueUnits(key: string): Unit[] {
     {
       unit: `issue-artifacts/${key}`,
       async read(config, rate, spend) {
-        const artifacts = await get<ApiArtifact[] | null>(
+        const artifacts = await everyArtifact(
           config,
-          `/api/v1/issues/${encoded}/artifacts`,
+          `/api/v2/issues/${encoded}/artifacts`,
           rate,
           spend
         );
-        return {
-          texts: approvalTexts(artifacts ?? []),
-          versions: artifactVersions(artifacts ?? []),
-        };
+        return { texts: approvalTexts(artifacts), versions: artifactVersions(artifacts) };
       },
     },
   ];
@@ -416,7 +432,7 @@ function versionUnit(version: VersionRef): Unit {
       try {
         const read = await get<{ markdown?: string }>(
           config,
-          `/api/v1/artifacts/${version.artifact}/versions/${version.number}`,
+          `/api/v2/artifacts/${version.artifact}/versions/${version.number}`,
           rate,
           spend
         );

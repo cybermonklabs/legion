@@ -419,7 +419,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 		w.locks[p.issue].Lock()
 		defer w.locks[p.issue].Unlock()
 		old := w.revs[p.issue]
-		path = "/api/v1/artifacts/" + is.ArtifactID + "/edits"
+		path = "/api/v2/artifacts/" + is.ArtifactID + "/edits"
 		body = map[string]any{
 			"ops":     []map[string]any{{"op": "replace", "find": revisionToken(old), "with": revisionToken(old + 1)}},
 			"summary": fmt.Sprintf("%s revision %d", tag, old+1),
@@ -443,7 +443,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 			return rec
 		}
 		content := strings.Replace(markdown, revisionToken(old), revisionToken(old+1), 1)
-		path = "/api/v1/issues/" + is.Key + "/artifacts"
+		path = "/api/v2/issues/" + is.Key + "/artifacts"
 		body = map[string]any{
 			"name": specName, "content": content, "summary": fmt.Sprintf("%s upload revision %d", tag, old+1),
 			"precondition": map[string]any{"document": token},
@@ -458,7 +458,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 		if !pg.known {
 			w.readPageGeneration(ctx, pg, p)
 		}
-		path = "/api/v1/artifacts/" + page.ArtifactID + "/edits"
+		path = "/api/v2/artifacts/" + page.ArtifactID + "/edits"
 		body = map[string]any{
 			"ops": []map[string]any{{"op": "replace",
 				"find": loopPageBody(pr.Index, page.Index, pg.gen, page.Bytes),
@@ -570,7 +570,7 @@ func (w *writer) openPart(ctx context.Context, p eventPlan, id who, tag string, 
 	if !p.human {
 		body["actor"] = sessionActor(sessionID(p.session))
 	}
-	res := w.a.call(ctx, "POST", "/api/v1/issues/"+w.sf.Issues[p.issue].Key+"/artifacts", id, body)
+	res := w.a.call(ctx, "POST", "/api/v2/issues/"+w.sf.Issues[p.issue].Key+"/artifacts", id, body)
 	w.record(loopClassRequirementPart, res)
 	if !res.ok() {
 		w.lg.Printf("write %s %s: open a part document: %d %s %v", p.kind, w.sf.Issues[p.issue].Key, res.status, trunc(res.body), res.err)
@@ -610,7 +610,7 @@ func (w *writer) specText(ctx context.Context, issue int, id who) (callResult, s
 }
 
 func (w *writer) artifactText(ctx context.Context, artifact string, id who) (callResult, string, string) {
-	res := w.a.call(ctx, "GET", "/api/v1/artifacts/"+artifact+"/text", id, nil)
+	res := w.a.call(ctx, "GET", "/api/v2/artifacts/"+artifact+"?include=text", id, nil)
 	var doc struct {
 		Markdown string `json:"markdown"`
 		Token    string `json:"token"`

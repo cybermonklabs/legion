@@ -52,7 +52,7 @@ references() {
 }
 
 lenses_on() {
-  send GET "/api/v1/lenses?on=$(q "$3")"
+  send GET "/api/v2/lenses?on=$(q "$3")"
   want_status 200 "$1" "$2"
 }
 
@@ -62,13 +62,10 @@ pointer() {
 
 upload() {
   local token=""
-  send GET "/api/v1/issues/$key/artifacts/${3//./-}/text"
-  case "$status" in
-    200) token="$(jq -er '.token' "$work/body")" || fail "$1" "$2" "the document $3 holds no token: $(body)" ;;
-    404) ;;
-    *) fail "$1" "$2" "read the token of $3: HTTP $status: $(body)" ;;
-  esac
-  send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg n "$3" --rawfile c "$4" --arg t "$token" --argjson a "$(actor)" \
+  send GET "/api/v2/issues/$key/artifacts?slug=${3//./-}&include=text"
+  want_status 200 "$1" "$2: read the token of $3"
+  token="$(jq -r '.items[0].token // empty' "$work/body")"
+  send POST "/api/v2/issues/$key/artifacts" "$(jq -cn --arg n "$3" --rawfile c "$4" --arg t "$token" --argjson a "$(actor)" \
     '{name: $n, content: $c, actor: $a} + (if $t == "" then {} else {precondition: {document: $t}} end)')"
   want_status 201 "$1" "$2"
 }
@@ -161,14 +158,11 @@ readonly spec="dispatch://$key/spec"
 readonly requirement="$spec#b-r1"
 pass setup "created $key in $project, whose spec holds the requirement $requirement"
 
-send GET "/api/v1/issues/$key/artifacts/spec/text"
-want_status 200 setup "read the spec's text"
-cp "$work/body" "$work/spec-text.json"
-send GET "/api/v1/issues/$key/artifacts/spec/blocks"
-want_status 200 setup "read the spec's blocks"
-expect setup "the spec's block r1 is a requirement" '["requirement"]' '[.[] | select(.id == "r1") | .type]'
-paragraph_id="$(jq -r --slurpfile text "$work/spec-text.json" \
-  '$text[0].markdown as $md | [.[] | select(.type == "paragraph" and $md[.from:.to] == "A paragraph, which is no constraint.") | .id] | first // empty' \
+send GET "/api/v2/issues/$key/artifacts?slug=spec&include=text,blocks"
+only_document setup "read the spec's text and blocks" spec
+expect setup "the spec's block r1 is a requirement" '["requirement"]' '[.blocks[] | select(.id == "r1") | .type]'
+paragraph_id="$(jq -r \
+  '.markdown as $md | [.blocks[] | select(.type == "paragraph" and $md[.from:.to] == "A paragraph, which is no constraint.") | .id] | first // empty' \
   "$work/body")" || fail setup "find the paragraph's block" "unreadable: $(body)"
 [[ -n "$paragraph_id" ]] || fail setup "find the paragraph's block" "blocks: $(body)"
 readonly paragraph="$spec#b-$paragraph_id"
@@ -193,8 +187,8 @@ upload setup "write the verification document with three checks" verification.md
 readonly verification="dispatch://$key/artifact/verification-md"
 readonly check1="$verification#b-c1" check2="$verification#b-c2" check3="$verification#b-c3"
 pass setup "wrote $verification, holding $check1, $check2 and $check3"
-send GET "/api/v1/issues/$key/artifacts/verification-md/blocks"
-want_status 200 setup "read the verification document's blocks"
+send GET "/api/v2/issues/$key/artifacts?slug=verification-md&include=blocks"
+only_document setup "read the verification document's blocks" verification-md .blocks
 expect setup "the verification document's blocks c1, c2 and c3 are checks" \
   '[["c1","check"],["c2","check"],["c3","check"]]' \
   '[.[] | select(.id == "c1" or .id == "c2" or .id == "c3") | [.id, .type]]'
@@ -210,7 +204,7 @@ for block in "$requirement" "$check1" "$check2" "$check3"; do
 done
 
 
-send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "pre-mortem", actor: $a}')"
+send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "pre-mortem", actor: $a}')"
 want_status 201 P1 "invoke a pre-mortem on the spec"
 lens="$(jq -er '.address' "$work/body")" || fail P1 "invoke a pre-mortem on the spec" "no address: $(body)"
 readonly lens
@@ -322,7 +316,7 @@ expect P4 "no type declares a block[] attribute named prevented_by or constraine
   "$block_attributes | map(select(endswith(\".prevented_by\") or endswith(\".constrained_by\")))"
 
 
-send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "inversion", actor: $a}')"
+send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "inversion", actor: $a}')"
 want_status 201 P5 "invoke an inversion on the spec"
 inversion="$(jq -er '.address' "$work/body")" || fail P5 "invoke an inversion on the spec" "no address: $(body)"
 readonly inversion
@@ -523,8 +517,8 @@ upload P9 "write the pre-mortem document, which holds a check of its own" premor
 premortem_slug="$(jq -er '.artifact.slug' "$work/body")" || fail P9 "write the pre-mortem document" "no slug: $(body)"
 readonly premortem_slug premortem_doc="dispatch://$key/artifact/$premortem_slug"
 readonly retired_check="$premortem_doc#b-pm1"
-send GET "/api/v1/issues/$key/artifacts/$premortem_slug/blocks"
-want_status 200 P9 "read the pre-mortem document's blocks"
+send GET "/api/v2/issues/$key/artifacts?slug=$premortem_slug&include=blocks"
+only_document P9 "read the pre-mortem document's blocks" "$premortem_slug" .blocks
 expect P9 "the pre-mortem document's block pm1 is a check" '["check"]' '[.[] | select(.id == "pm1") | .type]'
 
 pointer "risk/$risk2_id" "$(jq -cn --arg t "$retired_check" '{kind: "prevented_by", action: "append", to: $t}')"
@@ -537,10 +531,10 @@ send POST "/api/v1/issues/$key/artifacts/$premortem_slug/premortem-convert" "$(j
 want_status 200 P9 "convert $premortem_doc through the conversion route, which retires it"
 converted="$(jq -er '.lens.address' "$work/body")" || fail P9 "convert $premortem_doc" "no lens: $(body)"
 pass P9 "converted $premortem_doc into the pre-mortem lens $converted"
-send GET "/api/v1/issues/$key/artifacts"
+send GET "/api/v2/issues/$key/artifacts"
 want_status 200 P9 "read the issue's documents after the conversion"
 expect P9 "$premortem_doc is retired: the issue's documents hold it no longer" '[]' \
-  --arg s "$premortem_slug" '[.[] | select(.slug == $s) | .slug]'
+  --arg s "$premortem_slug" '[.items[] | select(.slug == $s) | .slug]'
 
 ends P9 "after the retirement" "" "$retired_check"
 lenses_on P9 "read the pre-mortem after the retirement" "$lens"

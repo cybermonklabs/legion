@@ -47,7 +47,7 @@ const SECTION = "## graph_items";
 const KIND_LINE = "**graph_items**";
 const NO_BLOCK = "no json block follows the **graph_items** line";
 const MAX_SENDS = 3;
-const TOO_LARGE = /^CAP_EXCEEDED: document too large to store\b/;
+const TOO_LARGE = /^(?:CAP_EXCEEDED|REQUEST_TOO_LARGE): document too large to store\b/;
 
 function recordDay(at: string): string {
   return at.slice(0, 10);
@@ -84,41 +84,39 @@ async function readRecordDocument(
   day: string
 ): Promise<RecordDocument | null> {
   const name = `${recordName(day)} of project ${project}`;
-  const ask = async (path: string): Promise<unknown> => {
-    let answer: { status: number; body: unknown };
-    try {
-      answer = await get(path);
-    } catch (error) {
-      throw new Unreadable(`${name} cannot be read: ${path} failed: ${message(error)}`);
-    }
-    if (answer.status === 200) return answer.body;
+  const slug = recordSlug(day);
+  const path = `/api/v2/projects/${project}/artifacts?issue=none&slug=${slug}&include=text,blocks`;
+  let answer: { status: number; body: unknown };
+  try {
+    answer = await get(path);
+  } catch (error) {
+    throw new Unreadable(`${name} cannot be read: ${path} failed: ${message(error)}`);
+  }
+  if (answer.status !== 200) {
     const error = stringField(answer.body, "error");
-    if (error.startsWith("ARTIFACT_NOT_FOUND:")) return null;
     throw new Unreadable(
       `${name} cannot be read: ${path} answered ${answer.status}${error === "" ? "" : `: ${error}`}`
     );
-  };
-  const metaPath = `/api/v1/projects/${project}/artifacts/${recordSlug(day)}`;
-  const meta = await ask(metaPath);
-  if (meta === null) return null;
-  const id = stringField(meta, "id");
-  if (id === "" || field(meta, "kind") !== "doc") {
-    throw new Unreadable(`${name} cannot be read: ${metaPath} answered no document`);
   }
-  const textPath = `/api/v1/artifacts/${id}/text?blocks=true`;
-  const text = await ask(textPath);
-  const markdown = field(text, "markdown");
-  const token = field(text, "token");
-  const blocks = field(text, "blocks");
+  const items = field(answer.body, "items");
+  if (!Array.isArray(items)) {
+    throw new Unreadable(`${name} cannot be read: ${path} answered no list of artifacts`);
+  }
+  const row: unknown = items.find((item) => field(item, "slug") === slug);
+  if (row === undefined) return null;
+  if (field(row, "kind") !== "doc") {
+    throw new Unreadable(`${name} cannot be read: ${path} answered no document`);
+  }
+  const markdown = field(row, "markdown");
+  const token = field(row, "token");
+  const blocks = field(row, "blocks");
   if (
     typeof markdown !== "string" ||
     typeof token !== "string" ||
     !Array.isArray(blocks) ||
     !blocks.every(isBlock)
   ) {
-    throw new Unreadable(
-      `${name} cannot be read: ${textPath} answered no markdown, token and blocks`
-    );
+    throw new Unreadable(`${name} cannot be read: ${path} answered no markdown, token and blocks`);
   }
   return { markdown, token, blocks };
 }

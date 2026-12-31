@@ -1,15 +1,17 @@
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type {
-  Artifact,
-  ArtifactText,
+  ArtifactVersionText,
   Ask,
   Comment,
   IssueDetails,
   IssueSummary,
   MessageRead,
 } from "@legion/contracts";
+import { DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
+import type { ArtifactV2, Version } from "@legion/contracts/dispatch-api-v2";
 import { outage } from "@legion/contracts/http-status";
+import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import { credentialDeadline, type RequestCredential } from "@legion/envoy-client/bearer";
 import { type DispatchEnvironment, dispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { envoyConfigPath, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
@@ -86,6 +88,19 @@ export async function dispatchGet(
   });
 }
 
+export function fetchWithAsks(url: string, init: RequestInit): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set(DISPATCH_ASKS_HEADER, "1");
+  return fetch(url, { ...init, headers });
+}
+
+export function documentAt<Row extends { readonly slug?: unknown }>(
+  rows: readonly Row[],
+  slug: string
+): Row | undefined {
+  return rows.find((row) => row.slug === slug) ?? (rows.length === 1 ? rows[0] : undefined);
+}
+
 export class ProductionDispatch {
   readonly #base: string;
   readonly #credential: RequestCredential;
@@ -134,16 +149,53 @@ export class ProductionDispatch {
     return this.#list(["api", "v1", "issues", key, "asks"]);
   }
 
-  artifactText(id: string): Promise<ArtifactText> {
-    return this.#get(["api", "v1", "artifacts", id, "text"]);
+  artifact(id: string, include?: "blocks" | "text" | "text,blocks"): Promise<ArtifactV2> {
+    return this.#get(
+      ["api", "v2", "artifacts", id],
+      include === undefined ? undefined : { include }
+    );
   }
 
-  projectArtifact(project: string, slug: string): Promise<Artifact> {
-    return this.#get(["api", "v1", "projects", project, "artifacts", slug]);
+  async artifactMarkdown(id: string): Promise<string> {
+    const { markdown } = await this.artifact(id, "text");
+    if (markdown === undefined) throw new Error(`Dispatch's artifact ${id} is no document`);
+    return markdown;
   }
 
-  projectArtifactText(project: string, slug: string): Promise<ArtifactText> {
-    return this.#get(["api", "v1", "projects", project, "artifacts", slug, "text"]);
+  artifactVersions(id: string): Promise<Version[]> {
+    return this.#rows(["api", "v2", "artifacts", id, "versions"], {}, (version) =>
+      String(version.number)
+    );
+  }
+
+  artifactVersion(id: string, version: number): Promise<ArtifactVersionText> {
+    return this.#get(["api", "v2", "artifacts", id, "versions", String(version)]);
+  }
+
+  async projectArtifact(project: string, slug: string): Promise<ArtifactV2> {
+    const list = ["api", "v2", "projects", project, "artifacts"];
+    const rows = await this.#rows<ArtifactV2>(list, { issue: "none", slug }, ({ id }) => id);
+    const row = documentAt(rows, slug);
+    if (row === undefined)
+      throw new Error(`project ${project} has ${rows.length} documents that answer to ${slug}`);
+    return row;
+  }
+
+  #rows<Row>(
+    segments: readonly string[],
+    query: Readonly<Record<string, string>>,
+    keyOf: (row: Row) => string
+  ): Promise<Row[]> {
+    return everyRow(
+      ({ limit, offset }) =>
+        this.#get<ListPage<Row>>(segments, {
+          ...query,
+          limit: String(limit),
+          offset: String(offset),
+        }),
+      keyOf,
+      `GET ${describe(segments, query)} answered another list on each reading`
+    );
   }
 
   async #list<T>(segments: readonly string[], query?: Record<string, string>): Promise<T[]> {

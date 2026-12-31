@@ -4,7 +4,6 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import {
   createComment,
   createIssue,
-  createIssueArtifact,
   createProject,
   getIssue,
   listIssues,
@@ -12,10 +11,10 @@ import {
   putProjectDefaultAssignee,
 } from "@legion/dispatch-e2e/api";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
-import { PERSON } from "./seed-dispatch";
+import { createIssueDocument, PERSON } from "./seed-dispatch";
 
 const WORLD = path.join(import.meta.dir, "worlds", "controller-p0");
-const EARLIER = { as: "agent", actor: { kind: "session", id: "rig-controller-earlier" } } as const;
+const EARLIER = { kind: "session", id: "rig-controller-earlier" } as const;
 const OWNER = { login: PERSON, as: "user" } as const;
 const PLAN_TOKENS = [
   "WEEK_START",
@@ -106,7 +105,7 @@ export async function seedControllerP0(file: string, project: string): Promise<v
 
   const weeklyIssue = await fileIssue(plan, "in_progress", null);
   const reportIssue = await fileIssue(report, "icebox", null);
-  await createIssueArtifact(
+  await createIssueDocument(
     reportIssue.key,
     {
       name: "consolidation.md",
@@ -126,7 +125,7 @@ export async function seedControllerP0(file: string, project: string): Promise<v
     Y_TITLE: y.title,
     OWNER_COMMENT_LINK: link,
   };
-  const { artifact } = await createIssueArtifact(
+  const { artifact } = await createIssueDocument(
     weeklyIssue.key,
     {
       name: `plan-week-${week}.md`,

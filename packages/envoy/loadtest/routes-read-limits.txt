@@ -1,23 +1,16 @@
 # Baseline: GET request mix for 2026-11-30.
 # Largest paths from the asks census (requests on the baseline day): 153 for the ask, 5 for the comment, 392 for the issue's ask list.
 # Each requests_per_day is the line's share of the baseline day; a weight of 8640 is 1 request/s at 10x.
-# A route (a "# route=" block) whose rate at 10x gives at least 1,000 requests in 30 minutes, 4,800 requests/day or more,
+# A "# route=" block whose rate at 10x gives at least 1,000 requests in 30 minutes, 4,800 requests/day or more,
 # keeps each line's weight at its requests_per_day.
-# A route under that, zero-baseline routes among them, is driven at 1 request/s instead: its lines' weights sum to 8640,
+# A block under that, zero-baseline blocks among them, is driven at 1 request/s instead: its lines' weights sum to 8640,
 # split in proportion to their requests_per_day (equally where its baseline is 0), to six decimal places.
-# Positive rows total 889,692 requests/day. The 8 routes at 10x total 885,780 requests/day, or 102.5208 requests/s;
-# with the 11 routes at 1 request/s, the mix drives 113.5208 requests/s.
+# A document's asks and its subscribers have two blocks each, so each of these routes is driven at 2 requests/s:
+# the first is the day's requests to the same path under /api/v1, asked as the dispatch command and the web app ask
+# /api/v2 for a list (200 rows a page), and the second is the day's requests to /api/v2 itself.
+# Positive rows total 889,692 requests/day. The 8 blocks at 10x total 885,780 requests/day, or 102.5208 requests/s;
+# with the 11 blocks at 1 request/s, the mix drives 113.5208 requests/s.
 # listInbox serves people only (an agent token gets 403 OAUTH_SCOPE_REQUIRED), so Inbox lines use person credentials.
-
-# route=GET /api/v1/artifacts/{id}/asks
-# requests_per_day=3570
-8497.190083 agent agent GET /api/v1/artifacts/{doc_id}/asks
-# requests_per_day=60
-142.809917 browser person GET /api/v1/artifacts/{doc_id}/asks trees
-
-# route=GET /api/v1/artifacts/{id}/subscribers
-# requests_per_day=14
-8640 browser person GET /api/v1/artifacts/{doc_id}/subscribers trees
 
 # route=GET /api/v1/asks/open
 # requests_per_day=10582.5
@@ -138,10 +131,20 @@
 412.485 agent agent GET /api/v1/references?to={largest_ref_20}
 
 # route=GET /api/v2/artifacts/{id}/asks
+# requests_per_day=3570
+8497.190083 agent agent GET /api/v2/artifacts/{doc_id}/asks?limit=200&offset=0
+# requests_per_day=60
+142.809917 browser person GET /api/v2/artifacts/{doc_id}/asks?limit=200&offset=0 trees
+
+# route=GET /api/v2/artifacts/{id}/asks
 # requests_per_day=3.5
 4320 agent agent GET /api/v2/artifacts/{doc_id}/asks
 # requests_per_day=3.5
 4320 agent agent GET /api/v2/artifacts/{doc_id}/asks?include=thread
+
+# route=GET /api/v2/artifacts/{id}/subscribers
+# requests_per_day=14
+8640 browser person GET /api/v2/artifacts/{doc_id}/subscribers?limit=200&offset=0 trees
 
 # route=GET /api/v2/artifacts/{id}/subscribers
 # requests_per_day=0

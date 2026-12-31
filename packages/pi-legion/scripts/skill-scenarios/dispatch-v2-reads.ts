@@ -121,7 +121,15 @@ const REACH_MEMBERS = [
   "route_status_reason",
   "takeable_at",
 ];
-const TEXT_MEMBERS = ["asks", "markdown", "markdown_tree", "token", "unsettled", "version"];
+const TEXT_MEMBERS = [
+  "asks",
+  "delete_count",
+  "markdown",
+  "markdown_tree",
+  "token",
+  "unsettled",
+  "version",
+];
 const PAGE_MEMBERS = ["items", "total", "limit", "offset"];
 const REFUSED_FOR_THE_DATA: Readonly<Partial<Record<number, "each" | readonly string[]>>> = {
   400: ["ARTIFACT_AGENT_OWNED", "ARTIFACT_LINKED", "INVALID_ISSUE_REF", "NOT_DOCUMENT"],
@@ -393,13 +401,17 @@ export function documentsAtV1(template: string, asked: URLSearchParams) {
   query.delete("slug");
   if (unlinked) query.delete("issue");
   const named =
-    slug !== null && query.size === 0 && (unlinked || !template.startsWith("/projects/"));
+    slug !== null &&
+    [...query.keys()].every((name) => name === "include_deleted") &&
+    (unlinked || !template.startsWith("/projects/"));
   if (unlinked) query.set("unlinked", "true");
   return { slug, query, suffix: named ? `/${encodeURIComponent(slug)}` : undefined };
 }
 
 function artifactList(read: Read, template: string): Json {
   const { slug, query, suffix } = documentsAtV1(template, read.query);
+  const reference = query.get("reference");
+  query.delete("reference");
   if (suffix !== undefined) {
     const named = `${read.at(template)}${suffix}`;
     const answer = read.v1.read(named);
@@ -409,11 +421,13 @@ function artifactList(read: Read, template: string): Json {
   }
   const { listed, total } = read.list(template, query);
   const kept = rows(listed).filter(
-    (artifact) => slug === null || artifact.slug === slug || artifact.name === slug
+    ({ id, name, slug: own }) =>
+      (slug === null || own === slug || name === slug) &&
+      (reference === null || [id, own, name].includes(reference))
   );
   return read.page(
     kept.map((artifact) => artifactRow(read, artifact)),
-    { total: slug === null || total === undefined ? total : kept.length }
+    { total: (slug ?? reference) === null || total === undefined ? total : kept.length }
   );
 }
 

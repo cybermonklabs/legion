@@ -106,7 +106,7 @@ request() {
   curl -sS -H "X-Dispatch-User: ${user}" -H 'Content-Type: application/json' "$@"
 }
 
-documents="$(request "${url}/api/v1/issues/${issue}/artifacts")"
+documents="$(request "${url}/api/v2/issues/${issue}/artifacts?limit=200" | jq '.items')"
 if [[ -z "$large_artifact" ]]; then
   large_artifact="$(jq -r 'map(select(.kind == "doc" and .primary)) | .[0].name // empty' <<<"$documents")"
 fi
@@ -130,8 +130,8 @@ slug="$(jq -r --arg name "$artifact" \
   'map(select(.name == $name)) | .[0].slug // empty' <<<"$documents")"
 [[ -n "$slug" ]] || { printf '%s carries no document named %s\n' "$issue" "$artifact" >&2; exit 1; }
 
-request "${url}/api/v1/issues/${issue}/artifacts/${large_slug}/text" \
-  | jq -r '.markdown' >"${workdir}/large.md"
+request "${url}/api/v2/issues/${issue}/artifacts?slug=${large_slug}&include=text" \
+  | jq -r '.items[0].markdown' >"${workdir}/large.md"
 large_bytes="$(wc -c <"${workdir}/large.md")"
 if ((large_bytes < 100000)); then
   printf 'warning: %s is %d bytes, under the 100 KB the large-upload case is about\n' \
@@ -196,7 +196,7 @@ payload() {
 
 document_token() {
   local document="$1" token
-  token="$(request "${url}/api/v1/issues/${issue}/artifacts/${document}/text" | jq -r '.token // empty')"
+  token="$(request "${url}/api/v2/issues/${issue}/artifacts?slug=${document}&include=text" | jq -r '.items[0].token // empty')"
   [[ -n "$token" ]] || {
     printf '%s carries no document token for %s; the upload has no version to name\n' "$issue" "$document" >&2
     return 1
@@ -210,6 +210,6 @@ printf 'route timings: %s requests each against %s, issue %s, body %s bytes, doc
 measure "POST /issues/{key}/comments" POST "/api/v1/issues/${issue}/comments" comment
 measure "POST /issues/{key}/asks" POST "/api/v1/issues/${issue}/asks" ask
 measure "POST /issues/{key}/messages" POST "/api/v1/issues/${issue}/messages" message
-measure "POST /issues/{key}/artifacts" POST "/api/v1/issues/${issue}/artifacts" upload
-measure "POST /issues/{key}/artifacts, large document" POST "/api/v1/issues/${issue}/artifacts" large-upload
+measure "POST /issues/{key}/artifacts" POST "/api/v2/issues/${issue}/artifacts" upload
+measure "POST /issues/{key}/artifacts, large document" POST "/api/v2/issues/${issue}/artifacts" large-upload
 measure "PATCH /issues/{key}" PATCH "/api/v1/issues/${issue}" title

@@ -259,9 +259,9 @@ readonly base
 version_of() {
   local status
   status="$(curl -sS -H "@$work/auth" -o "$work/body" -w '%{http_code}' \
-    "$base/api/v1/issues/$issue_key/artifacts/spec/text" 2>"$work/curl")" ||
+    "$base/api/v2/issues/$issue_key/artifacts?slug=spec&include=text" 2>"$work/curl")" ||
     fail "$1" "$2" "curl failed: $(<"$work/curl")"
-  [[ "$status" == 200 ]] || fail "$1" "$2" "HTTP $status: $(head -c 400 "$work/body")"
+  only_document "$1" "$2" spec
   version="$(jq -er '.version' "$work/body")" ||
     fail "$1" "$2" "no version in: $(head -c 400 "$work/body")"
 }

@@ -43,6 +43,8 @@ The tool sends only `GET` requests to Dispatch, and reads each at the case's tim
   The tool trades nothing, adds `as_of=<at>` to the query of each read, and records the answer under the path without it.
   The tool refuses any other value of `SKILL_REBUILD_AS_OF`.
 
+It reads each document on `/api/v2` and keeps the answer under that document's `/api/v1` route, in that route's form; a replay answers a read of either API from it.
+
 Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
 For a case whose session the store no longer holds, set `SESSION_ARCHIVE` to that archive, `gs://<bucket>` or `dir:<path>`, and the command reads the session from the archive's copy of the database that the `[rebuild]` entry names.

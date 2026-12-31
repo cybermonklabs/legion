@@ -115,7 +115,7 @@ async function uploadPicture({ relay, rig }: Scenarios): Promise<string> {
   const form = new FormData();
   form.set("name", "pixel.png");
   form.set("file", new File([Buffer.from(PIXEL, "base64")], "pixel.png", { type: "image/png" }));
-  const answer = await fetch(`${rig.dispatch}/api/v1/issues/${issueKey}/artifacts`, {
+  const answer = await fetch(`${rig.dispatch}/api/v2/issues/${issueKey}/artifacts`, {
     method: "POST",
     headers: { "X-Dispatch-User": "host-records-proof" },
     body: form,

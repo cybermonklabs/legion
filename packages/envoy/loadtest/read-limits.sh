@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 # read-limits.sh: the ask, Inbox, comment-thread and references reads of one Dispatch build, each
-# route at ten times production's rate or at 1 a second, judged against the read limits.
+# "# route=" block of the mix at ten times production's rate or at 1 a second, and each route judged
+# against the read limits.
 #
 #   read-limits.sh -h | --help
 #     print this help; it reads and writes nothing of LOADTEST_ROOT.
 #   read-limits.sh <commit> [--subscribers-commit <merge commit or empty>] [--duration <window>]
 #     [--dry-run]
 #     run the judged step against Dispatch built at <commit> of this checkout.
-#     --subscribers-commit C  judge the four subscriber routes when <commit> includes C; without it, or
+#     --subscribers-commit C  judge the three subscriber routes when <commit> includes C; without it, or
 #                             with an empty C, they are driven and reported only.
 #     --duration W            the step's window, a whole number of s, m or h (default 30m). A window of
 #                             any other length gets no verdict from read-limits-verdict;
 #                             server-latency still judges each route.
 #     --dry-run               print the commands without starting the stack.
 #   read-limits.sh --list-routes MIX
-#     print the access-log patterns that MIX's "# route=" lines name.
+#     print the access-log patterns that MIX's "# route=" lines name, each once.
 #   read-limits.sh --rate MIX
-#     print the generator's --requests for MIX, the sum of its routes' rates.
+#     print the generator's --requests for MIX, the sum of its blocks' rates.
 #   read-limits.sh --preflight MIX READERS SUBSCRIBERS STEP_DIR
 #   read-limits.sh --finish-report RUN_DIR STEP_DIR VERDICT_EXIT STEP_EXIT STATISTICS_EXIT
 #     the run's own calls: the check of the seed and of each mix line, and the last line of verdict.md.
@@ -47,13 +48,13 @@ case ${1:-} in
   -h | --help) help_text ;;
 esac
 
-routes_of() { awk '/^# route=/ { sub(/^# route=/, ""); print }' "$1"; }
+routes_of() { awk '/^# route=/ { sub(/^# route=/, ""); if (!seen[$0]++) print }' "$1"; }
 
 rate_of() {
   LC_ALL=C awk -F= '
-    /^# route=/ { route = substr($0, 9) }
-    /^# requests_per_day=/ { daily[route] += $2 }
-    END { for (r in daily) rate += (daily[r] * 1800 / 8640 < 1000) ? 1 : daily[r] / 8640; printf "%.4f\n", rate }' "$1"
+    /^# route=/ { block++ }
+    /^# requests_per_day=/ { daily[block] += $2 }
+    END { for (b in daily) rate += (daily[b] * 1800 / 8640 < 1000) ? 1 : daily[b] / 8640; printf "%.4f\n", rate }' "$1"
 }
 
 # shellcheck disable=SC2329 # run_preflight calls this function through "$command".

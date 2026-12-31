@@ -826,6 +826,23 @@ const GAPS: readonly {
     answer: { items: [{ id: "art-2" }], total: 1 },
   },
   {
+    read: "/api/v2/issues/DEMO-1/artifacts?slug=spec-md&include_deleted=true",
+    partial: [capturedAnswer("/api/v1/issues/DEMO-1/artifacts", [spec])],
+    whole: [capturedAnswer("/api/v1/issues/DEMO-1/artifacts/spec-md", spec)],
+    answer: { items: [{ id: "art-1" }], total: 1 },
+  },
+  {
+    read: "/api/v2/projects/DEMO/artifacts?issue=none&reference=art-3",
+    partial: [capturedAnswer("/api/v1/projects/DEMO/artifacts", [spec])],
+    whole: [
+      capturedAnswer("/api/v1/projects/DEMO/artifacts?unlinked=true", [
+        { ...spec, id: "art-2", issue_key: null },
+        { ...spec, id: "art-3", issue_key: null, slug: "design-md" },
+      ]),
+    ],
+    answer: { items: [{ id: "art-3" }], total: 1 },
+  },
+  {
     read: "/api/v2/comments/cmt-1/corrections",
     partial: [
       capturedAnswer("/api/v1/comments/cmt-1/history", {
@@ -1207,8 +1224,15 @@ test("a case takes /api/v2 paths for the reads it stages and holds", () => {
       "/api/v2/issues/DEMO-1/handoffs?phase=plan&sort=-version&limit=1&include=body",
       ["/api/v1/issues/DEMO-1/handoffs/plan/latest"],
     ],
+    [
+      "/api/v2/issues/DEMO-1/artifacts?slug=spec-md&include_deleted=true",
+      ["/api/v1/issues/DEMO-1/artifacts?include_deleted=true"],
+    ],
     ["/api/v2/messages/msg-1", ["/api/v1/messages/msg-1"]],
     ["/api/v2/issues/DEMO-1/steps", []],
+    ["/api/v2/artifacts/art-1/references?direction=out", []],
+    ["/api/v2/artifacts/art-1/blocks/b-1", []],
+    ["/api/v2/block-links", []],
     ["/api/v2/issues/DEMO-1/tree", ["/api/v1/issues/DEMO-1/tree"]],
   ] as const) {
     const served = v1.every((route) => routeOf("GET", route.split("?")[0] ?? "") !== undefined);
@@ -1288,7 +1312,6 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     capturedAnswer("/api/v1/artifacts/art-1/asks", [
       { ...ask, artifact_id: "art-1", issue_key: null, last_reply: null },
     ]),
-    capturedAnswer("/api/v1/artifacts/art-1/references", { outgoing: [], referenced_by: [] }),
     capturedAnswer("/api/v1/asks/open", openAsks),
     capturedAnswer("/api/v1/comments/cmt-1/blocks", indexed),
     capturedAnswer("/api/v1/issues/DEMO-1", counted),
@@ -1350,7 +1373,6 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     "/api/v2/artifacts/art-1?include=text,blocks",
     "/api/v2/artifacts/art-1/asks",
     "/api/v2/artifacts/art-1/asks?state=resolved",
-    "/api/v2/artifacts/art-1/references?direction=out",
     "/api/v2/artifacts/art-1/versions",
     "/api/v2/artifacts/art-1/versions/1?include=blocks",
     "/api/v2/comments/cmt-1?include=blocks",

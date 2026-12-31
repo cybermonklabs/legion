@@ -20,16 +20,18 @@ const readLimitsWindowS = 30 * 60
 
 const readLimitsVerdictHelp = `The step ran the mix's rate, the seed's readers file and one 30-minute segment (1x:30m). The mix
 gives each line's share of the baseline day in a "# requests_per_day=<decimal>" comment before it.
-A route is driven at ten times its baseline, each line's weight its requests_per_day, or at 1 request
-a second where that gives fewer than 1,000 requests in 30 minutes: its lines' weights then sum to
-8640, split by their requests_per_day (equally where they are 0), to six decimal places.
-read-limits.sh --rate FILE prints the --requests of such a mix. It adds up the lines of one route by
-the "# route=<METHOD> <pattern>" comment before each line, and prints a wrong rate without them.
+A "# route=<METHOD> <pattern>" comment starts a block of that route's lines. A block is driven at ten
+times its baseline, each line's weight its requests_per_day, or at 1 request a second where that gives
+fewer than 1,000 requests in 30 minutes: its lines' weights then sum to 8640, split by their
+requests_per_day (equally where they are 0), to six decimal places. A route's rate is the sum of its
+blocks', and the verdict judges the route once.
+read-limits.sh --rate FILE prints the --requests of such a mix, and a wrong rate where a line has no
+"# route=" comment before it.
 
 -routes-v1 and -routes-v2 hold what the tested build's "envoy-dispatch routes" and "envoy-dispatch
 routes --version 2" print. The command matches each line's sent, scheduled and dropped counts to
 the request lines of the report that server-latency --window wrote. A 5xx, a 429 and a transport
-failure each count against a route's error limit; -subscribers reported shows the four subscriber
+failure each count against a route's error limit; -subscribers reported shows the three subscriber
 routes without judging them.
 
 Exit 0 is a pass, 1 a judged route over a limit or with no request line, and 2 no verdict, since the
@@ -186,7 +188,10 @@ func (m readLimitsMix) missing() string {
 	return ""
 }
 
-const dailyRatePrefix = "# requests_per_day="
+const (
+	dailyRatePrefix  = "# requests_per_day="
+	routeBlockPrefix = "# route="
+)
 
 const (
 	tenTimesDay        = 8640
@@ -210,12 +215,22 @@ func readVerdictMix(path string, mux *http.ServeMux) (readLimitsMix, error) {
 		at            int
 		daily, weight float64
 	}
-	byPattern := make(map[string][]mixLine)
+	type mixBlock struct {
+		n       int
+		pattern string
+	}
+	block := 0
+	var blocks []mixBlock
+	byBlock := make(map[mixBlock][]mixLine)
 	var daily float64
 	hasDaily := false
 	n := 0
 	for i, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, routeBlockPrefix) {
+			block++
+			continue
+		}
 		if value, ok := strings.CutPrefix(line, dailyRatePrefix); ok {
 			if hasDaily {
 				return out, fmt.Errorf("%s line %d: previous requests_per_day has no mix line", path, i+1)
@@ -241,44 +256,52 @@ func readVerdictMix(path string, mux *http.ServeMux) (readLimitsMix, error) {
 			return out, err
 		}
 		out.Lines[route.Name] = pattern
-		byPattern[pattern] = append(byPattern[pattern], mixLine{name: route.Name, at: i + 1, daily: daily, weight: route.Weight})
+		in := mixBlock{block, pattern}
+		if byBlock[in] == nil {
+			blocks = append(blocks, in)
+		}
+		byBlock[in] = append(byBlock[in], mixLine{name: route.Name, at: i + 1, daily: daily, weight: route.Weight})
 	}
 	if hasDaily {
 		return out, fmt.Errorf("%s: last requests_per_day comment has no mix line", path)
 	}
-	for _, pattern := range slices.Sorted(maps.Keys(byPattern)) {
-		lines := byPattern[pattern]
+	for _, in := range blocks {
+		lines := byBlock[in]
 		var baseline float64
 		for _, l := range lines {
 			baseline += l.daily
 		}
 		windowRequests := baseline * readLimitsWindowS / tenTimesDay
-		p := readLimitsPattern{Rate: baseline / tenTimesDay, TenTimes: baseline / tenTimesDay, Floor: windowRequests < floorRequests}
-		if p.Floor {
-			p.Rate = 1
+		rate, floor := baseline/tenTimesDay, windowRequests < floorRequests
+		p := out.Patterns[in.pattern]
+		p.TenTimes += rate
+		if floor {
+			p.Floor = true
+			p.Rate++
 			out.Floor++
 		} else {
-			out.Baseline += p.Rate
+			p.Rate += rate
+			out.Baseline += rate
 		}
+		out.Patterns[in.pattern] = p
 		for _, l := range lines {
 			want := l.daily
 			switch {
-			case p.Floor && baseline == 0:
+			case floor && baseline == 0:
 				want = tenTimesDay / float64(len(lines))
-			case p.Floor:
+			case floor:
 				want = tenTimesDay * l.daily / baseline
 			}
 			switch {
 			case math.Abs(l.weight-want) <= mixWeightTolerance:
-			case p.Floor:
+			case floor:
 				return out, fmt.Errorf("%s line %d: %s has weight %g, want %.6f: ten times the baseline of %s gives %.2f requests in 30 minutes, fewer than %d, so its lines' weights sum to %d (1 request/s) in proportion to their requests_per_day",
-					path, l.at, l.name, l.weight, want, pattern, windowRequests, floorRequests, tenTimesDay)
+					path, l.at, l.name, l.weight, want, in.pattern, windowRequests, floorRequests, tenTimesDay)
 			default:
 				return out, fmt.Errorf("%s line %d: %s has weight %g, want its requests_per_day %g: ten times the baseline of %s gives %.2f requests in 30 minutes, at least %d",
-					path, l.at, l.name, l.weight, want, pattern, windowRequests, floorRequests)
+					path, l.at, l.name, l.weight, want, in.pattern, windowRequests, floorRequests)
 			}
 		}
-		out.Patterns[pattern] = p
 	}
 	return out, nil
 }
@@ -402,7 +425,7 @@ func printReadLimitsRoutes(w io.Writer, mix readLimitsMix, routes map[string]lat
 	_, _ = fmt.Fprintf(w, "\nMix: %.6f requests/s (%.6f at ten times the baseline", mix.rate(), mix.Baseline)
 	if mix.Floor > 0 {
 		_, _ = fmt.Fprintf(w, "; %s at 1 request/s each because ten times their baseline gives fewer than %s requests in 30 minutes",
-			plural(mix.Floor, "route"), num(floorRequests, 0))
+			plural(mix.Floor, "route block"), num(floorRequests, 0))
 	}
 	_, _ = fmt.Fprint(w, ").\n\n| Route | Count | p50 ms | p95 ms | p99 ms | Max ms | ≥1 s | 5xx | 503 | 429 | Other 4xx | Transport | Scheduled/s | Mix/s | Verdict |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n")
 	for _, pattern := range slices.Sorted(maps.Keys(mix.Patterns)) {

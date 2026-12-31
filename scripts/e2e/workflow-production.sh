@@ -667,7 +667,7 @@ subset_operation() {
   begin before
   until_true 3600 "one defect task of $issue_adopted to wait for its shared implementer" waiting_subset_task "$issue_adopted" selected_task
   IFS=$'\t' read -r task artifact version <<<"$selected_task"
-  block=$(dispatch_get "artifacts/$artifact/versions/$version?blocks=true&task-identities=true" |
+  block=$(dispatch_get_v2 "artifacts/$artifact/versions/$version?include=blocks&task-identities=true" |
     jq -er --arg task "$task" '.blocks[] | select(.type == "plan_task" and .id == $task) | .block_id | strings | select(length > 0)') ||
     fail "Dispatch did not give the original plan block for $issue_adopted/$task"
   write_run "$task"

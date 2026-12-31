@@ -206,7 +206,7 @@ func TestReplayNamedVersionUploadOrEdit(t *testing.T) {
 	o := rpOptions()
 	o.uploads = 1
 	a := onlyWrite(t, rpPlan(t, o, []string{line}, nil))
-	wantRoutes(t, a, []string{"GET /api/v1/artifacts/{id}/text [upload]"}, []string{"POST /api/v1/issues/{key}/artifacts [upload]"})
+	wantRoutes(t, a, []string{"GET /api/v2/artifacts/{id}?include=text [upload]"}, []string{"POST /api/v2/issues/{key}/artifacts [upload]"})
 	if b := lastBody(a); b["content"] != want || b["name"] != "spec" || b["summary"] != "s" ||
 		b["precondition"].(map[string]any)["document"] != (replayDocToken{}) {
 		t.Fatalf("upload body: content matches %v, name %v, base %v", b["content"] == want, b["name"], b["precondition"])
@@ -214,7 +214,7 @@ func TestReplayNamedVersionUploadOrEdit(t *testing.T) {
 
 	o.uploads = 0
 	a = onlyWrite(t, rpPlan(t, o, []string{line}, nil))
-	wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [edit]"}, []string{"POST /api/v1/artifacts/{id}/edits [edit]"})
+	wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [edit]"}, []string{"POST /api/v2/artifacts/{id}/edits [edit]"})
 	b := lastBody(a)
 	ops := b["ops"].([]replayEditOp)
 	if !a.EditDiff || len(ops) != 1 || ops[0].Op != "replace" || ops[0].Find != "dog" || *ops[0].With != "cat" || b["summary"] != "s" {
@@ -228,7 +228,7 @@ func TestReplayNamedVersionUploadOrEdit(t *testing.T) {
 func rpBaseTextRun(t *testing.T, o replayOptions, b *replayBundle, p *replayPlan, served string) (*replayRun, string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/artifacts/local-D1/text" {
+		if r.URL.String() != "/api/v2/artifacts/local-D1?include=text" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -311,7 +311,7 @@ func TestReplayBaseTextsUnreadable(t *testing.T) {
 
 func TestReplayUnnamedVersionEdit(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpVersionEvent(1, rpSession, false, nil, nil, len(rpDocText)+7)}, nil))
-	wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [edit-unnamed]"}, []string{"POST /api/v1/artifacts/{id}/edits [edit-unnamed]"})
+	wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [edit-unnamed]"}, []string{"POST /api/v2/artifacts/{id}/edits [edit-unnamed]"})
 	b := lastBody(a)
 	if _, ok := b["summary"]; ok || !a.EditSub {
 		t.Fatalf("summary present %v, substitute %v", ok, a.EditSub)
@@ -447,7 +447,7 @@ func TestReplayDocCreated(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpEvent(1, "artifact.created", "ACME-1", rpSession, time.Second,
 		map[string]any{"artifact": map[string]any{"id": "D5", "name": "notes", "kind": "doc", "versions": []any{map[string]any{"size": len(text)}}}})},
 		map[string]string{"created-docs/D5.md": text}))
-	wantRoutes(t, a, []string{"POST /api/v1/issues/{key}/artifacts [doc-create]"})
+	wantRoutes(t, a, []string{"POST /api/v2/issues/{key}/artifacts [doc-create]"})
 	if b := lastBody(a); b["content"] != text || b["name"] != "notes" {
 		t.Fatal("the created document is not sent as its created-docs version 1")
 	}
@@ -464,8 +464,8 @@ func TestReplayFileWrites(t *testing.T) {
 	if len(p.Actions) != 2 {
 		t.Fatalf("%d actions", len(p.Actions))
 	}
-	wantRoutes(t, p.Actions[0], []string{"POST /api/v1/issues/{key}/artifacts [file-create]"})
-	wantRoutes(t, p.Actions[1], []string{"POST /api/v1/issues/{key}/artifacts [file-version]"})
+	wantRoutes(t, p.Actions[0], []string{"POST /api/v2/issues/{key}/artifacts [file-create]"})
+	wantRoutes(t, p.Actions[1], []string{"POST /api/v2/issues/{key}/artifacts [file-version]"})
 	f := p.Actions[0].Stages[0][0].File
 	if f == nil || f.Size != 300 || f.MIME != mime {
 		t.Fatalf("file %+v", f)
@@ -499,8 +499,8 @@ func TestReplayFileUnderARoleName(t *testing.T) {
 		if len(p.Actions) != 2 {
 			t.Fatalf("%q: %d actions, want its create and its version", file.recorded, len(p.Actions))
 		}
-		wantRoutes(t, p.Actions[0], []string{"POST /api/v1/issues/{key}/artifacts [file-create]"})
-		wantRoutes(t, p.Actions[1], []string{"POST /api/v1/issues/{key}/artifacts [file-version]"})
+		wantRoutes(t, p.Actions[0], []string{"POST /api/v2/issues/{key}/artifacts [file-create]"})
+		wantRoutes(t, p.Actions[1], []string{"POST /api/v2/issues/{key}/artifacts [file-version]"})
 		create, version := p.Actions[0].Stages[0][0].File, p.Actions[1].Stages[0][0].File
 		sent := create.Name
 		if file.role == "" && sent != file.recorded {
@@ -890,7 +890,7 @@ func TestReplayReadsWithFractionAndMix(t *testing.T) {
 	want := map[string][][]string{
 		rkRead: {{"GET /api/v1/issues/{key} [read]", "GET /api/v1/issues/{key}/references [read]"}, {"GET /api/v1/issues/{key}/events?after={after}&limit=10 [read]"},
 			{"GET /api/v1/references?to={key_ref} [read]", "GET /api/v1/references?from={key_ref} [read]"}},
-		rkDocRead:    {{"GET /api/v1/issues/{key} [docread]"}, {"GET /api/v1/artifacts/{id}/text [docread]", "GET /api/v1/issues/{key}/comments?artifact={id} [docread]"}},
+		rkDocRead:    {{"GET /api/v1/issues/{key} [docread]"}, {"GET /api/v2/artifacts/{id}?include=text [docread]", "GET /api/v1/issues/{key}/comments?artifact={id} [docread]"}},
 		rkCommentRef: {{"GET /api/v1/comments/{id} [commentref]"}, {"GET /api/v1/references?to={comment_ref} [commentref]", "GET /api/v1/references?from={comment_ref} [commentref]"}},
 		rkSearch:     {{"GET /api/v1/search?q={q}&project={project}&limit=20&offset=0 [search]"}},
 	}

@@ -114,6 +114,14 @@ expect() {
   pass "$section" "$what"
 }
 
+# A read of a document by slug answers a list, which is empty where its owner holds no such document.
+only_document() {
+  want_status 200 "$1" "$2"
+  jq --arg s "$3" "(.items | (map(select(.slug == \$s)) + .)[0] // error(\"it lists no \(\$s)\")) | ${4:-.}" \
+    "$work/body" >"$work/document" 2>"$work/jq" || fail "$1" "$2" "$(<"$work/jq"): $(body)"
+  mv "$work/document" "$work/body"
+}
+
 # shellcheck disable=SC2016 # the jq filter names a jq variable, not a shell one
 q() { jq -rn --arg v "$1" '$v|@uri'; }
 
@@ -245,7 +253,7 @@ revoke_tokens() {
 }
 
 invoke() {
-  request "$3" POST "/api/v1/issues/$key/lenses" "$4"
+  request "$3" POST "/api/v2/issues/$key/lenses" "$4"
   want_status 201 "$1" "$2"
   cp "$work/body" "$work/invoked"
   lens="$(jq -er '.address' "$work/invoked")" || fail "$1" "$2" "no address: $(body)"
@@ -275,12 +283,12 @@ checked_issue() {
   checked_key="$(jq -er '.key' "$work/body")" || fail "$1" "create the issue \"$3\" in $2" "no key: $(body)"
   keys+=("$checked_key")
   checked_assignee="$(jq -r '.assignee // empty' "$work/body")"
-  send POST "/api/v1/issues/$checked_key/artifacts" "$(jq -cn --arg k "$checked_key" --argjson a "$(actor)" \
+  send POST "/api/v2/issues/$checked_key/artifacts" "$(jq -cn --arg k "$checked_key" --argjson a "$(actor)" \
     '{name: "verification.md", content: "How \($k) is proved.\n\n:::check{#c1}\nThe one check of \($k).\n:::\n", actor: $a}')"
   want_status 201 "$1" "write the verification document of $checked_key"
   checked_check="dispatch://$checked_key/artifact/verification-md#b-c1"
-  send GET "/api/v1/issues/$checked_key/artifacts/verification-md/blocks"
-  want_status 200 "$1" "read the blocks of the verification document of $checked_key"
+  send GET "/api/v2/issues/$checked_key/artifacts?slug=verification-md&include=blocks"
+  only_document "$1" "read the blocks of the verification document of $checked_key" verification-md .blocks
   expect "$1" "created $checked_key in $2, whose verification document holds the check $checked_check" '["check"]' \
     '[.[] | select(.id == "c1") | .type]'
 }

@@ -13,7 +13,7 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 
 5 browser person GET /api/v1/issues/{key}
 1 browser person GET /api/v1/issues?project={project}
-2 pod agent GET /api/v1/artifacts/{artifact_id}/text
+2 pod agent GET /api/v2/artifacts/{artifact_id}?include=text
 3 cli agent GET /api/v1/references?to={key_ref}`)
 	if err != nil {
 		t.Fatal(err)
@@ -23,10 +23,10 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		path   string
 		person bool
 	}{
-		"browser GET /api/v1/issues/{key}":             {"/api/v1/issues/LGA-7", true},
-		"browser GET /api/v1/issues?project={project}": {"/api/v1/issues?project=LGB", true},
-		"pod GET /api/v1/artifacts/{artifact_id}/text": {"/api/v1/artifacts/artifact-1/text", false},
-		"cli GET /api/v1/references?to={key_ref}":      {"/api/v1/references?to=dispatch%3A%2F%2FLGA-7", false},
+		"browser GET /api/v1/issues/{key}":                     {"/api/v1/issues/LGA-7", true},
+		"browser GET /api/v1/issues?project={project}":         {"/api/v1/issues?project=LGB", true},
+		"pod GET /api/v2/artifacts/{artifact_id}?include=text": {"/api/v2/artifacts/artifact-1?include=text", false},
+		"cli GET /api/v1/references?to={key_ref}":              {"/api/v1/references?to=dispatch%3A%2F%2FLGA-7", false},
 	}
 	for _, route := range mix.Routes {
 		path := route.render(issue, "LGB", rand.New(rand.NewPCG(1, 2)), "")
@@ -94,13 +94,13 @@ func TestSpecLoopRouteMixParses(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]int{
-		"GET /api/v1/issues/{key}/comments":                             137,
-		"GET /api/v1/search?q={search_term}&project={project}":          137,
-		"GET /api/v1/search?q={status_term}&project={project}":          136,
-		"GET /api/v1/artifacts/{review_page_artifact_id}/text":          240,
-		"GET /api/v1/issues/{key}/comments?artifact={part_artifact_id}": 210,
-		"GET /api/v1/artifacts/{review_index_artifact_id}/text":         100,
-		"GET /api/v1/issues/{key}/artifacts/{part_slug}/text":           30,
+		"GET /api/v1/issues/{key}/comments":                                137,
+		"GET /api/v1/search?q={search_term}&project={project}":             137,
+		"GET /api/v1/search?q={status_term}&project={project}":             136,
+		"GET /api/v2/artifacts/{review_page_artifact_id}?include=text":     240,
+		"GET /api/v1/issues/{key}/comments?artifact={part_artifact_id}":    210,
+		"GET /api/v2/artifacts/{review_index_artifact_id}?include=text":    100,
+		"GET /api/v2/issues/{key}/artifacts?slug={part_slug}&include=text": 30,
 	}
 	const draws = 990
 	counts := make(map[string]int, len(want))
@@ -143,13 +143,13 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"/api/v1/issues/{key}/comments":                             {"/api/v1/issues/LOOP-1/comments"},
-		"/api/v1/search?q={search_term}&project={project}":          {"/api/v1/search?q=alpha+beta&project=LOOP", "/api/v1/search?q=beta&project=LOOP", "/api/v1/search?q=gamma&project=LOOP"},
-		"/api/v1/search?q={status_term}&project={project}":          {"/api/v1/search?q=resolved&project=LOOP", "/api/v1/search?q=needs+review&project=LOOP"},
-		"/api/v1/artifacts/{review_page_artifact_id}/text":          {"/api/v1/artifacts/review-page/text", "/api/v1/artifacts/review-page-2/text"},
-		"/api/v1/issues/{key}/comments?artifact={part_artifact_id}": {"/api/v1/issues/LOOP-1/comments?artifact=part-1", "/api/v1/issues/LOOP-1/comments?artifact=part-2"},
-		"/api/v1/artifacts/{review_index_artifact_id}/text":         {"/api/v1/artifacts/review-index/text"},
-		"/api/v1/issues/{key}/artifacts/{part_slug}/text":           {"/api/v1/issues/LOOP-1/artifacts/intro.md/text", "/api/v1/issues/LOOP-1/artifacts/details.md/text"},
+		"/api/v1/issues/{key}/comments":                                {"/api/v1/issues/LOOP-1/comments"},
+		"/api/v1/search?q={search_term}&project={project}":             {"/api/v1/search?q=alpha+beta&project=LOOP", "/api/v1/search?q=beta&project=LOOP", "/api/v1/search?q=gamma&project=LOOP"},
+		"/api/v1/search?q={status_term}&project={project}":             {"/api/v1/search?q=resolved&project=LOOP", "/api/v1/search?q=needs+review&project=LOOP"},
+		"/api/v2/artifacts/{review_page_artifact_id}?include=text":     {"/api/v2/artifacts/review-page?include=text", "/api/v2/artifacts/review-page-2?include=text"},
+		"/api/v1/issues/{key}/comments?artifact={part_artifact_id}":    {"/api/v1/issues/LOOP-1/comments?artifact=part-1", "/api/v1/issues/LOOP-1/comments?artifact=part-2"},
+		"/api/v2/artifacts/{review_index_artifact_id}?include=text":    {"/api/v2/artifacts/review-index?include=text"},
+		"/api/v2/issues/{key}/artifacts?slug={part_slug}&include=text": {"/api/v2/issues/LOOP-1/artifacts?slug=intro.md&include=text", "/api/v2/issues/LOOP-1/artifacts?slug=details.md&include=text"},
 	}
 	for _, route := range mix.Routes {
 		expected, found := want[route.Template]
@@ -185,9 +185,9 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 	for hole, path := range map[string]string{
 		"part_artifact_id":         "/api/v1/issues/{key}/comments?artifact={part_artifact_id}",
-		"part_slug":                "/api/v1/issues/{key}/artifacts/{part_slug}/text",
-		"review_page_artifact_id":  "/api/v1/artifacts/{review_page_artifact_id}/text",
-		"review_index_artifact_id": "/api/v1/artifacts/{review_index_artifact_id}/text",
+		"part_slug":                "/api/v2/issues/{key}/artifacts?slug={part_slug}&include=text",
+		"review_page_artifact_id":  "/api/v2/artifacts/{review_page_artifact_id}?include=text",
+		"review_index_artifact_id": "/api/v2/artifacts/{review_index_artifact_id}?include=text",
 		"search_term":              "/api/v1/search?q={search_term}",
 		"status_term":              "/api/v1/search?q={status_term}",
 	} {
@@ -223,7 +223,7 @@ func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 }
 
 func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
-	mix, err := parseRouteMix("loop", "1 pod agent GET /api/v1/artifacts/{artifact_id}/text")
+	mix, err := parseRouteMix("loop", "1 pod agent GET /api/v2/artifacts/{artifact_id}?include=text")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	if err := checkRouteMixSeed(mix, nil); err != nil {
 		t.Fatalf("issue seed should suffice for {artifact_id}: %v", err)
 	}
-	if got := route.render(seedIssue{ArtifactID: "issue-artifact"}, "LOOP", rand.New(rand.NewPCG(1, 2)), ""); got != "/api/v1/artifacts/issue-artifact/text" {
+	if got := route.render(seedIssue{ArtifactID: "issue-artifact"}, "LOOP", rand.New(rand.NewPCG(1, 2)), ""); got != "/api/v2/artifacts/issue-artifact?include=text" {
 		t.Fatalf("issue request path = %q", got)
 	}
 	seed := routeLoopSeed()
@@ -243,7 +243,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(5, 11))
 	for _, draw := range []float64{0, 0.5, 0.99} {
-		if got := route.renderLoop(seed, seed.pick(route.need, draw), rng, ""); got != "/api/v1/artifacts/part-1/text" {
+		if got := route.renderLoop(seed, seed.pick(route.need, draw), rng, ""); got != "/api/v2/artifacts/part-1?include=text" {
 			t.Fatalf("draw %g picked request path %q, want the proposal with a part", draw, got)
 		}
 	}
@@ -255,7 +255,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 }
 
 func TestRouteNeedsOneRecordOfItsProposal(t *testing.T) {
-	_, err := parseRouteMix("loop", "1 loop agent GET /api/v1/artifacts/{review_page_artifact_id}/text?part={part_artifact_id}")
+	_, err := parseRouteMix("loop", "1 loop agent GET /api/v2/artifacts/{review_page_artifact_id}?include=text&part={part_artifact_id}")
 	var lineErr *routeMixError
 	if !errors.As(err, &lineErr) || lineErr.Line != 1 || !strings.Contains(lineErr.Reason, "different records") {
 		t.Fatalf("conflicting record types: %v, want a refusal on line 1 naming the conflict", err)

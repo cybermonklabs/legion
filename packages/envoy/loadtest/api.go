@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/nettimeout"
@@ -165,6 +166,12 @@ func errorCode(body []byte) string {
 		return ""
 	}
 	return e.Code
+}
+
+func pageItems[T any](body []byte) (items []T, total int, err error) {
+	var page dispatchwire.Page[T]
+	err = json.Unmarshal(body, &page)
+	return page.Items, page.Total, err
 }
 
 type refusalSummary struct {

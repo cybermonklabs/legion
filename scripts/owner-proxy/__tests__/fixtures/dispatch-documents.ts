@@ -114,43 +114,34 @@ export class DispatchDocuments {
 
   /** The answer of `dispatch api --path` for a read of a document, or undefined for another path. */
   answer(path: string): { status: number; body: unknown } | undefined {
-    const meta = /^\/api\/v1\/projects\/([A-Z][A-Z0-9]*)\/artifacts\/([^/?]+)$/.exec(path);
-    if (meta !== null) {
-      const [, project, slug] = meta as unknown as [string, string, string];
-      const doc = this.#doc(project, slug);
-      if (doc === undefined) {
-        // What `dispatch api` exits with, which dispatchApiAnswer reads as a 500 with its text.
-        return {
-          status: 500,
-          body: {
-            error: `ARTIFACT_NOT_FOUND: document "${slug}" not found by slug; this project's documents: none`,
-          },
-        };
-      }
-      return {
-        status: 200,
-        body: { id: doc.id, name: doc.name, slug, kind: "doc", project },
-      };
-    }
-    const text = /^\/api\/v1\/artifacts\/([^/?]+)\/text\?blocks=true$/.exec(path);
-    if (text === null) return undefined;
-    const doc = [...this.#docs.values()].find((d) => d.id === text[1]);
-    if (doc === undefined) {
-      return { status: 404, body: { error: "NOT_FOUND: artifact not found" } };
-    }
-    return {
-      status: 200,
-      body: {
-        markdown: doc.markdown,
-        token: `sha256:${sha256(doc.markdown)}`,
-        version: doc.version,
-        unsettled: false,
-        blocks: blocksOf(doc.id, doc.markdown).map((b) => ({
-          ...b,
-          references: { comments: 0, asks: 0 },
-        })),
-      },
-    };
+    const read =
+      /^\/api\/v2\/projects\/([A-Z][A-Z0-9]*)\/artifacts\?issue=none&slug=([^&]+)&include=text,blocks$/.exec(
+        path
+      );
+    if (read === null) return undefined;
+    const [, project, slug] = read as unknown as [string, string, string];
+    const doc = this.#doc(project, slug);
+    const items =
+      doc === undefined
+        ? []
+        : [
+            {
+              id: doc.id,
+              name: doc.name,
+              slug,
+              kind: "doc",
+              project,
+              markdown: doc.markdown,
+              token: `sha256:${sha256(doc.markdown)}`,
+              version: doc.version,
+              unsettled: false,
+              blocks: blocksOf(doc.id, doc.markdown).map((b) => ({
+                ...b,
+                references: { comments: 0, asks: 0 },
+              })),
+            },
+          ];
+    return { status: 200, body: { items, total: items.length, limit: 20, offset: 0 } };
   }
 
   /** `dispatch artifact --project <P> --name <name> --content <text>`, without `--force`. */

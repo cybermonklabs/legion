@@ -144,7 +144,7 @@ func (s *loopWriteStub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, status := map[string]any{"id": id}, http.StatusCreated
 	switch {
-	case strings.HasSuffix(r.URL.Path, "/text"):
+	case r.URL.Query().Get("include") == "text":
 		text, held := s.text(loopStubArtifact(r.URL.Path))
 		if !held {
 			s.writeError(w, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
@@ -172,7 +172,7 @@ func (s *loopWriteStub) writeError(w http.ResponseWriter, status int, code strin
 }
 
 func loopStubArtifact(path string) string {
-	rest, ok := strings.CutPrefix(path, "/api/v1/artifacts/")
+	rest, ok := strings.CutPrefix(path, "/api/v2/artifacts/")
 	if !ok {
 		return ""
 	}
@@ -436,7 +436,7 @@ func TestLoopVerdictResynchronisesAPageItsFindMissed(t *testing.T) {
 	}
 	calls := stub.sent()
 	if len(calls) != 4 || calls[0].method != "GET" || calls[2].method != "GET" ||
-		calls[2].path != "/api/v1/artifacts/"+page.ArtifactID+"/text" {
+		calls[2].path != "/api/v2/artifacts/"+page.ArtifactID {
 		t.Fatalf("the writer sent %d requests, want the page's read, the refused edit, the re-read and the edit: %+v", len(calls), calls)
 	}
 	if n := loopRequestCount(t, w, loopClassVerdict); n != 2 {
@@ -541,7 +541,7 @@ func TestLoopRequirementOpensANewPartOnCapExceeded(t *testing.T) {
 	if len(calls) != 3 {
 		t.Fatalf("a refused requirement and the next one sent %d requests, want three: %+v", len(calls), calls)
 	}
-	if calls[1].path != "/api/v1/issues/LOOP-1/artifacts" {
+	if calls[1].path != "/api/v2/issues/LOOP-1/artifacts" {
 		t.Fatalf("the write after the refusal sent %s, want a new part document", calls[1].path)
 	}
 	name, _ := calls[1].body["name"].(string)
@@ -585,7 +585,7 @@ func TestLoopRequirementOpensANewPartWhenTheRowsRunOut(t *testing.T) {
 		w.do(ctx, eventPlan{marker: int64(i + 1), kind: kindRequirement, issue: 1, body: 300})
 	}
 	calls := stub.sent()
-	if len(calls) != 3 || calls[1].path != "/api/v1/issues/LOOP-2/artifacts" {
+	if len(calls) != 3 || calls[1].path != "/api/v2/issues/LOOP-2/artifacts" {
 		t.Fatalf("an exhausted inventory sent %d requests (%v), want the second write to open a part document",
 			len(calls), calls)
 	}

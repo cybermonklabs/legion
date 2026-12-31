@@ -32,7 +32,7 @@
 1 cli agent GET /api/v1/agents
 
 # Legion pods (17)
-10 pod agent GET /api/v1/artifacts/{artifact_id}/text
+10 pod agent GET /api/v2/artifacts/{artifact_id}?include=text
 4 pod agent GET /api/v1/issues/{key}/comments?artifact=spec
 3 pod agent GET /api/v1/issues/{key}/comments
 

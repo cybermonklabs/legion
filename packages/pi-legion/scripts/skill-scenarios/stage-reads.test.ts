@@ -8,7 +8,12 @@ import type { Server } from "bun";
 import { z } from "zod";
 import type { DispatchBlocks } from "./dispatch-blocks";
 import { captureDispatch } from "./dispatch-capture";
-import { builtParserCheck, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
+import {
+  builtParserCheck,
+  dispatchIssue,
+  repositoryParser,
+  servedToday,
+} from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { caseWorldReads } from "./planning-capture";
@@ -25,6 +30,8 @@ beforeAll(
   965_000
 );
 
+const keptRoute = (route: string) =>
+  route.replace("/api/v2/", "/api/v1/").replace("?include=text%2Cblocks", "/text?blocks=true");
 const fresh = temporaryDirectories("skill-stage-reads");
 const servers: Server<undefined>[] = [];
 afterEach(() => {
@@ -101,7 +108,7 @@ function world(): Map<string, unknown> {
 
 async function stage(dispatchReads: string[] = []) {
   const directory = fresh();
-  const answers = world();
+  const answers = Object.fromEntries(world());
   const requested: { route: string; at: string | null; asks: string | null }[] = [];
   const server = Bun.serve({
     hostname: loopbackHost(),
@@ -115,7 +122,9 @@ async function stage(dispatchReads: string[] = []) {
       if (url.pathname === "/api/v2/projects/DEMO/plans") {
         return Response.json({ items: [], total: 0, limit: 20, offset: 0 });
       }
-      return Response.json(answers.get(route) ?? [], {
+      const answer = servedToday(answers, route);
+      return Response.json(answer ?? { error: "not found", code: "NOT_FOUND" }, {
+        status: answer === undefined ? 404 : 200,
         headers: cut === null ? {} : { [DISPATCH_AS_OF_HEADER]: cut },
       });
     },
@@ -180,12 +189,12 @@ async function stage(dispatchReads: string[] = []) {
 test("the stage captures each followed document's blocks and each followed issue's asks at the turn start", async () => {
   const { bundle, requested } = await stage();
   const added = requested.filter(
-    ({ route }) => route.endsWith("?blocks=true") || route.endsWith("/asks")
+    ({ route }) => route.endsWith("?include=text%2Cblocks") || route.endsWith("/asks")
   );
   expect(added.map(({ route }) => route).sort()).toEqual(
     [
       ...["art-21", "art-20", "art-24", "ancestor-document"].map(
-        (id) => `/api/v1/artifacts/${id}/text?blocks=true`
+        (id) => `/api/v2/artifacts/${id}?include=text%2Cblocks`
       ),
       ...["DEMO-21", "DEMO-20", "DEMO-24", "DEMO-1", "DEMO-2"].map(
         (key) => `/api/v1/issues/${key}/asks`
@@ -194,26 +203,28 @@ test("the stage captures each followed document's blocks and each followed issue
   );
   for (const read of added) {
     expect(read.at).toBe(at);
-    if (read.route.includes("/text?")) expect(read.asks).toBe("1");
-    const captured = bundle.dispatch.find(({ path }) => path === read.route);
-    expect(captured).toMatchObject({ status: 200, body: JSON.stringify(world().get(read.route)) });
+    if (read.route.includes("include=text")) expect(read.asks).toBe("1");
+    const kept = keptRoute(read.route);
+    const captured = bundle.dispatch.find(({ path }) => path === kept);
+    expect(captured).toMatchObject({ status: 200, body: JSON.stringify(world().get(kept)) });
   }
-  expect(requested.some(({ route }) => route.includes("file-21/text"))).toBe(false);
+  expect(requested.some(({ route }) => route.includes("file-21?include=text"))).toBe(false);
   expect(requested.some(({ route }) => route.startsWith("/api/v1/issues/DEMO-22"))).toBe(false);
 });
 
 test("the stage captures each read issue's documents list and bare events, and each walked ancestor's documents' texts", async () => {
   const { bundle } = await stage();
+  const bodyAt = (route: string) => {
+    const read = bundle.dispatch.find(({ path }) => path === route);
+    return read?.status === 200 && "body" in read ? JSON.parse(read.body) : undefined;
+  };
   const keys = ["DEMO-21", "DEMO-20", "DEMO-24", "DEMO-1", "DEMO-2"];
   for (const route of [
     ...keys.flatMap((key) => [`/api/v1/issues/${key}/artifacts`, `/api/v1/issues/${key}/events`]),
     "/api/v1/artifacts/ancestor-document/text",
     "/api/v1/artifacts/ancestor-document/text?blocks=true",
   ]) {
-    expect({ route, read: bundle.dispatch.find(({ path }) => path === route) }).toMatchObject({
-      route,
-      read: { status: 200, body: JSON.stringify(world().get(route)) },
-    });
+    expect({ route, body: bodyAt(route) }).toMatchObject({ route, body: world().get(route) });
   }
 });
 
@@ -225,22 +236,23 @@ test("the stage closes turn-specific reads over outside-fixed-set document block
   ];
   const { bundle, requested } = await stage(reads);
   for (const route of [
-    "/api/v1/artifacts/outside/text?blocks=true",
+    "/api/v2/artifacts/outside?include=text%2Cblocks",
     "/api/v1/issues/DEMO-99/asks",
   ]) {
     expect(requested.filter((read) => read.route === route)).toEqual([
-      { route, at, asks: route.includes("/text?") ? "1" : null },
+      { route, at, asks: route.includes("include=text") ? "1" : null },
     ]);
-    expect(bundle.dispatch.find((read) => read.path === route)).toMatchObject({
+    const kept = keptRoute(route);
+    expect(bundle.dispatch.find((read) => read.path === kept)).toMatchObject({
       status: 200,
-      body: JSON.stringify(world().get(route)),
+      body: JSON.stringify(world().get(kept)),
     });
   }
   expect(
-    requested.filter(({ route }) => route === "/api/v1/artifacts/art-21/text?blocks=true")
+    requested.filter(({ route }) => route === "/api/v2/artifacts/art-21?include=text%2Cblocks")
   ).toHaveLength(1);
   expect(requested.some(({ route }) => route === "/api/v1/issues/DEMO-99")).toBe(false);
-  expect(requested.some(({ route }) => route === "/api/v1/artifacts/outside")).toBe(false);
+  expect(requested.some(({ route }) => route === "/api/v2/artifacts/outside")).toBe(false);
 });
 
 test("the stage follows a document's text only from an artifact read Dispatch answered 200", () => {

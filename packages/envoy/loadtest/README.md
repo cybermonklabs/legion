@@ -92,6 +92,7 @@ A step of a series skips steps 1 to 3.
 
 Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this checkout and name the other Dispatch in `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`.
 `stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
+Both builds must serve `/api/v2`, where the mixes read documents: a build does from `91be99d7` on.
 
 Dispatch no longer runs ten one-time fills of earlier releases.
 A build that does not descend from `fd07553d` still runs them, so it needs a seed of its own; on the seed of a build that has dropped the fills' tables it cannot start, and on another newer seed it would run them inside the window.
@@ -258,7 +259,7 @@ A set-aside polls step runs once more.
 ### The read-limits run
 
 `read-limits.sh <commit>` builds Dispatch at that commit, seeds the asks census, and runs one read-only 30-minute step of [routes-read-limits.txt](routes-read-limits.txt) from a cold page cache, while the listener holds the sessions of [listener-census-2026-12-03.json](listener-census-2026-12-03.json).
-Each route runs at ten times its rate on the baseline day, or at 1 read a second where that gives fewer than 1,000 requests in 30 minutes.
+Each `# route=` block of the mix runs at ten times its rate on the baseline day, or at 1 read a second where that gives fewer than 1,000 requests in 30 minutes; a route with two blocks runs at the sum of theirs.
 Give each commit a `LOADTEST_ROOT` of its own.
 `loadgen server-latency --window` reduces the request lines of the requests the step sent; `loadgen read-limits-verdict` checks that the load was delivered and judges each route, and `verdict.md` ends with the verdict.
 `loadgen refs-census` and `loadgen listener-census` take a new census from a running Dispatch and listener, by counts alone.

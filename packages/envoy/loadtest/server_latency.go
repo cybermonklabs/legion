@@ -434,8 +434,8 @@ func reportOnly(route, mode string) bool {
 		return false
 	}
 	switch route {
-	case "GET /api/v1/issues/{key}/subscribers", "GET /api/v1/artifacts/{id}/subscribers",
-		"GET /api/v2/issues/{key}/subscribers", "GET /api/v2/artifacts/{id}/subscribers":
+	case "GET /api/v1/issues/{key}/subscribers", "GET /api/v2/issues/{key}/subscribers",
+		"GET /api/v2/artifacts/{id}/subscribers":
 		return true
 	}
 	return false

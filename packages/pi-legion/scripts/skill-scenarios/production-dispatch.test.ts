@@ -104,15 +104,30 @@ test("a redirect is refused once without sending a request to its destination", 
 test.each([408])("a read answered %i is read again", async (status) => {
   let reads = 0;
   const { fetch, sent } = fakeFetch(() =>
-    ++reads === 1 ? new Response("busy", { status }) : json({ markdown: "x", version: 1 })
+    ++reads === 1 ? new Response("busy", { status }) : json([{ id: "c1" }])
   );
   const waits: number[] = [];
   const dispatch = new ProductionDispatch(credentials, fetch, async (ms) => {
     waits.push(ms);
   });
-  expect((await dispatch.artifactText("art-1")).markdown).toBe("x");
+  expect(await dispatch.comments("ACME-1")).toEqual([{ id: "c1" }] as never);
   expect(sent).toHaveLength(2);
   expect(waits).toEqual([1000]);
+});
+
+test("a list of /api/v2 is read to its end, a page of 200 rows at a time", async () => {
+  const versions = Array.from({ length: 201 }, (_, index) => ({ number: index + 1 }));
+  const { fetch, sent } = fakeFetch(({ searchParams }) => {
+    const offset = Number(searchParams.get("offset"));
+    const items = versions.slice(offset, offset + Number(searchParams.get("limit")));
+    return json({ items, total: versions.length });
+  });
+  const dispatch = new ProductionDispatch(credentials, fetch, noSleep);
+  expect(await dispatch.artifactVersions("art-1")).toEqual(versions as never);
+  expect(sent.map(({ url }) => `${url.pathname}${url.search}`)).toEqual([
+    "/api/v2/artifacts/art-1/versions?limit=200&offset=0",
+    "/api/v2/artifacts/art-1/versions?limit=200&offset=199",
+  ]);
 });
 
 test("a path below a git or jj checkout names the checkout; a path outside names none", () => {

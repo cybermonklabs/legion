@@ -61,7 +61,7 @@ func (s *replaySeeder) ensureAsk(ctx context.Context, key string, docs map[strin
 				return "", err
 			}
 			res, err := s.write(ctx, seedWrite{kind: "ask", issue: key, docBytes: len(d.text), docID: d.local, step: "approval-request", logged: a.ID,
-				method: "POST", path: "/api/v1/artifacts/" + d.local + "/approval-requests", w: w, body: jsonBody(body)})
+				method: "POST", path: "/api/v2/artifacts/" + d.local + "/approval-requests", w: w, body: jsonBody(body)})
 			if err != nil {
 				return "", err
 			}
@@ -162,7 +162,7 @@ func (s *replaySeeder) answer(ctx context.Context, key string, docs map[string]*
 			}
 			d := docs[a.Approval.ArtifactID]
 			if _, err := s.write(ctx, seedWrite{kind: "answer", issue: key, docBytes: len(d.text), docID: d.local, step: "review", logged: a.ID,
-				method: "POST", path: "/api/v1/artifacts/" + d.local + "/reviews", w: w, body: jsonBody(body)}); err != nil {
+				method: "POST", path: "/api/v2/artifacts/" + d.local + "/reviews", w: w, body: jsonBody(body)}); err != nil {
 				return err
 			}
 			return s.ids.put(ctx, idAnswer, a.ID, local)
