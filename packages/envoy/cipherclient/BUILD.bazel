@@ -26,6 +26,9 @@ go_test(
     name = "cipherclient_test",
     size = "small",
     srcs = [
+        "acceptance_canary_test.go",
+        "acceptance_device_client_test.go",
+        "acceptance_device_revoke_test.go",
         "main_test.go",
         "metadata_principal_test.go",
         "session_cache_rig_test.go",
@@ -44,6 +47,7 @@ go_test(
     services = ["postgres"],
     deps = [
         ":cipherclient",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipherclient",
@@ -52,5 +56,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )

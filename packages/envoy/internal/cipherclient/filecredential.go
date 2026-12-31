@@ -159,10 +159,16 @@ var (
 	errDispatchFileTooLarge   = fmt.Errorf("over %d bytes", dispatchCredentialFileLimit)
 )
 
-var dispatchFileErrnos = []struct {
+type dispatchFileErrno struct {
 	errno syscall.Errno
 	name  string
-}{
+}
+
+func (e dispatchFileErrno) Error() string { return e.name }
+
+func (e dispatchFileErrno) Unwrap() error { return e.errno }
+
+var dispatchFileErrnos = []dispatchFileErrno{
 	{syscall.ENOENT, "ENOENT"}, {syscall.EACCES, "EACCES"}, {syscall.EPERM, "EPERM"}, {syscall.EISDIR, "EISDIR"},
 	{syscall.ENOTDIR, "ENOTDIR"}, {syscall.ELOOP, "ELOOP"}, {syscall.ENAMETOOLONG, "ENAMETOOLONG"},
 }
@@ -172,19 +178,15 @@ func readDispatchCredentialFile(setting, path string) (string, error) {
 	if err == nil {
 		return strings.TrimFunc(string(data), dispatchSpace), nil
 	}
-	code := "an error"
-	switch {
-	case errors.Is(err, errDispatchFileNotRegular), errors.Is(err, errDispatchFileTooLarge):
-		code = err.Error()
-	default:
-		for _, known := range dispatchFileErrnos {
-			if errors.Is(err, known.errno) {
-				code = known.name
-				break
-			}
+	if errors.Is(err, errDispatchFileNotRegular) || errors.Is(err, errDispatchFileTooLarge) {
+		return "", fmt.Errorf("%s names a file which could not be read (%w)", setting, err)
+	}
+	for _, known := range dispatchFileErrnos {
+		if errors.Is(err, known.errno) {
+			return "", fmt.Errorf("%s names a file which could not be read (%w)", setting, known)
 		}
 	}
-	return "", fmt.Errorf("%s names a file which could not be read (%s)", setting, code)
+	return "", fmt.Errorf("%s names a file which could not be read (an error)", setting)
 }
 
 func readDispatchFile(path string) ([]byte, error) {

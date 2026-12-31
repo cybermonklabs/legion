@@ -1,6 +1,7 @@
 package cipherclient
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,24 +22,35 @@ func TestADispatchCredentialFileReadIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	limit := filepath.Join(dir, "token.limit")
-	if err := os.WriteFile(limit, []byte(strings.Repeat("a", 64<<10)), 0o600); err != nil {
+	limitText := strings.Repeat("a", 64<<10)
+	if err := os.WriteFile(limit, []byte(limitText), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []struct{ name, path, code string }{
-		{"a FIFO", fifo, "(not a regular file)"},
-		{"a file over the limit", large, "(over 65536 bytes)"},
-		{"a directory", dir, "(EISDIR)"},
-		{"a file at the limit", limit, ""},
+	for _, row := range []struct {
+		name, path string
+		want       error
+	}{
+		{"a FIFO", fifo, errDispatchFileNotRegular},
+		{"a file over the limit", large, errDispatchFileTooLarge},
+		{"a directory", dir, syscall.EISDIR},
+		{"a file at the limit", limit, nil},
 	} {
-		done := make(chan error, 1)
+		type result struct {
+			text string
+			err  error
+		}
+		done := make(chan result, 1)
 		go func() {
-			_, err := readDispatchCredentialFile(DispatchTokenFileVar, row.path)
-			done <- err
+			text, err := readDispatchCredentialFile(DispatchTokenFileVar, row.path)
+			done <- result{text, err}
 		}()
 		select {
-		case err := <-done:
-			if row.code == "" && err != nil || row.code != "" && (err == nil || !strings.Contains(err.Error(), row.code)) {
-				t.Errorf("reading %s: %v, want %q", row.name, err, row.code)
+		case got := <-done:
+			if !errors.Is(got.err, row.want) {
+				t.Errorf("reading %s did not preserve the expected error identity", row.name)
+			}
+			if row.want == nil && got.err == nil && got.text != limitText {
+				t.Error("reading at the byte limit did not return the entire file")
 			}
 		case <-time.After(5 * time.Second):
 			t.Errorf("reading %s did not return within 5s", row.name)
