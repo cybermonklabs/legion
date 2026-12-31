@@ -65,6 +65,9 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	if err := f.Database.Pool.QueryRow(t.Context(), `select revision from project_privacy_preparations where project_key = 'HIDDEN'`).Scan(&switched); err != nil {
 		t.Fatalf("read the switch that made HIDDEN private: %v", err)
 	}
+	privacyTestState(t, read("/api/v2/projects/HIDDEN/privacy-state", listed), "HIDDEN", "preparing", switched)
+	switched++
+	testserver.SeedPrivacyPreparation(t, f, "HIDDEN", "committed", switched)
 	broker := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 	unlisted := privacyTestToken(t, issuer, "system:serviceaccount:stores:unlisted")
 	mint := f.Send(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
@@ -96,12 +99,10 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 		privacyTestRefusal(t, f.Send(t, http.MethodPut, open+"/acks/archive", body, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 		privacyTestRefusal(t, apitest.AgentRequest(t, f.Handler, http.MethodPut, open+"/acks/archive", body, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 		for _, path := range []string{hidden, missing} {
-			apitest.WantAccess(t, "person cannot see the project", f.Send(t, http.MethodGet, path, nil, apitest.AccessFull), http.StatusNotFound, apicode.ProjectNotFound)
-			apitest.WantAccess(t, "agent cannot see the project", read(path, agent), http.StatusNotFound, apicode.ProjectNotFound)
-			apitest.WantAccess(t, "person cannot acknowledge for an unseen project", f.Send(t, http.MethodPut, path+"/acks/archive", body, apitest.AccessFull),
-				http.StatusNotFound, apicode.ProjectNotFound)
-			apitest.WantAccess(t, "agent cannot acknowledge for an unseen project", apitest.AgentRequest(t, f.Handler, http.MethodPut, path+"/acks/archive", body, agent),
-				http.StatusNotFound, apicode.ProjectNotFound)
+			privacyTestRefusal(t, f.Send(t, http.MethodGet, path, nil, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
+			privacyTestRefusal(t, read(path, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
+			privacyTestRefusal(t, f.Send(t, http.MethodPut, path+"/acks/archive", body, apitest.AccessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
+			privacyTestRefusal(t, apitest.AgentRequest(t, f.Handler, http.MethodPut, path+"/acks/archive", body, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 		}
 	}
 	empty := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
@@ -153,7 +154,7 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 		privacyTestRefusal(t, ack(version, "OPEN", "transcripts", "held", 8), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 		privacyTestRefusal(t, ack(version, "OPEN", "archive", "held", 7), http.StatusConflict, stale)
 		privacyTestRefusal(t, ack(version, "OTHER", "archive", "held", 8), http.StatusConflict, stale)
-		privacyTestRefusal(t, ack(version, "ABSENT", "archive", "held", 8), http.StatusConflict, stale)
+		privacyTestRefusal(t, ack(version, "ABSENT", "archive", "held", 8), http.StatusNotFound, "PROJECT_NOT_FOUND")
 		apitest.WantAccess(t, "an invalid hold is refused", ack(version, "OPEN", "archive", "unknown", 8), http.StatusBadRequest, apicode.InvalidBody)
 	}
 	wantRows(0)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -53,6 +54,7 @@ func (s *server) checkDefinitionAccess(ctx context.Context, id, person string, c
 	if err != nil {
 		return err
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	var visible bool
 	if err := s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 `+visibleDefinitionByID+`)`,
 		id, person, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
@@ -64,9 +66,11 @@ func (s *server) checkDefinitionAccess(ctx context.Context, id, person string, c
 	return nil
 }
 
-func (s *server) runDefinition(run definitionRun, record *reviewer.Record, caller model.Actor) {
+func (s *server) runDefinition(request context.Context, run definitionRun, record *reviewer.Record, caller model.Actor) {
 	lifetime := s.PostContext()
-	ctx, cancel := s.Clock().WithDeadline(lifetime, run.started.Add(s.defineBound()))
+	defining, endDefining := runlimit.Within(request, lifetime)
+	defer endDefining()
+	ctx, cancel := s.Clock().WithDeadline(defining, run.started.Add(s.defineBound()))
 	defer cancel()
 	stop := modelrun.Beat(ctx, core.RunHeartbeat, s.Clock(), func(ctx context.Context) error {
 		_, err := s.Deps.Store.Pool.Exec(ctx, `
@@ -129,9 +133,20 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 			failure = "Dispatch could not define these words"
 		}
 	}
-	finish, cancelFinish := context.WithTimeout(lifetime, 5*time.Second)
+	served := ""
+	if len(defined.Calls) != 0 {
+		call := defined.Calls[len(defined.Calls)-1]
+		served = lineending.ToLF(cmp.Or(call.Served, call.Deployment))
+	}
+	finish, cancelFinish := context.WithTimeout(ctx, limitedRunEnding)
 	defer cancelFinish()
-	if err := s.finishDefinition(finish, run, defined, failure); err != nil {
+	err := s.finishDefinition(finish, run, defined, served, failure)
+	if err != nil && ctx.Err() != nil {
+		settle, cancelSettle := context.WithTimeout(lifetime, limitedRunEnding)
+		defer cancelSettle()
+		err = s.finishDefinition(settle, run, reviewer.Defined{Calls: defined.Calls}, "", cmp.Or(failure, definitionStopped))
+	}
+	if err != nil {
 		s.Log().Warn("dispatch: finish a definition", "definition", run.id, "error", err)
 	}
 }
@@ -158,7 +173,7 @@ func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun)
 	return &record, err
 }
 
-func (s *server) finishDefinition(ctx context.Context, run definitionRun, defined reviewer.Defined, failure string) error {
+func (s *server) finishDefinition(ctx context.Context, run definitionRun, defined reviewer.Defined, served, failure string) error {
 	if defined.Definitions == nil {
 		defined.Definitions = []reviewer.Definition{}
 	}
@@ -188,9 +203,8 @@ func (s *server) finishDefinition(ctx context.Context, run definitionRun, define
 	if err != nil {
 		return err
 	}
-	if len(defined.Calls) != 0 {
-		call := defined.Calls[len(defined.Calls)-1]
-		if err := s.Deps.Store.UpdateDefineUseModel(ctx, tx, run.id, lineending.ToLF(cmp.Or(call.Served, call.Deployment))); err != nil {
+	if served != "" {
+		if err := s.Deps.Store.UpdateDefineUseModel(ctx, tx, run.id, served); err != nil {
 			return err
 		}
 	}
@@ -218,7 +232,9 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
-	claiming, cancel := s.Clock().WithTimeout(s.PostContext(), definitionClaimWait)
+	resuming, endResuming := runlimit.Within(ctx, s.PostContext())
+	defer endResuming()
+	claiming, cancel := s.Clock().WithTimeout(resuming, definitionClaimWait)
 	defer cancel()
 	run := definitionRun{id: id, person: person, model: s.Deps.RewriteDefine.Config.Model}
 	var ended bool
@@ -239,7 +255,7 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
 	if !ended {
-		s.Detached.Go(func() { s.runDefinition(run, nil, model.Actor{}) })
+		s.Detached.Go(func() { s.runDefinition(ctx, run, nil, model.Actor{}) })
 	}
 	return nil
 }
@@ -258,11 +274,12 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	r = core.ObserveAndClearAuthTime(r)
 	options := draftstream.Options{Poll: draftstream.Poll, Bound: s.defineBound(), Clock: s.Clock()}
 	statement := `
 		select draft, ` + pendingDefinition + `, (` + pendingDefinition + ` and ` + core.StoppedRun("d", options.Bound) + `)
 		from definitions d where id = $1 and person = $2 and ` + core.DefinitionVisible("d", "$3")
-	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
+	draftstream.Serve(w, r, options, s.WhileCallerStands(r, func(ctx context.Context) (json.RawMessage, bool, error) {
 		var draft json.RawMessage
 		var pending, stopped bool
 		viewer, err := s.ViewerOf(ctx, caller)
@@ -278,7 +295,7 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 			return nil, false, s.resumeDefinition(ctx, id, person.ID)
 		}
 		return draft, false, nil
-	})
+	}))
 }
 
 func (s *server) resumeStoppedDefinitions(ctx context.Context) {

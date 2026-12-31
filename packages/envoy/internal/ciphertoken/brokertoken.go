@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
@@ -107,6 +109,14 @@ type Caller struct {
 	PathProblem     string
 	PathInstall     string
 	ListDiffers     string
+	// SessionUse is what the token stores of the use of Session that it was issued for
+	// (Introspection.SessionUse), and the caller's own copy. It says nothing of what the caller may
+	// do: Person and ProjectScope can spell the same facts otherwise. It is nil where the broker sent
+	// none, and where it sent one that is not this token's.
+	SessionUse *oauthwire.SessionUse `json:"-"`
+
+	IssuedProjects    []string
+	ProjectsCheckedAt int64
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
@@ -123,14 +133,15 @@ type Options struct {
 	AddressLimit ratelimit.Limit
 	// No deadline is ever an instant the broker wrote: an answer's 'exp' and not_held_until
 	// describe it and time nothing.
-	Now               func() time.Time
-	Logger            *slog.Logger
-	ServesReadOnly    bool
-	ServesResults     bool
-	ServesApproveOnly bool
-	ServesDelegation  bool
-	ServesDeploys     bool
-	AsksStoredPath    bool
+	Now                 func() time.Time
+	Logger              *slog.Logger
+	ServesReadOnly      bool
+	ServesResults       bool
+	ServesApproveOnly   bool
+	ServesDelegation    bool
+	ServesDeploys       bool
+	AsksStoredPath      bool
+	AsksCurrentProjects bool
 }
 
 type Verifier struct {
@@ -154,12 +165,13 @@ type Verifier struct {
 	began time.Time
 	arm   WaitArm
 
-	servesReadOnly    bool
-	servesResults     bool
-	servesApproveOnly bool
-	servesDelegation  bool
-	servesDeploys     bool
-	asksStoredPath    bool
+	servesReadOnly      bool
+	servesResults       bool
+	servesApproveOnly   bool
+	servesDelegation    bool
+	servesDeploys       bool
+	asksStoredPath      bool
+	asksCurrentProjects bool
 }
 
 type proofOrigin struct {
@@ -233,12 +245,13 @@ func New(options Options) (*Verifier, error) {
 		elapsed:   func() time.Duration { return now().Sub(began) },
 		began:     began,
 
-		servesReadOnly:    options.ServesReadOnly,
-		servesResults:     options.ServesResults,
-		servesApproveOnly: options.ServesApproveOnly,
-		servesDelegation:  options.ServesDelegation,
-		servesDeploys:     options.ServesDeploys,
-		asksStoredPath:    options.AsksStoredPath,
+		servesReadOnly:      options.ServesReadOnly,
+		servesResults:       options.ServesResults,
+		servesApproveOnly:   options.ServesApproveOnly,
+		servesDelegation:    options.ServesDelegation,
+		servesDeploys:       options.ServesDeploys,
+		asksStoredPath:      options.AsksStoredPath,
+		asksCurrentProjects: options.AsksCurrentProjects,
 	}, nil
 }
 
@@ -435,7 +448,17 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	if answer.Thumbprint == "" {
 		return Caller{}, ErrKeyMismatch
 	}
-	shape, run := shapeOf(answer)
+	issued := answer
+	if answer.IssuedProjects != nil {
+		if answer.Projects == nil {
+			return Caller{}, ErrNotASession
+		}
+		if slices.ContainsFunc(answer.Projects, func(project string) bool { return !slices.Contains(answer.IssuedProjects, project) }) {
+			return Caller{}, ErrNotASession
+		}
+		issued.Projects = answer.IssuedProjects
+	}
+	shape, run := shapeOf(issued)
 	named := oauthwire.BaseProjectScope(answer.ProjectScope) == ProjectScopeNamed
 	jobScope := answer.ProjectScope == ProjectScopeNamed || answer.ProjectScope == ProjectScopePublic
 	cut, cutErr := cutOf(answer)
@@ -444,10 +467,10 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
 		(shape == shapeDelegated && !servesDelegation) ||
 		(shape == shapeDeploys && !servesDeploys) ||
-		(named && len(answer.Projects) > 1) ||
-		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
-		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
-		oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
+		(named && len(issued.Projects) > 1) ||
+		(named && answer.Person == "" && len(issued.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
+		(answer.Person == "" && len(issued.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
+		oauthwire.ValidProjects(issued.Projects) != nil || oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
 		return Caller{}, ErrNotASession
 	}
 	return callerOf(answer, shape, run, cut), nil
@@ -508,7 +531,9 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 			}
 			giveBack = back
 		}
-		answer, sent, err := v.introspect(context.WithoutCancel(ctx), token)
+		work, end := runlimit.Outliving(ctx)
+		defer end()
+		answer, sent, err := v.introspect(work, token)
 		if err != nil {
 			return timedAnswer{}, err
 		}

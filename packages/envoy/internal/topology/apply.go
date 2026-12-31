@@ -68,6 +68,13 @@ func unansweredWrite(err error, changes ...Change) error {
 // nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
 // removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
 //
+// A store that carries an identity (topology.Store.CarriesStreamID) is made with a new random one
+// (NewStream). Apply keeps the identity such a store holds and its metadata keys that start
+// topology.RecoveryMetadataPrefix. To such a store that holds no identity it gives one derived from
+// the store's name and creation time, which nats-server changes on no update, so two calls that find
+// the same store give it the same one. Where another call made the store after the read, Apply reads
+// it again and keeps the identity it holds.
+//
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
 // less, no limit, is the highest: a lower per-subject limit deletes stored messages at once
@@ -117,18 +124,27 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	if !found {
-		if err := makeStream(ctx, conn, store.Config()); err != nil {
+		err := makeStream(ctx, conn, NewStream(store))
+		switch {
+		case err == nil:
+			changes := []Change{{Stream: name}}
+			for _, consumer := range store.Consumers {
+				change, err := makeConsumer(ctx, conn, name, consumer)
+				if err != nil {
+					return changes, nil, unansweredWrite(err, Change{Stream: name, Consumer: consumer.Config.Durable})
+				}
+				changes = append(changes, change)
+			}
+			return changes, nil, nil
+		case store.CarriesStreamID() && isAPIError(err, errCodeStreamNameExists):
+			held, _, code, err = heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err)
+			eventline.APIErrorCode("applyStore", "STREAM.INFO", code)
+			if err != nil {
+				return nil, nil, err
+			}
+		default:
 			return nil, nil, unansweredWrite(err, Change{Stream: name})
 		}
-		changes := []Change{{Stream: name}}
-		for _, consumer := range store.Consumers {
-			change, err := makeConsumer(ctx, conn, name, consumer)
-			if err != nil {
-				return changes, nil, unansweredWrite(err, Change{Stream: name, Consumer: consumer.Config.Durable})
-			}
-			changes = append(changes, change)
-		}
-		return changes, nil, nil
 	}
 	compared, err := compareStream(store, held)
 	if err != nil {

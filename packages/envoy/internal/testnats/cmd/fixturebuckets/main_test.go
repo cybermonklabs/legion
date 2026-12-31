@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -42,6 +43,43 @@ func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
 	}
 	if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != 0 {
 		t.Fatalf("private-projects stream configuration: %+v", info.Config)
+	}
+}
+
+func TestFixturebucketsGivesEachMakingOfPrivateProjectsItsOwnIdentity(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stream = "KV_envoy_private_projects"
+	provisioned := func() string {
+		t.Helper()
+		if err := run([]string{"-url", uri, "-private-projects"}, io.Discard, noFixtureEnv); err != nil {
+			t.Fatal(err)
+		}
+		info, err := js.StreamInfo(stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity := info.Config.Metadata[bus.StreamIDMetadataKey]
+		if identity == "" {
+			t.Fatalf("%s holds the metadata %v, want an identity", stream, info.Config.Metadata)
+		}
+		return identity
+	}
+	made := provisioned()
+	if again := provisioned(); again != made {
+		t.Fatalf("a second run changed the identity from %s to %s", made, again)
+	}
+	if err := js.DeleteStream(stream); err != nil {
+		t.Fatal(err)
+	}
+	if remade := provisioned(); remade == made {
+		t.Fatalf("the store made again holds the identity %s of the one it replaced", remade)
 	}
 }
 

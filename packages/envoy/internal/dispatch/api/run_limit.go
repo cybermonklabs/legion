@@ -1,0 +1,55 @@
+package api
+
+import (
+	"cmp"
+	"errors"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/runlimit"
+)
+
+const limitedRunEnding = 5 * time.Second
+
+func streamsEvents(route core.ApiRoute) bool {
+	return slices.Contains(route.Shape.OpaqueContentTypes, "text/event-stream")
+}
+
+func (s *server) limitRun(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if streamsEvents(route) {
+		return handler
+	}
+	return s.limitRequest(handler)
+}
+
+func (s *server) limitRequest(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, limited := runlimit.Of(r.Context()); limited {
+			handler(w, r)
+			return
+		}
+		limits := cmp.Or[clock.Clock](s.Deps.RunLimitClock, clock.Real())
+		limit := runlimit.Limit{Clock: limits, Until: limits.Now().Add(s.keyedRunLimit())}
+		connection := http.NewResponseController(w)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			s.limitConnection(connection.SetWriteDeadline, limit.Until)
+		} else {
+			s.limitConnection(connection.SetWriteDeadline, limit.Until.Add(core.KeyedBookkeeping))
+			if r.Body != nil && r.Body != http.NoBody {
+				s.limitConnection(connection.SetReadDeadline, limit.Until)
+			}
+		}
+		ctx, end := limit.End(r.Context())
+		defer end()
+		handler(w, r.WithContext(ctx))
+	}
+}
+
+func (s *server) limitConnection(set func(time.Time) error, until time.Time) {
+	if err := set(until); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		s.Log().Warn("dispatch: a request could not set its connection's deadline", "error", err)
+	}
+}

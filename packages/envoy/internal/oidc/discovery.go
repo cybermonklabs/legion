@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 var ErrIssuerUnavailable = errors.New("oidc: the issuer cannot be reached")
@@ -88,12 +89,15 @@ func (d *discovery[T]) join(ctx context.Context, bound bool) (T, error) {
 			if value, err, settled := d.settled(); settled {
 				return value, err
 			}
-			base := context.WithoutCancel(ctx)
+			base := ctx
 			if bound {
 				if ctx.Err() != nil {
 					return zero, fmt.Errorf("%w: %w", errLoopEnded, d.ended(ctx, nil))
 				}
-				base = ctx
+			} else {
+				var end context.CancelFunc
+				base, end = runlimit.Outliving(ctx)
+				defer end()
 			}
 			attemptCtx, cancel := d.attemptContext(base)
 			defer cancel()

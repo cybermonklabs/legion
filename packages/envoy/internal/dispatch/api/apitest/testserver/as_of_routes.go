@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -53,7 +54,18 @@ func RowAnswersAsOf(route core.ApiRouteForTest) bool {
 	return route.Method == http.MethodGet && DeclaredClass(route).AsOf == core.AsOfAnswersForTest
 }
 
-func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
+// ListedAccountTokens mints a service token for the account that each caller kind with a service list
+// names, for a server whose lists hold apitest's accounts.
+func ListedAccountTokens(t *testing.T, issuer *apitest.ServiceTokenIssuer) map[core.CallerKind]string {
+	t.Helper()
+	return map[core.CallerKind]string{
+		core.CallerProjectRepositoryReaderForTest: issuer.MintAs(t, apitest.ProjectRepositoryReader),
+		core.CallerAccessAccountForTest:           issuer.MintAs(t, apitest.TourAccessAccount),
+		core.CallerPrivacyStoreForTest:            issuer.MintAs(t, apitest.PrivacyTestStoreSubject),
+	}
+}
+
+func AsOfProbe(route core.ApiRouteForTest, query string, accounts map[core.CallerKind]string) *http.Request {
 	target := ReadOnlyProbePath(route.Pattern)
 	if query != "" {
 		target += "?" + query
@@ -61,8 +73,8 @@ func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
 	request := httptest.NewRequest(route.Method, target, strings.NewReader(RouteProbeBody(route)))
 	request.Header.Set("Content-Type", "application/json")
 	switch route.Caller.Kind {
-	case core.CallerProjectRepositoryReaderForTest:
-		request.Header.Set("Authorization", "Bearer "+reader)
+	case core.CallerProjectRepositoryReaderForTest, core.CallerAccessAccountForTest, core.CallerPrivacyStoreForTest:
+		request.Header.Set("Authorization", "Bearer "+accounts[route.Caller.Kind])
 	case core.CallerServiceAloneForTest:
 		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, CoveredRepositoriesReader))
 	case core.CallerExclusionRosterReaderForTest:

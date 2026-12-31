@@ -68,7 +68,7 @@ func (s *server) judgeApprovalRequest(ctx context.Context, q core.Queryer, calle
 		return nil, err
 	}
 	judged := asking.RequestedOver(open, documents)
-	if _, err := s.Deps.SpecForm.RefuseSpecForm(ctx, q, judged, specform.ActRequest); err != nil {
+	if _, err := s.Deps.SpecForm.RefuseSpecForm(ctx, q, nil, judged, specform.ActRequest); err != nil {
 		return nil, err
 	}
 	if open != nil {

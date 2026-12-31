@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "routes_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "api_codes_test.go",
         "api_version_test.go",
@@ -49,6 +50,7 @@ go_test(
         "metrics_horizon_test.go",
         "metrics_sockets_test.go",
         "no_reach_test.go",
+        "openapi_closed_sets_test.go",
         "openapi_layer_codes_test.go",
         "openapi_problems_test.go",
         "openapi_serve_test.go",
@@ -130,6 +132,7 @@ go_test(
         "routes_v2_tour_test.go",
         "routes_v2_tour_threads_test.go",
         "routes_versions_test.go",
+        "run_limit_test.go",
         "served_origins_proof_test.go",
         "served_origins_readers_test.go",
         "server_background_test.go",
@@ -195,9 +198,10 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -287,6 +291,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",

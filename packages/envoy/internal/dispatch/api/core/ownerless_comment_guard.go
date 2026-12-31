@@ -80,7 +80,7 @@ func namesLaterPost(ctx context.Context, q Queryer, requested string) (bool, err
 }
 
 func (s *Server) OwnerlessRefusalAfterBody(r *http.Request, requested string) error {
-	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), KeyedBookkeeping)
+	ctx, cancel := s.OutlivingFor(r.Context(), KeyedBookkeeping)
 	defer cancel()
 	return s.OwnerlessRefusal(ctx, s.Database(), requested)
 }

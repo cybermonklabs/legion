@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -204,15 +205,18 @@ func (c *Client) Revoke(ctx context.Context, accessToken string) error {
 }
 
 func (c *Client) do(request *http.Request) (int, []byte, error) {
+	var connected atomic.Bool
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
 	response, err := c.http.Do(request)
 	if err != nil {
 		var failed *url.Error
 		if errors.As(err, &failed) {
 			err = failed.Err
 		}
-		var dial *net.OpError
-		if errors.As(err, &dial) && dial.Op == "dial" {
-			return 0, nil, fmt.Errorf("%w: %v", ErrUnsent, dial.Err)
+		if !connected.Load() {
+			return 0, nil, fmt.Errorf("%w: %w", ErrUnsent, err)
 		}
 		return 0, nil, fmt.Errorf("GitHub did not answer %s %s: %w", request.Method, request.URL.Path, err)
 	}

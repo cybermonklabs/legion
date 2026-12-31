@@ -18,7 +18,7 @@ const (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 71,
+	Order: 74,
 	Settings: []setting{
 		{Name: accessListKeySetting, File: true, Required: "no", Default: "Dispatch gives no access list and keeps none outside its database",
 			Description: "The private key with which Dispatch signs the list of who may see which project (`POST /api/v2/access/list`) and the copy that it keeps in the NATS bucket `envoy_access_list`: the 32-byte P-256 scalar in base64url without padding. The list also needs NATS with a credential other than a static user, and `ENVOY_MACHINE_ID`. The line `dispatch: signs the access list` at the start names the public key, which each service that follows the list has to be given."},

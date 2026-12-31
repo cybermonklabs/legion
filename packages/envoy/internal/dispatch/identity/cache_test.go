@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -828,4 +829,24 @@ func TestAJoinedReadPastItsBoundIsLoggedOnce(t *testing.T) {
 				record["bound"], record["error"], identityReadTimeout, context.DeadlineExceeded.Error())
 		}
 	})
+}
+
+func TestAJoinedReadOutlivesItsClientAndEndsAtItsRequestsLimit(t *testing.T) {
+	t.Parallel()
+	runs := clocktest.New(cacheStart)
+	client, leave := context.WithCancel(t.Context())
+	defer leave()
+	request, end := (runlimit.Limit{Clock: runs, Until: cacheStart.Add(10 * time.Minute)}).End(client)
+	defer end()
+	seen := make(chan [2]error, 1)
+	_, _ = NewCache(clocktest.New(cacheStart)).join(request, cacheKey{login: "alice@d.example"}, 0, func(ctx context.Context, _ Read) (any, error) {
+		leave()
+		left := ctx.Err()
+		runs.Advance(10 * time.Minute)
+		seen <- [2]error{left, ctx.Err()}
+		return nil, ctx.Err()
+	}, nil)
+	if got := testwait.Receive(t, "the joined read", seen); got[0] != nil || !errors.Is(got[1], context.DeadlineExceeded) {
+		t.Fatalf("the joined read ended with %v as its client left and %v at the limit, want nil and its deadline passed", got[0], got[1])
+	}
 }

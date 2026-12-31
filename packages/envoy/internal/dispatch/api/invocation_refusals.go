@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 func (s *server) addInvocationStepsToRefusals(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -153,7 +154,7 @@ func (s *server) withInvocationRefusalSteps(r *http.Request, member string, body
 	if !ok || !noted.Known {
 		return nil, false
 	}
-	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
+	ctx, cancel := runlimit.OutlivingFor(r.Context(), s.Clock(), core.KeyedBookkeeping)
 	defer cancel()
 	steps, err := s.durableInvocationSteps(ctx, requestKeyLogin(noted.Caller.Actor, noted.Caller.Human), input, generation)
 	if err != nil {

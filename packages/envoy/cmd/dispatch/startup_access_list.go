@@ -33,7 +33,7 @@ func (state *startupState) prepareAccessList() (closeBucket func()) {
 		return func() {}
 	}
 	outside, err := envoybus.ConnectAccessList("dispatch-access-list", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential,
-		natsgrant.DispatchReplyPrefix(state.boot.MachineID))
+		natsgrant.DispatchReplyPrefix(state.boot.MachineID), state.natsTries.After(state.natsClient))
 	if err != nil {
 		slog.Error("dispatch: connect to the access list's bucket", "error", err)
 		state.exitBoot()

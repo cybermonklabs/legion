@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const CallTimeout = 5 * time.Second
@@ -30,22 +31,12 @@ type Client struct {
 	metadata brokerMetadata
 }
 
-type Option func(*Client)
-
-func WithTimeout(timeout time.Duration) Option {
-	return func(c *Client) { c.HTTP.Timeout = timeout }
-}
-
-func New(baseURL, tokenFile string, options ...Option) *Client {
-	client := &Client{
+func New(baseURL, tokenFile string) *Client {
+	return &Client{
 		URL:     strings.TrimSuffix(baseURL, "/"),
 		Account: ciphertoken.NewAccountToken(TokenFileSetting, tokenFile),
 		HTTP:    &http.Client{Timeout: CallTimeout},
 	}
-	for _, option := range options {
-		option(client)
-	}
-	return client
 }
 
 const TokenFileSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
@@ -245,7 +236,9 @@ func (c *Client) Capabilities(ctx context.Context) Capabilities {
 		if served, fresh := c.metadata.fresh(); fresh {
 			return served, nil
 		}
-		served, err := c.readMetadata(context.WithoutCancel(ctx))
+		reading, endReading := runlimit.Outliving(ctx)
+		defer endReading()
+		served, err := c.readMetadata(reading)
 		if err != nil {
 			return Capabilities{}, err
 		}

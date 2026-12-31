@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -70,7 +71,7 @@ func newRig(t *testing.T, others ...testnats.GrantedUser) *rig {
 		('KITE', 'Kite', $3, $1, 'private'), ('LARK', 'Lark', $3, $2, 'public'), ('WREN', 'Wren', $3, null, 'public')`, olga, pavel, nora)
 	var public string
 	r.seed, public = testnats.User(t)
-	r.server = testnats.StartGranted(t, append(others, testnats.GrantedUser{Public: public, Grant: serverGrant(natsgrant.Dispatch(machine))})...)
+	r.server = testnats.StartGranted(t, append(others, testnats.GrantedUser{Public: public, Grant: serverGrant(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()))})...)
 	admin := testnats.Connect(t, r.server.AdminURL, nats.CustomInboxPrefix("_ADMIN"))
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(testnats.MaxWait(t))

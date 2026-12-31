@@ -31,10 +31,10 @@ func TestEveryListenerModeReadsThePrivacyAnswerButOnlyDispatchWritesIt(t *testin
 		read    func(context.Context, *bus.Client) (bus.LeaderEntry, error)
 		seed    string
 	}{
-		{name: "listener", grant: streamNamesServerGrant(natsgrant.Listener(machine)), read: bus.ReadPrivacyAnswer},
-		{name: "listener host", grant: streamNamesServerGrant(natsgrant.ListenerHost(machine)), read: bus.ReadPrivacyAnswer},
-		{name: "webhook", grant: streamNamesServerGrant(natsgrant.WebhookListener(machine)), read: bus.ReadPrivacyAnswer},
-		{name: "webhook host", grant: streamNamesServerGrant(natsgrant.WebhookListenerHost(machine)), read: bus.ReadPrivacyAnswer},
+		{name: "listener", grant: streamNamesServerGrant(natsgrant.Listener(machine, storeWords)), read: bus.ReadPrivacyAnswer},
+		{name: "listener host", grant: streamNamesServerGrant(natsgrant.ListenerHost(machine, storeWords)), read: bus.ReadPrivacyAnswer},
+		{name: "webhook", grant: streamNamesServerGrant(natsgrant.WebhookListener(machine, storeWords)), read: bus.ReadPrivacyAnswer},
+		{name: "webhook host", grant: streamNamesServerGrant(natsgrant.WebhookListenerHost(machine, storeWords)), read: bus.ReadPrivacyAnswer},
 		{name: "host", grant: streamNamesServerGrant(natsgrant.Host(machine)), read: bus.ReadPrivacyAnswerOnOwnInbox},
 		{name: "static listener fixture", grant: testnats.ListenerGrant(t, machine), read: bus.ReadPrivacyAnswer},
 		{name: "static host fixture", grant: testnats.HostGrant(t, machine), read: bus.ReadPrivacyAnswerOnOwnInbox},
@@ -43,7 +43,7 @@ func TestEveryListenerModeReadsThePrivacyAnswerButOnlyDispatchWritesIt(t *testin
 		}},
 	}
 	dispatchSeed, dispatchKey := testnats.User(t)
-	dispatchGrant := natsgrant.Dispatch(machine)
+	dispatchGrant := natsgrant.Dispatch(machine, storeWords)
 	dispatchGrant.Publish = append(dispatchGrant.Publish, natsgrant.PrivateProjectsWrite()...)
 	users := []testnats.GrantedUser{{Public: dispatchKey, Grant: streamNamesServerGrant(dispatchGrant)}}
 	for i := range rows {
@@ -56,7 +56,7 @@ func TestEveryListenerModeReadsThePrivacyAnswerButOnlyDispatchWritesIt(t *testin
 	require.NoError(t, err)
 	users = append(users, testnats.GrantedUser{Public: sessionKey, Grant: streamNamesServerGrant(session)})
 	refusedSeed, refusedKey := testnats.User(t)
-	refusedGrant := natsgrant.Listener(machine)
+	refusedGrant := natsgrant.Listener(machine, storeWords)
 	refusedGrant.Publish = slices.DeleteFunc(refusedGrant.Publish, func(subject string) bool {
 		return subject == "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer"
 	})
@@ -138,7 +138,10 @@ func TestEveryListenerModeReadsThePrivacyAnswerButOnlyDispatchWritesIt(t *testin
 			return map[string]bus.ProjectPrivacy{"PRIV": {Explained: true, Newest: revision, NewestState: state}}, nil
 		}
 	}
-	synced, err := old.Sync(ctx, newestSwitch(1, "committed"))
+	prepared := func(context.Context, []bus.MissingProject) (map[string]bus.ProjectPrivacy, error) {
+		return newestSwitch(1, "committed")(ctx, nil)
+	}
+	synced, err := old.Sync(ctx, newestSwitch(1, "committed"), prepared)
 	require.NoError(t, err)
 	require.Equal(t, []string{"PRIV"}, synced.Put)
 	synced, err = old.Sync(ctx, newestSwitch(2, "cancelled"))
@@ -164,8 +167,8 @@ func newPrivacyAnswerHub(t *testing.T, machine string) privacyAnswerHub {
 	dispatchSeed, dispatchKey := testnats.User(t)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: hostKey, Grant: streamNamesServerGrant(natsgrant.Host(machine))},
-		testnats.GrantedUser{Public: listenerKey, Grant: streamNamesServerGrant(natsgrant.Listener(machine))},
-		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine))},
+		testnats.GrantedUser{Public: listenerKey, Grant: streamNamesServerGrant(natsgrant.Listener(machine, storeWords))},
+		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine, storeWords))},
 	)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)

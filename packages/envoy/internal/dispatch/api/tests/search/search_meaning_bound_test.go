@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -38,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -1756,7 +1758,8 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 // (statementTrace.holdStart) until message_blocks, which its page read names, is held
 // (holdKeywordStatements), and then waits on that lock, which is how the test sees in Postgres
 // that the hedge started it. The meaning answer is then let go. The bound is an hour, so no bound
-// ends either statement however long a loaded machine takes over these steps.
+// ends either statement however long a loaded machine takes over these steps. The search carries a
+// run limit of an hour, which the test ends, so the answer itself ends no statement.
 //
 // The control row is the same search on a server that leaves the losing keyword read running
 // (server.keepLosingKeywordRead): there the backend still waits on the lock once the search has
@@ -1784,7 +1787,9 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 			answerHeld := w.Trace.HoldRollbackAfter(t, meaning)
 			startHeld := w.Trace.HoldStart(t, keyword)
 			mark := len(w.Trace.Recorded())
-			answered := w.Search(t.Context())
+			limited, endLimit := runlimit.Limit{Clock: clock.Real(), Until: time.Now().Add(time.Hour)}.End(t.Context())
+			defer endLimit()
+			answered := w.Search(limited)
 			testwait.Receive(t, "the meaning statement's transaction to end, its answer held from the search", answerHeld.Reached())
 			testwait.Receive(t, "the hedge to start the keyword statement", startHeld.Reached())
 			releaseKeyword := holdKeywordStatements(t, w.Database)

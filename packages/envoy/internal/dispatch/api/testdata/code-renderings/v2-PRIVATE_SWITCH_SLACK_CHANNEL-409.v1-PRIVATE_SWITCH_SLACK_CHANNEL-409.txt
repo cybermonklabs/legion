@@ -1,0 +1,3 @@
+v1 v2 PRIVATE_SWITCH_SLACK_CHANNEL 409, v1 PRIVATE_SWITCH_SLACK_CHANNEL 409	409	application/json	{}	{"code":"PRIVATE_SWITCH_SLACK_CHANNEL","error":"m"}
+v2 problem v2 PRIVATE_SWITCH_SLACK_CHANNEL 409, v1 PRIVATE_SWITCH_SLACK_CHANNEL 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#private_switch_slack_channel","title":"Conflict","status":409,"detail":"m","code":"PRIVATE_SWITCH_SLACK_CHANNEL","error":"m"}
+v2 v2 PRIVATE_SWITCH_SLACK_CHANNEL 409, v1 PRIVATE_SWITCH_SLACK_CHANNEL 409	409	application/json	{}	{"code":"PRIVATE_SWITCH_SLACK_CHANNEL","error":"m"}

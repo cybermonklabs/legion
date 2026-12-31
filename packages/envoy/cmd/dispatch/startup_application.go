@@ -35,6 +35,9 @@ func (startup *startupState) buildAppContext() bool {
 		built.CIStamps = ciRecordStamps{records: windowRecords}
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
+	if startup.privateSwitches != nil {
+		built.PrivateSwitches = startup.privateSwitches
+	}
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)

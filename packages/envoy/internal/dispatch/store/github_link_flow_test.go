@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,9 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -237,6 +240,45 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		}
 	})
 
+	for _, committed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the request's limit passes at the commit, committed %t", committed), func(t *testing.T) {
+			subject := fmt.Sprintf("limited-%t", committed)
+			first, replaced := claimed(t, subject)
+			if err := connections.CompleteLink(t.Context(), first, user, replaced, nil); err != nil {
+				t.Fatalf("the link the completion replaces: %v", err)
+			}
+			claim, tokens := claimed(t, subject)
+			tokens.AccessToken = subject + "_again_access_not_a_secret"
+			start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+			runs := clocktest.New(start)
+			request, endRequest := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(t.Context())
+			defer endRequest()
+			if committed {
+				fault.AfterCommit = func() { runs.Advance(10 * time.Minute) }
+				defer func() { fault.AfterCommit = nil }()
+				fault.Arm(commitfaulttest.LostAnswer, "")
+			} else {
+				request = WithBeforeCommit(request, func(context.Context, pgx.Tx) error {
+					runs.Advance(10 * time.Minute)
+					return nil
+				})
+			}
+			provider := &heldProvider{}
+			err := connections.CompleteLink(request, claim, user, tokens, provider)
+			if ended := request.Err(); !errors.Is(ended, context.DeadlineExceeded) {
+				t.Fatalf("the request after its completion: %v, want its limit passed", ended)
+			}
+			_, revoked := provider.seen()
+			held := holding(t, claim.Principal)
+			if committed && (err != nil || held != tokens.AccessToken || !slices.Equal(revoked, []string{replaced.AccessToken})) {
+				t.Errorf("the committed completion answered %v, holds %q and revoked %q; want nil, its own token and the replaced one revoked", err, held, revoked)
+			}
+			if !committed && (err == nil || errors.Is(err, ErrGitHubLinkOutcomeUnknown) || held != replaced.AccessToken || len(revoked) != 0) {
+				t.Errorf("the uncommitted completion answered %v, holds %q and revoked %q; want its commit error, the earlier token and nothing revoked", err, held, revoked)
+			}
+		})
+	}
+
 	t.Run("held", func(t *testing.T) {
 		claim, tokens := claimed(t, "held")
 		principal := claim.Principal
@@ -316,16 +358,18 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 	})
 
 	t.Run("unknown", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		defer cancel()
 		claim, tokens := claimed(t, "unknown")
+		ctx, call := heldCallContext(t.Context())
+		call.stopRead = make(chan context.CancelFunc, 1)
 		principal := claim.Principal
 		answered := make(chan error, 1)
 		fault.Arm(commitfaulttest.Held, "")
 		go func() { answered <- connections.CompleteLink(ctx, claim, user, tokens, nil) }()
 		held := testwait.Receive(t, "the completion's held COMMIT", fault.Held)
-		if err := testwait.Receive(t, "the completion's answer past its deadline", answered); !errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
-			t.Fatalf("a completion whose outcome no read settled before its deadline: %v, want ErrGitHubLinkOutcomeUnknown", err)
+		call.awaitQueuedBehindItsCommit(t, database, answered)
+		testwait.Receive(t, "the completion's settlement read to cancel", call.stopRead)()
+		if err := testwait.Receive(t, "the completion's answer after its settlement read ends", answered); !errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
+			t.Fatalf("a completion whose held commit no read settled: %v, want ErrGitHubLinkOutcomeUnknown", err)
 		}
 		if err := held.Release(); err != nil {
 			t.Fatal(err)
@@ -343,6 +387,7 @@ type heldCallKey struct{}
 type heldCall struct {
 	commitPID atomic.Uint32
 	latestPID atomic.Uint32
+	stopRead  chan context.CancelFunc
 }
 
 func heldCallContext(ctx context.Context) (context.Context, *heldCall) {
@@ -362,6 +407,25 @@ func (heldCallWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 }
 
 func (heldCallWatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (heldCallWatch) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if call, watched := ctx.Value(heldCallKey{}).(*heldCall); watched && call.stopRead != nil {
+		for _, query := range data.Batch.QueuedQueries {
+			if strings.Contains(query.SQL, "from github_pending_links") && strings.Contains(query.SQL, "for update") {
+				call.latestPID.Store(conn.PgConn().PID())
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				call.stopRead <- cancel
+				break
+			}
+		}
+	}
+	return ctx
+}
+
+func (heldCallWatch) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (heldCallWatch) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (call *heldCall) awaitQueuedBehindItsCommit(t *testing.T, database *Store, answered chan error) {
 	t.Helper()

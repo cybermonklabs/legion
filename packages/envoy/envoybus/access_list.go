@@ -14,13 +14,15 @@ type AccessList struct {
 }
 
 // ConnectAccessList connects in the background. The list arrives under replies, so replies is a prefix that no other login
-// subscribes (natsgrant.DispatchReplyPrefix).
-func ConnectAccessList(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, replies string) (*AccessList, error) {
+// subscribes (natsgrant.DispatchReplyPrefix). It tries each server once before it returns, unless an option of
+// bus.StartTries says otherwise.
+func ConnectAccessList(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, replies string, options ...bus.ConnectOption) (*AccessList, error) {
 	option, err := bus.WithProcessCredential(credential)
 	if err != nil {
 		return nil, err
 	}
-	client, err := bus.Connect(urls, append(connectOptions(name, environment), option, bus.WithInboxPrefix(replies))...)
+	options = append(options, connectOptions(name, environment)...)
+	client, err := bus.Connect(urls, append(options, option, bus.WithInboxPrefix(replies))...)
 	if err != nil {
 		return nil, err
 	}

@@ -147,8 +147,8 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			Message:  "a session may follow or unfollow only itself; acting for another session needs the person scope",
 			LateGate: (*Server).gatePathSession}
 	case CallerAccessAccountForAPI:
-		return CallerKindFacts{Name: "callerAccessAccount", Auth: "bearer", code: apicode.AccessAccountRequired, BrowserLate: true,
-			Services: serviceListAccessAccounts, LateRefusesUnlisted: true,
+		return CallerKindFacts{Name: "callerAccessAccount", Auth: "bearer", code: apicode.AccessAccountRequired,
+			Services: serviceListAccessAccounts, RefusesUnlisted: true,
 			Message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers"}
 	case CallerProjectRepositoryReaderForAPI:
 		return CallerKindFacts{Name: "callerProjectRepositoryReader", Auth: "any", code: apicode.ProjectRepositoryReaderRequired,
@@ -242,8 +242,8 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			}}
 	case CallerPrivacyStoreForAPI:
 		return CallerKindFacts{Name: "callerPrivacyStore", Auth: "any", code: apicode.PrivacyStoreRequired, Message: privacyStoreMessage,
-			Services: serviceListPrivacyStores, LateRefusesUnlisted: true,
-			LateRefuses: func(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
+			Services: serviceListPrivacyStores, RefusesUnlisted: true,
+			Refuses: func(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
 				named := r.PathValue(ProjectPrivacyStorePath)
 				return named != "" && named != s.PrivacyStoreOf(actor)
 			}}

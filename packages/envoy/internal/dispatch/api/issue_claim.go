@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 func takeRule(force bool) core.PersonRule {
@@ -77,11 +78,11 @@ func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at ti
 }
 
 type claimChange struct {
-	holder    *model.Actor
-	eventType string
-	previous  *model.IssueClaim
-	reason    string
-	changed   bool
+	holder   *model.Actor
+	kind     model.EventPayload[model.IssueClaimEventPayload]
+	previous *model.IssueClaim
+	reason   string
+	changed  bool
 }
 
 type claimApplied struct {
@@ -98,7 +99,8 @@ func (s *server) boundClaimWalk() string {
 }
 
 func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
-	walkCtx := context.WithoutCancel(ctx)
+	walkCtx, endWalk := runlimit.Outliving(ctx)
+	defer endWalk()
 	var managed bool
 	readErr, lostErr := core.ReadOnSavepoint(walkCtx, tx, core.ReadUnderBound(walkCtx, s.boundClaimWalk(), func(walk pgx.Tx) error {
 		var err error
@@ -163,7 +165,7 @@ func (s *server) claimWrite(
 		after.Claim = claim
 		after.LastSeq++
 		appended := new(model.Event)
-		event := core.ClaimEvent(change.eventType, key, actor, after, change.previous, change.reason, ancestors)
+		event := core.ClaimEvent(change.kind, key, actor, after, change.previous, change.reason, ancestors)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
 				return err
@@ -259,11 +261,11 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 			}
 		}
 		return claimChange{
-			holder:    &actor,
-			eventType: "issue.claimed",
-			previous:  previous,
-			reason:    reason,
-			changed:   true,
+			holder:   &actor,
+			kind:     model.IssueClaimed,
+			previous: previous,
+			reason:   reason,
+			changed:  true,
 		}, nil
 	})
 }
@@ -326,10 +328,10 @@ func (s *server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, act
 			return claimChange{}, blocked
 		}
 		return claimChange{
-			eventType: "issue.released",
-			previous:  before.Claim,
-			reason:    "released",
-			changed:   true,
+			kind:     model.IssueReleased,
+			previous: before.Claim,
+			reason:   "released",
+			changed:  true,
 		}, nil
 	})
 }

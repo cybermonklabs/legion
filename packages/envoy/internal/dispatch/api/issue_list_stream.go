@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -69,6 +70,7 @@ func setListStreamDeadline(controller *http.ResponseController, line accesslog.S
 
 func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *core.RouteRoster) {
 	line := accesslog.StartStream(r.Context())
+	deadline = runlimit.Before(r.Context(), deadline)
 	setListStreamDeadline(http.NewResponseController(w), line, deadline)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()

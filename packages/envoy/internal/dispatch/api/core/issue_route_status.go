@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 type RouteRoster struct {
@@ -116,7 +117,7 @@ func (s *Server) finishRouteRoster(ctx context.Context, stored storedRosterRead,
 	for {
 		if left > 0 {
 			if roster.Answered {
-				s.fetchRouteRosterAhead(left, now, seen)
+				s.fetchRouteRosterAhead(ctx, left, now, seen)
 			}
 			return roster, nil
 		}
@@ -131,7 +132,7 @@ func (s *Server) finishRouteRoster(ctx context.Context, stored storedRosterRead,
 		case cache.built.sent.After(seen) && cache.built.sent.After(rechecked):
 			rechecked = cache.built.sent
 		default:
-			fetch = s.startRouteRosterFetch(now, time.Time{})
+			fetch = s.startRouteRosterFetch(ctx, now, time.Time{})
 			storage = fetch.rosterStorage
 		}
 		ordinary := fetch != nil && fetch.ahead.IsZero()
@@ -178,7 +179,7 @@ func (s *Server) currentRouteRoster(ctx context.Context, read *queuedRouteRoster
 		}
 		fetch := cache.fetch
 		if fetch == nil {
-			fetch = s.startRouteRosterFetch(read.now, time.Time{})
+			fetch = s.startRouteRosterFetch(ctx, read.now, time.Time{})
 		}
 		cache.mu.Unlock()
 		if err := cache.await(ctx, fetch.answered); err != nil {
@@ -208,7 +209,7 @@ func (c *RosterCache) expires(roster RouteRoster) time.Time {
 	return roster.sent.Add(c.SilenceTTL)
 }
 
-func (s *Server) fetchRouteRosterAhead(left time.Duration, now, seen time.Time) {
+func (s *Server) fetchRouteRosterAhead(ctx context.Context, left time.Duration, now, seen time.Time) {
 	cache := &s.Rosters
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
@@ -216,10 +217,10 @@ func (s *Server) fetchRouteRosterAhead(left time.Duration, now, seen time.Time) 
 	if left > lead || cache.fetch != nil || cache.storing != nil || cache.built.sent.After(seen) || cache.failedAhead.Equal(seen) {
 		return
 	}
-	s.startRouteRosterFetch(now, seen)
+	s.startRouteRosterFetch(ctx, now, seen)
 }
 
-func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
+func (s *Server) startRouteRosterFetch(ctx context.Context, now, ahead time.Time) *rosterFetch {
 	fetch := &rosterFetch{
 		rosterStorage: &rosterStorage{stored: make(chan struct{})},
 		ahead:         ahead,
@@ -229,7 +230,9 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 	s.Detached.Begin(1)
 	s.GoReadWorker(func() {
 		defer s.Detached.Done()
-		s.fetchRouteRoster(s.Lifetime, fetch, now)
+		fetching, endFetching := runlimit.Within(ctx, s.Lifetime)
+		defer endFetching()
+		s.fetchRouteRoster(fetching, fetch, now)
 	})
 	return fetch
 }

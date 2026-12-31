@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -46,6 +47,7 @@ func (s *server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(r.Context()), s.issueStreamBound())
 	defer cancel()
 	deadline, _ := ctx.Deadline()
+	deadline = runlimit.Before(r.Context(), deadline)
 	stream := projectArtifactStream{
 		ctx: ctx, w: w, controller: http.NewResponseController(w),
 		line: accesslog.StartStream(r.Context()), nextObject: '[',

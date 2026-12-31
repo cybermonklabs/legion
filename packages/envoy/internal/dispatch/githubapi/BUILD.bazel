@@ -11,12 +11,15 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapi",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/reponame",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/runlimit",
     ],
 )
 
@@ -51,10 +54,12 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/internal/testwait",
     ],
 )

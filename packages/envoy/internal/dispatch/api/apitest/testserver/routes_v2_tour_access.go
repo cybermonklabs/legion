@@ -101,7 +101,7 @@ func accessTourSteps() []TourStep {
 				}
 			},
 			Missing: []TourMissing{
-				{Param: "key", Value: "NOPE", Code: apicode.PrivacyRevisionStale},
+				{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound},
 				{Param: "store", Value: "unlisted", Code: apicode.PrivacyStoreRequired},
 			},
 		},
@@ -118,7 +118,7 @@ func accessListQuestion(t *testing.T, tour *RouteTour) TourRequest {
 // which a step shows that its refused request wrote nothing.
 func tourWithAccessList(t *testing.T) (*RouteTour, TourRequest) {
 	t.Helper()
-	tour := newRouteTour(t, nil, true)
+	tour := newRouteTourOn(t, nil, nil, true)
 	question := accessListQuestion(t, tour)
 	if first := tour.Send(t, tour.RequireMounted(t, http.MethodPost, "/access/list"), question, ""); first.Code != http.StatusOK {
 		t.Fatalf("the first question for the access list: %d %s", first.Code, first.Body.String())

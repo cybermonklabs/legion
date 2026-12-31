@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "events",
     srcs = [
@@ -8,12 +10,14 @@ go_library(
         "horizon_sharing.go",
         "horizon_writers.go",
         "identity.go",
+        "nohooks.go",
         "observer.go",
         "owner_rows.go",
         "raise_ids.go",
         "repository_projects.go",
         "reset.go",
         "stream.go",
+        "testhooks.go",
         "thread_logins.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/events",
@@ -27,6 +31,7 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/runlimit",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
@@ -35,12 +40,15 @@ go_library(
 go_test(
     name = "events_test",
     srcs = [
+        "broker_hooks_test.go",
         "broker_revisions_test.go",
         "broker_test.go",
         "comment_delivery_test.go",
         "committed_test.go",
         "derived_test.go",
+        "horizon_hooks_test.go",
         "horizon_lag_test.go",
+        "horizon_run_limit_test.go",
         "horizon_test.go",
         "horizon_wait_test.go",
         "issue_newest_event_test.go",
@@ -60,6 +68,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",

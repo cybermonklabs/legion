@@ -39,7 +39,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	}
 	var changes []Change
 	if !found {
-		err := makeStream(ctx, conn, store.Config())
+		err := makeStream(ctx, conn, NewStream(store))
 		switch {
 		case err == nil:
 			changes = append(changes, Change{Stream: name})
@@ -96,13 +96,13 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	return changes, differences, nil
 }
 
-func heldAfterCreate(ctx context.Context, conn Requester, subject string, missing uint16, what string, refused error) (rawConfig, bool, int, error) {
+func heldAfterCreate(ctx context.Context, conn Requester, subject string, missing uint16, what string, refused error) (heldConfig, bool, int, error) {
 	held, found, code, err := readConfig(ctx, conn, subject, missing)
 	if err != nil {
-		return nil, false, code, fmt.Errorf("read %s again after its create: %w", what, err)
+		return heldConfig{}, false, code, fmt.Errorf("read %s again after its create: %w", what, err)
 	}
 	if !found {
-		return nil, false, code, fmt.Errorf("%s exists (its create answered %q) and a second read still found none", what, refused.Error())
+		return heldConfig{}, false, code, fmt.Errorf("%s exists (its create answered %q) and a second read still found none", what, refused.Error())
 	}
 	return held, true, code, nil
 }

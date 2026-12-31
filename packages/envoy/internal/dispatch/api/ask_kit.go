@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 func (s *server) askRoutes() *askroutes.Routes {
@@ -36,9 +37,13 @@ func (k askKit) RunRewrite(ctx context.Context, person model.Actor, route string
 		if asked := run.Waiting; asked != nil {
 			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
 		}
-		k.Detached.Go(func() { k.server.runAskRewrite(k.PostContext(), started) })
+		k.Detached.Go(func() {
+			rewriting, endRewriting := runlimit.Within(ctx, k.PostContext())
+			defer endRewriting()
+			k.server.runAskRewrite(rewriting, started)
+		})
 	}
-	k.server.recordRewriteRequest(person, requested.Project, route)
+	k.server.recordRewriteRequest(ctx, person, requested.Project, route)
 }
 
 func (s *server) openIssueAsk(w http.ResponseWriter, r *http.Request) {

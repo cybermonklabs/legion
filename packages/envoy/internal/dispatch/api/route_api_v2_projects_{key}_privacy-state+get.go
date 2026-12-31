@@ -13,7 +13,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI, PrivacyStoresReach: true,
 		Description: "Read the project's current privacy state and revision from the database. " +
 			"Only a verified service account listed in DISPATCH_PRIVACY_STORES can read it. " +
-			"An unlisted service account receives 401 UNAUTHORIZED. Other callers receive the same 404 as for an unknown project if they cannot see it, and 403 PRIVACY_STORE_REQUIRED if they can.",
+			"preparing means that a switch to private has begun and has not ended: the project is hidden already, and a store that holds data of it acknowledges this revision. " +
+			"An unlisted service account receives 401 UNAUTHORIZED. " +
+			"Every other caller receives 403 PRIVACY_STORE_REQUIRED for every key, whether or not a project holds it.",
 		Handler:  (&server{Server: s}).getProjectPrivacyState,
 		Read:     core.ReadNoHistory,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectPrivacyState{}, NoETag: "A store needs a current privacy answer, not a cached response."},

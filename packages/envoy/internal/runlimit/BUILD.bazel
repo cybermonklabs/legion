@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "runlimit",
+    srcs = ["runlimit.go"],
+    importpath = "github.com/sjawhar/envoy/internal/runlimit",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/clock"],
+)
+
+go_test(
+    name = "runlimit_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["runlimit_test.go"],
+    deps = [
+        ":runlimit",
+        "//packages/envoy/clock/clocktest",
+    ],
+)

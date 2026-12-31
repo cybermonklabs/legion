@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -187,7 +188,10 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				made := build(t, w, m)
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
-					w.reopenPrivacyPreparation(t, built.target.project)
+					revision := w.currentPrivacyRevision(t, built.target.project)
+					built.send = callerBodyEdited(t, built.send, func(body map[string]any) {
+						body["revision"] = revision
+					})
 					return built
 				}
 			}
@@ -272,11 +276,15 @@ func (w *callerWorld) holdParentArchitect(t *testing.T, child, session string) {
 	}
 }
 
-func (w *callerWorld) reopenPrivacyPreparation(t *testing.T, project string) {
+func (w *callerWorld) currentPrivacyRevision(t *testing.T, project string) int64 {
 	t.Helper()
-	if _, err := w.database.Pool.Exec(context.Background(), `delete from project_privacy_preparations where project_key = $1 and state = 'committed'`, project); err != nil {
-		t.Fatalf("take back each switch to private that closed the preparation of %s: %v", project, err)
+	var revision int64
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		select revision from project_privacy_preparations
+		where project_key = $1 order by revision desc limit 1`, project).Scan(&revision); err != nil {
+		t.Fatalf("read %s's newest privacy revision: %v", project, err)
 	}
+	return revision
 }
 
 func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
@@ -568,7 +576,7 @@ func callerTourWrites() map[string]testserver.TourStep {
 		}
 	}
 	steps := maps.Clone(chosen)
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	for _, route := range table {
 		if route.Version != core.ApiV1ForTest || route.Method == http.MethodGet {
 			continue

@@ -18,9 +18,6 @@ type outageEndWrite struct {
 }
 
 func (o *outageEndWrite) prepare(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(o.project)); err != nil {
-		return false, err
-	}
 	current, _, found, err := ReadOutageItem(ctx, tx, o.project, o.input.Item)
 	if err != nil {
 		return false, err
@@ -54,9 +51,11 @@ func (s *Server) OutageEnd(w http.ResponseWriter, r *http.Request, project strin
 		return
 	}
 	status := "done"
+	outlived, endOutliving := OutlivingTheClient(r)
+	defer endOutliving()
 	_, err = s.WriteIssue(ctx, IssueWriteCall{
 		Writer: writer, Key: issue, Fields: UpdateIssueInput{Status: &status},
-		Outliving: OutlivingTheClient(r), AdviceRoute: RouteName(ctx),
+		Outliving: outlived, AdviceRoute: RouteName(ctx),
 		outageEnd: &outageEndWrite{project: project, issue: issue, input: input},
 	})
 	if err != nil {

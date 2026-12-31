@@ -242,8 +242,10 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     issuer.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		AccessAccounts:           []core.ServiceSubject{{Subject: apitest.TourAccessAccount}},
+		PrivacyStores:            testserver.PrivacyTestStores(),
 	})
-	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
+	accounts := testserver.ListedAccountTokens(t, issuer)
 	handler, served := broker.Handler, broker.Served
 	rows := routesBeforeThisChild(t, table)
 
@@ -388,8 +390,8 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 	queries[apitest.TaskLaunchReadRow] = url.Values{"task": {apitest.ReadProbeTask}}.Encode()
 	read := func(route core.ApiRouteForTest, target string) *httptest.ResponseRecorder {
 		switch route.Caller.Kind {
-		case core.CallerProjectRepositoryReaderForTest:
-			return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, reader)
+		case core.CallerProjectRepositoryReaderForTest, core.CallerAccessAccountForTest, core.CallerPrivacyStoreForTest:
+			return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, accounts[route.Caller.Kind])
 		case core.CallerServiceAloneForTest:
 			request := apitest.NewDispatchRequest(t, route.Method, target, nil, "")
 			response := httptest.NewRecorder()
@@ -518,6 +520,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"issue": {owned.issue}, "owner": {"acme"}, "repo": {"widgets"},
 		"number": {"17"}, "sha": {strings.Repeat("a", 40)},
 	}.Encode()
+	referencedBy := url.Values{
+		"to": {"dispatch://" + owned.issue}, "surface": {"header"},
+		"kind": {"mentions,child_of,blocked_by,attached_to"}, "node_kind": {"artifact,block,comment,issue"},
+	}.Encode()
 	return map[string]string{
 		"GET /api/v1/search-records":               searchedWindow,
 		"GET /api/v1/search":                       url.Values{"q": {"project"}}.Encode(),
@@ -526,6 +532,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/references/questions":         url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
 		"GET /api/v1/reference-reads":              referenceReads,
 		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
+		"GET /api/v1/reference-rows":               referencedBy,
+		"GET /api/v1/reference-row-count":          referencedBy,
 		"GET /api/v1/block-links":                  url.Values{"from": {spec}, "to": {spec}}.Encode(),
 		"GET /api/v1/lenses":                       url.Values{"on": {spec}}.Encode(),
 		"GET /api/v1/issues/resolve":               url.Values{"ref": {owned.issue}}.Encode(),
@@ -544,6 +552,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/reference-reads":       referenceReads,
 		"GET /api/v2/reference-targets":     url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/reference-rows":        referencedBy,
+		"GET /api/v2/reference-row-count":   referencedBy,
 		"GET /api/v2/block-links":           url.Values{"from": {spec}, "to": {spec}}.Encode(),
 		"GET /api/v2/lenses":                url.Values{"on": {spec}}.Encode(),
 		"GET /api/v2/nodes":                 url.Values{"person": {"alice"}}.Encode(),

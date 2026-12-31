@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -82,7 +83,7 @@ func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route Keyed
 
 type keyedReread func(s *Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
 
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people", "under"}
 
 func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
 	encoded, err := json.Marshal(fresh)
@@ -433,11 +434,11 @@ func (s *Server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, rou
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
 }
 
-func OutlivingTheClient(r *http.Request) context.Context {
+func OutlivingTheClient(r *http.Request) (context.Context, context.CancelFunc) {
 	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
-		return r.Context()
+		return r.Context(), func() {}
 	}
-	return context.WithoutCancel(r.Context())
+	return runlimit.Outliving(r.Context())
 }
 
 type RecoveryPoint interface {
@@ -468,7 +469,7 @@ func HoldRequestKeyUntilBound(ctx context.Context, tx pgx.Tx) error {
 	if !keyed {
 		return nil
 	}
-	tag, err := tx.Exec(ctx, `
+	tag, err := store.ExecLockWaitTag(ctx, tx, `
 		select 1 from request_keys
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null and recovery is null
 		for no key update

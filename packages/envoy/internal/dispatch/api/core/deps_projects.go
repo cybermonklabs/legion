@@ -19,7 +19,10 @@ type ProjectsDeps struct {
 	// (access_answer.go). A server that keeps none has one that says why (accesslist.Without).
 	AccessList *accesslist.Keeper
 	// PrivacyStores maps verified service-account pairs to the stores they represent.
-	PrivacyStores PrivacyStores
+	PrivacyStores   PrivacyStores
+	PrivateSwitch   bool
+	PrivateSwitches PrivateSwitches
+	RowRules        RowRules
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
 	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; listsServiceAccount). Empty refuses

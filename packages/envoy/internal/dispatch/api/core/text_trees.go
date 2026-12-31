@@ -66,9 +66,11 @@ func (s *Server) storeTreesDetached(ctx context.Context, write func(context.Cont
 	if !texttrees.Storable(ctx) {
 		return
 	}
-	storing := poolguard.ForConcurrentWorker(DetachedFrom(ctx))
+	detached, endDetached := DetachedFrom(ctx)
+	storing := poolguard.ForConcurrentWorker(detached)
 	table, hold := texttrees.For(s.Deps.Store), s.BeforeTreeStore
 	s.Detached.Go(func() {
+		defer endDetached()
 		if hold != nil {
 			hold()
 		}

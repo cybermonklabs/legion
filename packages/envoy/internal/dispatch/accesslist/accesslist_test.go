@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func TestAChangeGetsANumberAndStandsOutside(t *testing.T) {
@@ -234,9 +235,9 @@ func TestTheListIsAnsweredWithoutNATSAndStandsOutsideOnceItIsBack(t *testing.T) 
 	hostSeed, host := testnats.User(t)
 	listenerSeed, listening := testnats.User(t)
 	r := newRig(t, testnats.GrantedUser{Public: host, Grant: serverGrant(natsgrant.Host(machine))},
-		testnats.GrantedUser{Public: listening, Grant: serverGrant(natsgrant.Listener(machine))})
+		testnats.GrantedUser{Public: listening, Grant: serverGrant(natsgrant.Listener(machine, natslayout.StoreAccountWords()))})
 	(&listener{}).listen(t, r.server.URL(), hostSeed, natsgrant.Host(machine))
-	(&listener{}).listen(t, r.server.URL(), listenerSeed, natsgrant.Listener(machine))
+	(&listener{}).listen(t, r.server.URL(), listenerSeed, natsgrant.Listener(machine, natslayout.StoreAccountWords()))
 
 	server, follower := r.newServer(t, nil), r.follower(t)
 	server.run(t)

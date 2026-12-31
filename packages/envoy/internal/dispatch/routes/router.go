@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 // AppContext holds shared dependencies for the HTTP handlers. All fields are
@@ -80,6 +81,7 @@ type AppContext struct {
 	now                            func() time.Time
 	cspReports, cspReportsRefused  *metrics.Counter
 	conversationFrame              string
+	conversationTreeOff            bool
 	rumScript                      []byte
 	rumIntakeURL                   url.URL
 }
@@ -143,6 +145,7 @@ type AppContextOptions struct {
 	Telemetry                *telemetry.Reader
 	TrustedProxyRanges       []netip.Prefix
 	ConversationFrameOrigins []string
+	ConversationTreeOff      bool
 	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
 	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
 	// answer.
@@ -279,32 +282,33 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		rumIntakeURL = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: rumIntakePath}
 	}
 	return &AppContext{
-		SigningKey:        opts.SigningKey,
-		WebDistDir:        opts.WebDistDir,
-		AssetStore:        opts.AssetStore,
-		Sessions:          opts.Sessions,
-		People:            opts.People,
-		Identity:          opts.Identity,
-		Store:             opts.Store,
-		SignIn:            opts.SignIn,
-		SignInRule:        opts.SignInRule,
-		GitHubLink:        opts.GitHubLink,
-		gitHubFacts:       opts.GitHubFacts,
-		principals:        principals,
-		InsecureCookie:    opts.InsecureCookie,
-		devSignInHost:     devSignInHost,
-		devSignInOrigin:   devSignInOrigin,
-		hosts:             hosts,
-		trustedProxies:    opts.TrustedProxyRanges,
-		apiDeps:           apiDeps,
-		eventHead:         eventHead,
-		lifetime:          opts.Lifetime,
-		apiV1End:          opts.APIV1End,
-		cspReports:        cspReports,
-		cspReportsRefused: cspReportsRefused,
-		conversationFrame: conversationFrame,
-		rumScript:         rumScript,
-		rumIntakeURL:      rumIntakeURL,
+		SigningKey:          opts.SigningKey,
+		WebDistDir:          opts.WebDistDir,
+		AssetStore:          opts.AssetStore,
+		Sessions:            opts.Sessions,
+		People:              opts.People,
+		Identity:            opts.Identity,
+		Store:               opts.Store,
+		SignIn:              opts.SignIn,
+		SignInRule:          opts.SignInRule,
+		GitHubLink:          opts.GitHubLink,
+		gitHubFacts:         opts.GitHubFacts,
+		principals:          principals,
+		InsecureCookie:      opts.InsecureCookie,
+		devSignInHost:       devSignInHost,
+		devSignInOrigin:     devSignInOrigin,
+		hosts:               hosts,
+		trustedProxies:      opts.TrustedProxyRanges,
+		apiDeps:             apiDeps,
+		eventHead:           eventHead,
+		lifetime:            opts.Lifetime,
+		apiV1End:            opts.APIV1End,
+		cspReports:          cspReports,
+		cspReportsRefused:   cspReportsRefused,
+		conversationFrame:   conversationFrame,
+		conversationTreeOff: opts.ConversationTreeOff,
+		rumScript:           rumScript,
+		rumIntakeURL:        rumIntakeURL,
 	}, nil
 }
 
@@ -447,20 +451,20 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 		r.eventHead = background.EventHead
 	}
 	r.pageLogin = background.PageLogin
-	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
-	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
-	githubLinkStartRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares))))
-	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
-	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
-	authWhoamiPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
-	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
-	githubRESTPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
-	dashboardPath.HandleFunc(mux, r.staticHandler)
+	authStartPath.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares)))
+	authCallbackPath.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares)))
+	authLogoutPath.HandleFunc(mux, background.LimitRun(api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares)))))
+	githubLinkStartRoute.HandleFunc(mux, background.LimitRun(api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares)))))
+	githubLinkCallbackRoute.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares)))
+	githubLinkRelayRoute.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares)))
+	githubLinkCompleteRoute.HandleFunc(mux, background.LimitRun(api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))))
+	authWhoamiPath.HandleFunc(mux, background.LimitRun(api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))))
+	cspReportsPath.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares)))
+	rumForwardRoute.HandleFunc(mux, background.LimitRun(api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))))
+	githubRESTPath.HandleFunc(mux, background.LimitRun(api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares)))))
+	dashboardPath.HandleFunc(mux, background.LimitRun(r.staticHandler))
 	if ctx.devSignInHost != "" {
-		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
+		devSignInPath.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares)))
 	}
 	return r, background
 }
@@ -613,12 +617,13 @@ type okAnswer struct {
 }
 
 type whoamiAnswer struct {
-	EventHead    string   `json:"event_head"`
-	Former       bool     `json:"former,omitempty"`
-	Kind         string   `json:"kind"`
-	Login        string   `json:"login"`
-	Origins      []string `json:"origins,omitempty"`
-	PrincipalKey string   `json:"principal_key,omitempty"`
+	ConversationTreeOff bool     `json:"conversation_tree_off,omitempty"`
+	EventHead           string   `json:"event_head"`
+	Former              bool     `json:"former,omitempty"`
+	Kind                string   `json:"kind"`
+	Login               string   `json:"login"`
+	Origins             []string `json:"origins,omitempty"`
+	PrincipalKey        string   `json:"principal_key,omitempty"`
 }
 
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
@@ -631,7 +636,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	answer := whoamiAnswer{Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	answer := whoamiAnswer{ConversationTreeOff: r.ctx.conversationTreeOff, Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {
@@ -842,7 +847,7 @@ func (r *router) readRetainedAsset(ctx context.Context, list string, keys []stri
 		if answered, asset, ok := r.assets.lookup(list, keys); ok {
 			return retainedAnswer{key: answered, asset: asset}, nil
 		}
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retainedAssetFetchTimeout)
+		readCtx, cancel := runlimit.OutlivingFor(ctx, clock.Real(), retainedAssetFetchTimeout)
 		defer cancel()
 		answered, asset, err := r.ctx.AssetStore.GetAsset(readCtx, keys)
 		if err != nil {

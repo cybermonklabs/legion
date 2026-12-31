@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 var ErrGitHubSnippetUndrawable = errors.New("the path holds no lines to draw at its commit: no file, a file over the read's bound, or no whole UTF-8 text")
@@ -270,7 +271,9 @@ func (c *GitHubSnippetFiles) Shared(
 		if file, held, err := look(); held {
 			return file, err
 		}
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
+		outlived, endOutliving := runlimit.Outliving(ctx)
+		defer endOutliving()
+		readCtx, cancel := context.WithTimeout(outlived, store.GitHubSnippetReadTimeout)
 		defer cancel()
 		file, err := fetch(readCtx)
 		c.mu.Lock()

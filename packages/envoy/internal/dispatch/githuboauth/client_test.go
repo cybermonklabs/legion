@@ -1,14 +1,21 @@
 package githuboauth
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/runlimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -152,5 +159,89 @@ func TestRequestsCarryTheirGrantAndLostAnswersAreUncertain(t *testing.T) {
 	_ = listener.Close()
 	if _, err := New("Iv1.client", secret, closed, closed).Refresh(t.Context(), "the-refresh-token"); !errors.Is(err, ErrUnsent) {
 		t.Errorf("a refresh to an address nothing listens at: %v, want ErrUnsent", err)
+	}
+}
+
+func TestARefreshWaitingForAConnectionIsUnsentAtItsRequestsLimit(t *testing.T) {
+	t.Parallel()
+	var refreshes atomic.Int64
+	held, release := make(chan struct{}, 1), make(chan struct{})
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/held" {
+			held <- struct{}{}
+			<-release
+			return
+		}
+		refreshes.Add(1)
+		_, _ = w.Write([]byte(oauthExpiring))
+	}))
+	t.Cleanup(github.Close)
+	defer close(release)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxConnsPerHost = 1
+	t.Cleanup(transport.CloseIdleConnections)
+	client := New("Iv1.client", "client-secret-not-a-secret", github.URL, github.URL)
+	client.http.Transport = transport
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, github.URL+"/held", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := make(chan error, 1)
+	go func() {
+		response, err := client.http.Do(request)
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		holder <- err
+	}()
+	testwait.Receive(t, "the request holding the transport's only connection", held)
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	runs := clocktest.New(start)
+	limited, end := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(t.Context())
+	defer end()
+	waiting := make(chan struct{}, 1)
+	var connected atomic.Bool
+	limited = httptrace.WithClientTrace(limited, &httptrace.ClientTrace{
+		GetConn: func(string) { waiting <- struct{}{} },
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
+	answered := make(chan error, 1)
+	go func() {
+		_, err := client.Refresh(limited, "refresh-token-not-a-secret")
+		answered <- err
+	}()
+	testwait.Receive(t, "the refresh to ask for the occupied connection", waiting)
+	runs.Advance(10 * time.Minute)
+	err = testwait.Receive(t, "the waiting refresh to end at its request's limit", answered)
+	if !errors.Is(err, ErrUnsent) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the refresh waiting for a connection: %v, want ErrUnsent and deadline exceeded", err)
+	}
+	if connected.Load() || refreshes.Load() != 0 {
+		t.Errorf("the waiting refresh got a connection %t and sent %d requests, want neither", connected.Load(), refreshes.Load())
+	}
+	select {
+	case err := <-holder:
+		t.Errorf("the connection holder ended before its release: %v", err)
+	default:
+	}
+}
+
+func TestARefreshWhoseTLSHandshakeFailsBeforeAConnectionIsUnsent(t *testing.T) {
+	t.Parallel()
+	var received atomic.Int64
+	github := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		received.Add(1)
+	}))
+	t.Cleanup(github.Close)
+	var connected atomic.Bool
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
+	_, err := New("Iv1.client", "client-secret-not-a-secret", github.URL, github.URL).Refresh(ctx, "refresh-token-not-a-secret")
+	if !errors.Is(err, ErrUnsent) {
+		t.Errorf("the refresh whose TLS handshake failed: %v, want ErrUnsent", err)
+	}
+	if connected.Load() || received.Load() != 0 {
+		t.Errorf("the failed handshake got a connection %t and sent %d requests, want neither", connected.Load(), received.Load())
 	}
 }

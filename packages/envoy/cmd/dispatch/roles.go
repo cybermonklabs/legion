@@ -43,11 +43,14 @@ const (
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
 	jobEmbedderKeepWarm
+	jobSocketAccessRefresh
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobHorizonObserver
 	jobOutboxPublisher
 	jobEmbeddingQueue
+	jobKeyFill
+	jobSessionTuples
 	jobMeaningVectorsFill
 	jobMeaningVectorIndexBuild
 	jobSearchItemsWorker
@@ -55,6 +58,8 @@ const (
 	jobSearchWordCountsWalk
 	jobSearchIndexBuild
 	jobIndexRetirement
+	jobOwedIndexBuild
+	jobIndexBuildOverdueCheck
 	jobSearchIndexCompaction
 	jobMergeWindowJournalPrune
 	jobSettlementResumption
@@ -98,9 +103,9 @@ const (
 	jobDeliveryResume
 	jobRegistryPrune
 	jobEventStoreMigrations
-	jobDeferredIndexMigrations
 	jobBootRepairs
 	jobCIIntake
+	jobChangePlanner
 )
 
 const (
@@ -134,11 +139,14 @@ var jobs = [...]struct {
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
+	jobSocketAccessRefresh:            {"socket access refresh", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
+	jobKeyFill:                        {"key fill", workerRole, []string{"key fill"}, []string{"key-fill"}},
+	jobSessionTuples:                  {"session tuples", workerRole, nil, nil},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
@@ -146,6 +154,8 @@ var jobs = [...]struct {
 	jobSearchWordCountsWalk:           {"search word counts walk", workerRole, []string{"search word counts walk"}, []string{"search-word-counts-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
+	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
+	jobIndexBuildOverdueCheck:         {"index build overdue check", roles.All, nil, nil},
 	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction"}},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
@@ -189,9 +199,9 @@ var jobs = [...]struct {
 	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{api.DeliveryResumeLease}},
 	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
 	jobEventStoreMigrations:           {"event store migrations", workerRole, nil, nil},
-	jobDeferredIndexMigrations:        {"deferred index migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
+	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

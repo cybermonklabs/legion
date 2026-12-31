@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const sideQuestionPoll = 250 * time.Millisecond
@@ -41,7 +42,7 @@ var (
 	rewriteApprovalRefusal = apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed}
 )
 
-func (s *server) recordRewriteRequest(person model.Actor, project, route string) {
+func (s *server) recordRewriteRequest(request context.Context, person model.Actor, project, route string) {
 	event := store.WritingCheckEvent{
 		Route: route, Method: http.MethodPost, ActorKind: person.Kind, ActorID: person.ID,
 		Outcome: store.WritingCheckRewriteRequested, Reader: person.ID, Project: project,
@@ -49,7 +50,9 @@ func (s *server) recordRewriteRequest(person model.Actor, project, route string)
 	if person.Act != nil {
 		event.ActSession, event.TokenID = person.Act.Session, person.Act.TokenID
 	}
-	s.recordWritingCheck(s.PostContext(), event)
+	recording, endRecording := runlimit.Within(request, s.PostContext())
+	defer endRecording()
+	s.recordWritingCheck(recording, event)
 }
 
 func (s *server) recordWritingCheck(ctx context.Context, event store.WritingCheckEvent) {
@@ -104,10 +107,10 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		slog.Warn("dispatch: read the record of an ask to rewrite", "ask", run.AskID, "error", err)
 		return
 	}
-	asking := s.PostContext()
+	asking, endAsking := runlimit.Within(ctx, s.PostContext())
 	waiting, stopWaiting := context.WithCancel(asking)
 	defer stopWaiting()
-	answers := s.askRewriteSideQuestion(asking, waiting, run, subject, deadline)
+	answers := s.askRewriteSideQuestion(asking, endAsking, waiting, run, subject, deadline)
 	rd := s.Deps.RewriteDefine
 	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.Config.Rules, record, reviewer.Answer{}, run.Instructions, func(text reviewer.Text) {
 		drafts.put(ctx, text)
@@ -222,9 +225,10 @@ type sideAnswer struct {
 	message string
 }
 
-func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
+func (s *server) askRewriteSideQuestion(ctx context.Context, end context.CancelFunc, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
 	answers := make(chan sideAnswer, 1)
 	s.Detached.Go(func() {
+		defer end()
 		switch {
 		case run.waiting != nil:
 			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
@@ -445,6 +449,11 @@ func (s *server) askRewriteRefusal(err error) string {
 
 func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason string) {
 	events, err := s.AskUses().FailRun(ctx, run.Run, reason, core.ReviewerActor)
+	if err != nil && ctx.Err() != nil {
+		settle, cancel := context.WithTimeout(s.PostContext(), limitedRunEnding)
+		defer cancel()
+		err = run.Rewriting.Stop(settle, s.Deps.Store.Pool)
+	}
 	if err != nil {
 		slog.Warn("dispatch: record a failed rewrite", "ask", run.AskID, "reason", reason, "error", err)
 		return

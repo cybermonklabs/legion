@@ -57,7 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
-			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, parentStatusConflictRefusal,
+			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, parentStatusConflictRefusal, graphMovedRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
@@ -86,9 +86,11 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	request.Inclusions = inclusions
 	done := "done"
+	outlived, endOutliving := core.OutlivingTheClient(r)
+	defer endOutliving()
 	if _, err := s.WriteIssue(ctx, core.IssueWriteCall{
 		Writer: admission.Writer, Key: key, Fields: core.UpdateIssueInput{Status: &done},
-		Outliving: core.OutlivingTheClient(r), AdviceRoute: core.RouteName(ctx), Close: request,
+		Outliving: outlived, AdviceRoute: core.RouteName(ctx), Close: request,
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

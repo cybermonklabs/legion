@@ -27,14 +27,14 @@ func TestDispatchAloneReadsAndWritesTheAccessList(t *testing.T) {
 		grant natsgrant.Permissions
 		seed  string
 	}{
-		{name: "listener", grant: natsgrant.Listener(machine)},
-		{name: "webhook listener", grant: natsgrant.WebhookListener(machine)},
+		{name: "listener", grant: natsgrant.Listener(machine, storeWords)},
+		{name: "webhook listener", grant: natsgrant.WebhookListener(machine, storeWords)},
 		{name: "host", grant: natsgrant.Host(machine)},
 		{name: "edge", grant: edge},
 		{name: "session", grant: session},
 	}
 	seed, public := testnats.User(t)
-	users := []testnats.GrantedUser{{Public: public, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine))}}
+	users := []testnats.GrantedUser{{Public: public, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine, storeWords))}}
 	for i := range others {
 		other, public := testnats.User(t)
 		others[i].seed = other

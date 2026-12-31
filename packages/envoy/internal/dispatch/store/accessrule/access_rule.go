@@ -28,8 +28,6 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
 }
 
-const SessionOwnerLock = "dispatch-session-owner"
-
 // LockSessionOwners takes, for the rest of tx, the lock that orders the ties of the people's sessions
 // (access.TieSession) with the writes that can take a project from them. RecordReachedProjects takes it
 // itself; a write that must not wait after its first row calls this before that row, with everybody whom
@@ -38,7 +36,7 @@ func LockSessionOwners(ctx context.Context, tx pgx.Tx, people []string) error {
 	if len(people) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+	if err := store.ExecLockWait(ctx, tx, store.SessionOwnersLock, people); err != nil {
 		return fmt.Errorf("lock the sessions of the people who can lose a project: %w", err)
 	}
 	return nil
@@ -64,12 +62,6 @@ func lostProjectSQL(join, who, projectAlias string) string {
 		left join people tied_person on tied_person.email = tied.login
 		where ` + who + `
 			and not coalesce(` + PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)`
-}
-
-func lockSessionOwnersSQL(people string) string {
-	return `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)))
-	from (select distinct tied.login ` + people + `
-		order by tied.login offset 0) as lost`
 }
 
 func insertReachedSQL(key, lost string) string {

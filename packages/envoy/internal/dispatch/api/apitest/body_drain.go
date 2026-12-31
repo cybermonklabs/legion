@@ -12,8 +12,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"slices"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -83,6 +87,159 @@ func (b *HeldBackBody) ClosedByServer() bool {
 	}
 	_, err := b.reader.ReadByte()
 	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+}
+
+type DeadlineListener struct {
+	net.Listener
+	mu    sync.Mutex
+	conns map[string]*DeadlineConn
+}
+
+func (l *DeadlineListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	recorded := &DeadlineConn{Conn: conn}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.conns == nil {
+		l.conns = map[string]*DeadlineConn{}
+	}
+	l.conns[conn.RemoteAddr().String()] = recorded
+	return recorded, nil
+}
+
+func (l *DeadlineListener) Of(t *testing.T, local net.Addr) *DeadlineConn {
+	t.Helper()
+	return testwait.Until(t, "the server to accept the connection from "+local.String(), func() (*DeadlineConn, bool) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		conn, accepted := l.conns[local.String()]
+		return conn, accepted
+	})
+}
+
+var netHTTPAbort = time.Unix(1, 0)
+
+type DeadlineConn struct {
+	net.Conn
+	mu            sync.Mutex
+	deadline      time.Time
+	ended         []time.Time
+	read, written int
+	reading       bool
+	reached       bool
+}
+
+func (c *DeadlineConn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	c.reading = true
+	c.mu.Unlock()
+	n, err := c.Conn.Read(p)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reading = false
+	c.read += n
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		c.ended = append(c.ended, c.deadline)
+	}
+	return n, err
+}
+
+func (c *DeadlineConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	c.written += len(p)
+	c.mu.Unlock()
+	return c.Conn.Write(p)
+}
+
+func (c *DeadlineConn) SetReadDeadline(at time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deadline = at
+	return c.Conn.SetReadDeadline(c.onSocketLocked())
+}
+
+func (c *DeadlineConn) SetDeadline(at time.Time) error {
+	if err := c.SetReadDeadline(at); err != nil {
+		return err
+	}
+	return c.Conn.SetWriteDeadline(at)
+}
+
+// CloseWrite half-closes the socket, as net/http does a connection it closes after answering a
+// request whose body it left unread (closeWriteAndWait, before its pause of rstAvoidanceDelay):
+// the client reads the connection's end at once. A connection without CloseWrite is closed only
+// after that pause, 500 ms of wall clock.
+func (c *DeadlineConn) CloseWrite() error {
+	return c.Conn.(*net.TCPConn).CloseWrite()
+}
+
+func (c *DeadlineConn) onSocketLocked() time.Time {
+	switch {
+	case c.deadline.IsZero() || c.deadline.Equal(netHTTPAbort):
+		return c.deadline
+	case c.reached:
+		return netHTTPAbort
+	default:
+		return time.Time{}
+	}
+}
+
+func (c *DeadlineConn) Reach() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reached = true
+	_ = c.Conn.SetReadDeadline(c.onSocketLocked())
+}
+
+func (c *DeadlineConn) AwaitWaitingAt(t *testing.T, want time.Time, sent int) {
+	t.Helper()
+	testwait.Until(t, "the server to wait for the stalled body under the read deadline "+DeadlineStamp(want), func() (string, bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.written > 0 {
+			t.Fatalf("the server began its answer (%d bytes) before the test reached the drain's deadline %s, having read %d of the %d bytes the client sent",
+				c.written, DeadlineStamp(want), c.read, sent)
+		}
+		waiting := c.reading && c.read >= sent
+		if waiting && !c.deadline.IsZero() && !c.deadline.Equal(want) {
+			t.Fatalf("the server waits for the stalled body under the read deadline %s, want the drain's %s",
+				DeadlineStamp(c.deadline), DeadlineStamp(want))
+		}
+		return fmt.Sprintf("the server read %d of the %d bytes sent, a read of its own waiting: %t, read deadline %s",
+			c.read, sent, c.reading, DeadlineStamp(c.deadline)), waiting && c.deadline.Equal(want)
+	})
+}
+
+func (c *DeadlineConn) Judge(want time.Time) string {
+	c.mu.Lock()
+	ended := slices.Clone(c.ended)
+	c.mu.Unlock()
+	drained := 0
+	for _, at := range ended {
+		switch {
+		case at.IsZero() || at.Equal(netHTTPAbort):
+		case at.Equal(want):
+			drained++
+		default:
+			return fmt.Sprintf("a read ended under the deadline %s, which the drain did not set (it set %s)",
+				DeadlineStamp(at), DeadlineStamp(want))
+		}
+	}
+	if drained == 0 {
+		return fmt.Sprintf("no read ended under the drain's deadline %s: %d reads ended at a deadline",
+			DeadlineStamp(want), len(ended))
+	}
+	return ""
+}
+
+func DeadlineStamp(at time.Time) string {
+	if at.IsZero() {
+		return "none"
+	}
+	return at.UTC().Format(time.RFC3339Nano)
 }
 
 func RefusalCode(body []byte) string {

@@ -30,6 +30,9 @@ type ProjectsTestOptions struct {
 	AccessList               *accesslist.Keeper
 	KeepsAccessList          bool
 	PrivacyStores            core.PrivacyStores
+	PrivateSwitch            bool
+	PrivateSwitches          core.PrivateSwitches
+	RowRules                 core.RowRules
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
 	ExclusionRosterReaders   map[string]string
@@ -41,6 +44,9 @@ func projectsTestInput(options ProjectsTestOptions) api.ProjectsDepsInput {
 		AccessAccounts:           options.AccessAccounts,
 		AccessList:               cmp.Or(options.AccessList, accesslist.Without(errors.New("this test server was given none"))),
 		PrivacyStores:            options.PrivacyStores,
+		PrivateSwitch:            options.PrivateSwitch,
+		PrivateSwitches:          options.PrivateSwitches,
+		RowRules:                 options.RowRules,
 		ProjectRepositoryReaders: options.ProjectRepositoryReaders,
 		SessionMoveConsumers:     options.SessionMoveConsumers,
 		ExclusionRosterReaders:   options.ExclusionRosterReaders,

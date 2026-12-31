@@ -124,7 +124,7 @@ func TestARemovalIsNumberedWhileAnotherWriteWaitsForALock(t *testing.T) {
 		{"of its project", "%owner_lock%", func(ctx context.Context, tx pgx.Tx) error {
 			return store.LockOwner(ctx, tx, store.ProjectOwner("LARK"))
 		}, list("LARK", nora)},
-		{"of a person's sessions", "%" + accessrule.SessionOwnerLock + "%", func(ctx context.Context, tx pgx.Tx) error {
+		{"of a person's sessions", "%" + store.SessionOwnerLock + "%", func(ctx context.Context, tx pgx.Tx) error {
 			return accessrule.LockSessionOwners(ctx, tx, []string{quinn})
 		}, unlist("LARK", quinn)},
 	} {

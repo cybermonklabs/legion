@@ -25,13 +25,14 @@ import (
 // retry answers, and the other request goes on.
 const planHolderIssueLockWait = 500 * time.Millisecond
 
-// boundPlanHolderLockWait sets the transaction's lock_timeout to $1 milliseconds, unless the bound
+// BoundLockWait sets the transaction's lock_timeout to $1 milliseconds, unless the bound
 // in force is shorter, and answers the bound in force before, in milliseconds.
-const boundPlanHolderLockWait = `select setting, pg_catalog.set_config('lock_timeout',
+const BoundLockWait = `select setting, pg_catalog.set_config('lock_timeout',
 		case when setting::bigint = 0 or setting::bigint > $1::bigint then $1::bigint::text else setting end, true)
 	from pg_catalog.pg_settings where name = 'lock_timeout'`
 
-const restorePlanHolderLockWait = `select pg_catalog.set_config('lock_timeout', $1, true)`
+// RestoreLockWait sets the transaction's lock_timeout to $1.
+const RestoreLockWait = `select pg_catalog.set_config('lock_timeout', $1, true)`
 
 // lockPlanHolderIssue takes the owner lock of the plan holder's issue, waiting up to
 // planHolderIssueLockWait, and answers false where the wait reached that bound. Postgres has then
@@ -39,7 +40,7 @@ const restorePlanHolderLockWait = `select pg_catalog.set_config('lock_timeout', 
 // lock_timeout holds again.
 func lockPlanHolderIssue(ctx context.Context, tx pgx.Tx, teamIssue string) (bool, error) {
 	var before, bounded string
-	if err := tx.QueryRow(ctx, boundPlanHolderLockWait, planHolderIssueLockWait.Milliseconds()).Scan(&before, &bounded); err != nil {
+	if err := tx.QueryRow(ctx, BoundLockWait, planHolderIssueLockWait.Milliseconds()).Scan(&before, &bounded); err != nil {
 		return false, fmt.Errorf("bound the wait for the plan holder's issue: %w", err)
 	}
 	err := store.LockOwners(ctx, tx, store.IssueOwner(teamIssue))
@@ -49,7 +50,7 @@ func lockPlanHolderIssue(ctx context.Context, tx pgx.Tx, teamIssue string) (bool
 	if err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, restorePlanHolderLockWait, before); err != nil {
+	if _, err := tx.Exec(ctx, RestoreLockWait, before); err != nil {
 		return false, fmt.Errorf("restore lock_timeout after the wait for the plan holder's issue: %w", err)
 	}
 	return true, nil

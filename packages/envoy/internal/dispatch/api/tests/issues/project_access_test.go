@@ -81,6 +81,10 @@ func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
 			t.Errorf("channel change timestamp = %v, want present: %t", got.SlackChannelsChangedAt, wantChannelTime)
 		}
 		got.SlackChannelsChangedAt = nil
+		if got.Closing == nil || got.Closing.ClickedAt == nil || len(got.Closing.Missing) != 0 {
+			t.Errorf("closing = %+v, want the time of the click and no name", got.Closing)
+		}
+		got.Closing = nil
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("access record = %+v, want %+v", got, want)
 		}
@@ -89,7 +93,7 @@ func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
 		t.Helper()
 		if response.Code == http.StatusOK {
 			object := apitest.DecodeBody[map[string]json.RawMessage](t, response)
-			wantKeys := []string{"groups", "not_signed_in", "owner", "people", "project", "slack_channels", "slack_channels_changed_at", "visibility"}
+			wantKeys := []string{"closing", "groups", "not_signed_in", "owner", "people", "project", "slack_channels", "slack_channels_changed_at", "visibility"}
 			if keys := slices.Sorted(maps.Keys(object)); !slices.Equal(keys, wantKeys) {
 				t.Fatalf("limited access JSON keys = %v, want %v", keys, wantKeys)
 			}
@@ -255,11 +259,7 @@ func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
 	}
 }
 
-// No release before E6b makes a project private: the route refuses the switch to the owner's and
-// an administrator's sign-in alike, at both versions, and leaves the project's visibility, access
-// record and event log as they were. A switch to public of a project already private (seeded at
-// the store) stands. E6b lifts the refusal, and its test of a successful switch comes with it.
-func TestTheSwitchToPrivateIsNotYetAvailable(t *testing.T) {
+func TestTheSwitchToPrivateIsRefusedWhereItIsNotTurnedOn(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
 	f.Project(t, "SECRET")
@@ -294,12 +294,17 @@ func TestTheSwitchToPrivateIsNotYetAvailable(t *testing.T) {
 	if after := events(); after != eventsBefore {
 		t.Errorf("the refused switches moved the event log from %d events to %d", eventsBefore, after)
 	}
-	f.Project(t, "CLOSED")
-	f.MakePrivate(t, "CLOSED")
-	apitest.WantAccess(t, "the owner switches CLOSED, already private, public", f.Send(t, http.MethodPut, "/api/v2/projects/CLOSED/access",
-		map[string]any{"visibility": model.ProjectPublic}, apitest.AccessOwner), http.StatusOK, apicode.Code{})
-	if after := record("CLOSED"); after.Visibility != model.ProjectPublic {
-		t.Errorf("CLOSED after its switch to public reads %+v, want public", after)
+	for key, state := range map[string]string{"CLOSING": "preparing", "CLOSED": "committed"} {
+		f.Project(t, key)
+		f.MakePrivate(t, key)
+		if _, err := f.Database.Pool.Exec(t.Context(), `update project_privacy_preparations set state = $2 where project_key = $1`, key, state); err != nil {
+			t.Fatalf("mark %s's switch %s: %v", key, state, err)
+		}
+		apitest.WantAccess(t, "the owner switches "+key+", which is private, public", f.Send(t, http.MethodPut, "/api/v2/projects/"+key+"/access",
+			map[string]any{"visibility": model.ProjectPublic}, apitest.AccessOwner), http.StatusOK, apicode.Code{})
+		if after := record(key); after.Visibility != model.ProjectPublic {
+			t.Errorf("%s after its switch to public reads %+v, want public", key, after)
+		}
 	}
 }
 
@@ -793,14 +798,6 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 	}
 }
 
-// The access answers the secrets broker reads answer a verified service-account token whose
-// subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names, at both versions, of a private
-// project it does not see too, and refuse every other caller: as for a key no project holds where
-// it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and, for another workload's
-// service-account token, 401 UNAUTHORIZED, a bearer Dispatch does not know while the setting names
-// an entry (servesServiceToken). On a server whose settings list no entry, a token of the one bare
-// issuer is a caller on every route, and the answers' caller rule (callerKindFacts.services) refuses
-// it 403 ACCESS_ACCOUNT_REQUIRED, the account's own subject included.
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
@@ -810,6 +807,7 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		"/api/v2/projects/PRIV/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner), http.StatusOK, apicode.Code{})
 
 	f.MakePrivate(t, "PRIV")
+	f.Project(t, "OPEN")
 	account := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 	owners := f.Send(t, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "the owner's", "scopes": []string{model.ScopePerson}, "projects": []string{"PRIV"}}, apitest.AccessOwner)
@@ -835,7 +833,7 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		"the owner's personal token": {tokenOf(owners),
 			refusal{http.StatusForbidden, apicode.AccessAccountRequired}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 		"a full member's personal token, which does not see PRIV": {tokenOf(fulls),
-			refusal{http.StatusNotFound, apicode.ProjectNotFound}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
+			refusal{http.StatusForbidden, apicode.AccessAccountRequired}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		answer := func(person string) model.AccessAnswer {
@@ -864,8 +862,10 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 			http.StatusNotFound, apicode.ProjectNotFound)
 
 		for name, caller := range refused {
-			membership := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/projects/PRIV/membership?person="+apitest.AccessRestricted, nil, caller.token)
-			apitest.WantAccess(t, version+" PRIV's membership by "+name, membership, caller.membership.status, caller.membership.code)
+			for _, key := range []string{"PRIV", "OPEN", "NOPE"} {
+				membership := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/projects/"+key+"/membership?person="+apitest.AccessRestricted, nil, caller.token)
+				apitest.WantAccess(t, version+" "+key+"'s membership by "+name, membership, caller.membership.status, caller.membership.code)
+			}
 			apitest.WantAccess(t, version+" the person answer by "+name, apitest.AgentRequest(t, f.Handler, http.MethodGet,
 				version+"/access/person?person="+apitest.AccessRestricted, nil, caller.token), caller.person.status, caller.person.code)
 		}
@@ -878,4 +878,102 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		apitest.WantAccess(t, version+" OPEN's membership on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
 			http.MethodGet, version+"/projects/OPEN/membership?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
 	}
+}
+
+func TestACallerTheProjectAnswersDoNotServeGetsOneAnswerForEveryKey(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	keys := []string{"PRIV", "OPEN", "NOPE"}
+	newFixture := func(t *testing.T, options testserver.TestServerOptions) (testserver.AccessFixture, string) {
+		t.Helper()
+		options.Oidc = issuer.Verifier(t)
+		f := testserver.NewAccessFixture(t, options)
+		f.Project(t, "PRIV")
+		f.MakePrivate(t, "PRIV")
+		f.Project(t, "OPEN")
+		minted := f.Send(t, http.MethodPost, "/api/v2/me/agent-tokens",
+			map[string]any{"name": "the full member's", "scopes": []string{model.ScopePerson}}, apitest.AccessFull)
+		apitest.WantAccess(t, "a full member PRIV does not list mints a token", minted, http.StatusCreated, apicode.Code{})
+		return f, apitest.DecodeBody[struct {
+			Token string `json:"token"`
+		}](t, minted).Token
+	}
+	type answersRoute struct {
+		method, path string
+		body         any
+		code         apicode.Code
+	}
+	membership := answersRoute{method: http.MethodGet, path: "/membership?person=" + apitest.AccessFull, code: apicode.AccessAccountRequired}
+	privacy := []answersRoute{
+		{method: http.MethodGet, path: "/privacy-state", code: apicode.PrivacyStoreRequired},
+		{method: http.MethodPut, path: "/privacy-state/acks/archive", body: map[string]any{"revision": 1, "held": "none"}, code: apicode.PrivacyStoreRequired},
+	}
+	wantOneAnswer := func(t *testing.T, f testserver.AccessFixture, caller, token string, route answersRoute, status int, code apicode.Code) {
+		t.Helper()
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			var first string
+			for _, key := range keys {
+				answer := apitest.AgentRequest(t, f.Handler, route.method, version+"/projects/"+key+route.path, route.body, token)
+				what := caller + ": " + route.method + " " + version + "/projects/" + key + route.path
+				apitest.WantAccess(t, what, answer, status, code)
+				if first == "" {
+					first = answer.Body.String()
+				} else if answer.Body.String() != first {
+					t.Errorf("%s answers %s, and at %s %s; want one answer", what, answer.Body.String(), keys[0], first)
+				}
+			}
+		}
+	}
+
+	t.Run("no service account is listed", func(t *testing.T) {
+		t.Parallel()
+		f, personal := newFixture(t, testserver.TestServerOptions{})
+		service := issuer.MintMethod(t, apitest.ServiceTokenAudience)
+		wantOneAnswer(t, f, "a service account", service, membership, http.StatusForbidden, membership.code)
+		for _, route := range append([]answersRoute{membership}, privacy...) {
+			wantOneAnswer(t, f, "a personal token whose owner does not see PRIV", personal, route, http.StatusForbidden, route.code)
+		}
+	})
+	t.Run("both lists are set", func(t *testing.T) {
+		t.Parallel()
+		f, personal := newFixture(t, testserver.TestServerOptions{AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}}, PrivacyStores: testserver.PrivacyTestStores()})
+		unlisted := privacyTestToken(t, issuer, "system:serviceaccount:stores:unlisted")
+		for _, route := range append([]answersRoute{membership}, privacy...) {
+			wantOneAnswer(t, f, "an unlisted service account", unlisted, route, http.StatusUnauthorized, apicode.Unauthorized)
+			wantOneAnswer(t, f, "a personal token whose owner does not see PRIV", personal, route, http.StatusForbidden, route.code)
+		}
+		account, store := issuer.MintMethod(t, apitest.ServiceTokenAudience), privacyTestToken(t, issuer, apitest.PrivacyTestStoreSubject)
+		acknowledgement := privacy[1]
+		wrongStore := acknowledgement
+		wrongStore.path = "/privacy-state/acks/another-store"
+		wantOneAnswer(t, f, "a listed store acknowledging for another store", store, wrongStore, http.StatusForbidden, apicode.PrivacyStoreRequired)
+		for _, key := range keys {
+			request := httptest.NewRequest(http.MethodPut, "/api/v2/projects/"+key+wrongStore.path, strings.NewReader("{"))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer "+store)
+			answer := httptest.NewRecorder()
+			f.Handler.ServeHTTP(answer, request)
+			apitest.WantAccess(t, "a wrong store is refused before reading its body for "+key, answer, http.StatusForbidden, apicode.PrivacyStoreRequired)
+		}
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			for _, served := range []struct{ token, path string }{{account, membership.path}, {store, privacy[0].path}} {
+				for _, key := range keys {
+					status, code := http.StatusOK, apicode.Code{}
+					if key == "NOPE" {
+						status, code = http.StatusNotFound, apicode.ProjectNotFound
+					}
+					apitest.WantAccess(t, "the listed account reads "+version+" "+key+served.path,
+						apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/projects/"+key+served.path, nil, served.token), status, code)
+				}
+			}
+			for _, key := range keys {
+				status, code := http.StatusConflict, apicode.PrivacyRevisionStale
+				if key == "NOPE" {
+					status, code = http.StatusNotFound, apicode.ProjectNotFound
+				}
+				apitest.WantAccess(t, "the listed store acknowledges "+version+" "+key,
+					apitest.AgentRequest(t, f.Handler, acknowledgement.method, version+"/projects/"+key+acknowledgement.path, acknowledgement.body, store), status, code)
+			}
+		}
+	})
 }

@@ -20,6 +20,10 @@ type storedOrderReplayTx struct {
 }
 
 func (tx *storedOrderReplayTx) Query(_ context.Context, query string, args ...any) (pgx.Rows, error) {
+	full := strings.Contains(query, "content_changed")
+	if !full && !strings.Contains(query, readsStoredUpdates) {
+		return &storedOrderReplayRows{}, nil
+	}
 	through := len(tx.updates)
 	from := 0
 	if len(args) > 1 {
@@ -28,7 +32,7 @@ func (tx *storedOrderReplayTx) Query(_ context.Context, query string, args ...an
 	if len(args) > 2 {
 		from = int(args[2].(int64))
 	}
-	return &storedOrderReplayRows{tx: tx, full: strings.Contains(query, "content_changed"), pos: from, through: through}, nil
+	return &storedOrderReplayRows{tx: tx, full: full, pos: from, through: through}, nil
 }
 
 type storedOrderReplayRows struct {

@@ -1362,19 +1362,21 @@ func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 }
 
 type StreamState struct {
-	Name       string
-	FirstSeq   uint64
-	LastSeq    uint64
-	Msgs       uint64
-	LastTime   time.Time
-	Created    time.Time
-	MaxAge     time.Duration
-	FromLeader bool
+	Name           string
+	FirstSeq       uint64
+	LastSeq        uint64
+	Msgs           uint64
+	LastTime       time.Time
+	Created        time.Time
+	MaxAge         time.Duration
+	FromLeader     bool
+	StreamID       string
+	RecoveryBefore string
 }
 
 func (s StreamState) Unchanged(other StreamState) bool {
-	return s.Created.Equal(other.Created) && s.FirstSeq == other.FirstSeq &&
-		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs && s.LastTime.Equal(other.LastTime)
+	return s.Created.Equal(other.Created) && s.StreamID == other.StreamID && s.RecoveryBefore == other.RecoveryBefore &&
+		s.FirstSeq == other.FirstSeq && s.LastSeq == other.LastSeq && s.Msgs == other.Msgs && s.LastTime.Equal(other.LastTime)
 }
 
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
@@ -1395,22 +1397,25 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	}
 	info := stream.CachedInfo()
 	return StreamState{
-		Name:       info.Config.Name,
-		FirstSeq:   info.State.FirstSeq,
-		LastSeq:    info.State.LastSeq,
-		Msgs:       info.State.Msgs,
-		LastTime:   info.State.LastTime,
-		Created:    info.Created,
-		MaxAge:     info.Config.MaxAge,
-		FromLeader: answeredByLeader(info.Cluster) == nil,
+		Name:           info.Config.Name,
+		FirstSeq:       info.State.FirstSeq,
+		LastSeq:        info.State.LastSeq,
+		Msgs:           info.State.Msgs,
+		LastTime:       info.State.LastTime,
+		Created:        info.Created,
+		MaxAge:         info.Config.MaxAge,
+		FromLeader:     answeredByLeader(info.Cluster, info.Config.Replicas) == nil,
+		StreamID:       info.Config.Metadata[StreamIDMetadataKey],
+		RecoveryBefore: info.Config.Metadata["envoy_recovery.before"],
 	}, nil
 }
 
 // ErrNotFromLeader is wrapped by the error of a read that takes only the answer of the stream's
-// leader, where the copy that answered names no leader or names another peer.
+// leader, where the copy that answered names no leader, names another peer, or is a member of several
+// copies that names itself and has no term as their leader yet.
 var ErrNotFromLeader = errors.New("the copy that answered is not the stream's leader")
 
-func answeredByLeader(cluster *jetstream.ClusterInfo) error {
+func answeredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
 	if cluster == nil || cluster.Leader == "" {
 		return fmt.Errorf("%w: it names no leader", ErrNotFromLeader)
 	}
@@ -1418,6 +1423,9 @@ func answeredByLeader(cluster *jetstream.ClusterInfo) error {
 		if peer != nil && peer.Name == cluster.Leader {
 			return fmt.Errorf("%w: it names %s, another peer", ErrNotFromLeader, peer.Name)
 		}
+	}
+	if copies > 1 && cluster.LeaderSince == nil {
+		return fmt.Errorf("%w: it names %s, which has no term as the leader yet", ErrNotFromLeader, cluster.Leader)
 	}
 	return nil
 }

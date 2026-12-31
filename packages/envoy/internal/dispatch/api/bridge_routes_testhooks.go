@@ -64,6 +64,8 @@ var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
 
+const DefinitionStoppedForTest = definitionStopped
+
 const DocumentOwnerNoneForTest = documentOwnerNone
 
 type DocumentSocketForTest = documentSocket
@@ -75,6 +77,8 @@ const GitHubRequestsMetricForTest = gitHubRequestsMetric
 const HorizonLagSecondsForTest = horizonLagSeconds
 
 const HorizonObserveEveryForTest = horizonObserveEvery
+
+type InboxScopeFiltersForTest = inboxScopeFilters
 
 const IncludedPageMaxForTest = includedPageMax
 
@@ -117,6 +121,8 @@ var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
+
+var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
 
 type PersonNodesV2QueryForTest = personNodesV2Query
 
@@ -200,6 +206,8 @@ var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
 
 var ServerJudgeRulesForTest = (*server).judgeRules
 
+var ServerLimitRunForTest = (*server).limitRun
+
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
@@ -245,6 +253,8 @@ var TakeFilePickerUploadForTest = takeFilePickerUpload
 var TakeSuccessorValuesForTest = takeSuccessorValues
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
+
+type UserStateForTest = userState
 
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 

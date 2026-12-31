@@ -47,6 +47,9 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 	membership := routeOf("GET /api/v2/projects/{key}/membership", "bearer", func(route core.ApiRouteForTest) bool {
 		return route.AccessAccountsReach && !route.PrivacyStoresReach && !route.AdminsReach
 	})
+	outsideGrants := routeOf("GET /api/v2/projects/{key}/outside-task-grants", "bearer", func(route core.ApiRouteForTest) bool {
+		return !route.AccessAccountsReach && !route.PrivacyStoresReach && !route.AdminsReach
+	})
 	service := func(subject string) model.Actor {
 		return model.Actor{Service: &subject, Credential: core.ServiceAccountCredentialForTest}
 	}
@@ -64,7 +67,7 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 		viewer model.Viewer
 		passes bool
 	}{
-		{"a person signed in on a route only a bearer reaches", membership, person(apitest.BrokerTestPerson), true, partial, true},
+		{"a person signed in on a route that refuses a browser in its handler", outsideGrants, person(apitest.BrokerTestPerson), true, partial, true},
 		{"a person signed in on a route any caller reaches", privacy, person(apitest.BrokerTestPerson), true, partial, false},
 		{"a listed privacy store on a route privacy stores reach", privacy, service(apitest.PrivacyTestStoreSubject), false, partial, true},
 		{"an unlisted service account on that route", privacy, service(unlisted), false, partial, false},

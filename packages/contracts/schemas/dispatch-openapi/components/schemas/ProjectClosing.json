@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "clicked_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "missing": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "clicked_at",
+    "missing"
+  ],
+  "type": "object"
+}
