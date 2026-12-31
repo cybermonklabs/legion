@@ -531,7 +531,10 @@ export interface DocumentTransport {
 
 export async function documentTransport(
   page: Page,
-  { holding = false }: { holding?: boolean } = {}
+  {
+    holding = false,
+    pageClosesFirst = false,
+  }: { holding?: boolean; pageClosesFirst?: boolean } = {}
 ): Promise<DocumentTransport> {
   interface Socket {
     readonly id: number;
@@ -613,6 +616,7 @@ export async function documentTransport(
       socket.server = server;
       live.push(socket);
       server.onClose((code, reason) => {
+        if (pageClosesFirst && id === 0 && !socket.closeForwarded) return;
         // Even a page-initiated close needs the server's close to complete the routed handshake.
         closedBy("server", code, reason);
         void route.close({
