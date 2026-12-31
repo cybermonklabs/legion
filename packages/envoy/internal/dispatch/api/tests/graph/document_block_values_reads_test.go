@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -134,24 +135,25 @@ func (w writtenBlocks) answers(t *testing.T, what string, rig *testserver.AsOfRi
 	t.Helper()
 	callers := readersOfBlocks(t, rig)
 	read := make([]map[string]string, len(callers))
-	t.Run(what, func(t *testing.T) {
-		for index, caller := range callers {
-			read[index] = map[string]string{}
-			t.Run(caller.Name, func(t *testing.T) {
-				t.Parallel()
-				for _, one := range w.reads {
-					answer := rig.Read(t, caller, one.target, false)
-					if answer.Status == http.StatusBadRequest {
-						t.Fatalf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
-					}
-					if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
-						t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
-					}
-					read[index][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
+	var readers sync.WaitGroup
+	for index, caller := range callers {
+		read[index] = map[string]string{}
+		readers.Go(func() {
+			for _, one := range w.reads {
+				name := fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)
+				answer := rig.Read(t, caller, one.target, false)
+				if answer.Status == http.StatusBadRequest {
+					t.Errorf("%s: %s is refused and compares nothing: %s", what, name, answer.Body)
+					return
 				}
-			})
-		}
-	})
+				if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
+					t.Errorf("%s: %s answers %d, want 200 for the owner and the member of the private project alone: %s", what, name, answer.Status, answer.Body)
+				}
+				read[index][name] = answerWithoutItsReadTime(answer)
+			}
+		})
+	}
+	readers.Wait()
 	answers := map[string]string{}
 	for _, one := range read {
 		maps.Copy(answers, one)
