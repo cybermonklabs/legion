@@ -57,7 +57,7 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		if err := database.MigrateThrough(ctx, before); err != nil {
+		if err := storetest.MigrateThrough(ctx, database, before); err != nil {
 			return err
 		}
 		// The broker needs the recipient tables even when this fixture predates issue_sessions.
