@@ -59,7 +59,7 @@ func readByNumber(ctx context.Context, client *Client, number uint64) error {
 		_, err := client.StoredMessageExists(ctx, number)
 		return err
 	}
-	_, err := client.StoredMessageAt(ctx, number)
+	_, err := client.StoredMessageAtInTurn(ctx, number)
 	return err
 }
 
@@ -156,6 +156,69 @@ func TestReadsByNumberAreHeldOnceOneGetsNoAnswerUntilTheyResume(t *testing.T) {
 	if err := testwait.Receive(t, "the end of the read after the reads resumed", resumed); err != nil {
 		t.Errorf("the read after the reads resumed: %v", err)
 	}
+}
+
+func TestAHeldGateHoldsNoReadThatTellsARemovedMessageFromAnUnreadableOne(t *testing.T) {
+	t.Parallel()
+	const (
+		subject  = "notifications.agent.ses_gate"
+		readable = `{"is":"readable"}`
+		removed  = `{"is":"removed"}`
+		damaged  = `{"is":"damaged"}`
+	)
+	server, url := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{url}, answered(t, WithName(t.Name()+"-owner"), WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect owning the stream: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	numbers := map[string]uint64{}
+	for _, body := range []string{readable, removed, damaged, `{"is":"last"}`} {
+		ack, err := owner.JS().Publish(subject, []byte(body))
+		if err != nil {
+			t.Fatalf("store %s: %v", body, err)
+		}
+		numbers[body] = ack.Sequence
+	}
+	server.FlipStored(t, Stream, []byte(damaged))
+	if err := owner.JS().DeleteMsg(Stream, numbers[removed]); err != nil {
+		t.Fatalf("remove the message at %d: %v", numbers[removed], err)
+	}
+
+	ctx := testwait.Context(t)
+	fake := clocktest.New(time.Now())
+	relay := testnats.StartUnansweredRelayOn(t, url, storedMessageAPI)
+	client := serverClient(t, relay.URL(), WithClock(fake), WithRequestWait(storedMessageWait))
+	relay.PassThenDrop(0, 1)
+	unanswered := beginReads(ctx, client, numbers[readable], numbers[readable])
+	testwait.Until(t, "the read in its turn to go out", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent == 1
+	})
+	end := fake.Now().Add(storedMessageWait)
+	fake.AwaitArmedAt(t, "the end of the read's wait", end)
+	fake.Set(end)
+	if err := testwait.Receive(t, "the end of the read that got no answer", unanswered); !errors.Is(err, ErrStoredReadUnanswered) {
+		t.Fatalf("the read that got no answer ended with %v, want %v", err, ErrStoredReadUnanswered)
+	}
+	requireHeld := func(when string) {
+		t.Helper()
+		if _, err := client.StoredMessageAtInTurn(ctx, numbers[readable]); !errors.Is(err, ErrStoredReadsHeld) {
+			t.Fatalf("%s a read in its turn ended with %v, want %v", when, err, ErrStoredReadsHeld)
+		}
+	}
+
+	requireHeld("before the reads outside the gate")
+	if stored, err := client.StoredMessageAt(ctx, subject, numbers[readable]); err != nil || stored.Sequence != numbers[readable] || string(stored.Data) != readable {
+		t.Errorf("the read of the readable message = %+v, %v; want %s at %d", stored, err, readable, numbers[readable])
+	}
+	if stored, err := client.StoredMessageAt(ctx, subject, numbers[removed]); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("the read of the removed message = %+v, %v; want %v", stored, err, nats.ErrMsgNotFound)
+	}
+	if stored, err := client.StoredMessageAt(ctx, subject, numbers[damaged]); !errors.Is(err, ErrUnreadableSubject) || errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("the read of the damaged message = %+v, %v; want %v alone", stored, err, ErrUnreadableSubject)
+	}
+	requireHeld("after them")
 }
 
 func TestThePositionOfASessionWithNoConsumerWaitsItsTurnAmongTheReadsByNumber(t *testing.T) {

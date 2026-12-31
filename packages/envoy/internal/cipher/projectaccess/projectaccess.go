@@ -207,6 +207,9 @@ type Client struct {
 
 	FailureTTL time.Duration
 
+	// RequireDeadline is whether an answer that a person is not held counts only where it names a deadline.
+	RequireDeadline bool
+
 	read dispatchread.Reader
 	now  func() time.Time
 

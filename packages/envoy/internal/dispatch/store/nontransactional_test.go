@@ -923,7 +923,8 @@ const bootRaces = 20
 // one's pool, because two booting processes are what this is about.
 //
 // Both boots' stores wait for the key on one fake clock (Store.locking), and the test moves it past
-// each pause a boot arms between two tries for the key while no session holds the key
+// each pause a boot arms between two tries for the key while no session holds the key, and past
+// the pause of awaitOwnerLockGateDrain, which a boot arms with the key held
 // (receiveEveryRunnerMovingPastTheKeyPauses), so no boot waits a pause out on the wall clock.
 func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 	t.Parallel()
@@ -961,6 +962,13 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 				gate = connectForTest(t, ctx, first)
 				if _, err := gate.Exec(ctx, "select pg_advisory_lock($1)", migrationLockKey); err != nil {
 					t.Fatalf("hold the migration key before both boots: %v", err)
+				}
+			}
+			var older *pgx.Conn
+			if attempt == 1 {
+				older = connectForTest(t, ctx, first)
+				if _, err := older.Exec(ctx, "begin"); err != nil {
+					t.Fatalf("open a transaction older than both boots: %v", err)
 				}
 			}
 			// Each boot sends its result on a channel of its own, so the wait for it names
@@ -1004,6 +1012,18 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 				})
 				if err := gate.Close(ctx); err != nil {
 					t.Fatalf("release the migration key for both boots: %v", err)
+				}
+			}
+			if older != nil {
+				testwait.Until(t, "the boot with the migration key to wait for the older transaction", func() (bool, bool) {
+					if len(boots[0].returned) == 1 && len(boots[1].returned) == 1 {
+						t.Fatalf("both boots returned before one waited for the older transaction: %v; %v", <-boots[0].returned, <-boots[1].returned)
+					}
+					drains := migrationKeyHolderDrains(t, first)
+					return drains, drains
+				})
+				if err := older.Close(ctx); err != nil {
+					t.Fatalf("end the older transaction: %v", err)
 				}
 			}
 			receiveEveryRunnerMovingPastTheKeyPauses(t, first, fake, "both boots' migrate to return", boots)

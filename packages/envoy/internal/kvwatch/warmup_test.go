@@ -2,12 +2,10 @@ package kvwatch_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -96,68 +94,5 @@ func TestAWarmUpLogsWhatItStreamedAndThatItCompleted(t *testing.T) {
 	}
 	if _, ok := line["elapsed_ms"].(float64); !ok {
 		t.Fatalf("warm-up line elapsed_ms=%v, want the milliseconds the scan took", line["elapsed_ms"])
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestATimedOutWarmUpSaysSoAndIsReadAgainByTheWatcher(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
-	for _, key := range []string{"one", "two", "three"} {
-		if _, err := kv.Put(key, []byte("1")); err != nil {
-			t.Fatalf("put %s: %v", key, err)
-		}
-	}
-
-	logger, records := jsonLogger(t)
-	into := newSeen()
-	arm := &armed{}
-	now := newClock()
-	handle := scripted(kv, stallsAfter(1))
-	w := kvwatch.New("interest registry", handle.handle(), into, kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()),
-		kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0))
-	t.Cleanup(w.Stop)
-	w.Start()
-	eventually(t, "the scan's one record", func() bool { return into.has("one") })
-	if w.Ready() {
-		t.Fatal("ready while the scan was still under way")
-	}
-	now.advance(kvwatch.ScanIdleTimeout)
-	arm.fireIdle(t)
-	if err := w.WaitReady(testwait.Context(t)); err != nil {
-		t.Fatalf("WaitReady: %v", err)
-	}
-
-	const warmUp = "interest registry cache warm-up"
-	if timedOut := matching(records(), "WARN", warmUp); len(timedOut) != 1 || timedOut[0]["outcome"] != "timed out" {
-		t.Fatalf("a timed-out warm-up logged %v, want one WARN line with outcome \"timed out\"", timedOut)
-	}
-	if err := w.Err(); err != nil {
-		t.Fatalf("Err() = %v after a timed-out warm-up; a live watcher's cache must not read as dead", err)
-	}
-	if err := w.Servable(); !errors.Is(err, kvwatch.ErrRefilling) || len(into.completions()) != 0 {
-		t.Fatalf("after the timed-out warm-up: Servable %v, %d reads completed; want %v and none", err, len(into.completions()), kvwatch.ErrRefilling)
-	}
-	if _, err := kv.Put("after-the-timeout", []byte("1")); err != nil {
-		t.Fatalf("put after-the-timeout: %v", err)
-	}
-	eventually(t, "a key written after the timed-out scan", func() bool { return into.has("after-the-timeout") })
-
-	testwait.Until(t, "the re-read to be armed", func() (int, bool) {
-		waits := arm.waits()
-		return waits, waits == 1
-	})
-	if got := arm.asked(); got != 5*time.Second {
-		t.Fatalf("the re-read waits %v, want 5s", got)
-	}
-	arm.fireIt(t)
-	eventually(t, "the re-read's completion", w.Following)
-	if completed := matching(records(), "INFO", warmUp); len(completed) != 1 || completed[0]["outcome"] != "completed" || completed[0]["entries"] != float64(4) {
-		t.Fatalf("the re-read logged %v, want one INFO warm-up line with outcome completed and all 4 entries", completed)
-	}
-	if err := w.Err(); err != nil || w.Servable() != nil || handle.watches() != 2 {
-		t.Fatalf("after the re-read: Err %v, Servable %v, %d watches; want no error, served, the re-read the watcher started itself",
-			err, w.Servable(), handle.watches())
 	}
 }

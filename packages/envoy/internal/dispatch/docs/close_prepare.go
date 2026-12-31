@@ -39,7 +39,8 @@ func (s CloseSnapshot) blockIDs() func() string {
 	return repeatableBlockIDs(closeBlockIDNamespace, sha256.Sum256(append([]byte(s.document), s.content[:]...)))
 }
 
-// ClosePreparationError leaves this exact unreadable snapshot to a bounded retry or sweep.
+// ClosePreparationError leaves this exact snapshot, which the close cannot read or has no room to
+// write into, to a bounded retry or sweep.
 // The caller must discard its entire transaction and ledger before trying again.
 type ClosePreparationError struct {
 	Snapshot CloseSnapshot
@@ -86,7 +87,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	if err := ledger.writes.Refusal(); err != nil {
 		return err
 	}
-	ctx = store.WithRun(withOwnerVerified(ctx), "")
+	ctx = withOwnerVerified(ctx)
 	mark := ledger.writes.Mark()
 	tx := ledger.tx
 	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
@@ -172,7 +173,7 @@ func closePreparationFailure(snapshot CloseSnapshot, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || store.ReadSQLState(err).PgError() != nil {
 		return err
 	}
-	if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocSchema) || errors.Is(err, ErrDocNewerContent) {
+	if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocSchema) || errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrDocumentTooLarge) {
 		return &ClosePreparationError{Snapshot: snapshot, Err: err}
 	}
 	return err
@@ -254,7 +255,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if owner.IssueKey == nil {
 		return fmt.Errorf("prepare document %s before issue close: the document has no issue owner", room)
 	}
-	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: s.logger}
+	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, settles: true, logger: s.logger}
 	defer op.abandon()
 	restamp := false
 	stamp, err := underDocumentSchema(ctx, room, func() (closeStamp, error) {
@@ -310,10 +311,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err != nil {
 		return err
 	}
-	if err := st.reconciliation.reconcileCICheckBlocks(ctx, tx, s.log(), room, owner, st.reconciled, st.credit.actor); err != nil {
-		return err
-	}
-	if err := st.reconciliation.reconcileDecisionBlocks(ctx, tx, room, st.reconciled); err != nil {
+	if err := st.reconcileOtherBlocks(ctx, &st.reconciliation); err != nil {
 		return err
 	}
 	if len(st.reconciliation.repairs) > 0 {

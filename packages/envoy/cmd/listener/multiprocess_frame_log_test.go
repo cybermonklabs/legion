@@ -7,13 +7,13 @@ import (
 	"time"
 )
 
-func (l *mpFrameLog) took(sessionID, event string, at time.Time) {
+func (l *mpFrameLog) took(sessionID, event string, seq uint64, at time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.frames == nil {
 		l.frames = map[string][]mpFrame{}
 	}
-	l.frames[sessionID] = append(l.frames[sessionID], mpFrame{event: event, at: at})
+	l.frames[sessionID] = append(l.frames[sessionID], mpFrame{event: event, seq: seq, at: at})
 }
 
 func (l *mpFrameLog) framesTo(sessionID string) int {

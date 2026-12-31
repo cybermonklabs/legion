@@ -815,7 +815,7 @@ func TestACachedGiveUpKeepsARecreatedBucketsUnreadRequestWhileItsProbeIsInFlight
 	h.reconciler.Open = func() (Writer, error) {
 		return cirecord.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests,
 			cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), h.ciClock.Now))),
-			cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
+			bucketWrappedBy(t, func(kv envoybustest.KeyValue) envoybustest.KeyValue {
 				if probe == nil {
 					probe = envoybustest.NewHeldStreamRead(t, kv.Streams())
 				}

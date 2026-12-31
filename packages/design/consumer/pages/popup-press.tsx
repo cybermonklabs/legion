@@ -27,6 +27,7 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  Textarea,
 } from "@legion/design/ui";
 
 export const title = "Popup presses";
@@ -100,6 +101,9 @@ export function Page() {
           <MenuItem>Italic</MenuItem>
         </MenuPopup>
       </Menu>
+      <Field label="Comment">
+        <Textarea />
+      </Field>
     </div>
   );
 }

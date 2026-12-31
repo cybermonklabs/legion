@@ -190,11 +190,15 @@ func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	}) {
 		t.Fatalf("/healthz while NATS is away = %d %s, want 503 starting", status, body)
 	}
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, "refilling") {
-		t.Fatalf("/v1/sessions while NATS is away = %d %s, want the refilling 503", status, body)
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusServiceUnavailable ||
+		!strings.Contains(body, "refilling") || !strings.Contains(body, `"code":"`+listenerwire.CodeRefilling+`"`) {
+		t.Fatalf("/v1/sessions while NATS is away = %d %s, want the refilling 503 with code %s", status, body, listenerwire.CodeRefilling)
 	}
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, "service starting") {
-		t.Fatalf("/v1 while NATS is away = %d %s, want 503 service starting", status, body)
+	// A listener run as a child process records no refusal for this binary's TestMain, so the code
+	// of its starting answer is read here.
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable ||
+		!strings.Contains(body, "service starting") || !strings.Contains(body, `"code":"`+listenerwire.CodeServiceStarting+`"`) {
+		t.Fatalf("/v1 while NATS is away = %d %s, want 503 service starting with code %s", status, body, listenerwire.CodeServiceStarting)
 	}
 	select {
 	case <-listener.Exited:
@@ -493,8 +497,11 @@ func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOn
 			t.Fatalf("refusal %d = %v, want retry_in %s and the refusal's text naming nats-server %s", index+1, record, wait, release)
 		}
 	}
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, "service starting") {
-		t.Fatalf("/v1 while %s = %d %s, want 503 service starting", while, status, body)
+	// A listener run as a child process records no refusal for this binary's TestMain, so the code
+	// of its starting answer is read here.
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable ||
+		!strings.Contains(body, "service starting") || !strings.Contains(body, `"code":"`+listenerwire.CodeServiceStarting+`"`) {
+		t.Fatalf("/v1 while %s = %d %s, want 503 service starting with code %s", while, status, body, listenerwire.CodeServiceStarting)
 	}
 	for _, subject := range serverSubscriptions(t, server) {
 		if subject == contracts.RoleTopicPrefix+">" || strings.HasPrefix(subject, "_INBOX.") && strings.HasSuffix(subject, ".>") {

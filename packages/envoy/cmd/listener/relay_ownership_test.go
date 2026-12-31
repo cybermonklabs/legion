@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -810,11 +809,7 @@ func checkRoleFrameDuringTermChange(t *testing.T, adopt bool) {
 	if !adopt {
 		endTerm()
 	}
-	read, err := roleframe.Read(msg.Data)
-	if err != nil {
-		t.Fatalf("read the pulled role frame: %v", err)
-	}
-	taken := rig.relays.takeOverFrame(ctx, run.sessionID, "stream-1", msg, read, nil)
+	taken := rig.relays.takeOverCheckedFrame(ctx, run.sessionID, "stream-1", msg, checkedStoredFrame(t, msg.Subject, msg.Data), nil)
 	if adopt {
 		copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID)
 		if copies != 1 || acker.answers.Load() != 1 || claimReads.Load() != 1 || !taken.handled || !taken.ended {

@@ -235,7 +235,7 @@ func TestAFanoutRefusalIsReportedAtTheStreamsLastDeliveryWhateverTheLedgerAnswer
 	deliver := func(t *testing.T, r *rig, delivered uint64) string {
 		t.Helper()
 		msg, settlement := ledgerTestMessage(t, r.harness.client.Conn, marshalListenerEnvelope(t, r.item))
-		listenerDeliveryHandler(r.cfg)(deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, ctx: context.Background(),
+		listenerDeliveryHandler(r.cfg)(deliveryMessage{frame: checkedStoredFrame(t, msg.Subject, msg.Data), mode: durableDelivery, msg: msg, ctx: context.Background(),
 			metadata: &natsgo.MsgMetadata{NumDelivered: delivered, Sequence: natsgo.SequencePair{Stream: 1, Consumer: delivered}}})
 		return settlement(t)
 	}
@@ -473,7 +473,7 @@ func TestAnAgentMessageThisListenerHandsToNobodyIsAckedWithoutAskingTheLedger(t 
 		item := listenerTestEnvelope(contracts.LegacyAgentSubject(recipient.sessionID), "unasked-"+recipient.sessionID)
 		msg, settlement := ledgerTestMessage(t, harness.client.Conn, marshalListenerEnvelope(t, item))
 		warned := strings.Count(harness.logs.String(), ledgerUnavailableLine)
-		deliver(deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, ctx: context.Background()})
+		deliver(deliveryMessage{frame: checkedStoredFrame(t, msg.Subject, msg.Data), mode: durableDelivery, msg: msg, ctx: context.Background()})
 		if got := settlement(t); got != "+ACK" {
 			t.Errorf("%s: settlement = %q, want an ack with no %s retry", recipient.sessionID, got, durableRetryDelay)
 		}

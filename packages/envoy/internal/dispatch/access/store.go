@@ -327,7 +327,8 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // (api's project_access.go). A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
 // projects table's trigger (record_project_made_private), so a switch made by an SQL statement
-// alone records them too; it does not withdraw what sessions read while the project was public.
+// alone records them too; it does not withdraw what sessions read while the project was public. A
+// project that has the visibility already gets the switch and no event, since nobody loses it.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -347,6 +348,13 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 }
 
 func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+	if err := lockProject(ctx, tx, key); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	access, err := readProjectWritten(ctx, tx, key)
+	if err != nil || access.Visibility == visibility {
+		return access, model.Event{}, err
+	}
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -549,7 +557,7 @@ func admittedGroupMembersSQL(nameExpr string) string {
 // A committed change announces itself on events.SessionAccessChannel.
 func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		return tieSession(ctx, tx, session, login)
+		return TieSessionIn(ctx, tx, session, login)
 	})
 	if err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
@@ -557,7 +565,9 @@ func TieSession(ctx context.Context, pool *store.Pool, session, login string) er
 	return nil
 }
 
-func tieSession(ctx context.Context, tx pgx.Tx, session, login string) error {
+// TieSessionIn is TieSession in the caller's transaction tx, which must be read committed: under a
+// stricter isolation the statement after the locks does not see a tie committed while they waited.
+func TieSessionIn(ctx context.Context, tx pgx.Tx, session, login string) error {
 	if err := store.ExecLockWait(ctx, tx, `
 		with person_locked as (
 			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))

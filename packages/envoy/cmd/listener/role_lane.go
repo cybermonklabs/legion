@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -32,6 +33,7 @@ type roleForward struct {
 	attempt     dedupe.Attempt
 	resolvedAt  time.Time
 	origin      string
+	frame       copyrules.StoredFrame
 }
 
 type roleForwarder struct {
@@ -138,7 +140,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, deliveryMessage{mode: coreDelivery}, item, forward.origin)
+	return resolveRoleForward(cfg, deliveryMessage{mode: coreDelivery}, item, forward.frame)
 }
 
 func (f *roleForwarder) release() {

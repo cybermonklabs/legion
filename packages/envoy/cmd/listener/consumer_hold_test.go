@@ -50,6 +50,7 @@ type holdOptions struct {
 	unanswered *unansweredConsumer
 	youngTerm  bool
 	ledger     dedupe.Ledger
+	subject    string
 }
 
 type unansweredConsumer struct {
@@ -156,7 +157,11 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.item != nil {
 		item = *opts.item
 	}
-	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item, opts.header)
+	stored := subject
+	if opts.subject != "" {
+		stored = opts.subject
+	}
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, stored, item, opts.header)
 	return rig
 }
 

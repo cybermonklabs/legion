@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -41,9 +43,7 @@ const (
 )
 
 func logTextMessage(topic string) contracts.Envelope {
-	item := listenerTestEnvelope(topic, "log-text-"+id.New())
-	item.PayloadSummary, item.Payload = "a summary of "+logTextWords, "a payload of "+logTextWords
-	return item
+	return listenerTestEnvelope(topic, "log-text-"+id.New())
 }
 
 func logTextUnreadable(topic, field string) []byte {
@@ -77,8 +77,8 @@ func requireNoLogText(t *testing.T, logs map[string]string) {
 
 func requireReason(t *testing.T, line map[string]any, want string) {
 	t.Helper()
-	if reason, _ := line["error"].(string); !strings.HasSuffix(reason, want) {
-		t.Errorf("the error of the line %v says %q, want it to end with %q", line, reason, want)
+	if reason, _ := line["error"].(string); !strings.HasSuffix(reason, want) || want == "" && reason != "" {
+		t.Errorf("the error of the line %v says %q, want it to end with %q, or no error where that is empty", line, reason, want)
 	}
 }
 
@@ -88,7 +88,7 @@ func requireReason(t *testing.T, line map[string]any, want string) {
 // each ends with, or the message's settlement where it ends with none of them. A message carries
 // three marks: a run of words in its summary and its payload, and, where it does not decode, a number
 // or one character that no line of the listener writes, which are what a JSON decoder quotes of the
-// text it refuses. A way with a line of its own needs a message of its own here.
+// text it refuses.
 //
 //nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
 func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
@@ -105,7 +105,6 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	client := relayRigClient(t, url)
 	harness := newListenerDeliveryHarnessOn(t, client)
 	logs := harness.logs
-	harness.config.logger = logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
 	harness.config.consumerHold = time.Millisecond
 	harness.config = wireTestRoleForwarder(t, harness.config)
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
@@ -184,6 +183,26 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	}
 	awaitLines("listener delivery mode cannot be read unambiguously", map[string]any{"event_id": badMode.EventID, "session_id": follower}, 1)
 
+	for topic, sessionID := range map[string]string{contracts.LegacyAgentSubject(absent): absent, followed: follower} {
+		for line, settle := range map[string]func(dedupe.Attempt) error{"listener dedupe skip": cfg.ledger.Record, "listener attempt-dedupe skip": nil} {
+			repeated := logTextMessage(topic)
+			if topic == followed {
+				repeated.Payload = badMode.Payload
+			}
+			attempt, err := cfg.ledger.Attempt(bus.MsgIDKey(repeated).String(), sessionID)
+			if err != nil || attempt.Verdict != dedupe.Proceed {
+				t.Fatalf("UNKNOWN: the delivery ledger's attempt of %s to %s = %v, %v; want it to proceed", repeated.EventID, sessionID, attempt.Verdict, err)
+			}
+			if settle != nil {
+				if err := settle(attempt); err != nil {
+					t.Fatalf("UNKNOWN: record the delivery of %s to %s: %v", repeated.EventID, sessionID, err)
+				}
+			}
+			lane(&natsgo.Msg{Subject: topic, Data: marshalListenerEnvelope(t, repeated)})
+			awaitLines(line, map[string]any{"event_id": repeated.EventID, "session_id": sessionID}, 1)
+		}
+	}
+
 	wild := logTextMessage(contracts.RoleTopicPrefix + "log-text.*")
 	lane(&natsgo.Msg{Subject: wild.Topic, Data: marshalListenerEnvelope(t, wild)})
 	awaitLines(roleSubjectRefusedLine, map[string]any{"event_id": wild.EventID, "subject": wild.Topic}, 1)
@@ -204,6 +223,13 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	} {
 		requireReason(t, awaitLines("listener decode failed", map[string]any{"topic": want.topic, "event_id": want.event}, 1)[0], want.reason)
 	}
+
+	forged := storeMessage(contracts.AgentSubject(project, holder), logTextMessage(followed))
+	doubled := id.New()
+	lane(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + held, Data: logTextUnreadableAs(doubled, contracts.RoleTopicPrefix+held, `"Payload":"`+logTextWords+`"`)})
+	awaitLines(forgedTopicRefusedLine, map[string]any{"event_id": forged.EventID, "topic": forged.Topic}, 1)
+	awaitLines("listener withheld a frame from a session", map[string]any{"session_id": holder, "reason": copyrules.ForgedTopic}, 1)
+	awaitLines(forgedTopicRefusedLine, map[string]any{"event_id": doubled, "topic": contracts.RoleTopicPrefix + held}, 1)
 
 	publish := func(body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()

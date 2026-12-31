@@ -19,9 +19,9 @@ func shaped(parts ...string) string { return strings.Join(parts, "") }
 // well-known shape wherever it came from — a token an earlier release minted, a key the session
 // read from somewhere else — since the values this release handed out are not the only ones a
 // command can hold: GitHub tokens, AWS access key ids, Google OAuth access tokens, Slack tokens of
-// every xox prefix, Anthropic keys and a PEM private key. A shape the client's cut ran through at
-// the argument's end is redacted too. Text that only begins like one of them, away from the cut,
-// is left as written.
+// every xox prefix, Anthropic keys, signed JWTs and a PEM private key. A shape the client's cut ran
+// through at the argument's end is redacted too, and so is each of two shapes with nothing between
+// them. Text that only begins like one of them, away from the cut, is left as written.
 func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 	t.Parallel()
 	classic := shaped("gh", "p_", strings.Repeat("NotASecret", 4)[:36])
@@ -39,6 +39,8 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 	anthropic := shaped("sk", "-ant-", "oat01-NotASecret_NotA-Secret")
 	pem := shaped("-----BEGIN ", "RSA PRIVATE KEY-----\n", "NotASecret\n", "-----END RSA PRIVATE KEY-----")
 	pemCut := shaped("-----BEGIN ", "PRIVATE KEY-----\n", "NotASecret")
+	tailscale := shaped("ts", "key-", "api-kNotASecret0CNTRL-NotASecret")
+	jwt := shaped("ey", "JhbGciOiJFUzI1NiJ9", ".", "eyJub3RlIjoiTm90QVNlY3JldCJ9", ".", strings.Repeat("NotA_Secret-", 8)[:86])
 	for _, row := range []struct {
 		name          string
 		command, want []string
@@ -62,6 +64,16 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 		{"a PEM private key the cut ran through", []string{"printf", pemCut}, []string{"printf", "[redacted]"}},
 		{"a GitHub token the cut ran through", []string{"echo", strings.Repeat("a", 250) + classic[:6]}, []string{"echo", strings.Repeat("a", 250) + "[redac"}},
 		{"text that only begins like a credential", []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29", "tskey", "sk-ant"}, []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29", "tskey", "sk-ant"}},
+		{"a signed JWT", []string{"curl", "-H", "Authorization: Bearer " + jwt, "https://example.com/v1.2/a?token=" + jwt + "&page=2"},
+			[]string{"curl", "-H", "Authorization: Bearer [redacted]", "https://example.com/v1.2/a?token=[redacted]&page=2"}},
+		{"a signed JWT the cut ran through, in its signature, its claims, after its header and in its header",
+			[]string{strings.Repeat("a", 196) + jwt, strings.Repeat("a", 226) + jwt, strings.Repeat("a", 235) + jwt, strings.Repeat("a", 240) + jwt, strings.Repeat("a", 250) + jwt},
+			[]string{strings.Repeat("a", 196) + "[redacted]", strings.Repeat("a", 226) + "[redacted]", strings.Repeat("a", 235) + "[redacted]", strings.Repeat("a", 240) + "[redacted]", strings.Repeat("a", 250) + "[redac"}},
+		{"text that only begins like a signed JWT", []string{"jq", ".publicKeyJwk.kty.value", "--cursor=eyJwYWdlIjozfQ"}, []string{"jq", ".publicKeyJwk.kty.value", "--cursor=eyJwYWdlIjozfQ"}},
+		{"a dotted name that ends at the cut", []string{"jq", strings.Repeat("a", 233) + ".publicKeyJwk.kty.value"}, []string{"jq", strings.Repeat("a", 233) + ".publicKeyJwk.kty.value"}},
+		{"a signed JWT directly before a PEM private key", []string{"printf", jwt + pem}, []string{"printf", "[redacted]"}},
+		{"a Tailscale token directly before a PEM private key", []string{"printf", tailscale + pem}, []string{"printf", "[redacted]"}},
+		{"two credentials of one shape with nothing between them", []string{"printf", classic + installation, jwt[:110] + jwt[:110]}, []string{"printf", "[redacted]", "[redacted]"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := loggedCommand(row.command, nil); !reflect.DeepEqual(got, row.want) {
