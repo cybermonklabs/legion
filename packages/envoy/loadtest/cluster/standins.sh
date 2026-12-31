@@ -307,6 +307,29 @@ ATTRIBUTION_STAGE_ISSUE_SQL="	with recursive subjects as (select key from issues
 	order by i.project_key, i.number
 	limit 1"
 
+EVERY_EVENT_COMMIT_SQL="create table if not exists public.loadtest_every_event_commit (event_id bigint primary key);
+create or replace function public.loadtest_record_every_event_commit() returns trigger language plpgsql as 'begin insert into public.loadtest_every_event_commit (event_id) values (new.id); return null; end';
+drop trigger if exists loadtest_every_event_commit on public.events;
+create trigger loadtest_every_event_commit after insert on public.events for each row execute function public.loadtest_record_every_event_commit();"
+EVERY_EVENT_COMMIT_READ_SQL="select count(*) || ' ' || count(c.event_id) || ' ' || count(pg_xact_commit_timestamp(c.xmin)) from events e left join public.loadtest_every_event_commit c on c.event_id = e.id
+  where e.id >= (select min(event_id) from public.loadtest_every_event_commit)"
+
+every_event_commit_give() {
+  psql_write dispatch "$EVERY_EVENT_COMMIT_SQL" >/dev/null || die "copy: installing the trigger that keeps each event's commit time failed"
+  state_set '.every_event_commit = true'
+  note "copy: each event from here on leaves its id in public.loadtest_every_event_commit in its own transaction, whose commit time is the event's"
+}
+
+every_event_commit_check() {
+  local events rows times
+  [ "$(state '.every_event_commit // false')" = true ] || return 0
+  read -r events rows times <<<"$(psql_at dispatch "$EVERY_EVENT_COMMIT_READ_SQL")" || true
+  [[ $events =~ ^[0-9]+$ && $rows =~ ^[0-9]+$ && $times =~ ^[0-9]+$ ]] || die "$1: reading the events' commit times failed; no load was started"
+  ((events > 0 && rows == events && times == events)) ||
+    die "$1: of $events events since the trigger's first, $rows have a row in public.loadtest_every_event_commit and $times a commit time; no load was started"
+  note "$1: each of the $events events since the trigger's first has its commit time"
+}
+
 attribution_issue_give() {
   local kind issue
   kind=$(runner_exec cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') || die "copy: reading the kind of the copy's source from $COPY_DIR/copy.json failed"
@@ -335,6 +358,7 @@ github_fake_start() {
   script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s -seed-repos %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json" "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
   copy_detached pr-heads 7200 "loadgen pr-heads" "$script"
   attribution_issue_give
+  every_event_commit_give
   mkdir -p -- "$RUN_DIR/tmp"
   runner_exec cat "$COPY_DIR/seeded-heads.json" >"$heads" || die "github fake: could not read the runner's $COPY_DIR/seeded-heads.json"
   repos=$(jq -r '[.heads[].repo] | unique | join(",")' "$heads") ||

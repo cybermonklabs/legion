@@ -9104,6 +9104,7 @@ replay_mix_run() {
   [ -z "${OPT[rollout-at]:-}" ] || step_parts+=,rollout
   [ -z "${OPT[background-multiple]:-}" ] || step_parts+=,phase
   [ -z "${OPT[webhook-rates]:-}" ] || step_parts+=,webhooks
+  every_event_commit_check "replay-mix $name"
   if [ "$copy_source" = seed ]; then
     step_parts+=,attribution
     attribution_issue_check "replay-mix $name"

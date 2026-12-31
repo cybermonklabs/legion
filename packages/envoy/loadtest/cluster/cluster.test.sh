@@ -1655,6 +1655,8 @@ case $verb in
       # The issue whose repository a seed's copy loses, and the one loadgen would stage for, which is
       # the same unless FAKE_ATTRIBUTION_GIVEN or FAKE_ATTRIBUTION_STAGED (each may be empty) says so.
       *"update issues set repo = null"*) [ -z "${FAKE_ATTRIBUTION_GIVEN-LGA-1}" ] || echo "${FAKE_ATTRIBUTION_GIVEN-LGA-1}" ;;
+      # How many events the copy holds since its trigger, with their row and with its commit time.
+      *"count(pg_xact_commit_timestamp(c.xmin)) from events e"*) echo "${FAKE_EVENT_COMMITS-40 40 40}" ;;
       *"with recursive subjects as (select key from issues)"*) [ -z "${FAKE_ATTRIBUTION_STAGED-LGA-1}" ] || echo "${FAKE_ATTRIBUTION_STAGED-LGA-1}" ;;
       psql* | "env PGOPTIONS=-c statement_timeout=0 psql "*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
@@ -2683,7 +2685,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_HEALTHZ_NO_OUTBOX FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT \
+  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_HEALTHZ_NO_OUTBOX FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_EVENT_COMMITS FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_RANK_DEPLOYMENT FAKE_RANK_CLONE_FAILS FAKE_RANK_LOCK_LOST FAKE_RANK_LOG_LOST FAKE_LOG_PARAMETERS_KEPT FAKE_PG_LOG_SHORT FAKE_PG_SESSIONS FAKE_EXEC_RAW \
   FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -7886,7 +7888,7 @@ seed_fake_args=(--github-fake sample --github-fake-image "ghcr.io/cybermonklabs/
 
 part_tenfold_seed() {
 
-local envimg oldimg mix_args incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at created_at trigger_at heads_at given_at served_at asked_at
+local envimg oldimg mix_args incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at created_at trigger_at heads_at given_at served_at asked_at trigger_all_at counted_at
 tenfold_seed_setup
 
 reset_fake
@@ -7950,6 +7952,10 @@ asked_at=$(grep -n -m1 'with recursive subjects as (select key from issues)' "$f
 { [ -n "$heads_at" ] && [ -n "$given_at" ] && [ -n "$served_at" ] && [ -n "$asked_at" ] &&
   ((heads_at < given_at && given_at < served_at && served_at < asked_at && asked_at < run_at)); } ||
   fail "tenfold --seed did not take the repository from one issue between loadgen pr-heads and Dispatch's start, and ask for it before the replay (kubectl.log: heads $heads_at, taken $given_at, Dispatch $served_at, asked $asked_at, replay $run_at)"
+trigger_all_at=$(grep -n -m1 'create trigger loadtest_every_event_commit after insert on public.events' "$fake/kubectl.log" | cut -d: -f1)
+counted_at=$(grep -n -m1 'count(pg_xact_commit_timestamp(c.xmin)) from events e' "$fake/kubectl.log" | cut -d: -f1)
+{ [ -n "$trigger_all_at" ] && [ -n "$counted_at" ] && ((mult_at < trigger_all_at && trigger_all_at < served_at && served_at < counted_at && counted_at < run_at)); } ||
+  fail "tenfold --seed did not install the trigger on every event between the copy and Dispatch's start, and count its rows before the replay (kubectl.log: copy $mult_at, trigger $trigger_all_at, Dispatch $served_at, counted $counted_at, replay $run_at)"
 [ "$(jq -r .attribution_issue "$run_dir/state.json")" = LGA-1 ] || fail "state.json does not name the issue the staged pull requests credit"
 visibility_before_the_run public "tenfold --seed"
 grep -q 'create database dispatch template dispatch_seed' "$fake/kubectl.log" || fail "tenfold --seed did not make database dispatch again from the seed"
@@ -8051,7 +8057,10 @@ pass "a TERM mid-seed ends tenfold with 143, starts nothing after the seed, and 
 
 for attribution_case in "given|FAKE_ATTRIBUTION_GIVEN=|holds no issue whose repository can be taken" \
   "none|FAKE_ATTRIBUTION_STAGED=|holds no issue of no repository, so the run could stage no attribution pass" \
-  "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull requests for LGA-7, not for LGA-1"; do
+  "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull requests for LGA-7, not for LGA-1" \
+  "row|FAKE_EVENT_COMMITS=40 39 39|of 40 events since the trigger's first, 39 have a row" \
+  "time|FAKE_EVENT_COMMITS=40 40 0|and 0 a commit time" \
+  "none-written|FAKE_EVENT_COMMITS=0 0 0|of 0 events since the trigger's first"; do
   IFS='|' read -r attribution_name attribution_env attribution_words <<<"$attribution_case"
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-attribution-$attribution_name
@@ -8061,7 +8070,7 @@ for attribution_case in "given|FAKE_ATTRIBUTION_GIVEN=|holds no issue whose repo
   { ((RC != 0)) && grep -qF -- "$attribution_words" "$tmp/out" && ! grep -q '^replay-mix-ts ' "$fake/runner-starts"; } ||
     fail "a seed's copy with attribution case $attribution_name was not stopped before the load naming it (exit $RC): $(tail -n 5 "$tmp/out")"
 done
-pass "a seed's copy on which the run could stage no attribution pass, or would stage it for another issue than the one the copy gave, stops before the load"
+pass "a seed's copy on which the run could stage no attribution pass, would stage it for another issue than the one the copy gave, or would lack an event's commit time stops before the load"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-hold LOADTEST_HOLD_ON_FAILURE=$tmp/hold-on-failure
