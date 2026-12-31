@@ -4,8 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // Bindings is the routes module api serves on a server built with deps: its rows at each version
@@ -19,12 +24,69 @@ func registryRoutes(deps core.Deps, module string) []core.Route {
 	served := &server{Server: &core.Server{Deps: deps}}
 	defaults := served.Registries().Of(module).Defaults
 	var routes []core.Route
-	for _, route := range served.routes() {
+	for _, route := range served.tableRoutes() {
 		if route.Ref.Module == module {
 			routes = append(routes, core.Route{Route: route, ModuleForAPI: module, Defaults: defaults})
 		}
 	}
 	return routes
+}
+
+// OperationRoutes is the operation of binding as a route at each version it is served at. Its
+// layers read the binding's hooks.
+func OperationRoutes(binding routing.Binding) []core.Route {
+	var routes []core.Route
+	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
+		if route, served := operationRoute(binding, version); served {
+			routes = append(routes, core.Route{Route: route, ModuleForAPI: binding.Facts().Module, Binding: &binding})
+		}
+	}
+	return routes
+}
+
+// TestRow is the operation of binding as a row of package api's table, for a test that compares the
+// two forms: the server mounts it with its rows, behind the layers of a row, and handler writes the
+// answer that Huma writes for the operation. A module serves it among its app.Built.Rows.
+func TestRow(binding routing.Binding, handler http.HandlerFunc) []core.Route {
+	routes := OperationRoutes(binding)
+	for index := range routes {
+		routes[index].Route.Handler = handler
+	}
+	return routes
+}
+
+func operationRoute(binding routing.Binding, version core.ApiVersion) (core.ApiRoute, bool) {
+	facts := binding.Facts()
+	route, served := humaserve.RouteAt(facts, version)
+	route.Ref, route.Hooks = core.OperationRouteRef(facts), binding.Hooks()
+	return route, served
+}
+
+func composedOperations(composed []core.Route) []core.ApiRoute {
+	var operations []core.ApiRoute
+	for _, route := range composed {
+		if route.Binding == nil {
+			continue
+		}
+		operation, _ := operationRoute(*route.Binding, route.Route.Version)
+		operation.Handler = route.Route.Handler
+		operations = append(operations, operation)
+	}
+	return operations
+}
+
+// StampRoutes gives each route of routes, everything a server serves, what the declarations of the
+// others decide for it: a /api/v1 declaration decides the approve and the delegation policy of its
+// /api/v2 successor, which can be a module's operation. It answers why it could not, and each policy
+// field that an operation or its module's defaults state and may not.
+func StampRoutes(routes []core.Route) []string {
+	stamped := composedRoutes(routes, nil)
+	faults := slices.Concat(operationDefaultRefusals(routes), statedPolicyFaults(routes),
+		stampRoutes(stamped, core.PackageRegistries()))
+	for index := range routes {
+		routes[index].Route = stamped[index]
+	}
+	return faults
 }
 
 func composedRoutes(composed []core.Route, table []core.ApiRoute) []core.ApiRoute {
@@ -36,6 +98,24 @@ func composedRoutes(composed []core.Route, table []core.ApiRoute) []core.ApiRout
 		routes[index] = route.Route
 	}
 	return routes
+}
+
+func composedRows(composed []core.Route, table []core.ApiRoute) (rows []core.ApiRoute, leftOut []string) {
+	if composed == nil {
+		return table, nil
+	}
+	built := make(map[string]core.ApiRoute, len(table))
+	for _, route := range table {
+		built[route.Method+" "+route.Pattern] = route
+	}
+	for _, route := range composed {
+		name := route.Method() + " " + route.Pattern()
+		if row, held := built[name]; held {
+			rows = append(rows, row)
+			delete(built, name)
+		}
+	}
+	return rows, slices.Sorted(maps.Keys(built))
 }
 
 // WriteRouteIndexOf writes the body the index of one version of the API answers over routes, the

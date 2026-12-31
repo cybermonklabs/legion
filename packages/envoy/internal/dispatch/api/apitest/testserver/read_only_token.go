@@ -102,6 +102,9 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 }
 
 func DeclaredClass(route core.ApiRouteForTest) routing.Read {
+	if route.Ref.NamesOperation() {
+		return route.Read
+	}
 	if core.ApiRouteColumnsForTest(&route) {
 		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))]
 	}
