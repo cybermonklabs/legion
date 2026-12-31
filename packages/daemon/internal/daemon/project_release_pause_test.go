@@ -251,18 +251,14 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	if n := rig.count(`select count(*) from project_pauses where ended_at is null`); n != 1 {
 		t.Fatalf("the store holds %d open pauses after the pause was taken, want one", n)
 	}
-	if n := rig.count(`select count(*) from project_pause_stops`); n != len(released) {
-		t.Errorf("the pause after the release asked %d stops, want one for each of the %d claims the finish started again", n, len(released))
+	if n := rig.count(`select count(*) from project_pause_stops`); n != 0 {
+		t.Errorf("the pause after the release asked %d stops, want none: a pause stops no running role", n)
 	}
-	idleRigEventually(t, "the pause stopping each claim the finish started again", func() bool {
-		states := rig.roleStates()
-		for token := range released {
-			if states[token] != stoppedByAPause {
-				return false
-			}
+	for token := range released {
+		if paused[token] == stoppedByAPause {
+			t.Errorf("the claim %s, which the finish started again, is %s after the pause, want it not stopped", token, paused[token])
 		}
-		return true
-	})
+	}
 }
 
 func TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused(t *testing.T) {
