@@ -207,6 +207,13 @@ const GENERAL_KNOWLEDGE = [
   "The full answer answers the rest from general knowledge.",
 ];
 
+const ESCAPED_PUNCTUATION = /\\([!-/:-@[-`{-~])/gu;
+
+function answersFromGeneralKnowledge(markdown: string): boolean {
+  const said = markdown.replace(ESCAPED_PUNCTUATION, "$1");
+  return GENERAL_KNOWLEDGE.some((sentence) => said.includes(sentence));
+}
+
 function AnswerBody({
   answer,
   children,
@@ -224,7 +231,7 @@ function AnswerBody({
     answer.end?.items === 0 &&
     (children === undefined || children === null) &&
     !answer.none &&
-    !GENERAL_KNOWLEDGE.some((sentence) => answer.text.includes(sentence));
+    !answersFromGeneralKnowledge(answer.text);
   const inText = useMemo(
     () =>
       answer.items
