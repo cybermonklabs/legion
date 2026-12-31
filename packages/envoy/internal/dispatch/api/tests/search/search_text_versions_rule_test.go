@@ -229,6 +229,12 @@ func r3FillFromNoRow(t *testing.T, databaseURL string, cut asof.Cut, beforeFill 
 	if _, err := database.Pool.Exec(t.Context(), "truncate "+strings.Join(tables, ", ")); err != nil {
 		t.Fatalf("empty A's keyword table, its cursor and its marks: %v", err)
 	}
+	for _, plant := range []string{"create table public.r3_planted (x int)", "insert into public.r3_planted values (1)",
+		"update public.near_copy_checks set title = title || ' (planted)'"} {
+		if _, err := database.Pool.Exec(t.Context(), plant); err != nil {
+			t.Fatalf("plant: %s: %v", plant, err)
+		}
+	}
 	beforeFill(database)
 	apitest.FillTextVersionsPast(t, database, cut)
 	testwait.Returns(t, "every connection of A's pool to come back, so the pool closes", database.Pool.Close)
