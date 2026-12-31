@@ -4339,7 +4339,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	waitForRegistry(t, registry)
 	waits := &watcherWaits{}
 	replaceWatcher(t, registry, "watcher", "interest registry", unwrappedKV,
-		kvwatch.WithStreamProbeInterval(probeEvery), kvwatch.WithAfterFunc(waits.after))
+		kvwatch.WithStreamProbeEvery(probeEvery), kvwatch.WithAfterFunc(waits.after))
 	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
 	caches := []listenerCache{{name: "interest", cache: registry}}
 

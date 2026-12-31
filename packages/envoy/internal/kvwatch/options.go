@@ -72,7 +72,7 @@ func WithRereadDelay(delay time.Duration) Option {
 	return func(w *Watcher) { w.rereadWait = delay }
 }
 
-func WithStreamProbeInterval(interval time.Duration) Option {
+func WithStreamProbeEvery(interval time.Duration) Option {
 	return func(w *Watcher) { w.probeInterval = interval }
 }
 
