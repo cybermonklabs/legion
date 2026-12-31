@@ -682,7 +682,11 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	if position.atTextStart {
 		textLineStart = 0
 	}
-	for byteOffset, char := range value {
+	end := len(value)
+	if end >= inlineTextScanMinimum && r.addresses == nil && len(context.cuts) == 0 && !context.flankLast {
+		end = inlineTextScanEnd(value)
+	}
+	for byteOffset, char := range value[:end] {
 		if len(context.cuts) > 0 && context.cuts[0].offset == byteOffset {
 			context.segment++
 			r.segments.cutAt(r.b.Len()+byteOffset-segmentStart, context.segment, &context)
@@ -743,6 +747,34 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		position.afterMarker = false
 	}
 	r.writeText(value[segmentStart:])
+}
+
+const inlineTextScanMinimum = 32
+
+// Leave the first letter on the regular path to resolve the line start.
+// The remaining trailing bytes do not need escaping or change line state.
+func inlineTextScanEnd(value string) int {
+	end := len(value)
+	last := end - 1
+	if value[last] == '.' && !wwwDot(value, last) {
+		last--
+	} else if !isASCIIAlphaNumeric(value[last]) {
+		return end
+	}
+	firstLetter := end
+	for index := last; index >= 0; index-- {
+		char := value[index]
+		if isASCIILetter(char) {
+			firstLetter = index
+		} else if char != ' ' && (char < '0' || char > '9') {
+			break
+		}
+	}
+	// A terminal dot cannot open an ordered list after that letter.
+	if end-firstLetter < inlineTextScanMinimum {
+		return end
+	}
+	return firstLetter + 1
 }
 
 func markdownLineStart(written []byte, offset int) int {
