@@ -2,7 +2,11 @@ kind: Fixed
 body: |-
   A rollback past 20261228153458_task_workflow_imports refuses with SQLSTATE LGW05 while Dispatch
   has or may have task workflow work. This covers saved import requests with a plan or a wait,
-  active issues without a pending import, and task takes or launches.
+  worker reports that the daemon holds for an import, issues still in the workflow without a
+  pending import (any status but done, triage or icebox), and task takes or launches.
+  register_plan answers 503 TASK_IMPORT_PENDING and records nothing while the task workflow
+  import of the plan's issue is pending, or, for an issue the daemon has not recorded, the import
+  of the architect's tree (contract entry 20261231172129). Call it again once the import is done.
   The new migration 20261231045510_task_fence_triggers restores the missing fence triggers on
   six task workflow tables when the store rolls forward after a rollback below the tree fence.
 time: 2026-12-31T00:07:16Z

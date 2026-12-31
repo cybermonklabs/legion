@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
@@ -15,7 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+// taskImportPending refuses a plan while a task workflow import that it waits on is pending: the plan
+// would leave no row in the store, so a rollback past 20261228153458_task_workflow_imports could not
+// see that Dispatch holds it (docs/rollbacks/20261228153458_task_workflow_imports.md).
+const taskImportPending = "TASK_IMPORT_PENDING"
 
 func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req PlanRegisterRequest, generation uint64, grant credential.Grant, given plan.Plan, current *dispatch.WorkflowSnapshot) {
 	issue := req.Issue
@@ -27,6 +34,19 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 	tasks, refusals := s.authoredTasks(given)
 	if len(refusals) != 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
+		return
+	}
+	pending, err := store.PendingTaskImportOfPlan(r.Context(), s.pool, issue, grant.Tree)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read whether a task workflow import holds back the plan", "issue", issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE",
+			fmt.Sprintf("could not read whether the task workflow of %s is still being imported", issue))
+		return
+	}
+	if pending != "" {
+		s.writeFailure(w, r, http.StatusServiceUnavailable, taskImportPending, fmt.Sprintf(
+			"the daemon has not finished importing the task workflow of %s into Dispatch, so register_plan recorded nothing; call register_plan again in a few minutes",
+			pending))
 		return
 	}
 	if current == nil {
