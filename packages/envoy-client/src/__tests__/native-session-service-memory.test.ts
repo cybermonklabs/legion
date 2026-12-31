@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { B, C } from "../../test/native/session-mail/bench";
+import { B, C, HOUR } from "../../test/native/session-mail/bench";
 import { Ledger } from "../../test/native/session-mail/ledger";
 import type { ServiceOrderEvent } from "../../test/native/session-mail/service-order-events";
 import { replayServiceOrder } from "../../test/native/session-mail/service-order-search";
@@ -192,11 +192,12 @@ const FAULTS: {
   {
     name: "a lost list that is told again while it stands",
     check: "repeated-gap",
-    events: stands,
+    events: [...stands, time(1), beat()],
     plant: () =>
       spyOn(Ledger.prototype, "view").mockImplementation(function (this: Ledger, ...args) {
         const seen = view.apply(this, args);
-        return { ...seen, isListLost: seen.isListLost || seen.record.gaps.length > 0 };
+        const isOld = seen.record.gaps.some(({ since }) => since < this.clock.now() - 72 * HOUR);
+        return { ...seen, isListLost: seen.isListLost || (seen.isRead && isOld) };
       }),
   },
   {

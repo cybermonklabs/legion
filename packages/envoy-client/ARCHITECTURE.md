@@ -529,7 +529,7 @@ Its state is plain data without a function, so a search can copy it at any momen
 Fan-out's own store has its place in the log and the last list it read for each session.
 Fan-out copies by that list until the log gives it a later one; it does not infer the list from the service's answer.
 How late it reads changes nothing: what stood in the log before a message, and how old that list was when the message was stored, decide on its copy.
-After the log came back under a new identity it goes on at the lowest end that the log has had since; under its own identity it goes on at its place.
+After the log came back under a new identity it goes on at the lowest of its place and the ends that the log has had since; under its own identity it goes on at its place.
 Where a later one was not written on the list that fan-out had read, it puts a gap of its own before its first copy, and knows nothing of the service's gap for the same loss.
 So one lost list can be told more than once, and fan-out tells it once.
 Each stored list has two numbers: the name that callers see, which a renewal keeps, and its own place in the log, by which the stores are compared.

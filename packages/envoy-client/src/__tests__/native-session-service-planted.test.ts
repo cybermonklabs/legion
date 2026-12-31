@@ -88,13 +88,13 @@ const FAULTS: {
       grow(3),
       restore(1, ["log"]),
       list(),
-      restore(1, ["fanout"]),
-      list(),
     ],
     plant: () =>
-      spyOn(Ledger.prototype, "view").mockImplementation(function (this: Ledger, ...args) {
-        const seen = view.apply(this, args);
-        return seen.isRead ? { ...seen, isLacking: false, isLogClosed: false } : seen;
+      spyOn(Lists.prototype, "change").mockImplementation(function (this: Lists, ...args) {
+        const { current, isLacking } = this.ledger.view(args[0]);
+        return isLacking && current !== undefined
+          ? { status: "changed", list: current.list, context_id: current.context }
+          : change.apply(this, args);
       }),
   },
   {
