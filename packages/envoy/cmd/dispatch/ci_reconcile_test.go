@@ -103,7 +103,7 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
 	process.waitHealthy(t)
 	issue, _ := process.createIssue(t)
-	process.call(t, http.MethodPut, "/api/v1/projects/STOP/default-repository", `{"repo":"acme/widgets"}`, http.StatusOK)
+	process.call(t, http.MethodPatch, "/api/v2/projects/STOP", `{"default_repository":"acme/widgets"}`, http.StatusOK)
 	path := "/api/v2/ci-verification?issue=" + issue +
 		"&owner=acme&repo=widgets&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	body := process.call(t, http.MethodGet, path, "", http.StatusOK)

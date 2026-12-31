@@ -25,6 +25,9 @@ func (s bootTestSettings) skipsEmbedder() bool {
 
 func (s bootTestSettings) poolOptions() []store.OpenOption {
 	var options []store.OpenOption
+	if s.ApplicationName != nil {
+		options = append(options, store.WithApplicationName(*s.ApplicationName))
+	}
 	if s.PoolBudget > 0 {
 		options = append(options, store.WithPoolBudget(s.PoolBudget))
 	}
@@ -36,6 +39,9 @@ func (s bootTestSettings) poolOptions() []store.OpenOption {
 
 func (s bootTestSettings) storeOptions() []store.OpenOption {
 	var options []store.OpenOption
+	if s.SmallIndexBuildBudget > 0 {
+		options = append(options, store.WithIndexBuildBudget(s.SmallIndexBuildBudget))
+	}
 	if s.LargeTableBytes > 0 {
 		options = append(options, store.WithLargeTableBytes(s.LargeTableBytes))
 	}

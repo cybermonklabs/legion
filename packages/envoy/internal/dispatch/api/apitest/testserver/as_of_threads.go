@@ -36,7 +36,7 @@ func NewAsOfThreadWorldOn(t *testing.T, project, envoyURL string) (*AsOfThreadWo
 	t.Helper()
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{EnvoyURL: envoyURL, Clock: clock.Real(), Relay: true})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Threads at a cut"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": "alice"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_assignee": "alice"}, "alice")
 	world := &AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Threads read at a cut"}).Key
 	cut := func() asof.Cut {
