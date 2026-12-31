@@ -510,8 +510,13 @@ func TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt(t *testing.
 func TestADeployRunIsReadUntilAllItsJobsAreListedAndEnded(t *testing.T) {
 	t.Parallel()
 	list := func(jobs ...map[string]any) map[string]any { return map[string]any{"total_count": 2, "jobs": jobs} }
+	// GitHub names each job's id and the attempt it is listed under, as shippedRunJobs does. Without
+	// them, Dispatch's provenance repair (repairDeployProvenance) would list the jobs once more.
+	ids := map[string]int64{"widgets-release / widgets-release": 9001, "notify": 9002}
 	job := func(name string) map[string]any {
-		return listedJob(name, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", "success")
+		listed := listedJob(name, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", "success")
+		listed["id"], listed["run_attempt"] = ids[name], 1
+		return listed
 	}
 	running := job("notify")
 	running["completed_at"], running["conclusion"] = nil, nil
