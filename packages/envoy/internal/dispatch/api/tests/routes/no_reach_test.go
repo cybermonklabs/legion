@@ -71,7 +71,7 @@ func personReadReach(t *testing.T) {
 		ID string `json:"id"`
 	}](t, created)
 	personal := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
-	const page = "/api/v1/people/alice/nodes"
+	const page = "/api/v2/nodes?person=alice"
 
 	anonymous := apitest.PersonPageRequest(t, handler, page, "")
 	if anonymous.Code != http.StatusUnauthorized {
@@ -81,19 +81,19 @@ func personReadReach(t *testing.T) {
 	if shared.Code != http.StatusForbidden {
 		t.Fatalf("the shared agent bearer: status=%d body=%s, want 403", shared.Code, shared.Body.String())
 	}
-	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, shared); refusal.Code != apicode.OAuthScopeRequired.V1Name() {
-		t.Fatalf("the shared agent bearer is refused %+v, want %s", refusal, apicode.OAuthScopeRequired.V1Name())
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, shared); refusal.Code != apicode.OAuthScopeRequired.Name() {
+		t.Fatalf("the shared agent bearer is refused %+v, want %s", refusal, apicode.OAuthScopeRequired.Name())
 	}
 
 	answered := apitest.PersonPageRequest(t, handler, page, personal)
 	if answered.Code != http.StatusOK {
 		t.Fatalf("a person-scoped credential: status=%d body=%s, want 200", answered.Code, answered.Body.String())
 	}
-	read := apitest.DecodeBody[core.PersonNodesForTest](t, answered)
-	if read.Person != "alice" || read.Total != 1 || len(read.Rows) != 1 {
+	read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, answered)
+	if read.Total != 1 || len(read.Items) != 1 {
 		t.Fatalf("the page = %+v, want alice's one authored comment", read)
 	}
-	row := read.Rows[0]
+	row := read.Items[0]
 	if row.Kind != "comment" || row.ID != comment.ID {
 		t.Fatalf("the row = %+v, want the comment %s", row, comment.ID)
 	}
@@ -107,36 +107,24 @@ func personReadReach(t *testing.T) {
 		t.Fatalf("alice reading her own page: status=%d body=%s, want 200", cookie.Code, cookie.Body.String())
 	}
 
-	unknown := apitest.PersonPageRequest(t, handler, "/api/v1/people/nobody-at-all/nodes", personal)
-	signedIn := apitest.PersonPageRequest(t, handler, "/api/v1/people/bob/nodes", personal)
-	for _, answer := range []*httptest.ResponseRecorder{unknown, signedIn} {
-		if answer.Code != http.StatusNotFound {
-			t.Fatalf("an unknown login: status=%d body=%s, want 404", answer.Code, answer.Body.String())
+	unknown := apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=nobody-at-all", personal)
+	carol := testserver.PersonalTokenOwnedBy(t, database, "carol", model.ScopePerson)
+	for reader, answer := range map[string]*httptest.ResponseRecorder{
+		"alice reading an unknown login":            unknown,
+		"alice reading a member with no node":       apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=bob", personal),
+		"alice reading carol's page with no node":   apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=carol", personal),
+		"carol reading her own page by her token":   apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=carol", carol),
+		"carol reading her own page by her browser": apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person=Carol", nil, "carol"),
+	} {
+		if answer.Code != http.StatusOK || answer.Body.String() != unknown.Body.String() {
+			t.Fatalf("%s: status=%d body=%s, want 200 and what an unknown login reads: %s", reader, answer.Code, answer.Body.String(), unknown.Body.String())
 		}
-	}
-	if unknown.Body.String() != signedIn.Body.String() {
-		t.Fatalf("the two 404s differ:\n %s\n %s", unknown.Body.String(), signedIn.Body.String())
+		if read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, answer); read.Total != 0 || len(read.Items) != 0 {
+			t.Fatalf("%s: the page = %+v, want no node", reader, read)
+		}
 	}
 	if body := unknown.Body.String(); strings.Contains(body, "nobody-at-all") || strings.Contains(body, "person") {
-		t.Fatalf("the 404 tells the caller something: %s", body)
-	}
-
-	carol := testserver.PersonalTokenOwnedBy(t, database, "carol", model.ScopePerson)
-	for _, own := range []*httptest.ResponseRecorder{
-		apitest.PersonPageRequest(t, handler, "/api/v1/people/carol/nodes", carol),
-		apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/people/Carol/nodes", nil, "carol"),
-	} {
-		if own.Code != http.StatusOK {
-			t.Fatalf("carol reading her own page with no node: status=%d body=%s, want 200", own.Code, own.Body.String())
-		}
-		if read := apitest.DecodeBody[core.PersonNodesForTest](t, own); read.Person != "carol" || read.Total != 0 || len(read.Rows) != 0 {
-			t.Fatalf("carol's own page with no node = %+v, want carol's page with no rows", read)
-		}
-	}
-	if other := apitest.PersonPageRequest(t, handler, "/api/v1/people/carol/nodes", personal); other.Code != http.StatusNotFound ||
-		other.Body.String() != unknown.Body.String() {
-		t.Fatalf("alice reading carol's page with no node: status=%d body=%s, want the same 404 an unknown login reads",
-			other.Code, other.Body.String())
+		t.Fatalf("an unknown login's page tells the caller something: %s", body)
 	}
 }
 

@@ -23,25 +23,25 @@ import (
 )
 
 // TestContractDispatchDecidesNoSecretRequest: Dispatch's approve and deny of a pending secret
-// request, by its approver or anyone else and whatever the browser's body names, each relay the
-// broker's 403 DECIDE_ON_BROKER_PAGE carrying the record's page on the broker, and decide nothing:
-// the record stays pending in its approver's inbox. Approved on that page by its approver, signed
-// in to the broker, the request releases its value, and Dispatch's approve still decides nothing.
+// request, by its approver or anyone else, each relay the broker's 403 DECIDE_ON_BROKER_PAGE
+// carrying the record's page on the broker, and decide nothing: the record stays pending in its
+// approver's inbox. Approved on that page by its approver, signed in to the broker, the request
+// releases its value, and Dispatch's approve still decides nothing.
 func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewContractRig(t)
 	pending := rig.CreatePendingAgentSecretRecord(t, "need it for the demo", "DEEL_API_KEY")
 	page := rig.BrokerURL + "/approve/" + pending.RecordID
-	refused := func(action, login string, body any) {
+	refused := func(login string, body map[string]string) {
 		t.Helper()
-		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, "/api/v1/credential-requests/"+pending.RecordID+"/"+action, body, login)
+		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, "/api/v2/credential-requests/"+pending.RecordID+"/state", body, login)
 		if refusal := apitest.DecodeBody[apitest.ContractError](t, resp); resp.Code != http.StatusForbidden || refusal.Code != "DECIDE_ON_BROKER_PAGE" || refusal.ApproveURL != page {
-			t.Fatalf("%s as %s = %d %s, want 403 DECIDE_ON_BROKER_PAGE naming %s", action, login, resp.Code, resp.Body.String(), page)
+			t.Fatalf("%s as %s = %d %s, want 403 DECIDE_ON_BROKER_PAGE naming %s", body["state"], login, resp.Code, resp.Body.String(), page)
 		}
 	}
-	for _, action := range []string{"approve", "deny"} {
+	for _, state := range []string{"approved", "denied"} {
 		for _, login := range []string{apitest.ContractApprover, apitest.ContractOther} {
-			refused(action, login, map[string]any{"approver": apitest.ContractApprover, "code": "ABCD-1234"})
+			refused(login, map[string]string{"state": state, "code": "ABCD-1234"})
 		}
 	}
 	if n := rig.DecisionEvents(t, pending.RecordID); n != 0 {
@@ -60,7 +60,7 @@ func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	if status, released := rig.Values(t, pending, rig.GrantOf(t, pending, pending.RequestID)); status != http.StatusOK || released["DEEL_API_KEY"] != "deel-v1" {
 		t.Fatalf("values = %d %v, want DEEL_API_KEY=deel-v1", status, released)
 	}
-	refused("approve", apitest.ContractApprover, map[string]any{})
+	refused(apitest.ContractApprover, map[string]string{"state": "approved"})
 }
 
 // TestContractMachineLoginDeniedThroughDispatch: a person denies their machine's login through
@@ -76,19 +76,19 @@ func TestContractMachineLoginDeniedThroughDispatch(t *testing.T) {
 		t.Fatalf("record.Sign: %v", err)
 	}
 	code, recordID := rig.StartMachineLogin(t, machineKey, compact, apitest.ContractApprover)
-	denyPath := "/api/v1/credential-requests/" + recordID + "/deny"
-	wrong := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, denyPath, map[string]any{"code": "WRONG-CODE"}, apitest.ContractApprover)
+	statePath := "/api/v2/credential-requests/" + recordID + "/state"
+	wrong := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, statePath, map[string]any{"state": "denied", "code": "WRONG-CODE"}, apitest.ContractApprover)
 	if wrong.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, wrong).Code != "CODE_MISMATCH" {
 		t.Fatalf("deny with another code = %d %s, want 403 CODE_MISMATCH", wrong.Code, wrong.Body.String())
 	}
 	if looked := rig.LookupMachineLogin(t, code, apitest.ContractApprover); looked.State != "pending" {
 		t.Fatalf("the login after the refused deny = %+v, want pending", looked)
 	}
-	denied := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, denyPath, map[string]any{"code": code}, apitest.ContractApprover)
+	denied := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, statePath, map[string]any{"state": "denied", "code": code}, apitest.ContractApprover)
 	if denied.Code != http.StatusOK || apitest.DecodeBody[apitest.ContractRecord](t, denied).State != "denied" {
 		t.Fatalf("deny with its code = %d %s, want 200 denied", denied.Code, denied.Body.String())
 	}
-	again := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, "/api/v1/credential-requests/"+recordID+"/approve", map[string]any{"code": code}, apitest.ContractApprover)
+	again := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, statePath, map[string]any{"state": "approved", "code": code}, apitest.ContractApprover)
 	if again.Code != http.StatusConflict || apitest.DecodeBody[apitest.ContractError](t, again).Code != "RECORD_TERMINAL" {
 		t.Fatalf("approve after the denial = %d %s, want 409 RECORD_TERMINAL", again.Code, again.Body.String())
 	}
@@ -110,13 +110,13 @@ func TestContractGrantsListAndRevokeByApproverThroughDispatch(t *testing.T) {
 		t.Fatalf("grants list = %s, want the grant %s approved by %s", apitest.AsJSON(t, listed), grantID, apitest.ContractApprover)
 	}
 
-	revokePath := "/api/v1/credential-grants/" + grantID + "/revoke"
-	otherResp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, revokePath, map[string]any{}, apitest.ContractOther)
+	grantPath := "/api/v2/credential-grants/" + grantID
+	otherResp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, grantPath, nil, apitest.ContractOther)
 	if otherResp.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, otherResp).Code != "NOT_APPROVER" {
 		t.Fatalf("revoke as %s = %d %s, want 403 NOT_APPROVER", apitest.ContractOther, otherResp.Code, otherResp.Body.String())
 	}
-	revokeResp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, revokePath, map[string]any{}, apitest.ContractApprover)
-	if revokeResp.Code != http.StatusOK {
+	revokeResp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, grantPath, nil, apitest.ContractApprover)
+	if revokeResp.Code != http.StatusNoContent {
 		t.Fatalf("revoke = %d: %s", revokeResp.Code, revokeResp.Body.String())
 	}
 
@@ -185,12 +185,12 @@ func TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner(t *testing.T
 		t.Fatalf("%s's grants = %s, want none", apitest.ContractOther, apitest.AsJSON(t, others))
 	}
 
-	revokePath := "/api/v1/credential-grants/" + grantID + "/revoke"
-	otherRevoke := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, revokePath, map[string]any{}, apitest.ContractOther)
+	grantPath := "/api/v2/credential-grants/" + grantID
+	otherRevoke := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, grantPath, nil, apitest.ContractOther)
 	if otherRevoke.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, otherRevoke).Code != "NOT_APPROVER" {
 		t.Fatalf("revoke as %s = %d %s, want 403 NOT_APPROVER", apitest.ContractOther, otherRevoke.Code, otherRevoke.Body.String())
 	}
-	if resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, revokePath, map[string]any{}, apitest.ContractApprover); resp.Code != http.StatusOK {
+	if resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, grantPath, nil, apitest.ContractApprover); resp.Code != http.StatusNoContent {
 		t.Fatalf("revoke = %d: %s", resp.Code, resp.Body.String())
 	}
 	if status, _ := rig.Values(t, session, grantID); status != http.StatusForbidden {
@@ -219,9 +219,9 @@ func TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner(t *testing.T
 
 // TestContractAPersonRevokesTheirMachineLoginThroughDispatch drives the machine-login page's
 // routes against the real broker: the person who approved their machine's login sees it listed,
-// and nobody else does; another person's revoke is refused whatever their browser's body names;
-// the person's own revoke ends it, and with it the session the machine enrolled, whose grant then
-// releases nothing and whose machine enrolls no one more.
+// and nobody else does; another person's revoke is refused; the person's own revoke ends it, and
+// with it the session the machine enrolled, whose grant then releases nothing and whose machine
+// enrolls no one more.
 func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewContractRig(t)
@@ -242,8 +242,8 @@ func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 		t.Fatalf("%s's machine logins = %+v, want none", apitest.ContractOther, logins)
 	}
 
-	revokePath := "/api/v1/machine-logins/" + credentialID + "/revoke"
-	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, revokePath, map[string]any{"approver": apitest.ContractApprover}, apitest.ContractOther)
+	loginPath := "/api/v2/machine-logins/" + credentialID
+	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, loginPath, nil, apitest.ContractOther)
 	if resp.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, resp).Code != "NOT_APPROVER" {
 		t.Fatalf("revoke as %s = %d %s, want 403 NOT_APPROVER", apitest.ContractOther, resp.Code, resp.Body.String())
 	}
@@ -251,11 +251,9 @@ func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 		t.Fatalf("values after the refused revoke = %d %v, want AUTO_TOKEN released", status, released)
 	}
 
-	resp = apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, revokePath, map[string]any{}, apitest.ContractApprover)
-	if resp.Code != http.StatusOK || apitest.DecodeBody[struct {
-		State string `json:"state"`
-	}](t, resp).State != "revoked" {
-		t.Fatalf("revoke as %s = %d %s, want 200 revoked", apitest.ContractApprover, resp.Code, resp.Body.String())
+	resp = apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, loginPath, nil, apitest.ContractApprover)
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("revoke as %s = %d %s, want 204", apitest.ContractApprover, resp.Code, resp.Body.String())
 	}
 	if status, _ := rig.Values(t, session, *auto.GrantID); status != http.StatusUnauthorized {
 		t.Fatalf("values after the revoke = %d, want 401: the session ended", status)
@@ -271,10 +269,9 @@ func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 // TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch: the Legion daemon's
 // token login, which no person approves and which has no operator, is listed through Dispatch for
 // every signed-in person, naming its service and its ServiceAccount and no approver, and its
-// launcher authenticates; another person's revoke, whoever their browser's body names, ends it,
-// after which its launcher proofs authenticate nothing; and a device-code login naming the
-// service, which an older daemon would open, is refused SERVICE_LOGS_IN_WITH_TOKEN with nothing
-// for Dispatch to show.
+// launcher authenticates; another person's revoke ends it, after which its launcher proofs
+// authenticate nothing; and a device-code login naming the service, which an older daemon would
+// open, is refused SERVICE_LOGS_IN_WITH_TOKEN with nothing for Dispatch to show.
 func TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewContractRig(t)
@@ -292,10 +289,10 @@ func TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch(t 
 		t.Fatalf("enroll under the token login = %d %s, want 403 OPERATOR_MISMATCH from a launcher that authenticates", status, body)
 	}
 
-	revokePath := "/api/v1/machine-logins/" + credentialID + "/revoke"
-	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, revokePath, map[string]any{"approver": apitest.ContractOther}, apitest.ContractApprover)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("revoke as %s = %d %s, want 200", apitest.ContractApprover, resp.Code, resp.Body.String())
+	loginPath := "/api/v2/machine-logins/" + credentialID
+	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, loginPath, nil, apitest.ContractApprover)
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("revoke as %s = %d %s, want 204", apitest.ContractApprover, resp.Code, resp.Body.String())
 	}
 	if status, body, _ := rig.EnrollWithLauncher(t, machineKey, credentialID, "box-after-"+t.Name()); status != http.StatusUnauthorized || !strings.Contains(string(body), "LAUNCHER_INVALID") {
 		t.Fatalf("enroll after the revoke = %d %s, want 401 LAUNCHER_INVALID", status, body)
@@ -331,7 +328,7 @@ func TestContractAPersonsMachineLoginIsTheirsAloneToApproveThroughDispatch(t *te
 		t.Fatalf("record.Sign: %v", err)
 	}
 	code, recordID := rig.StartMachineLogin(t, machineKey, compact, apitest.ContractOther)
-	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, "/api/v1/credential-requests/"+recordID+"/approve", map[string]any{"code": code}, apitest.ContractOther)
+	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, "/api/v2/credential-requests/"+recordID+"/state", map[string]any{"state": "approved", "code": code}, apitest.ContractOther)
 	if resp.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, resp).Code != "NOT_APPROVER" {
 		t.Fatalf("approve %s's machine login as %s = %d %s, want 403 NOT_APPROVER", apitest.ContractApprover, apitest.ContractOther, resp.Code, resp.Body.String())
 	}
@@ -361,7 +358,7 @@ func TestContractAnyoneApprovalCannotReleaseAPersonsWithheldSecret(t *testing.T)
 	if rows := rig.PendingFor(t, apitest.ContractApprover); len(rows) != 1 || rows[0].RecordID != *mixed.RecordID {
 		t.Fatalf("%s's inbox = %+v, want the mixed request", apitest.ContractApprover, rows)
 	}
-	if resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, "/api/v1/credential-grants/"+*auto.GrantID+"/revoke", map[string]any{}, apitest.ContractApprover); resp.Code != http.StatusOK {
+	if resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, "/api/v2/credential-grants/"+*auto.GrantID, nil, apitest.ContractApprover); resp.Code != http.StatusNoContent {
 		t.Fatalf("revoke = %d: %s", resp.Code, resp.Body.String())
 	}
 	rig.ApproveOnBrokerPageRefused(t, apitest.ContractOther, *mixed.RecordID, "policy")
@@ -381,9 +378,8 @@ func TestContractAnyoneApprovalCannotReleaseAPersonsWithheldSecret(t *testing.T)
 // the deadline the broker's clock stamped, the overdue one expired with its deadline. Dispatch's
 // approve and deny of the overdue one are still the broker's 403 DECIDE_ON_BROKER_PAGE. After the
 // broker's sweep ends the overdue request the inbox still holds both, as they were, and a sweep
-// just before the live request's deadline ends nothing. Another person's dismissal is refused
-// whatever their browser's body names; the approver's dismissal answers 200, and the inbox then
-// holds the live request alone.
+// just before the live request's deadline ends nothing. Another person's dismissal is refused; the
+// approver's dismissal answers 200, and the inbox then holds the live request alone.
 func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewContractRig(t)
@@ -402,10 +398,11 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 		t.Fatalf("the overdue row = %+v, want the DEEL_API_KEY request with its deadline %s", rows[1], deadline)
 	}
 	page := rig.BrokerURL + "/approve/" + late.RecordID
-	for _, action := range []string{"approve", "deny"} {
-		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, "/api/v1/credential-requests/"+late.RecordID+"/"+action, map[string]any{}, apitest.ContractApprover)
+	lateState := "/api/v2/credential-requests/" + late.RecordID + "/state"
+	for _, state := range []string{"approved", "denied"} {
+		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, lateState, map[string]any{"state": state}, apitest.ContractApprover)
 		if refusal := apitest.DecodeBody[apitest.ContractError](t, resp); resp.Code != http.StatusForbidden || refusal.Code != "DECIDE_ON_BROKER_PAGE" || refusal.ApproveURL != page {
-			t.Fatalf("%s the overdue request = %d %s, want 403 DECIDE_ON_BROKER_PAGE naming %s", action, resp.Code, resp.Body.String(), page)
+			t.Fatalf("%s for the overdue request = %d %s, want 403 DECIDE_ON_BROKER_PAGE naming %s", state, resp.Code, resp.Body.String(), page)
 		}
 	}
 	if n := rig.DecisionEvents(t, late.RecordID); n != 0 {
@@ -420,8 +417,7 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 		t.Fatalf("the broker's sweep a microsecond before the live request's deadline %s = %d, %v; want nothing expired", due, n, err)
 	}
 
-	refused := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, "/api/v1/credential-requests/"+late.RecordID+"/dismiss",
-		map[string]any{"approver": apitest.ContractApprover}, apitest.ContractOther)
+	refused := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, lateState, map[string]any{"state": "dismissed"}, apitest.ContractOther)
 	if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, refused).Code != "NOT_APPROVER" {
 		t.Fatalf("dismiss as %s = %d %s, want 403 NOT_APPROVER", apitest.ContractOther, refused.Code, refused.Body.String())
 	}
@@ -463,10 +459,10 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 		!slices.Equal(rows[1].Identifiers, []string{"contract-expired-host"}) || rows[1].ApproveURL != "" {
 		t.Fatalf("the overdue row = %+v, want the machine contract-expired-host with its deadline %s and no page", rows[1], deadline)
 	}
-	for _, action := range []string{"approve", "deny"} {
-		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, "/api/v1/credential-requests/"+expired+"/"+action, map[string]any{"code": expiredCode}, apitest.ContractApprover)
+	for _, state := range []string{"approved", "denied"} {
+		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, "/api/v2/credential-requests/"+expired+"/state", map[string]any{"state": state, "code": expiredCode}, apitest.ContractApprover)
 		if resp.Code != http.StatusConflict || apitest.DecodeBody[apitest.ContractError](t, resp).Code != "RECORD_TERMINAL" {
-			t.Fatalf("%s the overdue machine login = %d %s, want 409 RECORD_TERMINAL", action, resp.Code, resp.Body.String())
+			t.Fatalf("%s for the overdue machine login = %d %s, want 409 RECORD_TERMINAL", state, resp.Code, resp.Body.String())
 		}
 	}
 	if n := rig.DecisionEvents(t, expired); n != 0 {
@@ -594,8 +590,8 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 	})
 	t.Run("box token can still dismiss", func(t *testing.T) {
 		id, _ := rig.ExpiredMachineLogin(t, "expired-box", "BCDF-2345")
-		path := "/api/v1/credential-requests/" + id + "/dismiss"
-		response := send(caller.Presenting(t, http.MethodPost, path, boxToken, nil))
+		path := "/api/v2/credential-requests/" + id + "/state"
+		response := send(caller.Presenting(t, http.MethodPut, path, boxToken, map[string]string{"state": "dismissed"}))
 		if response.Code != http.StatusOK {
 			t.Fatalf("box token dismissal = %d %s, want 200", response.Code, response.Body.String())
 		}

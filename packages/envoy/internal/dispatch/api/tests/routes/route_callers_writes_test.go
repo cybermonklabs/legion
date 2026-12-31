@@ -307,7 +307,7 @@ func callerWrites() map[string]callerRequest {
 	}))
 	add("PUT /api/v1/projects/{key}/proven-sessions", project("/proven-sessions", func(*testing.T, *testserver.RouteTour, string) any { return none }))
 	add("DELETE /api/v1/projects/{key}/proven-sessions", project("/proven-sessions", func(t *testing.T, tour *testserver.RouteTour, key string) any {
-		if proven := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/proven-sessions", none, "alice"); proven.Code != http.StatusOK {
+		if proven := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/projects/"+key, map[string]any{"proven_sessions": true}, "alice"); proven.Code != http.StatusOK {
 			t.Fatalf("prove %s's sessions: status=%d body=%s", key, proven.Code, apitest.CutBody(proven.Body.String()))
 		}
 		return nil
@@ -322,7 +322,7 @@ func callerWrites() map[string]callerRequest {
 	})
 	add("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		key := tour.Project(t)
-		if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/architecture-sources/"+callerArchRepo,
+		if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/projects/"+key+"/architecture-sources/"+callerArchRepo,
 			map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
 			t.Fatalf("save the architecture source %s of %s: status=%d body=%s", callerArchRepo, key, saved.Code, apitest.CutBody(saved.Body.String()))
 		}
@@ -340,8 +340,8 @@ func callerWrites() map[string]callerRequest {
 		return callerSend{target: "/api/v1/projects/" + key + "/spec-sources/" + repo}
 	})
 	add("POST /api/v1/projects/{key}/results", project("/results", func(t *testing.T, tour *testserver.RouteTour, key string) any {
-		if set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/default-repository",
-			map[string]any{"repo": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
+		if set := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/projects/"+key,
+			map[string]any{"default_repository": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
 			t.Fatalf("set %s's default repository to %s: status=%d body=%s", key, callerResultsRepo, set.Code, apitest.CutBody(set.Body.String()))
 		}
 		return apitest.PassOf(apitest.ProbeCheck)

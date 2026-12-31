@@ -526,7 +526,7 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	t.Helper()
 	ctx := context.Background()
 	if name == "going" {
-		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v1/whoami"}, callerTarget{}))
+		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v2/me"}, callerTarget{}))
 		if err != nil {
 			t.Fatalf("resolve alice's browser: %v", err)
 		}

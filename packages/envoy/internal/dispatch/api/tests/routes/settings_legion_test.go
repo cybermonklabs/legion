@@ -386,8 +386,8 @@ func TestSettingsPersonWritesRecordNamedSession(t *testing.T) {
 	token := testserver.PersonalTokenHolding(t, database, model.ScopePerson, model.ScopeSettings)
 	actor := map[string]string{"kind": "session", "id": "config-session"}
 
-	without := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/default-assignee",
-		map[string]any{"assignee": "bob", "actor": actor}, token)
+	without := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/projects/CONFIG",
+		map[string]any{"default_assignee": "bob", "actor": actor}, token)
 	if without.Code != http.StatusOK {
 		t.Fatalf("default without query: status=%d body=%s", without.Code, without.Body.String())
 	}
@@ -402,21 +402,21 @@ func TestSettingsPersonWritesRecordNamedSession(t *testing.T) {
 	if got := readSession("settings.project_default_assignee.updated"); got != "" {
 		t.Fatalf("the body alone recorded session %q, want none", got)
 	}
-	with := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/default-assignee?session=config-session",
-		map[string]any{"assignee": "alice", "actor": actor}, token)
+	with := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/projects/CONFIG?session=config-session",
+		map[string]any{"default_assignee": "alice", "actor": actor}, token)
 	if with.Code != http.StatusOK {
 		t.Fatalf("default with session: status=%d body=%s", with.Code, with.Body.String())
 	}
 	if got := readSession("settings.project_default_assignee.updated"); got != "config-session" {
 		t.Fatalf("default actor session = %q, want config-session", got)
 	}
-	on := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/proven-sessions",
-		map[string]any{"actor": actor}, token)
+	on := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/projects/CONFIG",
+		map[string]any{"proven_sessions": true, "actor": actor}, token)
 	if on.Code != http.StatusOK {
 		t.Fatalf("turn on: status=%d body=%s", on.Code, on.Body.String())
 	}
-	off := apitest.AgentRequest(t, handler, http.MethodDelete, "/api/v1/projects/CONFIG/proven-sessions?session=config-session",
-		map[string]any{"actor": actor}, token)
+	off := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/projects/CONFIG?session=config-session",
+		map[string]any{"proven_sessions": false, "actor": actor}, token)
 	if off.Code != http.StatusOK {
 		t.Fatalf("turn off: status=%d body=%s", off.Code, off.Body.String())
 	}
