@@ -62,11 +62,7 @@ import {
   secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import {
-  type DraftUpload,
-  DraftUploadStatus,
-  uploadErrorMessage,
-} from "../artifacts/ArtifactUpload";
+import { DraftUploadStatus, uploadFailureNote } from "../artifacts/ArtifactUpload";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
@@ -86,13 +82,14 @@ import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
+  endedWithoutVerdict,
+  mayStandUnderAnotherKey,
   retriesUnderItsKey,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
@@ -356,6 +353,7 @@ export interface OutlineAnswers {
     readonly other: string;
     readonly refused: Readonly<Record<OutlineUploadRefusalCode, string>>;
     readonly stopped: {
+      readonly doubted: string;
       readonly expired: string;
       readonly unconfirmed: { readonly after: string; readonly before: string };
     };
@@ -394,16 +392,13 @@ function outlineRefusalMessage(
   return answers.refused.other;
 }
 
-function outlineUploadMessage(
-  upload: Pick<DraftUpload<number>, "error" | "method">,
-  words: OutlineAnswers["upload"]
-): string {
-  if (endedStopped(upload)) {
-    if (!retriesUnderItsKey(upload.error)) return words.stopped.expired;
-    const { after, before } = words.stopped.unconfirmed;
-    return `${before}${KEY_HOURS}${after}`;
+function outlineUploadMessage(error: Error | null, words: OutlineAnswers["upload"]): string {
+  if (error !== null && endedWithoutVerdict(error)) {
+    const { doubted, expired, unconfirmed } = words.stopped;
+    if (mayStandUnderAnotherKey(error)) return doubted;
+    if (retriesUnderItsKey(error)) return `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`;
+    return error instanceof SendStoppedError ? expired : doubted;
   }
-  const { error } = upload;
   if (
     error instanceof ApiError &&
     (error.code === "PRECONDITION_FAILED" || error.code === "PRECONDITION_REQUIRED")
@@ -1383,11 +1378,9 @@ export function MentionComposer({
 function outlineUploadRefusal(outline: OutlineLook, homes: DraftHomes): string | undefined {
   const { pastedElsewhere, upload } = homes;
   if (pastedElsewhere !== undefined || !upload.isError) return;
-  if (outline.answers !== undefined) return outlineUploadMessage(upload, outline.answers.upload);
-  return (
-    stoppedNote(upload, COMPOSER_WORDS.stoppedUpload.what, COMPOSER_WORDS.stoppedUpload.made) ??
-    uploadErrorMessage(upload.error)
-  );
+  return outline.answers === undefined
+    ? uploadFailureNote(upload.error)
+    : outlineUploadMessage(upload.error, outline.answers.upload);
 }
 
 function composerUploadStatus(
@@ -1824,7 +1817,6 @@ function renderComposerAskOptionRow(
             optionLabelFields.current[index] = handle;
           }}
           held={sending}
-          inline
           issueKey={pickerIssue}
           label={`Option ${index + 1} label`}
           labelHidden
@@ -1837,18 +1829,19 @@ function renderComposerAskOptionRow(
           }}
           placeholder="Label"
           project={pickerProject}
+          start="line"
           writing={dispatchWritingBox("ask-option-label", "ask")}
         />
         <MentionField
           body={option.description}
           held={sending}
-          inline
           issueKey={pickerIssue}
           label={`Option ${index + 1} description`}
           labelHidden
           onChange={(change) => updateAskOption(index, "description", change.body)}
           placeholder="Description (optional)"
           project={pickerProject}
+          start="line"
           writing={dispatchWritingBox("ask-option-description", "ask")}
         />
       </div>
@@ -1969,10 +1962,9 @@ function ComposerControls({
       ) : null}
       <MentionField
         body={body}
-        fieldClassName={tones.field}
+        className={docked && !compact ? "mb-2" : undefined}
         fieldRef={field}
         held={sending}
-        inline={inline}
         issueKey={pickerIssue}
         label={bodyLabel}
         labelClassName={tones.label}
@@ -1986,6 +1978,7 @@ function ComposerControls({
         onPickerOpenChange={setPickerOpen}
         project={pickerProject}
         readOnly={changed !== undefined || offered !== undefined}
+        start={inline ? "line" : "note"}
         writing={dispatchWritingBox(box, writes)}
       />
       {controls.keptOffers}

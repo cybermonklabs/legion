@@ -1,5 +1,13 @@
 import { expect, type Page, test } from "@playwright/test";
-import { openPage, pointers, SCHEMES, seriousAxeFindings } from "./rows";
+import {
+  openPage,
+  pointers,
+  SCHEMES,
+  seriousAxeFindings,
+  setRootFont,
+  TARGET_AT_ROOT_FONT,
+  targetHeight,
+} from "./rows";
 
 const LONG = "Service on the shared build cluster";
 
@@ -73,6 +81,18 @@ test("the words of a heading at the end of a column end at its edge, however wid
 
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
+
+  for (const [font, target] of TARGET_AT_ROOT_FONT) {
+    test(`with a root font of ${font} px a heading is pressed ${target} px high`, async ({
+      page,
+    }) => {
+      await open(page, 1440);
+      const { anyCoarse } = await pointers(page);
+      expect(anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      await setRootFont(page, font);
+      expect(await targetHeight(headings(page).first())).toBe(target);
+    });
+  }
 
   for (const width of [1440, 390]) {
     test(`at ${width} px a heading is pressed 44 px high and leaves the control beside it alone`, async ({

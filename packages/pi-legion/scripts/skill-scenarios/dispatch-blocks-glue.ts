@@ -232,6 +232,13 @@ export const VERSION_BLOCKS_GLUE = {
   placed: "internal/dispatch/docs/skill_scenarios_version_blocks.go",
   declarations: { VersionBlocks: linesOf(/^func VersionBlocks\(.*$/gm) },
   forms: {
+    artifact: {
+      source: "dispatch-blocks-docs-with-artifact-version-blocks.go",
+      declares: {
+        VersionBlocks:
+          /^func VersionBlocks\(\w+ string, \w+ versions\.Stored\) \(string, \[\]model\.ArtifactBlock, error\)/,
+      },
+    },
     declared: {
       source: "dispatch-blocks-docs-with-version-blocks.go",
       declares: {
@@ -284,6 +291,13 @@ export const ASK_GLUE = {
       source: "dispatch-blocks-docs-with-node-asks.go",
       declares: {
         keptAskState: /^func keptAskState\(\w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
+        servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
+      },
+    },
+    ownType: {
+      source: "dispatch-blocks-docs-with-own-ask-type.go",
+      declares: {
+        keptAskState: /^func keptAskState\(\w+ asks\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
         servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
       },
     },

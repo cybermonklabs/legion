@@ -26,6 +26,66 @@ const ROUNDING = 1 / 128;
 const LEAST: Readonly<Record<string, string>> = { flex: "none", width: "min-content" };
 const WHOLE: Readonly<Record<string, string>> = { flex: "none", width: "max-content" };
 
+const REFIT_BUDGET_MS = 8;
+// Each queued refit, with the header's box that says whether it is near the screen.
+const pendingRefits = new Map<() => void, Element>();
+let refitFrame: number | undefined;
+let refitBudgetEnd: number | undefined;
+
+function refitBudget(): number {
+  if (refitBudgetEnd === undefined) {
+    refitBudgetEnd = performance.now() + REFIT_BUDGET_MS;
+    setTimeout(() => {
+      refitBudgetEnd = undefined;
+    }, 0);
+  }
+  return refitBudgetEnd;
+}
+
+function requestRefitFrame(): void {
+  if (refitFrame !== undefined || pendingRefits.size === 0) return;
+  refitFrame = window.requestAnimationFrame(() => {
+    refitFrame = undefined;
+    const stopAt = refitBudget();
+    // A header can come near the screen after it was queued, with no resize to tell it. So each
+    // frame judges the queue again, before it writes anything: the headers near the screen refit
+    // whatever the budget, and the budget limits only the headers still far off it.
+    const near = [...pendingRefits].filter(([, box]) => nearScreen(box));
+    for (const [refit] of near) {
+      pendingRefits.delete(refit);
+      flushSync(refit);
+    }
+    let refitted = near.length > 0;
+    for (const refit of pendingRefits.keys()) {
+      if (refitted && performance.now() >= stopAt) break;
+      pendingRefits.delete(refit);
+      flushSync(refit);
+      refitted = true;
+    }
+    requestRefitFrame();
+  });
+}
+
+function refitNow(refit: () => void): void {
+  refitBudget();
+  pendingRefits.delete(refit);
+  flushSync(refit);
+}
+
+function refitInBudget(refit: () => void, box: Element): void {
+  if (pendingRefits.size === 0 && performance.now() < refitBudget()) {
+    flushSync(refit);
+    return;
+  }
+  pendingRefits.set(refit, box);
+  requestRefitFrame();
+}
+
+function nearScreen(element: Element): boolean {
+  const box = element.getBoundingClientRect();
+  return box.bottom > -window.innerHeight && box.top < 2 * window.innerHeight;
+}
+
 function px(length: string): number {
   return Number.parseFloat(length) || 0;
 }
@@ -147,7 +207,7 @@ export function useCardLineFit({
       }
       return;
     }
-    const choose = (flush: boolean) => {
+    const choose = () => {
       const next = lineChoice(parts, led, whole);
       if (
         next === undefined ||
@@ -156,10 +216,9 @@ export function useCardLineFit({
         return;
       }
       chosen.current = next;
-      if (flush) flushSync(() => setChoice(next));
-      else setChoice(next);
+      setChoice(next);
     };
-    const refit = () => choose(true);
+    const refit = () => (nearScreen(end) ? refitNow(choose) : refitInBudget(choose, end));
     const sizes = new ResizeObserver(refit);
     let watched: readonly Element[] = [];
     const watchSizes = () => {
@@ -176,16 +235,26 @@ export function useCardLineFit({
       watched = boxes;
     };
     watchSizes();
-    const contents = new MutationObserver(() => {
+    const contents = new MutationObserver((records) => {
       watchSizes();
-      choose(true);
+      if (
+        records.some(({ target }) => {
+          const element = target instanceof Element ? target : target.parentElement;
+          return element?.closest("[data-copy-ref]") != null;
+        })
+      ) {
+        refitNow(choose);
+      } else {
+        refit();
+      }
     });
     contents.observe(end, { characterData: true, childList: true, subtree: true });
     const touchFloor = window.matchMedia("(width < 80rem) and (any-pointer: coarse)");
     touchFloor.addEventListener("change", refit);
     document.fonts.addEventListener("loadingdone", refit);
-    choose(false);
+    choose();
     return () => {
+      pendingRefits.delete(choose);
       sizes.disconnect();
       contents.disconnect();
       touchFloor.removeEventListener("change", refit);

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -21,8 +20,7 @@ type intakeTuning struct {
 	ackLanding              time.Duration
 	stopBudget              time.Duration
 	takeDeadline            clock.Deadline
-	shortHolds              bool
-	reportEveryStandby      bool
+	hooks                   intakeHooks
 	clock                   intakeClock
 	callClock               intakeClock
 	mergedHeadClock         clock.Clock
@@ -73,7 +71,7 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 // StartIntakes and NewHeldDurable take them.
 type IntakeOption func(*intakeTuning)
 
-// WithIntakeRepository limits GitHub delivery and job intake to the broker reader's repository.
+// WithIntakeRepository limits the GitHub intake to the broker reader's repository.
 func WithIntakeRepository(repository string) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.repository = repository }
 }
@@ -88,9 +86,9 @@ func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 
 // IntakeLimits lowers the delivery intake's head-write bounds for a test build of the server
 // (cmd/dispatch's build settings): the deliveries an envelope whose own write failed gets before
-// the intake gives it up (headWriteMaxDeliveries), and the delay of each of its hand-backs
-// (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero IntakeLimits is
-// production's.
+// the intake keeps what failed or gives it up (headWriteMaxDeliveries), and the delay of each of
+// its hand-backs (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero
+// IntakeLimits is production's.
 type IntakeLimits struct {
 	HeadWriteMaxDeliveries  uint64
 	HeadWriteRedeliverAfter time.Duration
@@ -114,32 +112,9 @@ func WithMergedHeadClock(c clock.Clock) IntakeOption {
 	}
 }
 
-// ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
-const ShortTestIntakeRenewal = intakeHoldRenew / 2
-
-const shortTestHeadWriteRedeliverAfter = time.Second
-
-// WithShortTestHolds halves the expiry, renewal and standby poll intervals together, so a
-// subprocess test need not move the database's clock ahead of the stopped holder's loss timer.
-// An event whose write was not stored is delivered again after shortTestHeadWriteRedeliverAfter,
-// not headWriteRedeliverAfter. The loss margin, statement budgets and ownership checks are unchanged.
-func WithShortTestHolds(enabled bool) IntakeOption {
-	return func(tuning *intakeTuning) {
-		tuning.shortHolds = enabled
-		if enabled {
-			tuning.headWriteRedeliverAfter = shortTestHeadWriteRedeliverAfter
-		}
-	}
-}
-
-// WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
-func WithTestStandbyReports(enabled bool) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
-}
-
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
-	if t.shortHolds {
-		return intakeHoldTTL / 2, ShortTestIntakeRenewal, durableBindInterval / 2
+	if ttl, renew, poll, short := t.hooks.shortSchedule(); short {
+		return ttl, renew, poll
 	}
 	return intakeHoldTTL, intakeHoldRenew, durableBindInterval
 }

@@ -49,6 +49,7 @@ func storeSizedFrom(t *testing.T, rig *relayRig, subject, origin string, size in
 		size -= bus.MessageBytes(msg)
 	}
 	item := listenerTestEnvelope(subject, "relay-too-large-"+id.New())
+	item.Payload = ""
 	for _, apply := range change {
 		apply(&item)
 	}
@@ -251,10 +252,10 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		notice := noticeEventOf(t, rig, bandSeq)
 		first := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{first}, notice)
+		standIn.reply(first, bus.RelayReplyReceived)
 		fence, fenceSeq := rig.storeEvent(t, agent)
 		fenceFrame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{fenceFrame}, fence)
-		standIn.reply(first, bus.RelayReplyReceived)
 		standIn.reply(fenceFrame, bus.RelayReplyReceived)
 		standIn.reply(fenceFrame, bus.RelayReplyDone)
 		requireUnsettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
@@ -303,10 +304,10 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 
 			sent := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{sent}, notice)
+			standIn.reply(sent, bus.RelayReplyReceived)
 			fence, fenceSeq := rig.storeEvent(t, agent)
 			fenceFrame := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{fenceFrame}, fence)
-			standIn.reply(sent, bus.RelayReplyReceived)
 			standIn.reply(fenceFrame, bus.RelayReplyReceived)
 			standIn.reply(fenceFrame, bus.RelayReplyDone)
 			requireUnsettledBefore(t, rig.consumers, row.sessionID, bandSeq, fenceSeq)
@@ -781,7 +782,7 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 // itself, of the server's max payload to the byte, where a forwarded role frame stands: on the
 // holder's own agent subject, on the role's lane, with the role mark and the epoch of the holder's
 // claim (envelopeHolderEpoch). The claim names the holder, so the relay sends the frame rather than
-// copy it away (takeOverFrame), and the publish refuses it for its size.
+// copy it away (takeOverCheckedFrame), and the publish refuses it for its size.
 func TestTheNoticeOfARoleFrameTooLargeToPublishCarriesItsHolderEpoch(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRelayRigOnFakeClock(t)

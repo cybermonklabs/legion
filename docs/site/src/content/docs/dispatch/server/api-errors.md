@@ -36,14 +36,20 @@ If the refusal instead says the head moved, read again first because another reb
 While a rebuild is in progress, start no second one, and read the document again after it: it can fail.
 
 When an `INSERT_DOES_NOT_FIT` refusal offers no anchor because block IDs are missing or duplicated, read the document again after it settles those IDs.
+A document at its item limit gets its IDs only once it has room again.
+Deleting text makes no room at once: the document keeps the deleted items, and a later compaction only merges neighbouring ones.
+Close it in every browser, wait two minutes, then edit it through the API: an edit that would pass the limit rebuilds the document's history without the deleted items and gives each block its ID.
+Dispatch itself opens such a document every ten minutes to try again, so if the edit is refused because the document is open, wait the two minutes that the refusal names and send the edit again.
 
 ## Closing issues with merged work
 
 For `409 ISSUE_CHECKS_NOT_PASSING`, read the checks named in the refusal with `dispatch results --issue <KEY>`.
 Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED`.
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
+`409 PARENT_CONTENDED` means that the issues the close would change moved at every attempt, and that nothing was written.
+Read the issue and retry; with an `Idempotency-Key`, keep the same key.
 
 For a close sent with an `Idempotency-Key`, retry a `503` or `409 KEY_IN_FLIGHT` with the same key.
 After `409 KEY_COMMITTED` the close was made and only its answer was lost, so read the issue instead of sending the close again.
-A `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
+Any other `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
 See [Statuses](/legion/dispatch/issues-and-projects/#statuses).

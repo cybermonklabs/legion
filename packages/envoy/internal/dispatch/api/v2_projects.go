@@ -75,18 +75,31 @@ type projectV2 struct {
 	DefaultAssignee   *string   `json:"default_assignee,omitempty"`
 }
 
-var projectV2Query = `
+var projectV2Select = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
-		from projects p` + projectOpenAsksJoin + `
-		where ($1::text is null or p.key = $1) and ` + access.ProjectClause("p.key", "$4") + `
+		from projects p` + projectOpenAsksJoin
+
+const projectV2Page = `
 		order by p.key
 		limit $2 offset $3`
 
-func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool, viewer model.Viewer) ([]projectV2, error) {
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset, access.VisibilityArgument(viewer))
+var projectV2Query = projectV2Select + `
+		where $1::text is null or p.key = $1` + projectV2Page
+
+var projectV2Visibility = ` where ` + access.ProjectClause("p.key", "$1")
+
+var projectListV2SQL = projectV2Select + projectV2Visibility + projectV2Page
+var projectCountV2SQL = `select count(*) from projects p` + projectV2Visibility
+
+func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset)
 	if err != nil {
 		return nil, err
 	}
+	return collectProjectsV2(rows, withDefault)
+}
+
+func collectProjectsV2(rows pgx.Rows, withDefault bool) ([]projectV2, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
@@ -109,12 +122,18 @@ func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	visibility := access.VisibilityArgument(viewer)
 	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from projects p where `+access.ProjectClause("p.key", "$1"), access.VisibilityArgument(viewer)).Scan(&total); err != nil {
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(), projectCountV2SQL, visibility).Scan(&total); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	projects, err := s.readProjectsV2(r, nil, query.Limit, query.Offset, slices.Contains(query.Include, "default_assignee"), viewer)
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectListV2SQL, visibility, query.Limit, query.Offset)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	projects, err := collectProjectsV2(rows, slices.Contains(query.Include, "default_assignee"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -253,7 +272,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if repoNamed {
 		s.recordProjectRepository(r.Context(), repo)
 	}
-	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil, *model.ServerViewer)
+	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -696,7 +715,7 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 	if len(projects) > 0 {
 		filter = projects
 	}
-	if err := asks.ReportRelatedChecksUnchecked(r.Context(), s.Deps.Store.Pool, &report, filter); err != nil {
+	if err := asks.ReportRelatedChecksUnchecked(r.Context(), s.Deps.Store.Pool, &report, core.SeenProjects(r.Context(), filter)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

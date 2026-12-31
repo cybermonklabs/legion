@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -121,9 +120,7 @@ func (s *server) writePersonContainer(w http.ResponseWriter, r *http.Request, cr
 		return
 	}
 	var body containerBody
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&body) != nil || decoder.More() {
+	if decodeJSONBody(w, r, &body) != nil {
 		writeError(w, http.StatusBadRequest, "CONTAINER_BODY", "the body is one JSON object of the string fields value, the credential, and tier, optional")
 		return
 	}

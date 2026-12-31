@@ -18,10 +18,11 @@ import {
 import { daemonOf, putPlan, stepRun } from "./issue-page-m";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
-const at = (time: string) => `2026-11-16T${time}:00Z`;
+const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+const at = (time: string) => `${runDay}T${time}:00Z`;
 const planCorpus = readFileSync(
   new URL(
     "../../envoy/internal/dispatch/pmdoc/testdata/corpus/requirements-tasks-and-checks.md",
@@ -37,14 +38,18 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await createProject({ key: "LEG", name: "Legion" });
   const issue = await createIssue({ project: "LEG", title: "Records its steps" });
   const never = await createIssue({ project: "LEG", title: "Never ran in Legion" });
-  await createIssueArtifact(issue.key, {
+  const { artifact } = await createIssueArtifact(issue.key, {
     name: "plan.md",
     content: planCorpus.replaceAll("CORE-1", issue.key),
   });
-  await putPlan(issue.key, [
-    { id: "t1", needs: [], steps: ["implementer"] },
-    { id: "t2", needs: ["t1"], steps: ["planner", "implementer", "tester", "reviewer"] },
-  ]);
+  await putPlan(
+    issue.key,
+    [
+      { id: "t1", needs: [], steps: ["implementer"] },
+      { id: "t2", needs: ["t1"], steps: ["planner", "implementer", "tester", "reviewer"] },
+    ],
+    artifact.id
+  );
   const identity = (role: string, step: number, type: string) => ({
     agent: `legion-leg-${issue.key.toLowerCase()}-${role}`,
     generation: 1,
@@ -169,18 +174,22 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(page.getByText(second.reply, { exact: true })).toBeVisible();
   await expect(page.getByText(first.reply, { exact: true })).toHaveCount(0);
 
-  await page.goto(`/issues/${issue.key}/steps?task=t2`);
+  await page.goto(`/issues/${issue.key}/steps?task=t2#runs`);
   await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
   await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
   await expect(docs.locator("details")).not.toHaveAttribute("open", "");
-  await expect(page).toHaveURL(/\/plan\?task=t2$/);
+  await expect(page).toHaveURL(`/issues/${issue.key}/plan?task=t2#runs`);
 
   const otherRuns = plan.getByText("Other task runs", { exact: true });
-  const otherEmpty = plan.getByRole("region", { name: "Other task runs empty state" });
+  const other = plan.locator("details").filter({
+    has: page.getByText("Other task runs", { exact: true }),
+  });
+  const otherEmpty = other.getByRole("region", { name: "Other task runs empty state" });
   await otherRuns.click();
-  await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+  await expect(otherEmpty).toBeVisible();
+  await expect(other.getByRole("table")).toHaveCount(0);
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
 
   let historyUnavailable = true;
@@ -199,7 +208,8 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   historyUnavailable = false;
   await failure.getByRole("button", { name: "Retry" }).click();
   await expect(failure).toHaveCount(0);
-  await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+  await expect(otherEmpty).toBeVisible();
+  await expect(other.getByRole("table")).toHaveCount(0);
 
   historyUnavailable = true;
   await page.goto(`/issues/${issue.key}/steps`);
@@ -211,10 +221,11 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(docs.locator("details")).not.toHaveAttribute("open", "");
 
   await page.goto(`/issues/${never.key}/steps`);
-  await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+  await expect(otherEmpty).toBeVisible();
+  await expect(other.getByRole("table")).toHaveCount(0);
 
   await page.evaluate(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
-  await page.goto(`/issues/${issue.key}/steps`);
+  await page.goto(`/issues/${issue.key}/activity`);
   const outlineAgent = (run: string) => stepRun(page, run).locator('[data-step-field="agent"] dd');
   const agentLink = (run: string) =>
     outlineAgent(run).getByRole("link", { name: implementer.agent });
@@ -225,7 +236,7 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await agentLink(first.id).click();
   await expect(page.getByText(first.reply, { exact: true })).toBeVisible();
   await expect(page.getByText(second.reply, { exact: true })).toHaveCount(0);
-  await page.goto(`/issues/${issue.key}/steps`);
+  await page.goto(`/issues/${issue.key}/activity`);
   await agentLink(second.id).click();
   await expect(page).toHaveURL((url) => url.pathname === href(second.session));
   await expect(page.getByText(second.reply, { exact: true })).toBeVisible();
@@ -256,7 +267,7 @@ test("History uses readable conversations for standalone handoffs", async ({ pag
             '{"kind":"session","id":"legion-daemon:HANDOFFS","proven":true}', '${missing}')`);
 
   await page.addInitScript(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
-  await page.goto(`/issues/${issue.key}/steps`);
+  await page.goto(`/issues/${issue.key}/activity`);
   const lost = page.locator(`[data-handoff-step-session="${missing}"]`);
   await expect.soft(lost.getByRole("link")).toHaveCount(0, { timeout: 1500 });
   await expect.soft(lost).toContainText(missing);
@@ -506,10 +517,15 @@ test("Finished shows recorded work, keeps keyboard focus, and clears records on 
   try {
     const page = await reader.newPage();
     expect((await reader.request.get(`/api/v2/issues/${hidden.key}`)).status()).toBe(404);
-    await page.route(`**${plansPath}?*`, (route) => {
+    const deniedBodies = new WeakMap<Request, string>();
+    await page.route(`**${plansPath}?*`, async (route) => {
       const url = new URL(route.request().url());
       url.searchParams.set("limit", "1");
-      return route.continue({ url: url.toString() });
+      const response = await route.fetch({ url: url.toString() });
+      if (response.status() === 404 && url.searchParams.get("offset") === "1") {
+        deniedBodies.set(route.request(), await response.text());
+      }
+      await route.fulfill({ response });
     });
     await page.goto("/projects/HISTORY/finished");
     const heading = page.getByRole("heading", { name: "Finished work" });
@@ -566,7 +582,9 @@ test("Finished shows recorded work, keeps keyboard focus, and clears records on 
     await next.click();
     const response = await denied;
     expect(response.status()).toBe(404);
-    expect(await response.text()).not.toContain(earlier.title);
+    const deniedBody = deniedBodies.get(response.request()) ?? "";
+    expect(JSON.parse(deniedBody)).toMatchObject({ code: "PROJECT_NOT_FOUND" });
+    expect(deniedBody).not.toContain(earlier.title);
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
     await expect(heading).toHaveCount(0);
     await expect(page.getByRole("table", { name: "Finished issues" })).toHaveCount(0);
@@ -731,7 +749,7 @@ async function expectRevokedPin(page: Page, issue: { key: string; title: string 
 async function historicalTask(steps = ["reviewer"]) {
   await createProject({ key: "HIST", name: "Historical runs" });
   const issue = await createIssue({ project: "HIST", title: "A task left the current Plan" });
-  await createIssueArtifact(issue.key, {
+  const { artifact } = await createIssueArtifact(issue.key, {
     name: "plan.md",
     content: planCorpus.replaceAll("CORE-1", issue.key),
   });
@@ -747,14 +765,18 @@ async function historicalTask(steps = ["reviewer"]) {
   };
   await putStep(issue.key, crypto.randomUUID(), {
     ...run,
-    ended_at: at("09:40"),
-    started_at: at("09:00"),
+    ended_at: "2026-11-16T09:40:00Z",
+    started_at: "2026-11-16T09:00:00Z",
     task: "old-task",
   });
-  await putPlan(issue.key, [
-    { id: "t1", needs: [], steps: ["implementer"] },
-    { id: "t2", needs: ["t1"], steps },
-  ]);
+  await putPlan(
+    issue.key,
+    [
+      { id: "t1", needs: [], steps: ["implementer"] },
+      { id: "t2", needs: ["t1"], steps },
+    ],
+    artifact.id
+  );
   return { issue, run };
 }
 
@@ -804,7 +826,7 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
   await expect(old).toBeVisible();
   await expect(old.locator("tbody tr")).toHaveCount(1);
   await expect(old.locator("tbody tr")).toContainText("passed");
-  await expect(old.locator("time").first()).toHaveAttribute("datetime", at("09:00"));
+  await expect(old.locator("time").first()).toHaveAttribute("datetime", "2026-11-16T09:00:00Z");
   const history = plan.locator("details[open]").filter({
     has: page.locator("summary").filter({ hasText: /^Other task runs$/ }),
   });

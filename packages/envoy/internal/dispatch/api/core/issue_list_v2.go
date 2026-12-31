@@ -90,7 +90,7 @@ func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
-	if project := r.PathValue("key"); project != "" && !ViewerReads(viewer, project) {
+	if project := r.PathValue("key"); project != "" && !viewer.Reads(project) {
 		return ctx, model.Viewer{}, ErrProjectNotFound()
 	}
 	return ctx, viewer, nil
@@ -113,17 +113,21 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	if !steps || len(items) == 0 {
 		return nil
 	}
+	if _, held := ViewerFrom(ctx); !held {
+		return ErrNoRequestViewer
+	}
 	keys := make([]string, len(items))
 	for index, item := range items {
 		keys[index] = item.Key
 	}
-	read, err := issuesFirstStepRecords(ctx, tx, keys, MaxListLimitForAPI)
+	read, err := issuesFirstStepRecords(ctx, tx, keys, MaxListLimitForAPI, SeenProjects(ctx, nil))
 	if err != nil {
 		return fmt.Errorf("read the steps of the listed issues: %w", err)
 	}
 	for index := range items {
-		first := read[items[index].Key]
-		items[index].Steps, items[index].StepCount = &first.records, &first.runs
+		if first, seen := read[items[index].Key]; seen {
+			items[index].Steps, items[index].StepCount = &first.records, &first.runs
+		}
 	}
 	if billingOwner {
 		return readIssueBillingOwners(ctx, tx, items)
@@ -1024,6 +1028,7 @@ var listingValuesSeenV2 = ListingValues{
 	Parent:          `parent_seen.parent_key`,
 	PriorityColumns: refs.IssuePriorityResolved + `, case when ` + issueKeySeenV2(refs.IssuePrioritySource, "$19") + ` then ` + refs.IssuePrioritySource + ` end`,
 	RepoColumns:     refs.IssueRepoColumns,
+	RankRevision:    store.IssueRankRevisionColumn("i.key"),
 }
 
 var issueSummaryColumnsV2 = IssueSummaryColumns(IssueAdvancesColumns, listingValuesSeenV2) + `,
@@ -1077,6 +1082,7 @@ var issueKeyedSummaryJoins = `left join (
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin + `
 	left join parent_seen on parent_seen.key = i.key
+	` + store.IssueRankRevisionJoin("i.key", "subjects") + `
 	` + IssueMovedJoin
 
 var issueProgressLateralV2 = `
@@ -1405,7 +1411,7 @@ func collectIssueRouteCandidatesV2(rows pgx.Rows, changedAfter bool) ([]v2IssueR
 
 func (s *Server) ReadListingRoster(ctx context.Context, routeStatus string) (RouteRoster, error) {
 	if routeStatus != "" && routeStatus != model.RouteUnknown {
-		return s.ReadRouteRoster(ctx)
+		return s.readRouteRosterOnArrival(ctx)
 	}
 	return s.RouteRosterOrUnknown(ctx), nil
 }
@@ -1480,7 +1486,7 @@ func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
-	keys = slices.DeleteFunc(keys, func(key string) bool { return !ViewerReads(viewer, LegionProjectOf(key)) })
+	keys = slices.DeleteFunc(keys, func(key string) bool { return !viewer.Reads(LegionProjectOf(key)) })
 	if read.keys != nil {
 		keys = intersectKeySlices(read.keys, keys)
 	}

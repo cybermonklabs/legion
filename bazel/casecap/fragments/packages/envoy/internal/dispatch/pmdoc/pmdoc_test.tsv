@@ -384,7 +384,6 @@
 ["TestParseReadsAFootnoteDefinitionEndingInABlock"]	300
 ["TestParseReadsAFootnoteDefinitionInsideATypedBlockAsTheBrowserDoes"]	300
 ["TestParseReadsALineBothParsersReadAsText"]	300
-["TestParseReadsALinkedImageAsTheEditorStoresIt"]	300
 ["TestParseReadsASplitRowEndingInAnEscapedPipe"]	300
 ["TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode"]	300
 ["TestParseReadsWhatOpensNoBlockPastTheBound"]	300

@@ -68,8 +68,6 @@ var (
 )
 
 var (
-	DurationInput = both("DURATION_INPUT", http.StatusBadRequest, "The hold-persistence test hook's duration is not a positive Go duration, such as 300ms.")
-
 	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict, "The page predates a capability its write needs: for example it writes to a document deleted since from a build before deletion and restoration, or requests an agent's unsubscription from a page that would report the request as completed. Nothing is written. Reload the page and send the write again.")
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict, "The edit lost to a change another writer made at the same time; the answer says what was lost.")
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests, "The document's queue of conditional edits is full; retry.")
@@ -106,8 +104,8 @@ var (
 var (
 	// InvalidMarkdown can result from an unescaped pipe inside a table cell's code or link,
 	// because Markdown reads it as a cell boundary.
-	// If an upload moves an open anchor's only quote into a place that cannot hold its mark,
-	// move the text out or resolve the anchor before uploading.
+	// If the block that stands for an open anchor's own text after an upload is in a place that
+	// cannot hold its mark, move the text out or resolve the anchor before uploading.
 	InvalidMarkdown = both("INVALID_MARKDOWN", http.StatusBadRequest, "The Markdown holds something a Dispatch document cannot represent, such as a table row wider than its delimiter row or nesting past its limit, or a typed block's attribute points at a block it may not point at.")
 )
 
@@ -139,9 +137,6 @@ var (
 )
 
 var (
-	PauseArmed           = both("PAUSE_ARMED", http.StatusConflict, "A test hook's pause is already armed: a live write's, a document socket's or a content write's pause at that document and point, or the task progress worker's pause.")
-	PauseNotArmed        = both("PAUSE_NOT_ARMED", http.StatusNotFound, "A test hook waits for or releases a pause nobody armed.")
-	PausePointInput      = both("PAUSE_POINT_INPUT", http.StatusBadRequest, "A pause test hook names a point the pause does not have; the error lists the points it has.")
 	PlanApprovedByReview = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict, "A plan is approved by its plan review, not by a person's approval request.")
 )
 
@@ -180,13 +175,10 @@ var (
 	TargetNotFound = both("TARGET_NOT_FOUND", http.StatusNotFound, "A target the request names is not there: for example a quote, heading or block that an edit or anchor names is not in the document, a reply's quote is not in its block or its occurrence is past the last match, or a block ask's block is no longer in its document.")
 
 	TargetSpansBlocks = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest, "Every match of an edit quote crosses the boundary between blocks of text.")
-	TestHookFailed    = both("TEST_HOOK_FAILED", http.StatusInternalServerError, "A test hook failed: a document test hook's failure, or a call to every process of the server that one of them could not read or answer.")
-	TestHooksOff      = both("TEST_HOOKS_OFF", http.StatusNotFound, "The server's document service runs without its test hooks, or the server holds no switches of the safe delete.")
 )
 
 var (
 	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound, "The document has no version of the number the request names.")
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest, "A pause test hook's wait is not a positive Go duration, such as 10s.")
 )
 
 var (

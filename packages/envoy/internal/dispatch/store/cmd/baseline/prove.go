@@ -195,11 +195,6 @@ func (p *proof) migrate(ctx context.Context, database testdb.Scratch, label stri
 	return nil, nil
 }
 
-// history is the history half of baseline: A1 and A2, empty databases its source commit's runner
-// migrated, against B, an empty database this binary's runner migrated over that commit's files
-// and the baseline with the source driver's explicit texts (store.Store.MigrateSetWithAppliedTexts),
-// compared by compareHistory. Its error is a proof it could not make, a read that failed among
-// them; its findings, a proof that fails.
 func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]finding, error) {
 	from := baseline.Baseline.From
 	_, _ = fmt.Fprintf(p.log, "prove: the history of %s, cut from %s\n", baseline.Name, from)
@@ -296,8 +291,8 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 }
 
 var (
-	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "versions"}
-	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "pending"}
+	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "versions"}
+	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "pending"}
 )
 
 func (p *proof) report(half string, checks []string, o outcome, err error) {

@@ -12,8 +12,9 @@
  *  place in the line. Each row reads what the page draws over one fixed answer, so it runs
  *  against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
  *  stubbed layer"). The Board's cards draw no status mark of their own: a card stands in its
- *  status's column. The two rows, one for each pointer, also run the design audit controls
- *  (`design-audits-controls.ts`) and read the compact popover (`compact-popover.ts`) in project POP. */
+ *  status's column. The rows with a mouse and the row with a finger also run the
+ *  design audit controls (`design-audits-controls.ts`) and read the compact popover
+ *  (`compact-popover.ts`) in project POP. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { answerAsk, createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
@@ -33,6 +34,7 @@ import {
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
 import { revealStatusMark, showStatusColumns } from "./filters";
 import { withIssuePage } from "./issue-page-option";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const agent = {
@@ -116,6 +118,7 @@ const test = stubbed(async (): Promise<Scene> => {
     records[urgency] = ask.id;
   }
   const popover = await seedCompactPopover();
+  await markIssuesRead([source.key, ...Object.values(asked), settled.key, popover.long]);
   return {
     asked,
     asks,
@@ -234,7 +237,10 @@ async function expectReferenceIcons(
   }
   expect(drawn.size, `${where}: one icon for each status`).toBe(SHOWN.length);
   if (process.env.STATUS_MEDIA) {
-    await page.screenshot({ path: `${process.env.STATUS_MEDIA}/references-${where}.png`, fullPage: true });
+    await page.screenshot({
+      path: `${process.env.STATUS_MEDIA}/references-${where}.png`,
+      fullPage: true,
+    });
   }
 }
 
@@ -272,7 +278,10 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
         const row = table.getByRole("row").filter({ has: page.getByText(key, { exact: true }) });
         const mark = row.locator(`[data-list-part="status"] svg[data-status-glyph="${status}"]`);
         await revealStatusMark(mark);
-        await page.screenshot({ animations: "disabled", path: `${process.env.STATUS_MEDIA}/row-${where}-${status}.png` });
+        await page.screenshot({
+          animations: "disabled",
+          path: `${process.env.STATUS_MEDIA}/row-${where}-${status}.png`,
+        });
       }
     } finally {
       await restore();
@@ -615,16 +624,32 @@ const AUDITED: readonly AuditedSurface[] = [
   },
 ];
 
-test('every status mark, colour and surface this pull request draws holds its look and passes the design audits at 1440 and 1024 px, the priority "+" at 1440 and 390 px with a mouse, the design audits fail on their own seeded faults, and the compact popover passes them, draws no choice under Clear and grows a choice whose words wrap', async ({
+test("the design audits fail on their own seeded faults, and with a mouse the compact popover passes them, draws no choice under Clear and grows a choice whose words wrap", async ({
   page,
   scene,
 }) => {
   test.setTimeout(480_000);
   await auditControlsWithMouse(page);
   await popoverWithMouse(page, scene.popover);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await expectLongChoiceWraps(page, scene.popover.long, 28);
+});
+
+test('with a mouse every status mark and colour holds its look at 1440 and 1024 px, and the priority "+" at 1440 and 390 px', async ({
+  page,
+  scene,
+}) => {
+  test.setTimeout(480_000);
   await ringsWithMouse(page, scene);
   await coloursWithMouse(page, scene);
   await ghostWithMouse(page, scene);
+});
+
+test("with a mouse every surface that draws a mark passes the design audits at 1440 and 1024 px, and the new issue page's add row stands in its line", async ({
+  page,
+  scene,
+}) => {
+  test.setTimeout(480_000);
   for (const surface of AUDITED) {
     for (const [, width] of DESKTOP) {
       await page.setViewportSize({ height: 900, width });
@@ -633,8 +658,6 @@ test('every status mark, colour and surface this pull request draws holds its lo
     }
   }
   await addPriorityWithMouse(page, scene);
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await expectLongChoiceWraps(page, scene.popover.long, 28);
 });
 
 test('every status mark, colour and surface this pull request draws holds its look and passes the design audits with a finger at 390 px, the priority "+" at 390 and 1024 px, the design audits read a finger\'s press squares, and the compact popover passes them, draws no choice under Clear, gives the choice above Clear its own presses and grows a choice whose words wrap @phone @phone-only', async ({

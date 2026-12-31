@@ -407,6 +407,21 @@
       }
     },
     {
+      "name": "the agent may start, and a report of an earlier launch came too late",
+      "reader": "StartTaskAnswer",
+      "is": "MayStart",
+      "line": {
+        "id": "r-9",
+        "state": "may-start",
+        "issue": "LEGION-311",
+        "task": "build-api",
+        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
+        "launch": 2,
+        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
+        "earlier_report": "/legion/saved/8e6bf817-2eff-481a-a548-19e2b661c673.json"
+      }
+    },
+    {
       "name": "the agent has nothing to do now",
       "reader": "StartTaskAnswer",
       "is": "MustWait",

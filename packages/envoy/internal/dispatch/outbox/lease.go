@@ -71,11 +71,11 @@ const (
 // 1.75 s from every offset and 3.25 s from the best one; at Renew 1 s, 2.75 s from every offset
 // and 3.5 s from the best one. It costs one renewal statement a second per process instead of one
 // every two seconds, on the outbox's own two-connection pool, and, during a stall, one connection
-// of that pool per renewal abandoned at its timeout: pgx cancels a statement by setting a deadline
-// on its connection, which fails the read in flight and closes it (its default
-// BuildContextWatcherHandler, which nothing here overrides), so a 3 s stall now costs up to three
-// re-dials there instead of one. That is cheap against the take-over the shorter timeout buys
-// back.
+// of that pool per renewal abandoned at its timeout. The pool takes the server's handler of an
+// ended context, which cancels only a statement of a request whose client ended it; a renewal's
+// own timeout still sets a deadline on its connection, which fails the read in flight and closes
+// it, so a 3 s stall now costs up to three re-dials there instead of one. That is cheap against
+// the take-over the shorter timeout buys back.
 //
 // It is not what makes a stalled holder keep the hold: the job this was measured from stalled for
 // about 3.1 s (run 42346322118, attempt 1), which neither setting survives from every offset. A
@@ -87,6 +87,7 @@ var publisherHoldOptions = duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Se
 
 type timerClock interface {
 	NewTimer(time.Duration) clock.Timer
+	Sleep(context.Context, time.Duration) error
 	WithTimeout(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	Now() time.Time
 }
@@ -336,12 +337,7 @@ func (o *Outbox) Run(ctx context.Context) {
 		end := o.publish(publishing, hold)
 		o.probeBeforeHold = end == natsLost
 		if end == priorSendsUnread {
-			retry := o.clock.NewTimer(holdRetry)
-			select {
-			case <-publishing.Done():
-			case <-retry.C():
-			}
-			retry.Stop()
+			_ = o.clock.Sleep(publishing, holdRetry)
 		}
 	}
 }

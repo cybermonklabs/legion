@@ -54,7 +54,7 @@ func DecodeStatusListAnswer(body json.RawMessage) (StatusListAnswer, error) {
 		Statuses *[]map[string]any `json:"statuses"`
 	}
 	if err := json.Unmarshal(body, &decoded); err != nil {
-		return StatusListAnswer{}, fmt.Errorf("decode a status list answer: %w", err)
+		return StatusListAnswer{}, fmt.Errorf("decode a status list answer: %w", DecodeFault(err))
 	}
 	if decoded.Statuses == nil {
 		return StatusListAnswer{}, errors.New("decode a status list answer: it holds no statuses member")

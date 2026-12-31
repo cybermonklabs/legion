@@ -138,7 +138,9 @@ func NewRewriteRigWith(t *testing.T, capabilities []string, options apitest.Rewr
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second, Clock: options.Clock, Settle: options.Settle, Relay: true,
 		defineBound: options.DefineBound, Logger: options.Logger, BuildCommit: options.BuildCommit,
-		TestHooks: options.TestHooks,
+		TestHooks:       options.TestHooks,
+		DocsTestOptions: options.DocsTestOptions,
+		Metrics:         options.Metrics, Tracer: options.Tracer,
 	})
 	rig := &RewriteRig{T: t, Handler: handler, Database: database, Served: served, Stand: stand, Listener: listener}
 	rig.Issue = apitest.CreateInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
