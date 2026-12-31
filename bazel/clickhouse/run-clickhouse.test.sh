@@ -28,7 +28,7 @@ case ${READER_TEST:-} in
   fail) [[ $4 != skip=0 ]] || exit 5 ;;
   stall)
     trap '' TERM
-    touch "$TEST_TMPDIR/started-$CLICKHOUSE_HTTP_PORT/${4#skip=}"
+    : >"$TEST_TMPDIR/started-$CLICKHOUSE_HTTP_PORT/${4#skip=}"
     exec sleep 15
     ;;
 esac
@@ -72,6 +72,8 @@ READER_TEST=stall CLICKHOUSE_HTTP_PORT=8007 SERVER_EXIT=29 bash bazel/clickhouse
 broken_pipe=$!
 (
   flock -x 9
+  timeout() { LC_ALL=C exec timeout --verbose "$@"; }
+  export -f timeout
   READER_TEST=stall CLICKHOUSE_HTTP_PORT=8008 exec bash bazel/clickhouse/run-clickhouse.sh
 ) 9>"$work/stop-lock" 2>"$work/stopped" &
 stopped=$!
@@ -85,6 +87,9 @@ status=0
 wait "$stopped" || status=$?
 check 'stopping the launcher skips restore and returns 143' "$(is "$(test "$status" = 143 && test ! -f "$work/clickhouse-8008/.restored" && echo yes)" yes)"
 check 'stopping the launcher also stops the readers' "$(is "$(flock -n "$work/stop-lock" true && echo yes)" yes)"
+check 'stopping the launcher reaps the readers before the fallback kills the whole group' "$(
+  is "$(grep -Fq 'sending signal TERM ' "$work/stopped" && ! grep -Fq 'sending signal KILL ' "$work/stopped" && echo yes)" yes
+)"
 status=0
 wait "$broken_pipe" || status=$?
 check 'a timeout with a closed stderr pipe still restores and returns the server exit' "$(is "$(test "$status" = 29 && test -f "$work/clickhouse-8007/.restored" && echo yes)" yes)"
