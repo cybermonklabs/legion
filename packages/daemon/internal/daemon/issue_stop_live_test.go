@@ -30,7 +30,7 @@ func processEnds(rt *fake.Runtime, token claim.Token) (stops, releases int) {
 func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant) {
 	r.t.Helper()
 	var child createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title, "parent": parent}, http.StatusCreated, &child)
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{"project": r.cfg.Project, "title": title, "parent": parent, "force": true}, http.StatusCreated, &child)
 	r.person(http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	return child.Key, r.workerOf(child.Key, claim.RoleArchitect)
 }

@@ -408,7 +408,7 @@ func (r *lateCompletionLive) setUpDispatch() {
 	var created struct {
 		Key string `json:"key"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": r.title}, http.StatusCreated, &created)
+	r.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{"project": r.cfg.Project, "title": r.title, "force": true}, http.StatusCreated, &created)
 	if created.Key == "" {
 		t.Fatalf("Dispatch created the issue %q with no key", r.title)
 	}

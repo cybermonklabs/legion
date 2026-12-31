@@ -238,7 +238,7 @@ func importV87Copy(t *testing.T, out earlyV87Databases, role string) []v87CopyIs
 	issues := v87CopyIssues(t, out)
 	board := startV87CopyDispatch(t, out, role)
 	defer board.stop()
-	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": out.project, "name": out.project}, nil)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": out.project, "name": out.project}, nil)
 	byNumber := map[int]v87CopyIssue{}
 	last := 0
 	for _, issue := range issues {
@@ -270,7 +270,7 @@ func importV87Copy(t *testing.T, out earlyV87Databases, role string) []v87CopyIs
 				patch["labels"] = []string{"legion"}
 			}
 		}
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+want, patch, nil)
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+want, patch, nil)
 	}
 	for _, issue := range issues {
 		if issue.Parent == "" || parented[issue.Key] {
@@ -279,11 +279,11 @@ func importV87Copy(t *testing.T, out earlyV87Databases, role string) []v87CopyIs
 		if !created[issue.Parent] {
 			t.Fatalf("the copy's %s names a parent the copy's project does not hold", issue.Key)
 		}
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"parent": issue.Parent}, nil)
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"parent": issue.Parent}, nil)
 	}
 	for _, issue := range issues {
 		var read scratchIssue
-		dispatchCall(t, board.base, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, &read)
+		dispatchCall(t, board.base, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, &read)
 		if read.Status != issue.Status {
 			t.Fatalf("the imported %s stands %q in Dispatch, want the copy's %q", issue.Key, read.Status, issue.Status)
 		}
@@ -455,19 +455,14 @@ func importV87CopyDocuments(t *testing.T, out earlyV87Databases, copied []v87Cop
 	defer board.stop()
 	for id, newest := range latest {
 		var read struct {
-			ID       string `json:"id"`
-			Versions []struct {
-				Number int `json:"number"`
-			} `json:"versions"`
-			Approval *struct {
+			ID            string `json:"id"`
+			LatestVersion int    `json:"latest_version"`
+			Approval      *struct {
 				State string `json:"state"`
 			} `json:"approval"`
 		}
-		dispatchCall(t, board.base, http.MethodGet, "/api/v1/artifacts/"+id, nil, &read)
-		served := 0
-		for _, version := range read.Versions {
-			served = max(served, version.Number)
-		}
+		dispatchCall(t, board.base, http.MethodGet, "/api/v2/artifacts/"+id, nil, &read)
+		served := read.LatestVersion
 		if read.ID != id || served != newest {
 			t.Fatalf("the latest earlier Dispatch serves a copied document at version %d, want its id and the dump's version %d", served, newest)
 		}

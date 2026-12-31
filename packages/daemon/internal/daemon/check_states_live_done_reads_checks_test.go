@@ -83,7 +83,7 @@ func startStatesDoneFront(t *testing.T, base, personToken string) *statesDoneFro
 			}
 		},
 		ModifyResponse: func(res *http.Response) error {
-			if res.Request.Method != http.MethodPost || !strings.HasSuffix(res.Request.URL.Path, "/status-change") {
+			if res.Request.Method != http.MethodPatch || !strings.HasPrefix(res.Request.URL.Path, "/api/v2/issues/") {
 				return nil
 			}
 			defer res.Body.Close()
@@ -164,7 +164,7 @@ func (d *statesDoneRun) create(title string) *statesIssue {
 		Key      string `json:"key"`
 		Assignee string `json:"assignee"`
 	}
-	d.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]any{
+	d.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": d.cfg.Project, "title": title, "repo": liveRepo, "force": true, "assignee": handoffRecordsUser,
 	}, http.StatusCreated, &created)
 	if created.Key == "" || created.Assignee != handoffRecordsUser {
@@ -312,12 +312,12 @@ func (d *statesDoneRun) close(assertion string, issue *statesIssue, caller state
 	d.front.mu.Lock()
 	d.front.replies = nil
 	d.front.mu.Unlock()
-	out, exit := d.command(caller, "api", "--method", "POST", "--path", "/api/v1/issues/"+issue.key+"/status-change", "--body", string(body))
+	out, exit := d.command(caller, "api", "--method", "PATCH", "--path", "/api/v2/issues/"+issue.key, "--body", string(body))
 	d.front.mu.Lock()
 	replies := d.front.replies
 	d.front.mu.Unlock()
 	if len(replies) == 0 {
-		d.fail(assertion, "%s's CLI sent no status-change request for %s, exit %d: %s", caller.name, issue.key, exit, out)
+		d.fail(assertion, "%s's CLI sent no status write for %s, exit %d: %s", caller.name, issue.key, exit, out)
 	}
 	reply := replies[len(replies)-1]
 	if reply.status != wantStatus || (exit == 0) != (wantCode == "") {

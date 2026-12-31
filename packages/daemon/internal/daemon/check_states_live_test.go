@@ -249,7 +249,7 @@ func (r *statesProof) setUpDispatch() {
 				Key string `json:"key"`
 			}
 			input := map[string]any{"project": r.cfg.Project, "title": spec.title, "force": true, "repo": c.Repo}
-			r.dispatch.user(http.MethodPost, "/api/v1/issues", input, http.StatusCreated, &created)
+			r.dispatch.user(http.MethodPost, "/api/v2/issues", input, http.StatusCreated, &created)
 			if created.Key == "" {
 				t.Fatalf("Dispatch created the issue %q with no key", spec.title)
 			}

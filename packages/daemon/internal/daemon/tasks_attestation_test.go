@@ -198,8 +198,8 @@ Review the exact tested joined head.
 	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
 	// Keep genuine passing evidence for the old tree. It must not satisfy the corrected tree's report,
 	// even when both belong to the same pull request.
-	r.person(http.MethodPost, "/api/v1/results/"+oldFailed+"/retract",
-		map[string]string{"reason": "The old tree passes once its check is run again."}, http.StatusCreated, nil)
+	r.person(http.MethodPut, "/api/v2/results/"+oldFailed+"/state",
+		map[string]string{"state": "retracted", "reason": "The old tree passes once its check is run again."}, http.StatusOK, nil)
 	awaitAttestationCheck(r, client, oldHead, "yes", "")
 
 	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}

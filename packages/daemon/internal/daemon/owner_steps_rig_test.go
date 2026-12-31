@@ -76,7 +76,7 @@ func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatc
 			createdIssue
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": ownerStepsTitle(t, place),
+		r.person(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": r.cfg.Project, "title": ownerStepsTitle(t, place),
 			"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &spec)
 		if spec.PrimaryArtifactID == "" {
 			t.Fatalf("Dispatch created %s with no primary document", spec.Key)

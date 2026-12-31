@@ -73,7 +73,7 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 			fields["parent"] = parent
 		}
 		var issue rigDispatchIssue
-		r.person(http.MethodPost, "/api/v1/issues", fields, http.StatusCreated, &issue)
+		r.person(http.MethodPost, "/api/v2/issues", fields, http.StatusCreated, &issue)
 		if issue.Key != key {
 			r.t.Fatalf("Dispatch made issue %s, want %s", issue.Key, key)
 		}
@@ -259,8 +259,8 @@ func fakeMomentFile(name string) rigWorldFile {
 
 func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
 	r.t.Helper()
-	var events []doneByChecksEvent
-	r.person(http.MethodGet, "/api/v1/issues/"+issue+"/events?limit=200", nil, http.StatusOK, &events)
+	var events wholeList[doneByChecksEvent]
+	r.person(http.MethodGet, "/api/v2/issues/"+issue+"/events?limit=200", nil, http.StatusOK, &events)
 	target := "role:" + string(r.token(claim.RoleArchitect))
 	var move, comment int64
 	var commentID string

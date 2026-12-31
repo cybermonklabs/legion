@@ -953,8 +953,9 @@ func (r *stepModelsLive) setUpDispatch() {
 			LastSeq           int64  `json:"last_seq"`
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
-		r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{
+		r.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": r.cfg.Project, "title": issue.title, "spec": "The issue's change, as its owner states it.\n",
+			"force": true,
 		}, http.StatusCreated, &created)
 		if created.Key == "" || created.PrimaryArtifactID == "" {
 			t.Fatalf("Dispatch created the issue %q as %q with the spec %q; want a key and a spec", issue.title, created.Key, created.PrimaryArtifactID)

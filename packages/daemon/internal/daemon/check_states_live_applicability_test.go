@@ -267,9 +267,9 @@ func (r *statesProof) appNoState(issue *statesIssue, p *statesApplicablePull, ch
 }
 
 func (r *statesProof) appResults(issue *statesIssue) dispatch.IssueResults {
-	var results dispatch.IssueResults
-	r.dispatch.agentGet("/api/v1/issues/"+issue.key+"/results", &results)
-	return results
+	var checks wholeList[dispatch.CheckBlock]
+	r.dispatch.agentGet("/api/v2/issues/"+issue.key+"/checks?limit=200", &checks)
+	return dispatch.IssueResults{Issue: issue.key, Checks: checks}
 }
 
 func statesAppCheck(results dispatch.IssueResults, id string) (dispatch.CheckBlock, bool) {

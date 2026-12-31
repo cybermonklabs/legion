@@ -82,8 +82,8 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 	}
 	person(http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Publication proof"}, nil)
 	var parent, child scratchIssue
-	person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Maintain the release manifest"}, &parent)
-	person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Verify the installer checksum", "parent": parent.Key}, &child)
+	person(http.MethodPost, "/api/v2/issues", map[string]any{"project": project, "title": "Maintain the release manifest", "force": true}, &parent)
+	person(http.MethodPost, "/api/v2/issues", map[string]any{"project": project, "title": "Verify the installer checksum", "parent": parent.Key, "force": true}, &child)
 	person(http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]string{"status": "done"}, nil)
 	board.stop()
 	board.env = append(board.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+project)
@@ -122,7 +122,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 	patch := func(session, issue, body string, wantStatus int, wantCode string) {
 		t.Helper()
 		token := broker.mint(session, project, false, keyThumbprint(t, key))
-		request, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v1/issues/"+issue, bytes.NewBufferString(body))
+		request, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v2/issues/"+issue, bytes.NewBufferString(body))
 		if err != nil {
 			t.Fatal(err)
 		}

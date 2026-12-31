@@ -366,26 +366,14 @@ type ciEventsReads struct {
 
 func (g *ciEventsRows) reads(issue *statesIssue, assertion string) ciEventsReads {
 	g.t.Helper()
-	var v1 struct {
-		Checks []ciEventsCheck `json:"checks"`
+	const route = "GET /api/v2/issues/{key}/checks"
+	var checks wholeList[ciEventsCheck]
+	g.dispatch.agentGet("/api/v2/issues/"+issue.key+"/checks?limit=200", &checks)
+	index := slices.IndexFunc(checks, func(check ciEventsCheck) bool { return check.BlockID == "k3" })
+	if index < 0 {
+		g.fail(assertion, "%s of %s holds no check k3: %+v", route, issue.key, checks)
 	}
-	g.dispatch.agentGet("/api/v1/issues/"+issue.key+"/results", &v1)
-	var v2 struct {
-		Items []ciEventsCheck `json:"items"`
-	}
-	g.dispatch.agentGet("/api/v2/issues/"+issue.key+"/checks", &v2)
-	var reads ciEventsReads
-	for _, answer := range []struct {
-		route  string
-		checks []ciEventsCheck
-	}{{"GET /api/v1/issues/{key}/results", v1.Checks}, {"GET /api/v2/issues/{key}/checks", v2.Items}} {
-		index := slices.IndexFunc(answer.checks, func(check ciEventsCheck) bool { return check.BlockID == "k3" })
-		if index < 0 {
-			g.fail(assertion, "%s of %s holds no check k3: %+v", answer.route, issue.key, answer.checks)
-		}
-		reads.routes = append(reads.routes, ciEventsRoute{route: answer.route, check: answer.checks[index]})
-	}
-	return reads
+	return ciEventsReads{routes: []ciEventsRoute{{route: route, check: checks[index]}}}
 }
 
 type ciEventsWant struct {

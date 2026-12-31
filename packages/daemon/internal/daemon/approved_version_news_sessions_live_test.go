@@ -339,7 +339,7 @@ func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 			Key     string `json:"key"`
 			Primary string `json:"primary_artifact_id"`
 		}
-		r.dispatchAs(http.MethodPost, "/api/v1/issues", body, &created)
+		r.dispatchAs(http.MethodPost, "/api/v2/issues", body, &created)
 		if created.Key == "" || (i == 0 && created.Primary == "") {
 			r.t.Fatalf("Dispatch created a member with key %q and spec %q", created.Key, created.Primary)
 		}
@@ -618,7 +618,7 @@ func (r *sessionsRun) keepTranscripts() []string {
 
 func (r *sessionsRun) version2(artifact string) (bool, string) {
 	r.t.Helper()
-	status, answer, err := dispatchExchange(r.s.client, r.s.dispatch.base, http.MethodGet, "/api/v1/artifacts/"+artifact+"/versions/2", nil,
+	status, answer, err := dispatchExchange(r.s.client, r.s.dispatch.base, http.MethodGet, "/api/v2/artifacts/"+artifact+"/versions/2", nil,
 		bearing(r.s.dispatch.token))
 	if err != nil {
 		r.t.Fatalf("read version 2 of %s: %v", artifact, err)
@@ -628,11 +628,11 @@ func (r *sessionsRun) version2(artifact string) (bool, string) {
 
 func (r *sessionsRun) approvalAsks(key string) []string {
 	r.t.Helper()
-	var asks []struct {
+	var asks wholeList[struct {
 		ID   string `json:"id"`
 		Kind string `json:"kind"`
-	}
-	r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, http.StatusOK, &asks)
+	}]
+	r.dispatchAgent(http.MethodGet, "/api/v2/issues/"+key+"/asks?state=all&limit=200", nil, http.StatusOK, &asks)
 	var approvals []string
 	for _, ask := range asks {
 		if ask.Kind == "approval" {
@@ -644,14 +644,14 @@ func (r *sessionsRun) approvalAsks(key string) []string {
 
 func (r *sessionsRun) comments(key, by string) []string {
 	r.t.Helper()
-	var listed []struct {
+	var listed wholeList[struct {
 		Body   string `json:"body"`
 		Author struct {
 			Kind string `json:"kind"`
 			ID   string `json:"id"`
 		} `json:"author"`
-	}
-	r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, http.StatusOK, &listed)
+	}]
+	r.dispatchAgent(http.MethodGet, "/api/v2/issues/"+key+"/comments?limit=200", nil, http.StatusOK, &listed)
 	var bodies []string
 	for _, comment := range listed {
 		if by == "" || (comment.Author.Kind == "session" && comment.Author.ID == by) {

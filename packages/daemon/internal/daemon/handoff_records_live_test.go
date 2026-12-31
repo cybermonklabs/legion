@@ -138,7 +138,7 @@ func (r *handoffRecordsLive) createIssue(title, status string, labels []string) 
 	var created struct {
 		Key string `json:"key"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+	r.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
 	if created.Key == "" {
 		r.t.Fatalf("Dispatch created the issue %q with no key", title)
 	}
@@ -258,7 +258,8 @@ func (r *handoffRecordsLive) a6OverCap() {
 		t.Fatalf("handoff-write of %d bytes exited %d: %q, want a refusal naming REQUEST_TOO_LARGE and %q", len(body), code, out, over)
 	}
 	r.note("handoff-write of a %d-byte body exited %d: %s", len(body), code, strings.Join(strings.Fields(out), " "))
-	status, answer := r.dispatch.agentPost("/api/v1/issues/"+r.a6+"/handoffs/implement", map[string]any{
+	status, answer := r.dispatch.agentPost("/api/v2/issues/"+r.a6+"/handoffs", map[string]any{
+		"phase": "implement",
 		"actor": map[string]string{"kind": "session", "id": session}, "body": string(body),
 	})
 	var refusal struct {
@@ -268,15 +269,15 @@ func (r *handoffRecordsLive) a6OverCap() {
 	if err := json.Unmarshal(answer, &refusal); err != nil {
 		t.Fatalf("decode Dispatch's answer %s: %v", answer, err)
 	}
-	if status != http.StatusRequestEntityTooLarge || refusal.Code != "CAP_EXCEEDED" {
-		t.Fatalf("Dispatch answered the raw %d-byte write %d %s, want 413 CAP_EXCEEDED", len(body), status, answer)
+	if status != http.StatusRequestEntityTooLarge || refusal.Code != "REQUEST_TOO_LARGE" {
+		t.Fatalf("Dispatch answered the raw %d-byte write %d %s, want 413 REQUEST_TOO_LARGE", len(body), status, answer)
 	}
-	r.note("POST /api/v1/issues/%s/handoffs/implement with the same body, raw: %d %s: %s", r.a6, status, refusal.Code, refusal.Error)
+	r.note("POST /api/v2/issues/%s/handoffs of phase implement with the same body, raw: %d %s: %s", r.a6, status, refusal.Code, refusal.Error)
 	listed := r.dispatch.handoffs(r.a6)
 	if len(listed) != 2 || listed[0].Version != 2 {
 		t.Fatalf("after the refusals %s lists %+v, want versions 2 and 1 only", r.a6, listed)
 	}
-	r.note("GET /api/v1/issues/%s/handoffs still lists versions %d and %d", r.a6, listed[0].Version, listed[1].Version)
+	r.note("GET /api/v2/issues/%s/handoffs still lists versions %d and %d", r.a6, listed[0].Version, listed[1].Version)
 }
 
 func (r *handoffRecordsLive) a3Refused() {
@@ -293,9 +294,9 @@ func (r *handoffRecordsLive) a3Refused() {
 		return len(listed) != 0
 	})
 	if len(listed) != 0 {
-		t.Fatalf("after the refusal GET /api/v1/issues/%s/handoffs = %+v, want no record", r.a3, listed)
+		t.Fatalf("after the refusal GET /api/v2/issues/%s/handoffs = %+v, want no record", r.a3, listed)
 	}
-	r.note("GET /api/v1/issues/%s/handoffs lists no record", r.a3)
+	r.note("GET /api/v2/issues/%s/handoffs lists no record", r.a3)
 }
 
 func (r *handoffRecordsLive) a3Accepted() {
@@ -503,7 +504,7 @@ func (r *handoffRecordsLive) a10Restarted() {
 	r.note("read back: %s is in %s", r.a10, got.Phase)
 	r.recorded(r.a10, "plan", 1, planner.session, r.a10Report)
 	for _, h := range r.dispatch.handoffs(r.a10) {
-		r.note("GET /api/v1/issues/%s/handoffs: %s version %d (id %s) by %s %s at %s", r.a10, h.Phase, h.Version, h.ID, h.Author.Kind, h.Author.ID, h.CreatedAt)
+		r.note("GET /api/v2/issues/%s/handoffs: %s version %d (id %s) by %s %s at %s", r.a10, h.Phase, h.Version, h.ID, h.Author.Kind, h.Author.ID, h.CreatedAt)
 	}
 }
 
@@ -1140,15 +1141,18 @@ func writtenForStep(kind, author, stepSession, key, session string) bool {
 }
 
 func (d *handoffDispatch) handoffs(key string) []handoffRecord {
-	var listed []handoffRecord
-	d.agentGet("/api/v1/issues/"+key+"/handoffs", &listed)
+	var listed wholeList[handoffRecord]
+	d.agentGet("/api/v2/issues/"+key+"/handoffs?limit=200", &listed)
 	return listed
 }
 
 func (d *handoffDispatch) latest(key, word string) handoffRecord {
-	var latest handoffRecord
-	d.agentGet("/api/v1/issues/"+key+"/handoffs/"+word+"/latest", &latest)
-	return latest
+	var latest pageRows[handoffRecord]
+	d.agentGet("/api/v2/issues/"+key+"/handoffs?sort=-version&limit=1&include=body&phase="+word, &latest)
+	if len(latest) != 1 {
+		d.t.Fatalf("Dispatch holds no %s handoff of %s", word, key)
+	}
+	return latest[0]
 }
 
 func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead, reviewed handoffRecordsPull) string {

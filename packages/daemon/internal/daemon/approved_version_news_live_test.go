@@ -303,7 +303,7 @@ func (r *versionNewsLive) tree(name string, verification, decision bool, members
 			Key     string `json:"key"`
 			Primary string `json:"primary_artifact_id"`
 		}
-		r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/issues", body, &created)
+		r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v2/issues", body, &created)
 		if created.Key == "" || (i == 0 && created.Primary == "") {
 			r.fail("Dispatch created %s with key %q and spec %q", title, created.Key, created.Primary)
 		}
@@ -780,7 +780,7 @@ func (r *versionNewsLive) approve(artifact string, want int) {
 	if review.Version != want || review.State != "approved" {
 		r.fail("%s's review of %s = %s at version %d, want approved at version %d", versionNewsPerson, artifact, review.State, review.Version, want)
 	}
-	r.note("POST /api/v1/artifacts/%s/reviews as %s: approved version %d", artifact, versionNewsPerson, want)
+	r.note("POST /api/v2/artifacts/%s/reviews as %s: approved version %d", artifact, versionNewsPerson, want)
 }
 
 func (r *versionNewsLive) openTree(tree *versionNewsTree) {
@@ -830,7 +830,7 @@ func (r *versionNewsLive) newVersion(tree *versionNewsTree, step record.DesignSt
 	if edited.Version == nil || edited.Version.Number != want {
 		r.fail("the architect's edit of %s's %s document %s stored version %+v, want version %d", tree.root().key, step, artifact, edited.Version, want)
 	}
-	r.note("POST /api/v1/artifacts/%s/edits as %s: version %d of %s's %s document", artifact, architect.session, want, tree.root().key, step)
+	r.note("POST /api/v2/artifacts/%s/edits as %s: version %d of %s's %s document", artifact, architect.session, want, tree.root().key, step)
 	if len(r.cfg.Gates.Design) == 0 {
 		return
 	}
