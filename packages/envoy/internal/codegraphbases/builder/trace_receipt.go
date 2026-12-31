@@ -81,7 +81,6 @@ func (v *parseTraceVerifier) verify() error {
 		return errors.New("malformed completion footer")
 	}
 	if claimed != v.size {
-		// The claimed count is the engine's own text (ruling 145); the size read is the builder's.
 		return fmt.Errorf("completion footer byte count differs from the %d record bytes read", v.size)
 	}
 	if hash != hex.EncodeToString(v.digest.Sum(nil)) {

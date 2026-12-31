@@ -229,8 +229,6 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 			t.Fatalf("fetch of withdrawn generation left %s: %v", dir, err)
 		}
 	}
-	// Ruling 104: a west index lost after the fixture seeded west stays lost. The next fixture refuses
-	// west as UNKNOWN and writes nothing there, and it still publishes into central.
 	t.Run("refuses_bucket_whose_index_was_lost_beside_a_seed_receipt", func(t *testing.T) {
 		next := manifest
 		next.Generation, next.Commit = "00000000-0000-4000-8000-000000000002", strings.Repeat("c", 40)
@@ -476,7 +474,6 @@ func (f *commandStorage) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(commandAttrs(bucket, name, object))
 }
 
-// list answers an object listing with the objects of bucket whose names start with prefix, in name order.
 func (f *commandStorage) list(w http.ResponseWriter, bucket, prefix string) {
 	items := make([]map[string]string, 0)
 	for _, key := range slices.Sorted(maps.Keys(f.objects)) {

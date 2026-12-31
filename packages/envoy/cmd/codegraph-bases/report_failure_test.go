@@ -75,8 +75,6 @@ func TestFailureReportFailsTheJobOnlyOnFailure(t *testing.T) {
 	}
 }
 
-// jobFailureExemptExitCodes renders a builder Job and returns the exit codes of its FailJob rule's
-// NotIn list: every other exit code of the builder fails the Job.
 func jobFailureExemptExitCodes(t *testing.T) []int {
 	t.Helper()
 	request := `{"repo":"github.com/example/input","repositoryId":1234,"attempt":1,"test":true,` +

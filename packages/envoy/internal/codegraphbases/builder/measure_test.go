@@ -71,8 +71,6 @@ func TestCgroupPeakReadsLegacyJobMemory(t *testing.T) {
 	}
 }
 
-// heapShareMiB is floor(floor(0.75 × limit) / isolates / 1 MiB): each isolate's share of three
-// quarters of a memory limit, in whole MiB, computed without rounding on the way.
 func heapShareMiB(limit, isolates int64) int64 {
 	budget := new(big.Int).Div(new(big.Int).Mul(big.NewInt(limit), big.NewInt(3)), big.NewInt(4))
 	return new(big.Int).Div(budget, big.NewInt(isolates<<20)).Int64()

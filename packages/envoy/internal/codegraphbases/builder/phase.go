@@ -89,7 +89,7 @@ func (r *phaseRecorder) emit(ctx context.Context, receipt phaseReceipt, bytes in
 	if err := r.write(ctx, receipt); err != nil {
 		name := receipt.Phase
 		if receipt.engine {
-			name = "engine phase" // the engine's own phase name stays out of errors (ruling 145)
+			name = "engine phase"
 		}
 		r.err = fmt.Errorf("write phase %d (%s %s): %w", receipt.Sequence, receipt.Event, name, err)
 	}

@@ -153,19 +153,15 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		result := "upload"
 		var err error
 		if missing[region] {
-			// A seed receipt beside a missing index means the index was lost, and a new index would
-			// hide that loss from initialize-index (ruling 104).
 			var receipts map[string]string
 			receipts, err = c.Objects.ReadSeedReceipts(ctx, bucket, repo, entry.RepositoryID, hash)
 			if err == nil && len(receipts) != 0 {
 				err = errors.New("UNKNOWN: the index is missing beside a seed receipt")
 			}
 		} else if listed[region] {
-			// The index already lists the generation, so publication appends nothing and runs no hook.
 			err = recordSeed(ctx)
 		}
 		if err == nil {
-			// Only a bucket found with neither an index nor a seed receipt gets a new index.
 			result, _, err = c.Objects.publishGeneration(ctx, bucket, repo, engine, entry, missing[region], recordSeed, func() (Entry, error) {
 				return c.Objects.uploadPrepared(ctx, bucket, repo, engine, entry, archive)
 			})
@@ -217,8 +213,6 @@ func seedReceiptPrefix(repo string, repositoryID int64, engine string) (string, 
 	return prefix + "seed-receipts/", nil
 }
 
-// writeSeedReceipt records, create-only, that a fixture seeded generation into the chain in bucket.
-// An existing receipt must carry the same identity.
 func (s Store) writeSeedReceipt(ctx context.Context, bucket, repo string, repositoryID int64, engine, generation string) error {
 	prefix, err := seedReceiptPrefix(repo, repositoryID, engine)
 	if err != nil {

@@ -17,9 +17,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// diskWalkScratch returns an empty scratch directory in the form the sampler
-// gives openDiskAllocation (absolute, symbolic links resolved) and the prefix
-// the walk matches descriptor targets against.
 func diskWalkScratch(t *testing.T) (string, string) {
 	t.Helper()
 	scratch, err := filepath.EvalSymlinks(t.TempDir())
@@ -29,8 +26,6 @@ func diskWalkScratch(t *testing.T) (string, string) {
 	return scratch, scratch + string(filepath.Separator)
 }
 
-// diskTestProcessState reads the state letter of a process (proc(5),
-// /proc/<pid>/stat field 3) without the code under test.
 func diskTestProcessState(t *testing.T, pid int) string {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
@@ -45,9 +40,6 @@ func diskTestProcessState(t *testing.T, pid int) string {
 	return fields[0]
 }
 
-// startUnreapedChild starts a child that exits at once, and waits for that
-// exit with WNOWAIT, which does not reap the child. The child stays a zombie
-// until the cleanup reaps it.
 func startUnreapedChild(t *testing.T) int {
 	t.Helper()
 	cmd := exec.Command("true")
@@ -72,9 +64,6 @@ func startUnreapedChild(t *testing.T) int {
 	return pid
 }
 
-// denyDescriptorDirectory makes the walk's read of the descriptor directory of
-// pid fail with EACCES, as procfs does for a process the reader may not
-// inspect. The cleanup restores the real read.
 func denyDescriptorDirectory(t *testing.T, pid int) {
 	t.Helper()
 	denied := filepath.Join("/proc", strconv.Itoa(pid), "fd")
@@ -167,22 +156,10 @@ func TestDiskWalkKeepsDeniedLiveProcessIncomplete(t *testing.T) {
 	}
 }
 
-// diskExitedLeaderEnv names the file that a re-executed test binary holds open
-// after its leader thread exits; see init.
 const diskExitedLeaderEnv = "CODEGRAPH_BASES_TEST_EXITED_LEADER_FILE"
 
-// diskExitedLeaderFile keeps the helper's file reachable, so that no finalizer
-// closes its descriptor.
 var diskExitedLeaderFile *os.File
 
-// init makes a re-executed test binary into a process whose thread-group
-// leader has exited while its other threads run on and share a descriptor
-// table that holds a scratch file. Package initialization runs on the leader
-// thread: the runtime locks the main goroutine to it until init returns.
-// SYS_EXIT ends that thread alone (exit_group would end them all), and
-// syscall.Syscall first marks the goroutine as in a system call, so the
-// scheduler runs the other goroutines on other threads. The helper exits when
-// its input closes.
 func init() {
 	path := os.Getenv(diskExitedLeaderEnv)
 	if path == "" {
@@ -210,9 +187,6 @@ func init() {
 	_, _, _ = syscall.Syscall(syscall.SYS_EXIT, 0, 0, 0)
 }
 
-// startExitedLeader re-executes the test binary as the helper that init
-// describes, holding path open. It returns the helper's pid once the leader
-// thread has exited (state Z) and the process still has another thread.
 func startExitedLeader(t *testing.T, path string) int {
 	t.Helper()
 	executable, err := os.Executable()
@@ -260,9 +234,6 @@ func startExitedLeader(t *testing.T, path string) int {
 	return pid
 }
 
-// emptyDescriptorDirectory makes the walk's read of the descriptor directory
-// of pid list nothing, as procfs lists it to root once the leader thread of
-// pid has exited. The cleanup restores the real read.
 func emptyDescriptorDirectory(t *testing.T, pid int) {
 	t.Helper()
 	emptied := filepath.Join("/proc", strconv.Itoa(pid), "fd")
@@ -276,9 +247,6 @@ func emptyDescriptorDirectory(t *testing.T, pid int) {
 	}
 }
 
-// denyThreadDescriptorDirectories makes the walk's read of the descriptor
-// directory of every thread of pid (/proc/<pid>/task/<tid>/fd) fail with
-// EACCES. The cleanup restores the real read.
 func denyThreadDescriptorDirectories(t *testing.T, pid int) {
 	t.Helper()
 	threads := filepath.Join("/proc", strconv.Itoa(pid), "task") + string(filepath.Separator)

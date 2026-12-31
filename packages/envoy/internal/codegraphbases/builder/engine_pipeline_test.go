@@ -22,14 +22,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-// pipelineEngine stands in for the companion engine in tests that run the builder's production
-// build path (jobStorage.build): engine download, checkout of a staged source bundle, the engine
-// build and compression. Its work directory is the Job's scratch directory. There it records the
-// verb and environment of each command in engine-invocations, and it seals the manifest that the
-// test leaves in engine-manifest.json. When the test leaves engine-stderr there, the build writes
-// those bytes to stderr and exits 1. When the test gives the pod's stderr the file pod-stderr
-// there, the build copies it to pod-stderr-at-start as it starts; when the test leaves
-// engine-exit there, the build then exits with the status that file holds.
 const pipelineEngine = `#!/bin/sh
 set -eu
 work=$(dirname "$(dirname "$1")")
@@ -57,9 +49,6 @@ cp "$work/engine-manifest.json" "$dir/manifest.json"
 cat "$dir/manifest.json"
 `
 
-// pipelineFixture is a full build Job whose engine is pipelineEngine and whose source is a
-// one-commit bundle staged in fake Cloud Storage. tree is that commit's tree, read with git from
-// the fixture repository.
 type pipelineFixture struct {
 	fake       *publicationStorage
 	store      *codegraphbases.Store
@@ -74,7 +63,6 @@ func newPipelineFixture(t *testing.T) *pipelineFixture {
 	return newPipelineFixtureWithEngine(t, pipelineEngine)
 }
 
-// newPipelineFixtureWithEngine is newPipelineFixture with runtime as the engine's Node runtime.
 func newPipelineFixtureWithEngine(t *testing.T, runtime string) *pipelineFixture {
 	t.Helper()
 	origin, _, commit, _ := sourceFixture(t)
@@ -115,7 +103,6 @@ func newPipelineFixtureWithEngine(t *testing.T, runtime string) *pipelineFixture
 	return p
 }
 
-// backend is the Job's storage side, as Execute makes it, with stderr in place of the pod's stderr.
 func (p *pipelineFixture) backend(stderr io.Writer, report *measurementReport) jobStorage {
 	return jobStorage{store: p.store, request: p.job.request, stderr: stderr, scratch: p.scratch, measurements: report, job: p.job}
 }
@@ -136,7 +123,7 @@ func (p *pipelineFixture) invocations(t *testing.T) []fixtureInvocation {
 // CODEGRAPH_PARSE_WORKERS=1, CODEGRAPH_NO_WATCHDOG=1 and CODEGRAPH_NO_STORE_WORKER=1.
 func TestBuildShowsTheMemoryBoundBeforeTheEngineStarts(t *testing.T) {
 	const mainIsolates, parseWorkers, storeWriters, watchdogs = 1, 1, 0, 0
-	const parseIsolates = 2 * parseWorkers // each worker and the replacement that overlaps it
+	const parseIsolates = 2 * parseWorkers
 	const isolates = mainIsolates + parseIsolates + storeWriters + watchdogs
 	pins := map[string]string{
 		"CODEGRAPH_PARSE_WORKERS": strconv.Itoa(parseWorkers), "CODEGRAPH_NO_WATCHDOG": "1", "CODEGRAPH_NO_STORE_WORKER": "1",
@@ -196,7 +183,6 @@ func TestBuildShowsTheMemoryBoundBeforeTheEngineStarts(t *testing.T) {
 				t.Fatalf("memory bound line %q for a memory limit of %d bytes; want a budget of %s bytes and %d bytes for each isolate",
 					line[0], limit, wantBudget, heapShareMiB(limit, isolates)<<20)
 			}
-			// N × X ≤ B ≤ 0.75 × L.
 			if all := new(big.Int).Mul(big.NewInt(n), big.NewInt(each)); all.Cmp(big.NewInt(budget)) > 0 ||
 				new(big.Int).Mul(big.NewInt(budget), big.NewInt(4)).Cmp(new(big.Int).Mul(big.NewInt(limit), big.NewInt(3))) > 0 {
 				t.Fatalf("memory bound line %q: %s bytes for all isolates, budget %d bytes, memory limit %d bytes; want N × X ≤ B ≤ 0.75 L",
@@ -254,8 +240,6 @@ func TestBuildShowsTheMemoryBoundBeforeTheEngineStarts(t *testing.T) {
 	}
 }
 
-// memoryLimitFromSource is the memory limit that a memory bound line names as its source: the
-// byte count in that cgroup file, or the memory limit that jobspec renders for "job-memory".
 func memoryLimitFromSource(t *testing.T, source string) int64 {
 	t.Helper()
 	if source == "job-memory" {

@@ -1040,7 +1040,6 @@ func TestReadSeedReceiptsChecksEachReceiptIdentity(t *testing.T) {
 				t.Fatalf("writeSeedReceipt uploaded %v, want one receipt", written)
 			}
 			if tc.name != "written" {
-				// Another body under the key that the writer used.
 				fake.putJSON(written[0], tc.receipt)
 			}
 			receipts, err := store.ReadSeedReceipts(t.Context(), objectTestBucket, own.Repo, own.RepositoryID, own.Engine)

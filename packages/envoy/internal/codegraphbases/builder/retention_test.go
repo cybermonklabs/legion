@@ -303,7 +303,6 @@ func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 	}
 }
 
-// lifecycleRunAge is the age in days of the rule in rules that names the run results' prefix.
 func lifecycleRunAge(t *testing.T, rules []publicationLifecycleRule) int64 {
 	t.Helper()
 	for _, rule := range rules {

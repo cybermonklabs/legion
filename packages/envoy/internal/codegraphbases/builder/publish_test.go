@@ -128,10 +128,6 @@ func TestPublicationInterruptedPodsAndLateRun(t *testing.T) {
 	}
 }
 
-// replacementEngine stands in for the companion engine in executeBuildFixture. It reports hash as
-// its engine identity and seals manifest, with @GENERATION@ replaced by the generation ID that the
-// builder passes to `codegraph base build`, so the manifest always names the build that the
-// builder asked for.
 func replacementEngine(hash, manifest, report string) string {
 	stdout := `cat "$dir/manifest.json"`
 	if report != "" {
@@ -157,11 +153,6 @@ printf '%s\n' '` + manifest + `' | sed "s/@GENERATION@/$8/" > "$dir/manifest.jso
 `
 }
 
-// executeBuildFixture is a full build request in test mode for commit of the source fixture
-// origin, staged as a bundle. Its engine is replacementEngine, and the manifest that the engine
-// seals names tree. Both test buckets hold an initialized index. Fake Cloud Storage and metadata
-// serve the Job through the process environment, so a test that uses the fixture cannot run in
-// parallel, and it sets POD_UID itself.
 type executeBuildFixture struct {
 	fake   *publicationStorage
 	store  *codegraphbases.Store
@@ -304,7 +295,6 @@ func TestExecutePublishesOnlyTheTreeOfTheCheckedOutCommit(t *testing.T) {
 			break
 		}
 	}
-	// Control: the same Job with the commit's own tree publishes a generation that names it in both indexes.
 	t.Run("tree of the commit", func(t *testing.T) {
 		f := newExecuteBuildFixture(t, job, origin, commit, tree, "")
 		t.Setenv("POD_UID", fixturePodUID)
@@ -556,8 +546,6 @@ func TestPublicationStampsTheWinningIndexAfterPreconditionFailure(t *testing.T) 
 	first := time.Date(2027, 1, 1, 5, 0, 0, 0, time.FixedZone("fixture west", -7*60*60))
 	fake.advance(first)
 	entry := publicationEntry(2, 2, first.Add(-time.Hour).UTC())
-	// A withdrawal creates no index (spec v32 line 516), so the chain is initialized first and the
-	// withdrawal wins the race against the publication's index append.
 	if err := store.InitializeIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine); err != nil {
 		t.Fatal(err)
 	}
@@ -745,8 +733,6 @@ func TestIndexInitializationRefusesMissingIndexWithSeedHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake, store := newPublicationStore(t)
-			// A fixture seeds the chain in west and the index is then lost, so the receipt has the
-			// store's own key; each case then puts its receipt body there.
 			entry := publicationEntry(7, 1, fake.now())
 			seeder := codegraphbases.Consumer{Objects: *store, Buckets: codegraphbases.BucketPair{"us-west1": publicationWest}}
 			if _, err := seeder.PublishFixture(t.Context(), publicationRepo, writeSealedFixture(t, entry, "seed database"), entry.Generation, &engine); err != nil {
@@ -762,7 +748,6 @@ func TestIndexInitializationRefusesMissingIndexWithSeedHistory(t *testing.T) {
 				receipt = strings.TrimPrefix(name, "gs://"+publicationWest+"/")
 			}
 			if tc.engineHash != engine.Hash {
-				// The same receipt, moved into the chain of the other engine.
 				fake.remove(publicationWest, receipt)
 				receipt = strings.Replace(receipt, engine.Hash, tc.engineHash, 1)
 			}
@@ -857,7 +842,6 @@ func TestFixturePublicationLeavesSeedReceiptForInitialization(t *testing.T) {
 			t.Fatalf("initialize-index refusal %v does not name the seed receipt %s", err, receipt)
 		}
 	}
-	// Control: the bucket that kept its index initializes without writing it.
 	kept, _ := fake.object(publicationCentral, publicationIndex(engine))
 	if err := backend.operations(jobspec.InitializeIndex, "", "", "").maintain(t.Context(), publicationCentral); err != nil {
 		t.Fatalf("initialize-index beside a kept index: %v", err)
@@ -946,7 +930,6 @@ func TestFixtureWithdrawalRefusesBucketWithoutIndex(t *testing.T) {
 	if !errors.Is(err, storage.ErrObjectNotExist) || !strings.Contains(err.Error(), publicationCentral+":") || strings.Contains(err.Error(), publicationWest+":") {
 		t.Fatalf("withdrawal returned %v, want object-not-exist for %s alone", err, publicationCentral)
 	}
-	// Control: the bucket that holds the index records the withdrawal.
 	index := readPublicationIndex(t, store, publicationWest, engine)
 	if !reflect.DeepEqual(index.Withdrawn, []string{entry.Generation}) || len(index.Entries) != 1 || !index.Entries[0].Withdrawn {
 		t.Fatalf("%s index after withdrawal = %+v, want %s withdrawn", publicationWest, index, entry.Generation)

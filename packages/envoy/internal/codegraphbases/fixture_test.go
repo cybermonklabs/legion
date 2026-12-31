@@ -372,7 +372,6 @@ func TestPublishFixtureKeepsIndexLostDuringPublicationMissing(t *testing.T) {
 			fake.mu.Lock()
 			indexReads++
 			if indexReads == 2 {
-				// The read after the one that found the index.
 				delete(fake.live, objectTestIndexName())
 			}
 			fake.mu.Unlock()
@@ -568,7 +567,6 @@ func TestPublishFixtureLeavesSeedReceipt(t *testing.T) {
 				return receipts
 			}
 			if listed {
-				// The index lists the generation, and its receipt is gone.
 				if _, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestGeneration, &engine); err != nil {
 					t.Fatal(err)
 				}
@@ -595,8 +593,6 @@ func TestPublishFixtureLeavesSeedReceipt(t *testing.T) {
 	}
 }
 
-// sealFixtureGeneration writes the golden manifest, renamed to generation at commit, and a database
-// into engineStore.
 func sealFixtureGeneration(t *testing.T, engineStore, generation, commit string) {
 	t.Helper()
 	var manifest map[string]json.RawMessage

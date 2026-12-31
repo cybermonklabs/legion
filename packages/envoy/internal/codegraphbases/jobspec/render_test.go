@@ -361,11 +361,6 @@ func TestRenderAllocatesTheBuilderPod(t *testing.T) {
 	}
 }
 
-// The expected deadlines come from the INFRA-6812 spec, version 32, Limits
-// table. Row "Job deadlines": "2,700 s for an update, 14,400 s for a full
-// build". Row "Deletion of objects that no index names": "A running pod
-// finishes or stops within its 2,700 s or 14,400 s deadline." So a Job that is
-// not a full build has the update deadline.
 const (
 	specUpdateDeadlineSeconds    = 2_700
 	specFullBuildDeadlineSeconds = 14_400

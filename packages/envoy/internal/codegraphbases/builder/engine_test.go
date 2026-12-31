@@ -32,9 +32,6 @@ const (
 	fixtureParent     = "5b847aab-870b-4af7-b0ab-f19267dffcc8"
 )
 
-// fixtureEngine stands in for the companion engine's Node runtime. It appends its verb and its
-// whole environment to <engine directory>/invocations for each command, for fixtureInvocations.
-// Build and update must run with the builder's heap limit in NODE_OPTIONS and engine-id with none.
 const fixtureEngine = `#!/bin/sh
 set -eu
 { printf 'invocation %s\n' "$3"; env; printf 'end\n'; } >> "$1/../invocations"
@@ -185,7 +182,6 @@ func TestPrepareEngineRefusesOtherSettingsBeforeDownload(t *testing.T) {
 	accepted := map[string]string{
 		"CODEGRAPH_AMBIGUOUS_NAME_CEILING": "37", "CODEGRAPH_PARSE_TIMEOUT_MS": "4321", "CODEGRAPH_VALUE_REFS": "0",
 	}
-	// NODE_OPTIONS and the three pins of the engine's isolates are the builder's alone.
 	for _, refused := range []string{"", "PATH", "NODE_OPTIONS", "CODEGRAPH_PARSE_WORKERS", "CODEGRAPH_NO_WATCHDOG", "CODEGRAPH_NO_STORE_WORKER",
 		"CODEGRAPH_TRACE_PARSE", "CODEGRAPH_SHARED_CONFIG", "codegraph_value_refs"} {
 		name := refused
@@ -229,8 +225,6 @@ func TestPrepareEngineRefusesOtherSettingsBeforeDownload(t *testing.T) {
 // jobspec renders for the Job when that file is unreadable or sets no limit. engine-id runs with
 // none of these settings, and the builder's own values of them never reach the engine.
 func TestCodegraphBuildBoundsTheHeapOfEveryIsolate(t *testing.T) {
-	// The heap rule below must give the old space that Node v24.22.1 chose, measured under
-	// prlimit, for these memory sizes.
 	for memory, measuredMiB := range map[int64]int64{3 << 30: 1536, 14 << 30: 2048, 15 << 30: 4096, 16 << 30: 4096} {
 		if got := nodeDefaultOldSpaceBytes(memory); got != measuredMiB<<20 {
 			t.Fatalf("Node's default old space for %d bytes of memory = %d bytes, measured %d MiB", memory, got, measuredMiB)
@@ -241,7 +235,6 @@ func TestCodegraphBuildBoundsTheHeapOfEveryIsolate(t *testing.T) {
 	t.Setenv("CODEGRAPH_NO_WATCHDOG", "0")
 	t.Setenv("CODEGRAPH_NO_STORE_WORKER", "0")
 	const parseWorkers = 1
-	// The main thread, and each parse worker with the replacement that overlaps it as they swap.
 	const isolates = 1 + 2*parseWorkers
 	pins := map[string]string{
 		"CODEGRAPH_PARSE_WORKERS": strconv.Itoa(parseWorkers), "CODEGRAPH_NO_WATCHDOG": "1", "CODEGRAPH_NO_STORE_WORKER": "1",
@@ -254,7 +247,7 @@ func TestCodegraphBuildBoundsTheHeapOfEveryIsolate(t *testing.T) {
 	sixteenGiB := 0
 	for _, tc := range []struct {
 		name, membership, file, body string
-		limit                        int64 // the memory limit the bound derives from
+		limit                        int64
 	}{
 		{"v2 group", v2, "kube/builder/memory.max", "17179869184\n", 16 << 30},
 		{"v2 group, not MiB aligned", v2, "kube/builder/memory.max", "5000000007\n", 5000000007},
@@ -268,7 +261,6 @@ func TestCodegraphBuildBoundsTheHeapOfEveryIsolate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			// The hierarchy roots hold other limits, which the Job's group must not take.
 			writeCgroupFile(t, filepath.Join(root, "memory.max"), "1073741824\n")
 			writeCgroupFile(t, filepath.Join(root, "memory", "memory.limit_in_bytes"), "2147483648\n")
 			if tc.file != "" {
@@ -309,8 +301,6 @@ func TestCodegraphBuildBoundsTheHeapOfEveryIsolate(t *testing.T) {
 					t.Errorf("codegraph base %s ran with NODE_OPTIONS %q, not a MiB count", verb, options)
 					continue
 				}
-				// N × X ≤ B ≤ 0.75 × L: the isolates together stay within the budget, and the budget
-				// within three quarters of the memory limit.
 				all := new(big.Int).Mul(big.NewInt(isolates), big.NewInt(mib<<20))
 				threeQuarters := new(big.Int).Mul(big.NewInt(tc.limit), big.NewInt(3))
 				if all.Cmp(budget) > 0 || new(big.Int).Mul(budget, big.NewInt(4)).Cmp(threeQuarters) > 0 {
@@ -340,14 +330,6 @@ func TestCodegraphBuildBoundsTheHeapOfEveryIsolate(t *testing.T) {
 	}
 }
 
-// nodeDefaultOldSpaceBytes is the old space that Node v24.22.1 (V8 13.6, x64, pointer compression
-// off) gives an isolate by default when it may use memory bytes. Node configures V8 with the
-// smaller of the total and the cgroup-constrained memory (src/api/environment.cc:210-221). V8
-// takes that memory / kPhysicalMemoryToOldGenerationRatio (4) × kHeapLimitMultiplier (the system
-// pointer size / 4 = 2) (deps/v8/src/heap/heap.h:303-314, heap.cc:229-244), at most kMaxSize,
-// 1024 MiB × kHeapLimitMultiplier, and at least kMinSize, 128 MiB × kHeapLimitMultiplier
-// (heap-controller.h:17-18), with kMaxSize doubled when the memory is at least 15 whole GiB
-// (heap.cc:291-311). V8 then rounds up to a whole page, which changes no value in these tests.
 func nodeDefaultOldSpaceBytes(memory int64) int64 {
 	const ratio, multiplier, mebibyte = 4, 2, 1 << 20
 	maxSize, minSize := int64(1024*multiplier*mebibyte), int64(128*multiplier*mebibyte)
@@ -442,7 +424,6 @@ func TestCodegraphBuildClassifiesInvariantOnlyWithItsExitCodeAndReport(t *testin
 		if test.lastDigit != "2" {
 			continue
 		}
-		// Ruling 145: the diagnostic stays in the typed error and out of its text.
 		const diagnostic = "database could not be sealed\n"
 		var failure *EngineFailure
 		if !errors.As(err, &failure) || failure.Verb != "build" || string(failure.Diagnostic) != diagnostic {
@@ -563,7 +544,6 @@ func engineFixtureInputs(t *testing.T, archive []byte, published string) EngineI
 	return in
 }
 
-// countedEngineFixtureInputs also returns the number of requests that reached the release server.
 func countedEngineFixtureInputs(t *testing.T, archive []byte, published string) (EngineInputs, *atomic.Int32) {
 	t.Helper()
 	var requests atomic.Int32
@@ -586,14 +566,11 @@ func countedEngineFixtureInputs(t *testing.T, archive []byte, published string) 
 	}, &requests
 }
 
-// fixtureInvocation is one engine command as a fixture engine recorded it: the verb after
-// `base`, and each NAME=VALUE entry of the command's environment.
 type fixtureInvocation struct {
 	verb string
 	env  []string
 }
 
-// values returns the value of each entry for name in the command's environment.
 func (i fixtureInvocation) values(name string) []string {
 	var values []string
 	for _, entry := range i.env {
@@ -604,7 +581,6 @@ func (i fixtureInvocation) values(name string) []string {
 	return values
 }
 
-// fixtureInvocations reads the commands that a fixture engine recorded in path, in order.
 func fixtureInvocations(t *testing.T, path string) []fixtureInvocation {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -645,7 +621,6 @@ func writeReleaseFixtureWithRuntime(t *testing.T, maliciousName, runtime string)
 	return writeReleaseArchive(t, runtime, maliciousName)
 }
 
-// writeReleaseArchive packs engine as the release bundle's Node runtime.
 func writeReleaseArchive(t *testing.T, engine, maliciousName string) []byte {
 	t.Helper()
 	var compressed bytes.Buffer

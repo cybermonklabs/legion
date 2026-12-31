@@ -41,22 +41,9 @@ var ErrEngineMismatch = errors.New("engine-mismatch")
 // this cause holds a fixed text and no byte of the engine's output.
 var ErrEngineOutputMalformed = errors.New("engine-output-malformed")
 
-// engineInvariantCodes are the codes that the engine prints as {"invariant": <code>} with exit
-// status 4. From sjawhar/codegraph ec85bcba8307c049f2f6858b28fe58445a746071 (the same set at the
-// t3s head 9a6282cd): src/bin/codegraph.ts:989-991 prints BaseInvariantError.invariant, and each
-// BaseInvariantError is built with one of these literals: src/shared/base-invariants.ts:15,16
-// (quick_check), 23,27 (edge_endpoints), 35 (nodes_fts), 44,49,52 (manifest_files);
-// src/shared/base-resolution-replay.ts:93,116,119,126,129 (raw_facts), 152,157
-// (resolution_scope); src/shared/base-resolution-scope.ts:148 (dependency_selection), 154
-// (raw_facts); src/shared/base-reuse.ts:67 (extraction_context), 85 (raw_facts);
-// src/shared/build.ts:179,300 (extraction_context), 380 (manifest_files); src/shared/store.ts:143
-// (extraction_context). The builder pins no engine revision of its own: the release comes from
-// the request's engine row.
 var engineInvariantCodes = []string{"dependency_selection", "edge_endpoints", "extraction_context", "manifest_files",
 	"nodes_fts", "quick_check", "raw_facts", "resolution_scope"}
 
-// engineInvariant passes on a code of engineInvariantCodes. Any other value becomes
-// "unrecognized-" and the first 12 hex digits of its SHA-256, and no other byte of it (ruling 145).
 func engineInvariant(reported string) string {
 	if slices.Contains(engineInvariantCodes, reported) {
 		return reported
@@ -65,9 +52,6 @@ func engineInvariant(reported string) string {
 	return "unrecognized-" + hex.EncodeToString(digest[:6])
 }
 
-// checkEngineSettings refuses a setting that the engine does not read (ruling 187). Such a row can
-// never give its engine hash, so the refusal is an engine mismatch: no retry, and a person corrects
-// the release or its record (spec, Builder Jobs, update step 1 and the outcome table).
 func checkEngineSettings(settings map[string]string) error {
 	for name := range settings {
 		if err := codegraphbases.CheckEngineSetting(name); err != nil {
@@ -93,19 +77,17 @@ type Codegraph struct {
 }
 
 type BuildInputs struct {
-	Store        string
-	Repo         string
-	Branch       string
-	SourceClone  string
-	Commit       string
-	Parent       string
-	Generation   string
-	TracePath    string
-	RepositoryID int64
-	observePhase func(context.Context, enginePhase) error
-	// observeMemoryBound, when set, receives the engine's memory bound just before the engine starts.
-	observeMemoryBound func(memoryBound)
-	// cgroupRoot and cgroupMembership replace /sys/fs/cgroup and /proc/self/cgroup in tests.
+	Store                        string
+	Repo                         string
+	Branch                       string
+	SourceClone                  string
+	Commit                       string
+	Parent                       string
+	Generation                   string
+	TracePath                    string
+	RepositoryID                 int64
+	observePhase                 func(context.Context, enginePhase) error
+	observeMemoryBound           func(memoryBound)
 	cgroupRoot, cgroupMembership string
 }
 
@@ -397,12 +379,10 @@ func (c *Codegraph) Build(ctx context.Context, in BuildInputs) (BuildOutput, err
 	if in.Parent != "" {
 		verb, flag, rev = "update", "--parent", in.Parent
 	}
-	// Unreadable membership leaves engineMemoryBound with the Job's rendered memory limit.
 	membership, _ := os.ReadFile(cmp.Or(in.cgroupMembership, jobCgroupMembership))
 	bound := engineMemoryBound(cmp.Or(in.cgroupRoot, jobCgroupRoot), membership)
 	cmd := builderCommand(ctx, c.launcher, "base", verb, "--repo", in.Repo, flag, rev, "--generation", in.Generation)
 	cmd.Dir = private
-	// The bound's settings follow the engine settings, and exec keeps only the last value of a name.
 	cmd.Env = append(builderProcessEnv(private), c.settings...)
 	cmd.Env = append(append(cmd.Env, "CODEGRAPH_SHARED_CONFIG="+config), bound.environment()...)
 	if in.TracePath != "" {

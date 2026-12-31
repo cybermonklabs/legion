@@ -120,7 +120,6 @@ func runTracedEngine(ctx context.Context, cmd *exec.Cmd, tracePath string, emit 
 				delete(open, phase.Name)
 			}
 			if err := emit(receiptCtx, phase); err != nil {
-				// The phase name is the engine's text (ruling 145): the error names the line instead.
 				return fmt.Errorf("emit engine phase trace line %d (%s): %w", lines, phase.Event, err)
 			}
 		}

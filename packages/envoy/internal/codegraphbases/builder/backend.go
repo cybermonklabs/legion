@@ -247,11 +247,6 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 	return nil, nil, 0, &stageFailure{outcome: "parent-missing", err: errors.Join(append([]error{errors.New("no usable parent in either bucket")}, causes...)...)}
 }
 
-// addWithdrawals adds each generation the index withdraws, by either mark.
-// Parent selection skips a generation that any index it read withdraws, also
-// when the other bucket lists the generation as usable (ruling 196), and also
-// when the rest of that index read failed (ruling 196b): a withdrawal can only
-// remove a choice.
 func addWithdrawals(withdrawn map[string]bool, index codegraphbases.Index) {
 	for _, generation := range index.Withdrawn {
 		withdrawn[generation] = true
@@ -296,8 +291,6 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 		Store: filepath.Join(b.scratch, "store"), Repo: b.request.Repo, Branch: b.request.DefaultBranch,
 		SourceClone: filepath.Join(b.scratch, "source"), Commit: b.request.Commit, Generation: generation,
 		RepositoryID: b.request.RepositoryID, observePhase: j.recordEnginePhase,
-		// The line and the measurements hold the bound before the engine starts, so that a run
-		// that ends out of memory still has both.
 		observeMemoryBound: func(bound memoryBound) {
 			fmt.Fprintln(b.stderr, bound)
 			if b.measurements != nil {
@@ -349,8 +342,6 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 	return b.compress(ctx, j, output, input.TracePath, tree)
 }
 
-// compress prepares the sealed generation for publication. tree is the tree of the requested
-// commit in the builder's checkout, which the sealed manifest must name.
 func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutput, tracePath, tree string) (preparedBuild, error) {
 	var prepared preparedBuild
 	err := j.phase(ctx, "compress", func() error {
@@ -364,8 +355,6 @@ func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutpu
 		var err error
 		prepared.generation, err = codegraphbases.PrepareGenerationWithCompressor(ctx, filepath.Dir(output.ManifestPath), CompressDatabaseStream)
 		if errors.Is(err, codegraphbases.ErrObjectIntegrity) {
-			// The store's decoder copies member names and values of the engine's sealed manifest
-			// into this error (ruling 145), so its text stays out of the reason.
 			return fmt.Errorf("read sealed generation for publication: %w", ErrEngineOutputMalformed)
 		}
 		if err != nil {
@@ -373,8 +362,6 @@ func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutpu
 		}
 		manifest := prepared.generation.Manifest()
 		if manifest.Tree != tree {
-			// Consumers match a checkout against the published tree, and the store checks only
-			// that the manifest names one. The reason holds none of the engine's bytes (ruling 145).
 			return errors.New("sealed generation manifest names a tree other than the requested commit's tree")
 		}
 		prepared.entry = codegraphbases.Entry{

@@ -26,8 +26,6 @@ func main() {
 	}
 }
 
-// reportFailure prints a failed command's error to the pod's stderr and returns the exit code. An
-// engine failure's error holds the size and SHA-256 of the engine's stderr, never its text.
 func reportFailure(err error, stderr io.Writer) int {
 	if err == nil || errors.Is(err, flag.ErrHelp) {
 		return 0

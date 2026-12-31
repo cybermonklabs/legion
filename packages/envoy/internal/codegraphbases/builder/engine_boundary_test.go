@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 )
 
-// boundaryEngine is pipelineEngine with the engine's outputs left to the test. In the Job's
-// scratch directory the test leaves engine-manifest.json (the sealed manifest) and may leave
-// engine-report (stdout in place of the sealed manifest), engine-stderr-lines (stderr),
-// engine-phases (the phase trace in place of one parse pair) and engine-exit (the exit status in
-// place of 0). With exit status 4 the engine seals nothing, as a failed invariant check does.
 const boundaryEngine = `#!/bin/sh
 set -eu
 work=$(dirname "$(dirname "$1")")
@@ -58,15 +53,11 @@ if [ -f "$work/engine-stderr-lines" ]; then cat "$work/engine-stderr-lines" >&2;
 exit "$status"
 `
 
-// boundaryManifest is the sealed manifest of p's build with the raw JSON members repositoryID and
-// files in place of the right ones.
 func boundaryManifest(p *pipelineFixture, repositoryID, files string) string {
 	return fmt.Sprintf(`{"repo":%q,"repositoryId":%s,"generation":%q,"parent":null,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":%s}`+"\n",
 		fixtureRepo, repositoryID, p.generation, p.job.request.Commit, p.tree, publicationEngineJSON, files)
 }
 
-// newBoundaryFixture is a full build Job whose engine is boundaryEngine and writes the outputs
-// that outputs names for the fixture.
 func newBoundaryFixture(t *testing.T, outputs func(*pipelineFixture) map[string]string) *pipelineFixture {
 	t.Helper()
 	p := newPipelineFixtureWithEngine(t, boundaryEngine)
@@ -78,8 +69,6 @@ func newBoundaryFixture(t *testing.T, outputs func(*pipelineFixture) map[string]
 	return p
 }
 
-// boundaryRun is one Job run: its error, which main prints to the pod's stderr, and each text the
-// Job writes where ruling 145 forbids engine bytes.
 type boundaryRun struct {
 	err     error
 	result  codegraphbases.RunResult
@@ -187,7 +176,6 @@ func TestEngineOutputFailuresHoldNoEngineBytes(t *testing.T) {
 			}
 		})
 	}
-	// Control: the same engine with well-formed output builds and compresses the generation.
 	t.Run("well-formed output", func(t *testing.T) {
 		p := newBoundaryFixture(t, func(*pipelineFixture) map[string]string {
 			return map[string]string{"engine-stderr-lines": `{"write_bytes":24332}` + "\n"}
@@ -213,7 +201,6 @@ func TestEngineEvidenceErrorsHoldNoEngineBytes(t *testing.T) {
 		for _, engine := range []bool{true, false} {
 			r := &phaseRecorder{now: time.Now, write: func(context.Context, phaseReceipt) error { return refused }}
 			err := r.emit(t.Context(), phaseReceipt{Event: "start", Phase: phase, engine: engine}, 0, false)
-			// Control: a builder phase's own name stays in the error.
 			if !errors.Is(err, refused) || strings.Contains(err.Error(), phase) != !engine {
 				t.Errorf("engine=%t: emit error %v, want the refusal and the phase name only for a builder phase", engine, err)
 			}
@@ -240,19 +227,13 @@ func TestEngineEvidenceErrorsHoldNoEngineBytes(t *testing.T) {
 			if count == claimed && (err == nil || strings.Contains(err.Error(), claimed)) {
 				t.Errorf("footer claiming %s bytes: %v, want a failure without the claimed count", claimed, err)
 			}
-			if count != claimed && err != nil { // control: the true count passes
+			if count != claimed && err != nil {
 				t.Errorf("footer with the true count: %v", err)
 			}
 		}
 	})
 }
 
-// forkInvariantCodes are the codes that the fork's `codegraph base build|update` prints as
-// {"invariant": <code>} with exit status 4, read from sjawhar/codegraph
-// ec85bcba8307c049f2f6858b28fe58445a746071: src/bin/codegraph.ts:989-991 prints
-// BaseInvariantError.invariant, and every BaseInvariantError is built with one of these literals
-// (src/shared/base-invariants.ts:15-52, base-resolution-replay.ts:93-157,
-// base-resolution-scope.ts:148-154, base-reuse.ts:67-85, build.ts:179-380, store.ts:143).
 var forkInvariantCodes = []string{"dependency_selection", "edge_endpoints", "extraction_context", "manifest_files",
 	"nodes_fts", "quick_check", "raw_facts", "resolution_scope"}
 
@@ -293,7 +274,7 @@ func TestUnsupportedEngineSettingIsAnEngineMismatch(t *testing.T) {
 			}
 			p.job.request.Engine.Settings = settings
 			run := runBoundaryJob(t, p)
-			if extra == "" { // control: supported settings reach the engine and no mismatch
+			if extra == "" {
 				if run.result.Outcome == "engine-mismatch" || len(p.invocations(t)) < 2 {
 					t.Errorf("supported settings: outcome %q, %d engine commands", run.result.Outcome, len(p.invocations(t)))
 				}
@@ -310,7 +291,6 @@ func TestUnsupportedEngineSettingIsAnEngineMismatch(t *testing.T) {
 // environment. initialize-index creates a canonical empty index that carries the request's engine
 // settings, so it checks them as the build path does (ruling 187) before any storage write.
 func TestInitializeIndexRefusesUnsupportedSettingBeforeStorage(t *testing.T) {
-	// The three settings of ruling 187.
 	supported := map[string]string{"CODEGRAPH_AMBIGUOUS_NAME_CEILING": "64", "CODEGRAPH_PARSE_TIMEOUT_MS": "1000", "CODEGRAPH_VALUE_REFS": "1"}
 	for _, extra := range []string{"", "CODEGRAPH_UNSUPPORTED_SETTING"} {
 		t.Run("extra="+extra, func(t *testing.T) {
@@ -354,7 +334,7 @@ func TestInitializeIndexRefusesUnsupportedSettingBeforeStorage(t *testing.T) {
 			}
 			err := Execute(t.Context(), jobspec.InitializeIndex, req, io.Discard)
 			_, indexed := fake.object(publicationWest, publicationIndex(engine))
-			if extra == "" { // control: the supported settings initialize the index
+			if extra == "" {
 				if err != nil || !indexed {
 					t.Fatalf("supported settings: indexed %t, error %v", indexed, err)
 				}

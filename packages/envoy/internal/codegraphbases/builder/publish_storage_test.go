@@ -59,9 +59,6 @@ type publicationStorage struct {
 	lifecycle []publicationLifecycleRule
 }
 
-// publicationLifecycleRule is one Delete rule of a bucket lifecycle. It deletes an object once the
-// object is ageDays days old and its name starts with one of prefixes, or with any name when
-// prefixes is empty.
 type publicationLifecycleRule struct {
 	ageDays  int64
 	prefixes []string
@@ -74,14 +71,8 @@ func (r publicationLifecycleRule) deletes(name string, age time.Duration) bool {
 	return len(r.prefixes) == 0 || slices.ContainsFunc(r.prefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
 }
 
-// lifecycleTestdata holds the lifecycle rules of the production and the test CodeGraph base
-// buckets, in the shape that `gcloud storage buckets describe --format='json(lifecycle_config)'`
-// prints. Its source note names the theorem-labs/agent-infra declaration it came from.
 const lifecycleTestdata = "testdata/codegraph-bases-lifecycle.json"
 
-// loadLifecycleRules returns every rule of the named set ("production" or "test") in
-// lifecycleTestdata. It refuses a field or an action that the fake bucket cannot apply, so that a
-// rule the fake would skip fails the test instead.
 func loadLifecycleRules(t *testing.T, set string) []publicationLifecycleRule {
 	t.Helper()
 	data, err := os.ReadFile(lifecycleTestdata)
@@ -278,8 +269,6 @@ func publicationCRC(body []byte) string {
 	return base64.StdEncoding.EncodeToString(crc[:])
 }
 
-// advance moves the clock to now and applies every lifecycle rule to every object, as Cloud
-// Storage does once an object meets all conditions of a rule.
 func (f *publicationStorage) advance(now time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -291,7 +280,6 @@ func (f *publicationStorage) advance(now time.Time) {
 	}
 }
 
-// setLifecycle replaces the bucket's lifecycle rules.
 func (f *publicationStorage) setLifecycle(rules []publicationLifecycleRule) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -332,7 +320,6 @@ func (f *publicationStorage) object(bucket, name string) (publicationStoredObjec
 	return obj, exists
 }
 
-// bucketObjects returns a copy of every object stored in bucket, keyed by name.
 func (f *publicationStorage) bucketObjects(bucket string) map[string]publicationStoredObject {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -345,7 +332,6 @@ func (f *publicationStorage) bucketObjects(bucket string) map[string]publication
 	return objects
 }
 
-// remove deletes an object as if it was lost, without a request through the fake server.
 func (f *publicationStorage) remove(bucket, name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -364,15 +350,12 @@ func (f *publicationStorage) refuseWrite(bucket, name string) {
 	f.refuse[publicationKey{bucket, name}] = true
 }
 
-// allowWrite lifts a refusal that refuseWrite set.
 func (f *publicationStorage) allowWrite(bucket, name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.refuse, publicationKey{bucket, name})
 }
 
-// generationIDs returns, sorted, each generation ID that has an object under engine's
-// generations prefix in bucket, read from the stored objects and not from any index.
 func (f *publicationStorage) generationIDs(bucket string, engine codegraphbases.Engine) []string {
 	prefix := publicationEnginePrefix + engine.Hash + "/generations/"
 	f.mu.Lock()
@@ -426,7 +409,6 @@ func publicationEntry(id, sequence int, created time.Time) codegraphbases.Entry 
 	}
 }
 
-// publicationManifest is the engine-owned manifest of entry's sealed generation.
 func publicationManifest(entry codegraphbases.Entry) string {
 	parent := "null"
 	if entry.Parent != nil {
@@ -456,7 +438,6 @@ func preparePublicationFixture(t *testing.T, entry codegraphbases.Entry, databas
 	return prepared
 }
 
-// writeSealedFixture writes entry's sealed generation into a new engine store and returns the store.
 func writeSealedFixture(t *testing.T, entry codegraphbases.Entry, database string) string {
 	t.Helper()
 	engineStore := t.TempDir()

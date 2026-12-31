@@ -162,7 +162,6 @@ func TestUpdateIndexRefusesAbsentIndex(t *testing.T) {
 	if requests := fake.history(); !errors.Is(err, storage.ErrObjectNotExist) || edits != 0 || !slices.Equal(requests, []storageTestRequest{read}) {
 		t.Fatalf("UpdateIndex on an absent index = %v after %d edits and requests %v, want refusal after one read", err, edits, requests)
 	}
-	// Control: the create path accepts the same absent index, so the refusal above is not a fixture failure.
 	if err := store.updateIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine(), true, edit); err != nil || edits != 1 {
 		t.Fatalf("create path on the same absent index = %v after %d edits", err, edits)
 	}

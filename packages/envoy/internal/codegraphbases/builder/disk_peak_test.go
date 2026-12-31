@@ -210,10 +210,6 @@ sh -eu -c '
 	}
 }
 
-// diskTestChildren lists the processes whose parent is pid, unreaped ones
-// included, from the parent field of /proc/<pid>/stat (proc(5)). A process
-// that vanishes during the scan is not listed. The scan must see pid itself,
-// so that an empty result cannot come from a scan that saw nothing.
 func diskTestChildren(t *testing.T, parent int) []int {
 	t.Helper()
 	entries, err := os.ReadDir("/proc")
