@@ -349,6 +349,9 @@ func decisionTo(d workflow.ReviewDecision) *record.ReviewDecision {
 	for _, told := range d.Told {
 		written.ToldStuck = append(written.ToldStuck, record.StuckTold{State: record.MergeState(told.State), Hold: record.StuckHold(told.Hold)})
 	}
+	if d.SubmittedOn != (workflow.PullRequestKey{}) {
+		written.SubmittedOn = &record.StepPullRequest{Repo: d.SubmittedOn.Repo, Number: int(d.SubmittedOn.Number)}
+	}
 	return written
 }
 

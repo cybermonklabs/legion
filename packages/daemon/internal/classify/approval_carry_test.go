@@ -71,3 +71,34 @@ func TestAnApprovalStandsAtAHeadThatOnlyMergesTheBase(t *testing.T) {
 		})
 	}
 }
+
+// Only the review app's approval submitted on the pull request itself is on it: a person's approval,
+// changes requested, an approval submitted on another pull request at the same head and copied to this
+// one's round, and one that names no pull request it was submitted on are not. GitHub spells a
+// repository's name in any case.
+func TestAnApprovalIsOnThePullRequestItWasSubmittedOn(t *testing.T) {
+	t.Parallel()
+	pr := record.PullRequest{Repo: "o/r", Number: 7}
+	on := func(repo string, number int) *record.StepPullRequest { return &record.StepPullRequest{Repo: repo, Number: number} }
+	for _, tc := range []struct {
+		name string
+		d    *record.ReviewDecision
+		want bool
+	}{
+		{name: "the review app's approval submitted on it", d: &record.ReviewDecision{State: "approved", Head: "h1", SubmittedOn: on("o/r", 7)}, want: true},
+		{name: "its repository spelled in another case", d: &record.ReviewDecision{State: "approved", Head: "h1", SubmittedOn: on("O/R", 7)}, want: true},
+		{name: "control: no decision"},
+		{name: "a person's approval submitted on it", d: &record.ReviewDecision{State: "approved", Head: "h1", Person: true, SubmittedOn: on("o/r", 7)}},
+		{name: "changes requested on it", d: &record.ReviewDecision{State: "changes_requested", Head: "h1", SubmittedOn: on("o/r", 7)}},
+		{name: "an approval submitted on another pull request of the repository", d: &record.ReviewDecision{State: "approved", Head: "h1", SubmittedOn: on("o/r", 8)}},
+		{name: "an approval submitted on a pull request of another repository", d: &record.ReviewDecision{State: "approved", Head: "h1", SubmittedOn: on("o/l", 7)}},
+		{name: "an approval that names no pull request it was submitted on", d: &record.ReviewDecision{State: "approved", Head: "h1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ApprovalOn(pr, tc.d); got != tc.want {
+				t.Errorf("ApprovalOn(%+v) = %t, want %t", tc.d, got, tc.want)
+			}
+		})
+	}
+}

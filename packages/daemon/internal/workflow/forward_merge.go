@@ -139,7 +139,7 @@ func (e *Engine) settleForwardRound(ctx context.Context, tx pgx.Tx, key string, 
 		return err
 	}
 	d := reviewer.Decision
-	if d == nil || d.State != "approved" || d.Person || !classify.ForwardPending(prior, d.Head) {
+	if !classify.ApprovalOn(prior, d) || !classify.ForwardPending(prior, d.Head) {
 		return nil
 	}
 	own, err := e.scopePullRequestRow(ctx, tx, s)

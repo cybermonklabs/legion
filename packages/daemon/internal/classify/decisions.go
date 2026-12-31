@@ -2,6 +2,7 @@ package classify
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -772,9 +773,19 @@ func ApprovalStands(pr record.PullRequest, reviewed string) bool {
 
 // ApprovalCarries says that an approval of reviewed, an earlier commit, counts at pr's head: Dispatch
 // answered that the head adds only merges of pr's base to reviewed (ForwardCarries), and no push is on
-// its way. Only the review app's approval of the task's own pull request counts by it.
+// its way. Only the review app's approval submitted on the task's own pull request (ApprovalOn) counts
+// by it.
 func ApprovalCarries(pr record.PullRequest, reviewed string) bool {
 	return ForwardCarries(pr, reviewed) && !CodeOnItsWay(pr)
+}
+
+// ApprovalOn says that d is the review app's approval submitted on pr itself: the only decision that
+// can carry to a later head of pr (ApprovalCarries) or ask Dispatch for that (ForwardDue). A person's
+// approval, one copied from another pull request at the same head, and one that names no pull request
+// it was submitted on count only at the head they name.
+func ApprovalOn(pr record.PullRequest, d *record.ReviewDecision) bool {
+	return d != nil && d.State == "approved" && !d.Person && d.SubmittedOn != nil &&
+		d.SubmittedOn.Number == pr.Number && strings.EqualFold(d.SubmittedOn.Repo, pr.Repo)
 }
 
 // ForwardCarries says that pr's stored forward-merge answer, read from reviewed to pr's present head

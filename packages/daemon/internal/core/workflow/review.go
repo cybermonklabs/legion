@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -251,11 +252,13 @@ func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest, stands bool) bool 
 
 // ownApprovalCarryable says that d, the review app's approval of a commit other than the head of pr,
 // the run's open pull request, can carry to that head: pr is the task's own pull request at the head
-// the task names, on a base, and no push is on its way. A person's approval, or one of another pull
-// request, counts only at the head it names.
+// the task names, on a base, d was submitted on pr itself, and no push is on its way. A person's
+// approval, one of another pull request, one copied from another pull request at the same head, or one
+// that names no pull request it was submitted on counts only at the head it names.
 func ownApprovalCarryable(t Task, pr PullRequest, d ReviewDecision) bool {
 	return d.State == DecisionApproved && !d.Person && d.Head != "" && d.Head != pr.Head && pr.State == PullRequestOpen &&
-		pr.Repo == t.PullRepo && pr.Number == t.PullNumber && pr.Head == t.PullHead && pr.Base != "" && !codeOnItsWay(pr)
+		pr.Repo == t.PullRepo && pr.Number == t.PullNumber && pr.Head == t.PullHead && pr.Base != "" && !codeOnItsWay(pr) &&
+		d.SubmittedOn != PullRequestKey{} && d.SubmittedOn.Number == pr.Number && strings.EqualFold(d.SubmittedOn.Repo, pr.Repo)
 }
 
 // carriesApproval says that Dispatch answered on pr, the task's own pull request, and on its base that

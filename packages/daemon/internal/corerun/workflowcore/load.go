@@ -793,6 +793,9 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 	for _, told := range d.ToldStuck {
 		read.Told = append(read.Told, workflow.StuckTold{State: string(told.State), Hold: string(told.Hold)})
 	}
+	if on := d.SubmittedOn; on != nil {
+		read.SubmittedOn = workflow.PullRequestKey{Repo: on.Repo, Number: int64(on.Number)}
+	}
 	return read
 }
 

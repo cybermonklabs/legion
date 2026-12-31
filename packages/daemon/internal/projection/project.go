@@ -870,9 +870,12 @@ func checkView(check record.ProductionCheck) api.CheckView {
 	return view
 }
 
+// mergeWaitView shows the merge wait of the review round on pr. own says that pr is the task's own pull
+// request, as its caller resolved: only there does the review app's approval submitted on it count at a
+// later head by Dispatch's answer (classify.ApprovalOn, classify.ApprovalCarries).
 func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest, own bool) *api.MergeWaitView {
 	d := reviewer.Decision
-	carried := pr != nil && !pr.Linked && d != nil && d.State == "approved" && !d.Person && classify.ApprovalCarries(*pr, d.Head)
+	carried := own && pr != nil && classify.ApprovalOn(*pr, d) && classify.ApprovalCarries(*pr, d.Head)
 	if !classify.RoundWaitsOnMergeStateOf(issue.Phase, issue.ReviewRoundOpen(), reviewer, pr, carried) {
 		return nil
 	}

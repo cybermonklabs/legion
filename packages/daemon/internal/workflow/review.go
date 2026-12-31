@@ -690,7 +690,8 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	order := fact.Order()
 	var decision *record.ReviewDecision
 	if !dismissed {
-		decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: head, Person: !byApp, ReviewID: order.ID}
+		decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: head, Person: !byApp, ReviewID: order.ID,
+			SubmittedOn: &record.StepPullRequest{Repo: pr.Repo, Number: pr.Number}}
 	}
 	ownDecided, err := e.decideEach(ctx, tx, &pulls, pr, head, order, decision)
 	if err != nil {
@@ -1102,6 +1103,11 @@ func mergesInRound(pr record.PullRequest, own bool) bool {
 	return !pr.Draft || own
 }
 
+// reviewRound reads the review round over the task's own pull request and the linked ones that merge in
+// the round. A linked pull request's outcome can stand for the round, but what the own pull request's
+// approval holds stays with it: whether Dispatch's answer carries it to the head (carried) and whether
+// the round waits for that answer (forwardPending), so a linked wait neither sets the reviewer's report
+// aside nor drops the wait for the answer.
 func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPulls) round {
 	if at != phase.Reviewing {
 		return round{}
@@ -1110,7 +1116,7 @@ func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPul
 	if r.outcome == roundRejected {
 		return r
 	}
-	carried := r.carried
+	carried, pending := r.carried, r.forwardPending
 	invalidated, onItsWay := r.invalidatesReport(), r.codeOnItsWay
 	for i := range pulls.others {
 		other := &pulls.others[i]
@@ -1129,7 +1135,7 @@ func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPul
 			r = o
 		}
 	}
-	r.invalidated, r.codeOnItsWay, r.carried = invalidated, onItsWay, carried
+	r.invalidated, r.codeOnItsWay, r.carried, r.forwardPending = invalidated, onItsWay, carried, pending
 	return r
 }
 
@@ -1157,7 +1163,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	if pr == nil {
 		return round{}
 	}
-	carried := own && decided == "approved" && !row.Decision.Person && classify.ApprovalCarries(*pr, row.Decision.Head)
+	carried := own && classify.ApprovalOn(*pr, row.Decision) && classify.ApprovalCarries(*pr, row.Decision.Head)
 	switch {
 	case decided == "approved" && (classify.ApprovalStands(*pr, row.Decision.Head) || carried):
 		if row.Decision.Person {
@@ -1189,7 +1195,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 		return round{}
 	case decided == "":
 		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.HeadSHA, reason: e.undecidedReason(row, *pr)}
-	case own && !row.Decision.Person && classify.ApprovalSetAside(*pr, row.Decision.Head) && classify.ForwardPending(*pr, row.Decision.Head):
+	case own && classify.ApprovalOn(*pr, row.Decision) && classify.ApprovalSetAside(*pr, row.Decision.Head) && classify.ForwardPending(*pr, row.Decision.Head):
 		return round{forwardPending: true}
 	case classify.ApprovalSetAside(*pr, row.Decision.Head):
 		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA,
@@ -1308,8 +1314,8 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, nil
 	}
 	issue, at := s.issue, s.at()
-	if s.roundAt() == phase.Reviewing && pulls.own != nil && row.Decision != nil && row.Decision.State == "approved" &&
-		!row.Decision.Person && (classify.ForwardDue(*pulls.own, row.Decision.Head) || classify.ForwardPending(*pulls.own, row.Decision.Head)) {
+	if s.roundAt() == phase.Reviewing && pulls.own != nil && classify.ApprovalOn(*pulls.own, row.Decision) &&
+		(classify.ForwardDue(*pulls.own, row.Decision.Head) || classify.ForwardPending(*pulls.own, row.Decision.Head)) {
 		asked, err := e.readApprovalForward(ctx, tx, s, row.Decision.Head, *pulls.own)
 		if err != nil {
 			return false, err
