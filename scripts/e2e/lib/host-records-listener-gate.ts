@@ -9,8 +9,8 @@ export const REFUSED_WITH = "host-records refuses to end this follow";
 /** A route to the listener that can refuse to end a follow, as a listener does that does not take the request. */
 export class ListenerGate {
   isRefusing = false;
-  /** When each request to end a follow was refused. */
-  readonly refusedAt: number[] = [];
+  /** The topics of each request to end a follow that was refused. */
+  private readonly refused: string[][] = [];
   private readonly sockets = new Set<Socket>();
   private constructor(
     private readonly server: Server,
@@ -23,11 +23,15 @@ export class ListenerGate {
     server.on("request", (request, answer) => {
       const { pathname } = new URL(request.url ?? "/", gate.target);
       if (gate.isRefusing && request.method === "POST" && pathname === UNSUBSCRIBE) {
-        gate.refusedAt.push(Date.now());
-        request.resume();
-        gate.note({ refused: pathname });
-        answer.writeHead(400, { "content-type": "application/json" });
-        answer.end(JSON.stringify({ error: REFUSED_WITH }));
+        const parts: Buffer[] = [];
+        request.on("data", (part: Buffer) => parts.push(part));
+        request.on("end", () => {
+          const topics = (JSON.parse(Buffer.concat(parts).toString("utf8")) as Json).topics ?? [];
+          gate.refused.push(topics as string[]);
+          gate.note({ refused: pathname, topics });
+          answer.writeHead(400, { "content-type": "application/json" });
+          answer.end(JSON.stringify({ error: REFUSED_WITH }));
+        });
         return;
       }
       const onward = requestTo(
@@ -66,6 +70,10 @@ export class ListenerGate {
     server.listen(0, "127.0.0.1", ready.resolve);
     await ready.promise;
     return gate;
+  }
+  /** How many refused requests named one of these topics. */
+  refusals(topics: readonly string[]): number {
+    return this.refused.filter((each) => each.some((topic) => topics.includes(topic))).length;
   }
   get url(): string {
     return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;

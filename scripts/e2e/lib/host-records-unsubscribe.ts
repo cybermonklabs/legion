@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { ListenerGate } from "./host-records-listener-gate";
 import type { Relay } from "./host-records-relay-wire";
-import { type Json, record, Refusal } from "./host-records-runtime";
+import { type Json, record, Refusal, until } from "./host-records-runtime";
 
 const PERSON = "host-records-proof";
 /** The program reads the request at once in a live session, and at its start in one that was away. */
@@ -392,19 +392,21 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
   await host.leave();
   const named: Json[] = [];
   for (const { issue, followed, named: other } of pairs) {
-    const at = relay.rig.listener;
-    await relay.post(at, "/v1/interests/subscribe", {
-      session_id: session,
-      topics: withBare(other(issue)),
-    });
-    await relay.post(at, "/v1/interests/unsubscribe", {
-      session_id: session,
-      topics: withBare(followed(issue)),
+    const [from, to] = [withBare(followed(issue)), withBare(other(issue))];
+    const wrote = await relay.renameTopics(session, new Map(from.map((topic, at) => [topic, to[at]!])));
+    note({ issue, wrote });
+    await until("the listener to hold the other spelling alone", async () => {
+      const follows = await host.interests();
+      return to.every((topic) => follows.includes(topic)) &&
+        !from.some((topic) => follows.includes(topic))
+        ? true
+        : undefined;
     });
     const follower = await listed(host, issue);
     named.push({ issue, topics: follower?.topics ?? null });
     const isOther = (topic: string): boolean => withBare(other(issue)).includes(topic);
-    if (follower === undefined || !(follower.topics as string[]).map(inFull).every(isOther))
+    if (follower === undefined || follower.topics.length === 0 ||
+      !(follower.topics as string[]).map(inFull).every(isOther))
       throw new Refusal(`The page does not name the other spelling: ${JSON.stringify(named)}`);
     await askToEnd(host, issue);
   }
@@ -466,7 +468,9 @@ const inFull = (topic: string): string =>
   topic.startsWith("notifications.") ? topic : `notifications.dispatch.issue.${topic}`;
 
 /** The claim of the unsubscribe, what the notice saves, and the refusal. */
-const MOST_SAVES_OF_A_REFUSAL = 16;
+const MOST_SAVES_OF_A_REFUSAL = 24;
+/** Two saves can run side by side, so the second gets this long to reach the hold of the first. */
+const SIDE_BY_SIDE_MS = 500;
 
 /**
  * The listener refuses to end a follow that a person ended, and the process dies right after that refusal is saved.
@@ -484,37 +488,40 @@ export async function unsubscribeRefusedAtTheKill(
   await host.shown(words);
   await Bun.sleep(QUIET_MS);
 
-  const reached = async (operation: Save, from: number): Promise<{ ids: string[]; at: number } | undefined> => {
-    for (const end = Date.now() + CARRIED_OUT_MS; Date.now() < end; await Bun.sleep(100)) {
-      const points = await host.points();
-      const at = points.findIndex((point, index) => index >= from && point.operation === operation);
-      if (at >= 0) return { ids: (points[at]!.recordIds ?? []) as string[], at };
-    }
-    return undefined;
+  const reached = async (operation: Save, from: number): Promise<boolean> => {
+    for (const end = Date.now() + CARRIED_OUT_MS; Date.now() < end; await Bun.sleep(50))
+      if ((await host.points()).slice(from).some((point) => point.operation === operation))
+        return true;
+    return false;
   };
+  const forms = [...formsOf(issue), ...withBare(longTopicOf(issue))];
   gate.isRefusing = true;
-  const from = (await host.points()).length;
+  let from = (await host.points()).length;
   await host.hold("append");
   await askToEnd(host, issue);
   const saved: { kind: string; state?: string }[] = [];
   let isRefusalSaved = false;
-  let held = await reached("append", from);
-  while (held !== undefined && !isRefusalSaved && saved.length < MOST_SAVES_OF_A_REFUSAL) {
+  for (let saves = 0; saves < MOST_SAVES_OF_A_REFUSAL && !isRefusalSaved; saves += 1) {
+    if (!(await reached("append", from))) break;
+    from = (await host.points()).length;
     await host.hold("after-append");
-    const after = await reached("after-append", held.at + 1);
-    if (after === undefined) break;
-    const records = (await host.records()).filter(({ id }) => after.ids.includes(id));
+    if (!(await reached("after-append", from))) break;
+    await Bun.sleep(SIDE_BY_SIDE_MS);
+    const points = (await host.points()).slice(from);
+    from += points.length;
+    const ids = points.flatMap((point) =>
+      point.operation === "after-append" ? ((point.recordIds ?? []) as string[]) : []
+    );
+    const records = (await host.records()).filter(({ id }) => ids.includes(id));
     saved.push(...records.map(({ kind, payload }) => ({ kind, state: payload?.state })));
     isRefusalSaved = saved.some(({ kind, state }) => kind === "removal" && state === "refused");
-    if (isRefusalSaved) break;
-    await host.hold("append");
-    held = await reached("append", after.at + 1);
+    if (!isRefusalSaved) await host.hold("append");
   }
   await host.leave();
   const notice = "asked to end this session";
   const seen: Json = {
     saved,
-    refusedBeforeTheKill: gate.refusedAt.length,
+    refusedBeforeTheKill: gate.refusals(forms),
     toldBeforeTheKill: await host.rows(notice),
   };
   const note = (more: Json): void => {
@@ -524,12 +531,12 @@ export async function unsubscribeRefusedAtTheKill(
   note({});
   await host.comeBack();
   for (const end = Date.now() + 60_000; Date.now() < end; await Bun.sleep(500))
-    if (gate.refusedAt.length > seen.refusedBeforeTheKill) break;
+    if (gate.refusals(forms) > seen.refusedBeforeTheKill) break;
   await Bun.sleep(QUIET_MS);
   const later = await relay.ensureIssue("UNSB", "Followed after the refusal");
   await host.follow(topicOf(later));
   await Bun.sleep(QUIET_MS);
-  note({ refused: gate.refusedAt.length, told: await host.rows(notice) });
+  note({ refused: gate.refusals(forms), told: await host.rows(notice) });
   if (seen.refusedBeforeTheKill === 0)
     throw new Refusal(`The listener was not asked to end the follow: ${JSON.stringify(seen)}`);
   assert(

@@ -438,6 +438,28 @@ export class Relay {
   async expireStreamThrough(streamName: string, throughSeq: number): Promise<void> {
     await this.shortenedLife(streamName, throughSeq, true);
   }
+  /** Gives other names to topics in what the listener stores of a session, as another program of the session could have left it. */
+  async renameTopics(session: string, names: ReadonlyMap<string, string>): Promise<string[]> {
+    const { streams } = await jetstreamManager(this.connection);
+    const store = jetstream(this.connection);
+    const wrote: string[] = [];
+    for (const bucket of ["envoy_interests", "envoy_known_sessions"]) {
+      const subject = `$KV.${bucket}.${session}`;
+      const stored = await streams
+        .getMessage(`KV_${bucket}`, { last_by_subj: subject })
+        .catch((error: unknown) => {
+          if (String(error).includes("no message found")) return null;
+          throw error;
+        });
+      const row = stored?.data.length ? stored.json<Json>() : undefined;
+      if (!Array.isArray(row?.topics) || !row.topics.some((topic: string) => names.has(topic)))
+        continue;
+      const topics = row.topics.map((topic: string) => names.get(topic) ?? topic);
+      await store.publish(subject, JSON.stringify({ ...row, topics }));
+      wrote.push(bucket);
+    }
+    return wrote;
+  }
   async expireUnread(streamName: string, throughSeq: number): Promise<void> {
     await this.shortenedLife(streamName, throughSeq, false);
   }

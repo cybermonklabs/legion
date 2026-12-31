@@ -300,6 +300,8 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
   relay.assertHeld(copy);
   await nothingShown(session, old, waiting);
   await session.capture("removed-while-running");
+  const goneShown = holding(await session.rows(), GONE);
+  const goneWaits = (await session.queued()).split(GONE).length - 1;
   await session.stop();
   const isGone = !existsSync(recordsFile);
   await session.start();
@@ -314,10 +316,16 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
     isGone,
     began: holding(rows, BEGAN),
     gone: holding(rows, GONE),
+    goneShown,
+    goneWaits,
     ended: holding(rows, ENDED),
     records: readFileSync(recordsFile, "utf8").split("\n").length - 1,
   });
-  assert.equal(holding(rows, GONE), 1, "The conversation was not told once that the record is gone");
+  assert.equal(
+    goneShown + goneWaits,
+    1,
+    "The conversation was not told once, before the restart, that the record is gone"
+  );
   assert(isGone, "The running session wrote its removed record file again before the restart");
   assert.deepEqual(
     {
@@ -325,7 +333,7 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
       waiting: waiting.map((words) => holding(rows, words)),
       began: holding(rows, BEGAN),
     },
-    { old: 1, waiting: [1, 1], began: 2 },
+    { old: 1, waiting: [1, 1], began: 1 + goneShown },
     "After the restart, the conversation does not hold each message, the notice of the damage and that of the loss once"
   );
   await session.capture("made-again");

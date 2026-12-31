@@ -129,8 +129,11 @@ async function ends(
   { words, delivery }: Outage,
   past: { readonly began: number; readonly ended: number },
   forAMessage: number
-): Promise<number> {
+): Promise<"read" | "unread"> {
   const from = (await session.requests()).length;
+  const line =
+    session.readsAtToolCalls === true && times(await session.kept(), BEGAN) > 0 ? "unread" : "read";
+  const more = line === "read" ? 1 : 0;
   await session.silence(false);
   await session.relay.done(delivery);
   await rests(session);
@@ -141,12 +144,15 @@ async function ends(
     requests: after.length,
     withTheMessage: after.filter((body) => body.includes(words)).length,
     forAMessage,
+    line,
   });
   assert.equal(await shown(session, words), 1, "The message that waited did not show once");
   assert.deepEqual(
     { began: await told(session, BEGAN), ended: await told(session, ENDED) },
-    { began: past.began + 1, ended: past.ended + 1 },
-    "The agent was not told exactly once that its records answer again"
+    { began: past.began + more, ended: past.ended + more },
+    line === "read"
+      ? "The agent was not told exactly once that its records answer again"
+      : "A line that the agent had not read stayed, or its end was told, after the records answered again"
   );
   const most = forAMessage + (session.isCard === true ? 1 : 0);
   assert(
@@ -154,7 +160,7 @@ async function ends(
     `The end of the outage brought ${after.length} requests, and the message with a card brings ${most}`
   );
   assert(after.at(-1)?.includes(words), "The agent was not asked to read the message that waited");
-  return after.length;
+  return line;
 }
 
 async function toAnIdleAgent(session: LineSession, forAMessage: number): Promise<void> {
@@ -187,7 +193,7 @@ async function toAnIdleAgent(session: LineSession, forAMessage: number): Promise
     `The line came ${toldAfterMs} ms after the first read that the records did not answer`
   );
   const beforeTheEnd = (await session.requests()).length;
-  await ends(session, outage, past, forAMessage);
+  const more = (await ends(session, outage, past, forAMessage)) === "read" ? 1 : 0;
   const withTheMessage = await requestsSince(session, beforeTheEnd);
   if (session.readsAtToolCalls !== true)
     assert.equal(
@@ -200,8 +206,10 @@ async function toAnIdleAgent(session: LineSession, forAMessage: number): Promise
   const last = (await session.requests()).at(-1) ?? "";
   assert.deepEqual(
     { began: times(last, BEGAN), ended: times(last, ENDED) },
-    { began: past.began + 1, ended: past.ended + 1 },
-    "The agent does not read each line once"
+    { began: past.began + more, ended: past.ended + more },
+    more === 1
+      ? "The agent does not read each line once"
+      : "The agent read a line of an outage that was over before it could read the line"
   );
   await session.capture("idle-answered");
 }

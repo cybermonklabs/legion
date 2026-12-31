@@ -104,10 +104,10 @@ function judgeMisplaced({ left, opened }: Seen): void {
 }
 
 /** Fails where the conversation that was told of the outage has no line about its end. */
-function judgeLost({ left }: Seen, server: ProcessInfo): void {
+function judgeLost({ left }: Seen, servedUntilTheReturn: boolean): void {
   premise(
-    sameProcess(server),
-    "The plugin server that told of the outage ended, so no server knew that its end was owed"
+    endsIn(left) > 0 || servedUntilTheReturn,
+    "The plugin server that told of the outage ended before the person came back, so no server knew that its end was owed"
   );
   assert(endsIn(left) > 0, "The conversation that was told of the outage was not told of its end");
 }
@@ -184,6 +184,7 @@ export async function codexLeftInAnOutage(scenarios: CodexScenarios, dir: string
   look("before-the-repair");
   place.giveBack();
   let isBack = false;
+  let servedUntilTheReturn = false;
   try {
     await waitFor(
       "the end of the outage to be told",
@@ -194,6 +195,7 @@ export async function codexLeftInAnOutage(scenarios: CodexScenarios, dir: string
     const leaving = marker("in-the-conversation-opened-meanwhile");
     await asSetup(host.prompt(leaving));
     look("after-the-repair");
+    servedUntilTheReturn = sameProcess(server);
     await asSetup(nativeResume(host, left, lastWords, leaving));
     isBack = true;
     look("back-in-the-first-conversation");
@@ -208,12 +210,12 @@ export async function codexLeftInAnOutage(scenarios: CodexScenarios, dir: string
   } catch (error) {
     const seen = look("stopped", { error: String(error) });
     judgeMisplaced(seen);
-    if (isBack) judgeLost(seen, server);
+    if (isBack) judgeLost(seen, servedUntilTheReturn);
     throw error;
   }
   const seen = look("at-the-end");
   judgeMisplaced(seen);
-  judgeLost(seen, server);
+  judgeLost(seen, servedUntilTheReturn);
   assert.equal(
     seen.left.waiting.ended,
     0,
