@@ -2084,7 +2084,11 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (func(context.Context) error, error) {
-	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
+	panes := m.paneDataDirs()
+	if r.SessionFile == "" && m.agentRun() {
+		panes = nil // Its launcher opens the conversation, so the agent names no file.
+	}
+	if err := checkSessionNames(r.Session, r.SessionFile, panes); err != nil {
 		return nil, err
 	}
 	var activate func(context.Context) error

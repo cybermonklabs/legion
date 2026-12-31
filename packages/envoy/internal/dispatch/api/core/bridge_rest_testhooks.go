@@ -50,7 +50,9 @@ const DelegationResolveForTest = DelegationResolveForAPI
 
 var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 
-const DuplicateTitleKeyPatternForTest = duplicateTitleKeyPattern
+var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
+
+var DuplicateTitleKeysForTest = duplicateTitleKeys
 
 var ErrJSONTooLargeForTest = ErrJSONTooLarge
 
@@ -104,7 +106,7 @@ var LockSpecTermsForTest = lockSpecTerms
 
 const MarksBesideTheInboxForTest = MarksBesideTheInbox
 
-const MessageReplyChainsQueryForTest = messageReplyChainsQuery
+var MessageReplyChainsQueryForTest = messageReplyChainsQuery
 
 var MissingRowV1ForTest = MissingRowV1
 
@@ -191,8 +193,6 @@ func RuleStepPathForTest(v *RuleStep) PathValues { return v.Path }
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
 const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
-
-var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
 
 var SearchFailedForTest = SearchFailed
 

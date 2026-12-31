@@ -1878,6 +1878,11 @@ func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
 	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince
 }
 
+// AwaitsReports says that the pod AwaitsPod names refused the start only for the unsent reports it keeps.
+func (m *Machine) AwaitsReports() bool {
+	return m.view.Load().awaitsReports
+}
+
 func (m *Machine) RegisteredPods() RegisteredPods {
 	return m.view.Load().RegisteredPods.clone()
 }
@@ -1913,7 +1918,8 @@ func StoredClaim(c Claim) Claim {
 }
 
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping}}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
+		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -1939,6 +1945,8 @@ type publishedView struct {
 	until        time.Time
 	registration RegistrationWatch
 	watching     bool
+
+	awaitsReports bool
 }
 
 func (p *publishedView) due() time.Time {
@@ -2960,7 +2968,8 @@ const podRoundWaitLine = "supervise: this start waits for its pod's update round
 
 func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charged, exempt, waiting bool) error {
 	err := errors.Join(cause, m.stopPrevious(ctx))
-	if !waiting {
+	var refusal *runtime.AwaitingPodRound
+	if !waiting || errors.As(cause, &refusal) && m.awaitsPod != nil && m.awaitsPod.reason != refusal.Reason {
 		m.log.Warn(podRoundWaitLine, "generation", m.claim.Generation, "retry", podRoundRetry, "error", err)
 	}
 	m.relaunchLater(podRoundRetry, WakeLaunch, func(ctx context.Context) error {
@@ -2988,7 +2997,7 @@ func (m *Machine) recordAwaitedPod(cause error) bool {
 	if kept {
 		since = prior.since
 	}
-	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
+	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since, reason: refusal.Reason, forReports: refusal.ForReports}
 	return !kept
 }
 
@@ -3001,8 +3010,10 @@ func (m *Machine) wantPodRound() {
 }
 
 type podRoundWait struct {
-	pod   runtime.Locator
-	since time.Time
+	pod        runtime.Locator
+	since      time.Time
+	reason     string
+	forReports bool
 }
 
 const credentialHoldRetry = time.Minute
