@@ -1564,6 +1564,8 @@ func newDiscoveryRig(t *testing.T, appKey, project string) *discoveryRig {
 	database, issue := discoveryIssueSeed(t, appKey, project)
 	rig := openDiscoveryRig(t, appKey, database)
 	rig.issue = issue
+	// The default-repository write warmed this client in the live setup.
+	testserver.ProbeGitHubOf(t, rig.served, parityRepo)
 	return rig
 }
 
