@@ -241,10 +241,9 @@ func TestTheKeyFillNamesARowThatItPassesOverUntilTheRowIsFilled(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database := openTestStore(t)
-			clock := clocktest.New(time.Unix(0, 0))
-			clock.MoveAtEachArm(t)
-			database.locking.Clock = clock
+			clock := fillClock(t, database)
 			seedContentProjects(t, database)
+			changeRow(t, database, `grant select (id) on `+passed.table+` to dispatch_reader`)
 			changeRow(t, database, `set session_replication_role = replica; `+strings.Join(passed.stored, "; ")+`; reset session_replication_role`)
 			changeRow(t, database, `create function refuse_row() returns trigger language plpgsql as $$
 				begin
@@ -306,6 +305,47 @@ func TestTheKeyFillNamesARowThatItPassesOverUntilTheRowIsFilled(t *testing.T) {
 			}
 			if waitsFor, unfilled := read(); unfilled || len(waitsFor) != 0 {
 				t.Errorf("at its end the fill waits for %q, and the row is unfilled: %t; want neither", waitsFor, unfilled)
+			}
+		})
+	}
+}
+
+// TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver: whoever has a replay key repeats another caller's request with it, and
+// dispatch_reader reads what the fill waits for.
+func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
+	t.Parallel()
+	const replayKey = "the-replay-key-of-carol"
+	const request = `insert into request_keys (login, idempotency_key, request_digest, method, path) values ('carol', '` + replayKey + `', 'digest', 'POST', '/api/v2/messages')`
+	for _, passed := range []struct{ table, stored, named string }{
+		{"request_keys", request, `(0,1) {"login": "carol"}`},
+		{"request_key_steps", request + `; insert into request_key_steps (login, idempotency_key, entry) values ('carol', '` + replayKey + `', '{"key":"KEYCASE-1","step":"a step"}')`,
+			`(0,1) {"id": 1, "login": "carol"}`},
+	} {
+		t.Run(passed.table, func(t *testing.T) {
+			t.Parallel()
+			database := openMigratedTestStore(t, latestVersion)
+			seedContentProjects(t, database)
+			clock := fillClock(t, database)
+			changeRow(t, database, `set session_replication_role = replica; `+passed.stored+`; reset session_replication_role`)
+			changeRow(t, database, `create function refuse_row() returns trigger language plpgsql as $$
+				begin
+					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+				end $$;
+				create trigger refuse_row after update on `+passed.table+` for each row execute function refuse_row()`)
+			paced := database.inTurn(clock, database.pausedAndPaced(clock, func(float64, int64, time.Duration, int64) time.Duration { return 0 }))
+			fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != passed.table })
+			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, inBackground(fills, database.keyFillTurn(), paced))
+			if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+				t.Fatalf("the fill answers %v, want the cancellation of the row that is refused", err)
+			}
+			var waitsFor string
+			if err := database.Pool.QueryRow(t.Context(), `select coalesce(waits_for, '') from key_fill_control`).Scan(&waitsFor); err != nil {
+				t.Fatal(err)
+			}
+			for where, text := range map[string]string{"key_fill_control.waits_for": waitsFor, "the error for the log": err.Error()} {
+				if !strings.Contains(text, passed.named) || strings.Contains(text, replayKey) {
+					t.Errorf("%s says %q, want the row as %s and no replay key", where, text, passed.named)
+				}
 			}
 		})
 	}

@@ -58,13 +58,14 @@ type walkedBlocks struct{ table, first, past string }
 const (
 	waitsForMigration = "a migration"
 	waitsForRowOf     = "a row of "
-	linesOfWaitsFor   = `select string_agg(line, E'\n' order by place) from unnest(string_to_array(waits_for, E'\n')) with ordinality held(line, place)`
+	linesOfWaitsFor   = `select string_agg(line, E'\n' order by place) from unnest(string_to_array(waits_for, E'\n')) with ordinality held(line, place)
+		where line <> '` + waitsForMigration + `'`
 )
 
 func endBatchTurn(ctx context.Context, tx pgx.Tx, by string, walked walkedBlocks) error {
 	if _, err := tx.Exec(ctx, `update key_fill_control set rest_by = $1,
 		rest_until = clock_timestamp() + (clock_timestamp() - transaction_timestamp()) * greatest(1, 1 / duty - 1),
-		waits_for = (`+linesOfWaitsFor+` where line <> '`+waitsForMigration+`' and (starts_with(line, '`+waitsForRowOf+`' || $2::text || ', (')
+		waits_for = (`+linesOfWaitsFor+` and (starts_with(line, '`+waitsForRowOf+`' || $2::text || ', (')
 			and substring(line from '\(\d+,\d+\)')::tid >= nullif($3::text, '')::tid
 			and substring(line from '\(\d+,\d+\)')::tid < nullif($4::text, '')::tid) is not true)`,
 		by, walked.table, walked.first, walked.past); err != nil {
@@ -79,7 +80,7 @@ func (s *Store) waitForRow(ctx context.Context, unfinished *unfinishedRowError, 
 		return nil
 	}
 	row := waitsForRowOf + unfinished.table + ", "
-	if _, err := s.Pool.Exec(ctx, `update key_fill_control set waits_for = concat_ws(E'\n', (`+linesOfWaitsFor+` where line <> '`+waitsForMigration+`' and not starts_with(line, $1)), $2::text)`,
+	if _, err := s.Pool.Exec(ctx, `update key_fill_control set waits_for = concat_ws(E'\n', (`+linesOfWaitsFor+` and not starts_with(line, $1)), $2::text)`,
 		row+place, row+unfinished.row+", "+unfinished.reason+"; until it is filled, the fill leaves out "+leftOut+" and every table that takes keys from it"); err != nil {
 		return fmt.Errorf("note the row that the key fill passes over: %w", err)
 	}

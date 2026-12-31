@@ -1158,6 +1158,7 @@ A private project alone changes nothing here, because the server's own checks ho
 `waits_for` has one line for each thing that the fill waits for.
 A program that watches the fill takes the column for a wait that ends by itself only while it is exactly `a migration`, so keep that text.
 Where the fill passes over a row that it cannot finish, a line names the row's table, its place, its primary key, the reason and the table that the fill leaves out.
+`dispatch_reader` reads the column, so the line leaves out each column of the key that this role may not read.
 The line stays there through batches of other tables, migrations and restarts, and goes once the fill has got through the row's whole block.
 A table that the fill leaves out for another reason, such as a deadlock, has no line there: the job's log names it.
 
