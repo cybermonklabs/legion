@@ -163,11 +163,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A no-lease listener runs its ordinary single-pod holder work too.
   Before deleting a consumer the listener records its ack floor on `notifications.envoy.resume.<session id>`, a lane that no session consumer's filter takes.
   The machine's durable acknowledges those records without relaying them. A session that returns with no resume point of its own can start after the recorded floor.
-  In the fixed naming mode a relay restart that makes the consumer again records that floor too, before its delete, so where a stop, a crash or the end of the receive term cuts it between its delete and its create, the next create of the session starts no later than that floor plus 1, whatever resume point the registration sends.
+  In the fixed naming mode a relay restart that makes the consumer again records that floor too, before its delete, so where a stop, a crash or the end of the receive term cuts it between its delete and its create, the next create of the session starts no later than that floor plus 1, whatever resume point the registration sends, and the next relay restart of the session on any listener, the pod that takes the lease included, creates the consumer at that floor plus 1 itself (`SessionConsumers.pendingOrOpenStart`).
   A restart that cannot write the record deletes nothing.
   The restart's write holds only over the record it read: where another writer's record came first, the restart reads the consumer and the record again.
-  Once the consumer exists again, the listener puts the record back as the restart found it, unless a later record was written; where that write fails, or the restarting listener stops first, the floor stays and a later create can repeat messages.
-  A record put back names when it was first written (`since`), and a create counts its life from then, and a restart's record that was left behind (`restart` marks it) is put back by no later restart.
+  Once the consumer exists again, the listener that finished the restart puts the record back as the restart found it, which the record carries (`prior`), unless a later record was written; where that write fails, or that listener stops after its create and before that write, the floor stays and a later create can repeat messages.
+  A record put back names when it was first written (`since`), and a create counts its life from then; a restart's record that was left behind beside a consumer (`restart` marks it) is put back by no later restart, and a deregistration that finds the consumer missing records a cut restart's floor over its record, so no later restart makes the consumer again.
   A stream of more than one copy can answer with an old end for a while after its leader changed, so an end before a session's position is not yet a loss (`SessionConsumers.judgeEnd`).
   Until it is known, a restart keeps the consumer and the relay goes on delivering from it, and a registration or a repair without a consumer creates none and is answered `503 consumer_error`, which the client sends again.
   The listener remembers for the session's position when the first such answer came, and the relay asks again every five seconds (`sessionRelays.settleEnd`).
@@ -2054,7 +2054,7 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 
 `envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each time a session's consumer went missing.
 
-A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
+A relay that finds no consumer, and no resume record of a restart cut between its delete and its create to make the consumer from, looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
 Another listener's restart may have deleted the consumer and not made it again yet.
 An older build's listener does so in the first roll to this build, when its link to NATS comes back: it relays beside the lease holder until its next self-health check, at most 30 s later.
 A listener of this build without a lease also relays beside the holder once its link comes back, on the same subject, and goes on until it is stopped (`judgeReconnect` keeps the term, and `probe` accepts it).
