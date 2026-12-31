@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
@@ -487,31 +488,37 @@ func TestARootPageForAReaderWhoMayNotReadEveryProjectComparesNoItemWithEachIssue
 func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEveryProject(t *testing.T) {
 	t.Parallel()
 	f := seedAnswersOverATree(t)
-	apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec")
+	hidden := apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec").Key
+	apitest.SeedExec(t, f.database, "alice's reply in a project that is private afterwards", `
+		with asked as (
+			insert into asks (issue_key, author, question) values ($1, '{"kind":"session","id":"ses_agent"}', 'Hidden question')
+			returning issue_key, id
+		)
+		insert into comments (issue_key, ask_id, author, body, turn)
+		select issue_key, id, '{"kind":"user","id":"alice"}', 'Hidden reply', 'human' from asked`, hidden)
 	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
-	if _, err := f.database.Pool.Exec(t.Context(), `vacuum analyze person_answers`); err != nil {
-		t.Fatalf("mark the pages of person_answers visible: %v", err)
-	}
 	for _, route := range []string{"/api/v1/me/answers", "/api/v2/me/answers"} {
-		apitest.RequireTaken(t, "GET "+route, apitest.DispatchRequest(t, f.handler, http.MethodGet, route+"?limit=10", nil, "alice"), http.StatusOK)
+		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, route+"?limit=10", nil, "alice")
+		apitest.RequireTaken(t, "GET "+route, listed, http.StatusOK)
+		if total := apitest.DecodeBody[struct{ Total int }](t, listed).Total; total != answersOfTheTree {
+			t.Errorf("GET %s: total %d, want the %d answers outside HIDE", route, total, answersOfTheTree)
+		}
 		sent := f.recorder.Matching("from person_answers mine")
 		statement := sent[len(sent)-1]
-		raw := apitest.PlanWithoutSeqScans(t, f.database, statement.SQL, statement.Args...)
-		var plan apitest.PlanNode
-		if err := json.Unmarshal(raw, &plan); err != nil {
-			t.Fatalf("decode the plan of GET %s: %v", route, err)
-		}
+		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), f.database.Pool, statement.SQL,
+			[]string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"}, statement.Args...)
 		scans := 0
-		for nodes := []apitest.PlanNode{plan}; len(nodes) > 0; nodes = append(nodes[1:], nodes[0].Plans...) {
-			if node := nodes[0]; node.Relation == "person_answers" {
-				scans++
-				if node.NodeType != "Index Only Scan" || node.IndexName != "person_answers_page" {
-					t.Errorf("GET %s reads person_answers by %s %s, want person_answers_page alone", route, node.NodeType, node.IndexName)
-				}
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation != "person_answers" {
+				continue
+			}
+			scans++
+			if node.Type != "Index Only Scan" || node.Index != "person_answers_page" {
+				t.Errorf("GET %s reads person_answers by %s %s, want person_answers_page alone", route, node.Type, node.Index)
 			}
 		}
-		if scans != 2 || !strings.Contains(statement.SQL, "'sees'") {
-			t.Errorf("GET %s: %d scans of person_answers, want the count's and the page's, of a reader who may not read every project: %s", route, scans, raw)
+		if scans != 2 {
+			t.Errorf("GET %s: %d scans of person_answers, want the count's and the page's: %s", route, scans, plan)
 		}
 	}
 }
