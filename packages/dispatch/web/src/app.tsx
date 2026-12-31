@@ -290,8 +290,7 @@ function IssuePageFallback(): ReactNode {
 function IssueFrameFallback(): ReactNode {
   usePageReadsPending(true);
   return (
-    // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-    <div aria-busy="true" className="px-3.5 pt-2 md:px-7">
+    <div aria-busy="true" className="px-3 pt-2 min-[761px]:px-6">
       {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
       {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
