@@ -617,7 +617,7 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 		}
 		return outcome, failed
 	}
-	slog.Info(owedIndexBuiltLine, "index", name, "table", table, "took", time.Since(started).Round(time.Millisecond))
+	slog.Info(owedIndexBuiltLine, "index", name, "table", table, "took", time.Since(started).Round(time.Microsecond))
 	if err := s.afterStatement(ctx, round.conn); err != nil {
 		return owedOutcome{built: true}, owedIndexError(ctx, index, err)
 	}
