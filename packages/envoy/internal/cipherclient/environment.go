@@ -105,7 +105,7 @@ func OwnKeyIdentity(getenv func(string) string, program string) (Source, error) 
 	kind := strings.TrimSpace(getenv(IdentityVar))
 	var names string
 	switch kind {
-	case IdentityPane:
+	case IdentityKubernetes, IdentityPane:
 		names = "this tmux pane's own session, whose trade the broker takes only with the key and session the Legion daemon registered for the pane"
 	case IdentityDeviceLogin:
 		names = "this machine's device login, whose trade must be proved with the login's own key"
