@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A claim whose start begins to wait on a pod while a turn, an outside task process or background work
+  holds that pod's open update round now joins the round. Before, the sweep that held the round posted
+  it to no new claim, so such a claim stayed outside the round until the round ended.
+time: 2026-12-31T04:43:25Z
+custom:
+    Issue: INFRA-6469

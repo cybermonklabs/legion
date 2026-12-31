@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A task start that waits for its pod's update round is no longer tried again at each read of its
+  issue while that round is open. Each such try was held again and advanced the claim's generation.
+  The start now waits for the end of the round, which reads the issue again.
+time: 2026-12-31T04:11:37Z
+custom:
+    Issue: INFRA-6469

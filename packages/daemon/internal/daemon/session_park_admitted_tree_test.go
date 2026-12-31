@@ -57,6 +57,7 @@ type admittedParkTree struct {
 	name, root, child string
 	grandchild        string
 	outside           string
+	ownTask           bool
 }
 
 type admittedParkHold struct {
@@ -194,7 +195,7 @@ func TestASessionsParkIsRefusedWhereTheProjectHasProvenSessions(t *testing.T) {
 
 func TestATaskAddedAfterItsIssuePodWasBuiltStartsAfterThePodsUpdateRound(t *testing.T) {
 	t.Parallel()
-	p := newAdmittedParkRigWith(t, admittedParkOptions{outsiders: []string{"tasks"}}, "tasks")
+	p := newAdmittedParkRigWith(t, admittedParkOptions{outsiders: []string{"tasks"}, ownTasks: []string{"tasks"}}, "tasks")
 	p.tasksRun(t)
 }
 
@@ -381,6 +382,7 @@ type admittedParkOptions struct {
 	tokenBroker   bool
 	grandchildren []string
 	outsiders     []string
+	ownTasks      []string
 	active        []string
 }
 
@@ -425,6 +427,7 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 			}
 			n := 2 * len(names)
 			for i := range p.trees {
+				p.trees[i].ownTask = slices.Contains(options.ownTasks, p.trees[i].name)
 				if slices.Contains(options.outsiders, p.trees[i].name) {
 					n++
 					p.trees[i].outside = r.cfg.Project + "-" + strconv.Itoa(n)
@@ -637,8 +640,12 @@ func admittedParkHeldTask(role claim.Role) string {
 
 func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 	t.Helper()
-	architect, grant := p.openGate(t, p.idleWakeRig, tree.root)
+	architect, _ := p.openGate(t, p.idleWakeRig, tree.root)
+	grant := p.currentGrant(t, tree.root, tree.root)
 	markdown := ":::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + tree.child + "\"}\nDo the open child's work under its own issue.\n:::\n"
+	if tree.ownTask {
+		markdown += ":::plan_task{#own role=\"implementer\" merges=\"false\"}\nDo the root's own work in the root's pod.\n:::\n"
+	}
 	var plan string
 	if tree.outside == "" {
 		plan = p.registerPlan(t, p.idleWakeRig, tree.root, architect, grant, markdown)
@@ -696,6 +703,7 @@ func (p *admittedParkRig) registerPlanAt(t *testing.T, r *idleWakeRig, key strin
 
 func (p *admittedParkRig) unseen(t *testing.T, do func()) {
 	t.Helper()
+	p.quiet(t)
 	since := p.holdDispatch(t)
 	do()
 	p.transform(t, nil)
@@ -1752,9 +1760,9 @@ func (p *admittedParkRig) ownNotice(t *testing.T, key string, notice admittedPar
 	})
 }
 
-func (p *admittedParkRig) taskClaimOf(key string) api.OperatorClaim {
+func (p *admittedParkRig) taskClaimOf(key string, role claim.Role) api.OperatorClaim {
 	for _, c := range p.rigOf(key).api.claims() {
-		if c.Issue == key && strings.Contains(string(c.Token), "-task-") {
+		if c.Issue == key && c.Role == role && strings.Contains(string(c.Token), "-task-") {
 			return c
 		}
 	}
@@ -1766,7 +1774,7 @@ func (p *admittedParkRig) tasksRun(t *testing.T) {
 	for _, tree := range p.trees {
 		var root, team api.OperatorClaim
 		if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
-			root, team = p.taskClaimOf(tree.root), p.taskClaimOf(tree.outside)
+			root, team = p.taskClaimOf(tree.root, claim.RoleImplementer), p.taskClaimOf(tree.outside, claim.RolePlanner)
 			return idleRigWorking(root) && root.Locator != nil && team.UpdateRound != ""
 		}) {
 			t.Fatalf("%s's task claim %s is %s at generation %d (last start failure %q, round %q) and runs no process after its pod's update round, or the outside team %s's own task claim %s waits for no round of its pod",
