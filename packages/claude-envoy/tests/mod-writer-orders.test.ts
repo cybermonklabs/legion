@@ -87,6 +87,21 @@ const TWO_HELD: Start = {
   before: ["a person presses Enter", "a turn begins", "a message comes", "a message comes"],
 }
 
+const COMPOSED: Start = {
+  ...NEWEST,
+  name: "a typed turn, a card after its second request is composed",
+  mail: ["card", "card"],
+  namesHeldRows: true,
+  before: [
+    "a person presses Enter",
+    "a turn begins",
+    "a step begins",
+    "the model answers",
+    "the next request is composed",
+    "a message comes",
+  ],
+}
+
 const STARTS: readonly Start[] = [
   IDLE,
   BEHIND_ENTER,
@@ -120,7 +135,13 @@ const inBothWorlds = (start: Start): readonly Start[] => [
   { ...start, name: `${start.name}${HELD_ROWS_NAMED}`, namesHeldRows: true },
 ]
 
-test.each(STARTS.flatMap(inBothWorlds).map((start) => [start.name, start] as const))(
+const SEARCHED: readonly Start[] = [
+  ...STARTS.flatMap(inBothWorlds),
+  COMPOSED,
+  { ...COMPOSED, ...WITHOUT_RECORDS, name: `${COMPOSED.name}, without records` },
+]
+
+test.each(SEARCHED.map((start) => [start.name, start] as const))(
   `every order of up to ${DEPTH} events after %s`,
   async (_, start) => {
     const { runs, found } = await searchOrders(start, DEPTH, createMessageWriter)
@@ -567,6 +588,12 @@ const BROKEN: readonly (readonly [string, Start, string, StartWriter])[] = [
           },
         }
       }),
+  ],
+  [
+    "leaves a card that a step counted, though the request of that step did not have it",
+    COMPOSED,
+    "waits for a person's prompt in an idle session",
+    (options) => onEngine(options, () => ({ placeOf: async () => "above" })),
   ],
   [
     "never says that a message was read",

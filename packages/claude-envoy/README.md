@@ -158,13 +158,15 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   A session with host records saves its text first: after a kill the next start shows it, before
   newer messages, and a `/clear` takes it into the new session, unless a Stop said that its outcome
   is not known. A session without records answers at once, so a kill, a `/clear` or a `/resume` can
-  lose it. Envoy sends a frame that got no `done` again, and the mod writes each Envoy event once,
-  by its event id, or a notice without one by the name of its record (`writeOnce` in
-  `hooks/mod-writer.ts`), so the repeat joins the write that waits, or is answered from its
-  record. Claude Code holds a waiting prompt or row in memory. Where the session ends first, the
-  frame comes again when it resumes. A person's message then enters as the person's own words, with
-  the text that Dispatch holds for the attempt, or in a session without records the text that
-  `turns/<encoded-session>.json` kept; a card's frame holds its text itself.
+  lose it. A kill there can also lose another agent's message that a step counted though its
+  request did not have it, until the turn's end has checked it. Envoy sends a frame that got no
+  `done` again, and the mod writes each Envoy event once, by its event id, or a notice without one
+  by the name of its record (`writeOnce` in `hooks/mod-writer.ts`), so the repeat joins the write
+  that waits, or is answered from its record. Claude Code holds a waiting prompt or row in memory.
+  Where the session ends first, the frame comes again when it resumes. A person's message then
+  enters as the person's own words, with the text that Dispatch holds for the attempt, or in a
+  session without records the text that `turns/<encoded-session>.json` kept; a card's frame holds
+  its text itself.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
@@ -1219,18 +1221,20 @@ second request, or for the prompt that points at it at the turn's end. An Escape
 the model has produced anything takes a prompt that a person typed back into the composer, and a row
 that the plugin wrote above that prompt stays. The prompt of a turn that the plugin started stays,
 with "[Request interrupted by user]" below it, and after any work of the model everything stays.
-From 2.1.326 on, a `/clear` or the end of the process can drop a row that waits; before, the
-row stands in the transcript already. The mod keeps each row until a request carried it. The rows
-that waited when a step began count once its first piece shows that a request went out (a failed
-request brings one too), or once the step is still open after 0.25 seconds (`UNSENT_STEP_MS`). A step
-that ends before that without a piece, for example by an Escape, sent no request, so its rows go on
+From 2.1.326 on, a `/clear` or the end of the process can drop a row that waits; before, the row
+stands in the transcript already. The mod keeps each row until a request carried it. The rows that
+waited when a step began count once its first piece shows that a request went out (a failed request
+brings one too), or once the step is still open after 0.25 seconds (`UNSENT_STEP_MS`). A step that
+ends before that without a piece, for example by an Escape, sent no request, so its rows go on
 waiting, also where the turn ends with it. A turn can also end by itself before its next request, as
 where the conversation is full and the model refuses to compact it. One prompt of this plugin then
 quotes the messages that wait and starts a turn. A row that Claude Code answers while the turn ends
 is among them. If that turn fails too, no further one starts: the rows stand in the conversation,
 and the next request reads them. Where the prompt itself starts no turn, the mod sends it again a
-second later, three times at most (`WAKES_MAX`), unless a person stopped the session. A prompt that
-Claude Code enters only after the model has read each message that it quotes is refused.
+second later, unless a person stopped the session. One message gets four such prompts at most, over
+all turns (`WAKES_MAX`), and none after one that stands in the conversation. If its row still waits
+then, the server's log names the row, and the next prompt brings it. A prompt that Claude Code
+enters only after the model has read each message that it quotes is refused.
 A message that came after the turn began, and before the model's first text, thought or tool call in
 that turn, counts only at a step that begins after this answer. The same holds for a message whose
 row the mod wrote again in that time, and for one whose row was written between two turns, while an
@@ -1243,7 +1247,13 @@ turn, from 2.1.326 on a row that stands above the turn's last answer, and before
 was stored before the turn began. From 2.1.326 on, Claude Code holds a row until a request carries
 it, and writes its line with that request. It can name a row that it still holds, so the mod asks
 what stands below the row, and the row stands above the answer where that list names the answer
-(`placeOf`).
+(`placeOf`). Claude Code composes a request before the hooks of its step run, so a step can count a
+row that its request did not have. So at the end of a turn that the model answered, the mod asks for
+each row that a step counted in the same way, and the one prompt of that end quotes each that does
+not stand above the answer. A row that Claude Code refuses to name had been in a request, and a
+compaction left it behind, so no prompt quotes it. Where both lookups of a row fail, the prompt
+quotes it too: nothing asks for a counted row again, and a needless prompt is the smaller fault.
+After an Escape or an error a counted row stays counted, and the next request carries it.
 A Stop cannot tell whether a request went out with a message that was there when a step began. So
 where such a message of a person has not counted yet, the mod lets go of it: with host records its
 person hears that the outcome is not known, and without them the message counts as read.

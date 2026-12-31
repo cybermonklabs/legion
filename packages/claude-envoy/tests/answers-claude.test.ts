@@ -403,6 +403,7 @@ function streamSession(
   setup: { readonly work: string; readonly env: Record<string, string> },
   args: readonly string[],
   bridge = false,
+  loadsFirst: readonly string[] = [],
 ): {
   readonly turn: (text: string) => Promise<void>
   readonly end: () => Promise<void>
@@ -422,6 +423,7 @@ function streamSession(
     [
       ...bridgeArgv,
       binary(),
+      ...loadsFirst,
       ...CLAUDE_FLAGS,
       "-p",
       "--input-format",
@@ -1316,31 +1318,47 @@ describe("over NATS", () => {
     },
   )
 
-  const HELD_TURN = "Start this turn once both messages are here."
+  const HELD_TURN = "Go on with this turn once both messages are here."
 
-  async function turnHolder(setup: RealClaudeSetup, words: readonly string[]) {
+  async function turnHolder(
+    setup: RealClaudeSetup,
+    words: readonly string[],
+    holds: "the start" | "the second step",
+  ) {
     const path = "/turn-holder"
     const directory = join(setup.root, "turn-holder")
     const files = {
       ".claude-plugin/plugin.json": JSON.stringify({
         name: "turn-holder",
-        description: "Another plugin of the same session, which holds a turn's start",
+        description: "Another plugin of the same session, which holds a turn",
         version: "1.0.0",
       }),
       "hooks/hooks.json": JSON.stringify({ hooks: {}, modules: ["./mod.ts"] }),
       "hooks/mod.ts": `
         const awaited = new Set(${JSON.stringify(words)})
         const arrived = Promise.withResolvers()
+        const holds = ${JSON.stringify(holds)}
+        let held
         const say = ($, said) =>
           $.http.fetch(${JSON.stringify(setup.standin.base + path)}, {
             method: "POST",
             body: JSON.stringify(said),
           })
+        const hold = async ($, turnId) => {
+          await say($, { held: turnId })
+          await arrived.promise
+        }
         export function register(on) {
           on("turn.start", async ($, e, next) => {
             await say($, { started: e.text })
-            if (e.text === ${JSON.stringify(HELD_TURN)}) await arrived.promise
+            if (e.text === ${JSON.stringify(HELD_TURN)}) held = e.turnId
+            if (e.turnId === held && holds === "the start") await hold($, held)
             return await next(e)
+          })
+          on("turn.step", async function* ($, e, next) {
+            const isSecond = e.turnId === held && e.index === 1
+            if (isSecond && holds === "the second step") await hold($, held)
+            return yield* next(e)
           })
           on("session.append", { door: "note" }, async (_, e, next) => {
             const stored = await next(e)
@@ -1361,40 +1379,49 @@ describe("over NATS", () => {
       await mkdir(dirname(join(directory, file)), { recursive: true })
       await writeFile(join(directory, file), content)
     }
-    const said = (key: "started" | "ended"): readonly unknown[] =>
+    const said = (key: "started" | "held" | "ended"): readonly unknown[] =>
       setup.routes.requests.flatMap((request) =>
         request.path === path && key in request.body ? [request.body[key]] : [],
       )
-    return { directory, started: () => said("started"), ended: () => said("ended") }
+    return { flags: ["--plugin-dir", directory], said }
   }
 
-  test.skipIf(skipped)(
-    "two agents' messages that come while another plugin holds a turn's start are quoted in one prompt after that turn",
-    async () => {
+  test.skipIf(skipped).each([
+    ["the start", 0],
+    ["the second step", 1],
+  ] as const)(
+    "two agents' messages that come while another plugin holds %s of a turn are quoted in one prompt after that turn",
+    async (holds, at) => {
       const setup = await realSetUp()
-      const cards = ["FIRST-IN-A-HELD-START", "SECOND-IN-A-HELD-START"]
-      const holder = await turnHolder(setup, cards)
-      const host = streamSession(setup, [
-        "--session-id",
-        setup.session,
-        "--plugin-dir",
-        holder.directory,
-      ])
+      const cards = ["FIRST-IN-A-HELD-TURN", "SECOND-IN-A-HELD-TURN"]
+      const holder = await turnHolder(setup, cards, holds)
+      setup.standin.respond = async (request) =>
+        at === 1 &&
+        carries(request, HELD_TURN) &&
+        !JSON.stringify(request.body["messages"]).includes('"tool_use"')
+          ? [{ type: "tool_use", name: "Bash", input: { command: "true", description: "Go on" } }]
+          : [{ type: "text", text: "Noted." }]
+      const session = ["--session-id", setup.session]
+      const host =
+        holds === "the start"
+          ? streamSession(setup, [...session, ...holder.flags])
+          : streamSession(setup, session, false, holder.flags)
       await host.turn("Establish the session.")
       await modConnected(setup)
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
       const held = host.turn(HELD_TURN)
-      await until("the other plugin to hold the turn", () => holder.started().includes(HELD_TURN))
+      await until("the other plugin to hold the turn", () => holder.said("held").length > 0)
       for (const card of cards) await relay.send(card)
       await held
-      await until("the end of the held turn", () => holder.ended().length >= 2)
+      await until("the end of the held turn", () => holder.said("ended").length >= 2)
       await host.turn("Go on with your own work.")
       await host.end()
 
-      const request = turnOf(setup.standin.messages, HELD_TURN)
+      const request = setup.standin.messages.filter((seen) => carries(seen, HELD_TURN))[at]
+      if (request === undefined) throw new Error("the held turn sent no such request")
       expect(cards.filter((card) => carries(request, card))).toEqual([])
       const quotes = holder
-        .started()
+        .said("started")
         .map((text) => cards.filter((card) => String(text).includes(card)))
         .filter(({ length }) => length > 0)
       expect(quotes).toEqual([cards])

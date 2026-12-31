@@ -47,6 +47,7 @@ function rig(claudeVersion: string, attribute?: Attribute) {
   const namesRows = modVersionAtLeast(claudeVersion, MOD_NOTED_ROW_CLAUDE_VERSION)
   let standing: readonly string[] | undefined = namesRows ? [] : undefined
   let losses = 0
+  let asked: (() => void) | undefined
   let heldLines: readonly string[] = []
   const sleepers: (() => void)[] = []
   let left: string | undefined
@@ -73,6 +74,7 @@ function rig(claudeVersion: string, attribute?: Attribute) {
       return promise
     },
     rowStands: async (uuid) => {
+      asked?.()
       if (losses === 0) return standing?.includes(uuid)
       losses -= 1
       return undefined
@@ -174,6 +176,9 @@ function rig(claudeVersion: string, attribute?: Attribute) {
     },
     loseLookups: (count = Number.POSITIVE_INFINITY) => {
       losses = count
+    },
+    whenAsked: (run: () => void) => {
+      asked = run
     },
     refuseAppends: (count: number) => {
       refusals = count
@@ -1777,6 +1782,192 @@ test.each(["the next step", "the turn's end"] as const)(
     expect(readRows(events)).toEqual(["row-of-m1"])
   },
 )
+
+async function countedCards(
+  { card, events, writer }: ReturnType<typeof rig>,
+  ...cards: readonly string[]
+): Promise<void> {
+  writer.turnStarted("turn")
+  writer.stepRequested()
+  for (const text of cards) await card(text)
+  writer.stepRequested()
+  expect(readRows(events)).toEqual(cards.map((_, at) => `row-${at + 1}`))
+}
+
+const COUNTED: readonly (readonly [string, number, (running: ReturnType<typeof rig>) => void])[] = [
+  ["stands above the turn's last answer", 0, ({ keepRows }) => keepRows("row-1")],
+  ["still waits", 1, ({ holdLines }) => holdLines("row-1")],
+  ["is gone, as after a compaction", 0, ({ keepRows }) => keepRows()],
+  ["cannot be looked up", 1, ({ loseLookups }) => loseLookups()],
+]
+
+test.each(COUNTED)(
+  "a card that a later step counted, and whose row %s at the turn's end, is quoted in %p prompts",
+  async (_, prompts, place) => {
+    const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { events, submits, writer } = running
+    await countedCards(running, LEFT)
+    place(running)
+    await writer.turnEnded("turn", "answer")
+    writer.pointAtTurnEnd("turn")
+    expect(submits).toHaveLength(prompts)
+    expect(readRows(events)).toEqual(["row-1"])
+  },
+)
+
+test("a card that the first step of a turn counted, and that still waits at the turn's end, is quoted after it", async () => {
+  const { card, events, holdLines, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  await card(LEFT)
+  submits[0]?.answer({ drop: REFUSED })
+  await settled()
+  writer.turnStarted("typed")
+  writer.stepRequested()
+  expect(readRows(events)).toEqual(["row-1"])
+  holdLines("row-1")
+  await writer.turnEnded("typed", "answer")
+  writer.pointAtTurnEnd("typed")
+  expect(submits).toHaveLength(2)
+  expect(readRows(events)).toEqual(["row-1"])
+})
+
+test.each(["aborted", "error"] as const)(
+  "a card that a later step counted, and that still waits, starts no turn where its turn ends by %s",
+  async (reason) => {
+    const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { holdLines, submits, writer } = running
+    await countedCards(running, LEFT)
+    holdLines("row-1")
+    await writer.turnEnded("turn", reason)
+    writer.pointAtTurnEnd("turn")
+    await settled()
+    expect(submits).toEqual([])
+  },
+)
+
+const LEAVES: readonly (readonly [string, (running: ReturnType<typeof rig>) => void])[] = [
+  ["before its turn ends", ({ writer }) => writer.sessionEnded()],
+  [
+    "while the turn's end asks for its row",
+    ({ whenAsked, writer }) => whenAsked(writer.sessionEnded),
+  ],
+]
+
+test.each(LEAVES)(
+  "a card that a later step counted starts no turn in the next session where its session is left %s",
+  async (_, leave) => {
+    const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { loseLookups, submits, writer } = running
+    await countedCards(running, LEFT)
+    loseLookups()
+    leave(running)
+    await writer.turnEnded("turn", "answer")
+    writer.pointAtTurnEnd("turn")
+    await settled()
+    expect(submits).toEqual([])
+  },
+)
+
+test("two cards that a later step counted, and that still wait, are in the one quote of that end and are read once", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { enter, events, holdLines, submits, writer } = running
+  await countedCards(running, "first card", "second card")
+  holdLines("row-1", "row-2")
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
+  expect(submits.map(({ args }) => args.text)).toEqual([
+    expect.stringMatching(/first card.*second card/s),
+  ])
+
+  expect(enter(0)).toBe("entered")
+  writer.turnStarted("quote")
+  writer.stepRequested()
+  holdLines()
+  await writer.turnEnded("quote", "answer")
+  writer.pointAtTurnEnd("quote")
+  expect(submits).toHaveLength(1)
+  expect(readRows(events)).toEqual(["row-1", "row-2"])
+})
+
+test("a card that a step counted, and that still waits, is quoted before one that came after it", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { card, holdLines, submits, writer } = running
+  await countedCards(running, "first card")
+  await card("second card")
+  holdLines("row-1", "row-2")
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
+  expect(submits.map(({ args }) => args.text)).toEqual([
+    expect.stringMatching(/first card.*second card/s),
+  ])
+})
+
+const waitingRows = (events: readonly ModEvent[]): readonly string[] =>
+  events.flatMap((event) => (event.kind === "rows-waiting" ? event.uuids : []))
+
+test("a card that still waits after its quote's turn starts no further one, and is reported once", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { enter, events, holdLines, submits, writer } = running
+  await countedCards(running, LEFT)
+  holdLines("row-1")
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
+  expect(enter(0)).toBe("entered")
+  expect(waitingRows(events)).toEqual([])
+  for (const turn of ["quote", "typed", "typed again"]) {
+    writer.turnStarted(turn)
+    writer.stepRequested()
+    await writer.turnEnded(turn, "answer")
+    writer.pointAtTurnEnd(turn)
+    await settled()
+    expect(waitingRows(events)).toEqual(["row-1"])
+  }
+  expect(submits).toHaveLength(1)
+})
+
+test("a card whose quotes Claude Code drops is quoted four times over all turns, and is then reported once", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { events, holdLines, pass, submits, writer } = running
+  await countedCards(running, LEFT)
+  holdLines("row-1")
+  for (const turn of ["turn", "second", "third"]) {
+    if (turn !== "turn") {
+      writer.turnStarted(turn)
+      writer.stepRequested()
+    }
+    await writer.turnEnded(turn, "answer")
+    writer.pointAtTurnEnd(turn)
+    for (let lost = 1; lost <= 2; lost += 1) {
+      submits.at(-1)?.answer({ drop: REFUSED })
+      await pass()
+    }
+  }
+  expect(submits).toHaveLength(4)
+  expect(waitingRows(events)).toEqual(["row-1"])
+})
+
+test("a person's message that a later step counted, and that still waits, is quoted, and a Stop of the quote's turn neither withdraws nor forgets it", async () => {
+  const { arm, enter, events, holdLines, person, submits, writer } = rig(LAST_BEFORE_TURN_PROMPTS)
+  writer.turnStarted("turn")
+  writer.stepRequested()
+  await person("m1", "Ship it.")
+  writer.stepRequested()
+  holdLines("row-1")
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
+  expect(submits.map(({ args }) => args.text)).toEqual([expect.stringContaining("Ship it.")])
+  expect(writer.unread()).toEqual([])
+
+  expect(enter(0)).toBe("entered")
+  writer.turnStarted("quote")
+  expect(arm("quote")).toBe(true)
+  expect(await writer.turnEnded("quote", "aborted")).toEqual({ token: "quote", withdrawn: [] })
+  writer.pointAtTurnEnd("quote")
+  writer.turnStarted("typed")
+  writer.stepRequested()
+  await writer.turnEnded("typed", "answer")
+  writer.pointAtTurnEnd("typed")
+  expect(waitingRows(events)).toEqual(["row-1"])
+})
 
 test("an unread card starts one turn, and no further one where that turn fails too", async () => {
   const { card, events, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)

@@ -29,6 +29,7 @@ export type HostEvent =
   | "a turn begins"
   | "a quote is dropped"
   | "a quote starts no turn"
+  | "the next request is composed"
   | "a step begins"
   | "its request leaves"
   | "0.25 seconds pass"
@@ -69,6 +70,7 @@ interface Message {
   readonly uuids: Set<string>
   state: "to write" | "open" | "done" | "told"
   comesAgain: boolean
+  isAhead?: "until its turn ends" | "until the next request"
   lastRow?: Row
 }
 
@@ -80,6 +82,7 @@ interface Row {
   place: number
   behind: readonly (QueuedPrompt | Row)[]
   isCarried: boolean
+  isMissed: boolean
   isCutNext: boolean
 }
 
@@ -93,6 +96,7 @@ interface Turn {
   readonly id: string
   readonly typed: Row | undefined
   readonly firstRequest: Row[]
+  composed?: readonly Row[]
   isFirst: boolean
   isAnswered: boolean
 }
@@ -182,6 +186,7 @@ export function createWorld(
       place: waits ? Number.POSITIVE_INFINITY : ++places,
       behind: waits ? promptsOut() : [],
       isCarried: false,
+      isMissed: false,
       isCutNext: false,
       ...(message === undefined ? {} : { message }),
     }
@@ -199,7 +204,9 @@ export function createWorld(
   const done = (message: Message): void => {
     if (message.state === "told" || message.state === "done") return
     message.state = "done"
-    if (message.lastRow?.isCarried !== true) fault(`${message.id} is done before a request had it`)
+    if (message.lastRow?.isCarried === true) return
+    if (message.lastRow?.isMissed === true) message.isAhead = "until its turn ends"
+    else fault(`${message.id} is done before a request had it`)
   }
 
   const tell = (message: Message, end: "withdrawn" | "not known"): void => {
@@ -363,10 +370,19 @@ export function createWorld(
     }
   }
 
+  const loseAhead = (): void => {
+    for (const message of messages) {
+      if (message.isAhead === undefined || message.lastRow?.isCarried === true) continue
+      delete message.isAhead
+      message.state = hasRecords ? "open" : "told"
+    }
+  }
+
   const switchTo = (next: string): void => {
     switches += 1
     writer.sessionEnded()
     keepRows(({ waits }) => !waits)
+    loseAhead()
     openSession(next)
   }
 
@@ -421,6 +437,11 @@ export function createWorld(
     turn = undefined
     step = undefined
     for (const row of rows()) if (row.place === Number.POSITIVE_INFINITY) row.place = ++places
+    if (reason !== "answer") {
+      for (const message of messages) {
+        if (message.isAhead !== undefined) message.isAhead = "until the next request"
+      }
+    }
     for (const prompt of queue) prompt.entersTurn = false
     const own = writer
     endingQuotes = 0
@@ -474,6 +495,17 @@ export function createWorld(
 
   const isQueued = (message: Message): boolean =>
     message.kind !== "card" && queue.some(({ text }) => writtenIn(text) === message)
+
+  const compose = async (current: Turn): Promise<readonly Row[]> => {
+    const entering = queue.filter(({ entersTurn }) => entersTurn)
+    queue = queue.filter(({ entersTurn }) => !entersTurn)
+    for (const prompt of entering) {
+      if (takesBack(prompt)) continue
+      const row = await enterPrompt(prompt)
+      if (row !== undefined && current.isFirst) current.firstRequest.push(row)
+    }
+    return current.isFirst ? current.firstRequest : rows()
+  }
 
   const sendRequest = (): void => {
     if (turn === undefined || step === undefined || step.isSent) return
@@ -537,17 +569,17 @@ export function createWorld(
     },
     "a quote is dropped": () => loseQuote(() => ({ drop: "another plugin drops it" })),
     "a quote starts no turn": () => loseQuote((text) => ({ text })),
+    "the next request is composed": async () => {
+      if (turn === undefined) throw new Error("no turn runs")
+      turn.composed = await compose(turn)
+    },
     "a step begins": async () => {
       if (turn === undefined) throw new Error("no turn runs")
-      const entering = queue.filter(({ entersTurn }) => entersTurn)
-      queue = queue.filter(({ entersTurn }) => !entersTurn)
-      for (const prompt of entering) {
-        if (takesBack(prompt)) continue
-        const row = await enterPrompt(prompt)
-        if (row !== undefined && turn.isFirst) turn.firstRequest.push(row)
-      }
+      const composed = turn.composed ?? (await compose(turn))
+      delete turn.composed
+      for (const row of rows()) row.isMissed = !turn.isFirst && !composed.includes(row)
       step = {
-        rows: turn.isFirst ? turn.firstRequest : rows(),
+        rows: composed,
         read: writer.stepBegins(),
         isSent: false,
         isQuiet: false,
@@ -631,7 +663,12 @@ export function createWorld(
     }
     if (step === undefined) {
       events.push("a step begins", "the turn fails")
-      if (turn.isAnswered) events.push("the turn ends")
+      if (turn.isAnswered && turn.composed === undefined) {
+        events.push("the turn ends")
+        if (namesHeldRows === true && toCome.length > 0 && isOwn) {
+          events.push("the next request is composed")
+        }
+      }
     } else {
       events.push("the model answers")
       if (!step.isSent) events.push("its request leaves", "the step ends before its request")
@@ -659,7 +696,9 @@ export function createWorld(
 
   const runTurn = async (): Promise<void> => {
     if (turn === undefined) return
-    if (step === undefined && !turn.isAnswered) await happens("a step begins")
+    if (step === undefined && (!turn.isAnswered || turn.composed !== undefined)) {
+      await happens("a step begins")
+    }
     if (step !== undefined) await happens("the model answers")
     if (turn !== undefined) await happens("the turn ends")
   }
@@ -720,6 +759,7 @@ export function createWorld(
     lateAnswers = []
     endingQuotes = undefined
     isLosing = false
+    loseAhead()
     ;({ writer, engine } = startProcess())
     openSession(OWN_SESSION)
   }
@@ -738,7 +778,8 @@ export function createWorld(
     }
     if (!isStopped) {
       for (const message of messages) {
-        const isDue = ["open", "to write"].includes(message.state)
+        const isDue =
+          ["open", "to write"].includes(message.state) || message.isAhead === "until its turn ends"
         const isRead = (row: Row): boolean => row.isCarried || row.message === undefined
         if (isDue && !rows().some((row) => holds(row, message) && isRead(row))) {
           fault(`${message.id} waits for a person's prompt in an idle session`)

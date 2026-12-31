@@ -48,16 +48,17 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where a turn ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
   A row that Claude Code answers while a turn ends waits for that prompt with the others (`ending`).
   No second prompt quotes it where that turn fails too: its row stands in the conversation, so whatever request comes next reads it.
-  A prompt that starts no turn is sent again, four times in all (`WAKES_MAX`), and one that comes after its messages were read is refused (`isNeeded`).
+  A prompt that starts no turn is sent again, four times for one message over all turns (`WAKES_MAX`), and one that comes after its messages were read is refused (`isNeeded`).
   A message whose row Claude Code still refuses then goes back to Envoy, which sends it again (`rows-given-back`), so an idle session keeps no message that nothing shows.
   A card that Envoy no longer keeps does not go back: the mod writes it for the next prompt (`isOpen`).
-  A message that came during a turn, before the model answered in it, counts only at a step that begins after that answer (`awaitsAnswer` in `hooks/mod-writer.ts`), since an Escape before it can take the row out of the conversation.
+  A message that came during a turn, before the model's answer, counts only at a step after that answer (`awaitsAnswer` in `hooks/mod-writer.ts`), since an Escape before it can take the row out.
   At the turn's end it counts only where its row stands above the turn's last answer (`placeOf`).
+  A step can count a row that its request did not have, so the end of an answered turn checks each counted row the same way, and the prompt of that end quotes each that still waits (`checkCounted`).
   The same holds for a row that the mod writes again in a turn, which then stands below that turn's prompt (`writeHeld`).
   It holds too for a row that is written between two turns, while a prompt of the plugin waits in Claude Code's queue (`isBelowPrompt`).
   A turn that ends without an answer leaves such a message open: the next request carries its row where that stands, and the mod writes it again where it is gone.
   After an Escape the mod asks for a row twice more, as the next prompt enters and as its first step begins (`standingLeft`), since the row can stand until that prompt continues above it.
-  A lookup that fails decides nothing: the mod asks again at the next of these points, and once more at the end of a turn whose request had the row, so that no prompt quotes what the model has read (`askOnceMore`).
+  A lookup that fails decides nothing: the mod asks again at the next of these points, and at the end of a turn whose request had the row, so no prompt quotes what the model has read (`askOnceMore`).
   Without records, a row that stands after an Escape ends there only where it stands above the turn's answer; each other one ends with the next request.
   Where a Stop comes before a message has counted that was there when a step began, a request may have carried it: the mod lets go of a person's message (`rows-let-go`), and its person hears that the outcome is not known.
   Once a Stop has ended a message with a record, each later write of it is refused, however late Claude Code drops its prompt or refuses its row (`attributeRow` in `src/mod-session.ts` asks `mayWrite`).

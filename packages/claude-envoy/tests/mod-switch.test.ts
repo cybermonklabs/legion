@@ -328,6 +328,57 @@ test.each(LINES)(
   },
 )
 
+const COMPACTED = { deny: "the row is behind the last compaction" }
+
+const PLACES: readonly (readonly [string, readonly string[], number])[] = [
+  ["above that turn's last answer", ["row-1", "answer"], 0],
+  ["below that turn's last answer", ["answer", "row-1"], 1],
+  ["nowhere, since a compaction left it behind", ["answer"], 0],
+]
+
+test.each(PLACES)(
+  "a card that a later step counted, and whose row stands %s, in %p, starts %p more turns",
+  async (_, rows, turns) => {
+    const { directory, events, request, run, server, submits } = await startMod({
+      append: async ({ message }) => ({
+        uuid: "row-1",
+        message: { ...message, isMeta: true, role: "user" },
+      }),
+      messages: async ({ after }) =>
+        rows.includes(after)
+          ? rows.slice(rows.indexOf(after) + 1).map((uuid) => ({ uuid }))
+          : COMPACTED,
+    })
+    const answers = async (uuid: string) =>
+      await run("session.append", {
+        door: "response",
+        uuid,
+        origin: { kind: "model" },
+        message: { type: "assistant", role: "assistant", content: [{ type: "text", text: "so" }] },
+      })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await run("turn.start", { text: "go", turnId: "turn" })
+    await request("turn")
+    await answers("first answer")
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+    await request("turn")
+    await answers("answer")
+    await run("turn.complete", {
+      answer: "so",
+      durationMs: 1,
+      isAborted: false,
+      reason: "answer",
+      turnId: "turn",
+    })
+    await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+    expect(events.flatMap((e) => (e.kind === "rows-read" ? e.uuids : []))).toEqual(["row-1"])
+    expect(submits).toHaveLength(turns)
+  },
+)
+
 test("two cards that wait at a turn's end are in its one quote, though the second one's copy stands below the first one's", async () => {
   const rows: string[] = []
   const waiting: string[] = []

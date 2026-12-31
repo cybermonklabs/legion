@@ -266,7 +266,10 @@ export type ModEvent =
       readonly stop?: ModWithdrawal
     }
   | { readonly kind: "command-complete"; readonly token: string }
-  | { readonly kind: "rows-read" | "rows-let-go"; readonly uuids: readonly string[] }
+  | {
+      readonly kind: "rows-read" | "rows-let-go" | "rows-waiting"
+      readonly uuids: readonly string[]
+    }
   | {
       readonly kind: "rows-given-back"
       readonly uuids: readonly string[]

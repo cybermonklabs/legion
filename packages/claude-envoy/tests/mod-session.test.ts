@@ -30,6 +30,7 @@ function unanswered<T>(call: ModCallName, timeoutMs: number | undefined): Promis
 }
 
 function driven(answer?: Answer, showMs = 100) {
+  const warned: string[] = []
   const written: ModCallArguments["session.message"][] = []
   const session = modSession({
     link: {
@@ -51,9 +52,9 @@ function driven(answer?: Answer, showMs = 100) {
       },
     },
     showMs,
-    warn: () => undefined,
+    warn: (text) => warned.push(text),
   })
-  return { session, written }
+  return { session, warned, written }
 }
 
 test("a card is handed to the mod as one message, under its own Envoy event id", async () => {
@@ -73,6 +74,14 @@ test("a card the mod never answers rejects, so its frame goes unanswered", async
     stopped.session.show({ content: BLOCKS, eventId: EVENT, text: CARD }),
   ).rejects.toThrow("the mod did not answer session.message within 100 ms")
   expect(stopped.written).toHaveLength(1)
+})
+
+test("rows that wait though no further prompt quotes them are named in the log", () => {
+  const { session, warned } = driven()
+  session.observe({ kind: "rows-read", uuids: ["row-1"] })
+  expect(warned).toEqual([])
+  session.observe({ kind: "rows-waiting", uuids: ["row-2", "row-3"] })
+  expect(warned).toEqual([expect.stringMatching(/row-2.*row-3/)])
 })
 
 test("a card the session refused rejects with what it said", async () => {

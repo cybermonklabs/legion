@@ -408,6 +408,11 @@ export function modSession(options: ModSessionOptions): ModSession {
         else endRow(ended, rowEnd)
       }
     }
+    if (event.kind === "rows-waiting") {
+      warn(
+        `no further prompt quotes messages that no request has carried yet (rows ${event.uuids.join(", ")}); they come with the next prompt`,
+      )
+    }
     if (event.kind === "rows-given-back") {
       for (const message of [...open]) {
         const { messageId } = message
