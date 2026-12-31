@@ -57,6 +57,8 @@ It aims to start a save 500 ms after the last change or five seconds after the f
 Idle workspaces cause no scheduled saves.
 The watcher adds directories created or moved into these trees and leaves Jujutsu's internal `.jj` writes to tool-triggered saves.
 The launcher runs one save command at a time, and requests received after a save starts wait for the next one.
+Before a tool's request joins a save, the launcher waits for its watcher to read the changes made before the request, so one write and its request start one save.
+That wait and the wait for the save share the two-second limit: if the watcher is late, the request still queues a save and the tool can get `local`, and the late change can start one more save.
 When a linked task copy needs saving, the launcher saves it before the standalone issue workspace, which holds the shared Jujutsu operation log.
 The task's durability line accounts for both saves.
 

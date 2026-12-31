@@ -62,8 +62,8 @@ func serveLattice(ctx context.Context, cfg Config, server string, run workspace.
 	if socketDir == "" {
 		socketDir = WatchmanDir
 	}
+	watcher := startLatticeWatch(ctx, saves, ws, socketDir, log)
 	socket, socketDone := serveLatticeSocket(ctx, socketDir, saves, log)
-	watcher := startLatticeWatch(ctx, saves, ws, log)
 	var loops sync.WaitGroup
 	loops.Go(func() {
 		saves.serve(ctx, func(dir string) latticeSaveReport {
@@ -117,6 +117,76 @@ type latticeSaveQueue struct {
 	pending map[string]*latticeSaveBatch
 	log     func(string, ...any)
 	trace   func(latticeStep, string)
+	// settle, when the watcher runs, returns once the watcher has queued every change made before
+	// the call, or when ctx ends.
+	settle func(ctx context.Context)
+}
+
+// latticeCookies lets a tool's save request wait for the watcher. Each request makes a cookie file
+// in a directory the watcher watches and waits for the watcher to read its event. inotify gives a
+// watcher one queue of events in the order they happened, so by then the watcher has read, and
+// queued, every change the tool made before it asked. The ask then joins the save those changes
+// started instead of being followed by a second save when their events arrive late.
+type latticeCookies struct {
+	dir     string
+	log     func(string, ...any)
+	mu      sync.Mutex
+	next    uint64
+	waiting map[string]chan struct{}
+	stopped bool
+}
+
+func (c *latticeCookies) settle(ctx context.Context) {
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return
+	}
+	c.next++
+	name := strconv.FormatUint(c.next, 10)
+	seen := make(chan struct{})
+	c.waiting[name] = seen
+	c.mu.Unlock()
+	defer c.forget(name)
+	path := filepath.Join(c.dir, name)
+	cookie, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		c.log("launcher: Lattice save request does not wait for the watcher: %v", err)
+		return
+	}
+	_ = cookie.Close()
+	defer os.Remove(path)
+	select {
+	case <-seen:
+	case <-ctx.Done():
+	}
+}
+
+func (c *latticeCookies) forget(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.waiting, name)
+}
+
+// heard ends the wait of the request whose cookie the watcher read.
+func (c *latticeCookies) heard(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if seen, ok := c.waiting[name]; ok {
+		close(seen)
+		delete(c.waiting, name)
+	}
+}
+
+// release ends every wait: after a rescan has queued every working copy, or when the watcher stops.
+func (c *latticeCookies) release(stop bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for name, seen := range c.waiting {
+		close(seen)
+		delete(c.waiting, name)
+	}
+	c.stopped = c.stopped || stop
 }
 
 // latticeStep names a point in the save queue that the launcher's tests observe.
@@ -271,7 +341,10 @@ func latticeWorkspace(issue, dir string) (workspace.Workspace, error) {
 	return ws, nil
 }
 
-func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue workspace.Workspace, log func(string, ...any)) <-chan struct{} {
+// startLatticeWatch watches the issue's working copies and scratch and queues a save for each
+// change. It also makes queue.settle wait on cookie files in a new directory under cookieBase, which
+// is outside every working copy, and removes that directory when it stops.
+func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue workspace.Workspace, cookieBase string, log func(string, ...any)) <-chan struct{} {
 	done := make(chan struct{})
 	watcher, err := fsnotify.NewBufferedWatcher(1024)
 	if err != nil {
@@ -289,6 +362,16 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 	scratch := issue.LatticeScratchDir()
 	if err := watcher.Add(filepath.Dir(scratch)); err != nil {
 		log("launcher: Lattice workspace watcher could not watch the parent of %s: %v", scratch, err)
+	}
+	cookies := &latticeCookies{log: log, waiting: make(map[string]chan struct{})}
+	if dir, err := os.MkdirTemp(cookieBase, "lattice-watch-"); err != nil {
+		log("launcher: Lattice save requests do not wait for the watcher: %v", err)
+	} else if err := watcher.Add(dir); err != nil {
+		_ = os.RemoveAll(dir)
+		log("launcher: Lattice save requests do not wait for the watcher: %v", err)
+	} else {
+		cookies.dir = dir
+		queue.settle = cookies.settle
 	}
 	watched := make(map[string]bool)
 	watch := func(path string, skipJJ bool) {
@@ -335,6 +418,12 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 	go func() {
 		defer close(done)
 		defer watcher.Close()
+		defer func() {
+			cookies.release(true)
+			if cookies.dir != "" {
+				_ = os.RemoveAll(cookies.dir)
+			}
+		}()
 		for ctx.Err() == nil {
 			select {
 			case <-ctx.Done():
@@ -350,12 +439,21 @@ func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue works
 					}
 					clear(watched)
 					watchAll(true)
+					// The rescan queued every working copy, so no change before a waiting
+					// request is still unqueued.
+					cookies.release(false)
 				}
 			case event, ok := <-watcher.Events:
 				if !ok {
 					return
 				}
 				queue.observe(latticeHeard, event.Name)
+				if cookies.dir != "" && filepath.Dir(event.Name) == cookies.dir {
+					if event.Has(fsnotify.Create) {
+						cookies.heard(filepath.Base(event.Name))
+					}
+					continue
+				}
 				scratchChanged := event.Name == scratch || strings.HasPrefix(event.Name, scratch+string(os.PathSeparator))
 				dir := issue.Dir
 				if !scratchChanged {
@@ -441,17 +539,23 @@ func (q *latticeSaveQueue) serveRequest(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "working directory is outside this issue's Lattice working copies", http.StatusBadRequest)
 		return
 	}
+	// The ask waits for the watcher first, so it joins the save the tool's own changes queued. The
+	// wait shares the 2 s limit; when the limit ends first, the save is still queued.
+	wait, cancel := context.WithTimeout(r.Context(), latticeToolWait)
+	defer cancel()
+	if q.settle != nil {
+		q.settle(wait)
+	}
 	batch := q.enqueue(dir, true, "a tool's ask from", request.Cwd)
-	timer := time.NewTimer(latticeToolWait)
-	defer timer.Stop()
 	var report latticeSaveReport
 	select {
 	case <-batch.done:
 		report = batch.report
-	case <-timer.C:
+	case <-wait.Done():
+		if r.Context().Err() != nil {
+			return
+		}
 		report = localLatticeSave("2 s wait expired", "workspace changes since the last confirmed save", latticeScratchPath)
-	case <-r.Context().Done():
-		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(report)
