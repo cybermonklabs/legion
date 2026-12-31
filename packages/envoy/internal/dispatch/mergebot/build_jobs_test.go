@@ -9,11 +9,12 @@ import (
 )
 
 // TestBuildJobRenderMakesEveryRunNameTheJobs: the route writes its run's name and ref into labels,
-// annotations and other containers' env, and each becomes the dispatched Job's.
+// annotations and other containers' env, and each becomes the dispatched Job's. The Job keeps the
+// template's one-shot settings: RT_ONE_SHOT, and RT_CLAIM at the run's own claim object.
 func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	t.Parallel()
 	template := strings.Replace(string(rigNativeJob), `"spec":{"initContainers"`, `"spec":{"activeDeadlineSeconds":10800,"initContainers"`, 1)
-	template = strings.Replace(template, `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"x"},{"name":"RT_STORE_KEY","value":"store-key-of-the-template"}`, 1)
+	template = strings.Replace(template, `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"x"},{"name":"RT_STORE_KEY","value":"store-key-of-the-template"},{"name":"RT_ONE_SHOT","value":"1"}`, 1)
 	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/", NativeJob: json.RawMessage(template), Deadline: time.Hour,
 		RemoteCache: "grpcs://cache.example.invalid", CacheCredentialHelper: "cache.example.invalid=/bin/cache-auth"}
 	commit := strings.Repeat("c", 40)
@@ -74,7 +75,7 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
 		env[e.Name] = e.Value
 	}
-	if env["RT_REF"] != commit || env["RT_RUN"] != "mbb-1-plan" || env["RT_STORE_KEY"] != "mbb-1-plan" ||
+	if env["RT_REF"] != commit || env["RT_RUN"] != "mbb-1-plan" || env["RT_STORE_KEY"] != "mbb-1-plan" || env["RT_ONE_SHOT"] != "1" ||
 		!strings.Contains(env["RT_CMD"], "MB_ROLE='plan'") || !strings.Contains(env["RT_CMD"], "MB_PREFIX='out/legion/'") ||
 		!strings.Contains(env["RT_CMD"], "MB_JOB='mbb-1-plan'") ||
 		!strings.Contains(env["RT_CMD"], "MB_REMOTE_CACHE='grpcs://cache.example.invalid'") ||
