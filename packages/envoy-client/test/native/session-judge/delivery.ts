@@ -36,7 +36,8 @@ export function deliveryFacts(
       );
     if (saysSlept && !host.isAsked && ![...slept.gaps.values()].includes("told"))
       faults.push("follows: a gap says that they slept, and the host was not asked for its list");
-    if (!saysSlept && slept.gaps.get(name) === "has to")
+    const word = slept.gaps.get(name);
+    if (!saysSlept && (word === "has to" || word === "if given"))
       faults.push(
         "follows: a gap that a page of the recovery has brought does not say that they slept"
       );
@@ -149,5 +150,7 @@ export function mailMissing(facts: Facts, seen: Seen, gaps: number): readonly st
     );
   if (facts.place.seq !== last) missing.push("way out: the place does not reach the end");
   if (facts.isSilent) missing.push("silence: the host never hears that its mail moves again");
+  if (facts.isReceiptSilent)
+    missing.push("silence: the host never hears that its receipts have an answer again");
   return missing;
 }

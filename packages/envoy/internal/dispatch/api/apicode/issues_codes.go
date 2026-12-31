@@ -28,7 +28,7 @@ var (
 
 var (
 	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest, "The close's input is invalid: request_id is not a UUID, expected_revision is missing or negative, or a supplied reason is blank or holds a NUL character.")
-	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden, "The caller may not close the issue: a verified close takes a person or the issue's proven project daemon, and a reasoned cancellation takes the current managing parent's proven architect.")
+	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden, "The caller may not close the issue: a close without a reason takes a person or the issue's proven project daemon, and a close with a reason takes a person or the current managing parent's proven architect.")
 	CloseRevisionStale   = v2Only("CLOSE_REVISION_STALE", http.StatusConflict, "The issue's revision is not the expected_revision the close names. Read the issue again and close it at its current revision under a new request_id.")
 	CloseChildOpen       = v2Only("CLOSE_CHILD_OPEN", http.StatusConflict, "The issue has a direct child that is not done, so it stays open; the answer names the children the caller may read and counts the rest.")
 	ClosePullRequestOpen = v2Only("CLOSE_PULL_REQUEST_OPEN", http.StatusConflict, "The issue has an attributed pull request that is still open, so the issue stays open.")
