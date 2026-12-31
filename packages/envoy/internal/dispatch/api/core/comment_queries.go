@@ -41,7 +41,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 			return
 		}
 	}
-	trees := texttrees.Wanted(r)
+	trees := texttrees.Wanted(r) && !strings.HasPrefix(r.URL.Path, "/api/v1/issues/")
 	cut, atCut := asof.CutFrom(r.Context())
 	var key ListAnswerKey
 	var basis CommentListBasis
