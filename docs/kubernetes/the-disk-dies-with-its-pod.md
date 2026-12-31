@@ -43,7 +43,7 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   issue's Sandbox and the role Secrets it owned`.
   The pod's disk went with the pod before the Sandbox did;
 
-- **the pod is closed**: the later cleanup of the pod of a child that left the workflow while its tree runs on, after a workspace read finds nothing that no branch or tag on origin holds, or when no path can read the disk and a valid recorded confirmation for that exact pod permits its deletion, subject to the close's pod and turn checks ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+- **the pod is closed**: the later cleanup of the pod of a child that left the workflow while its tree runs on, subject to the close's pod and turn checks, without a read of its workspace ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
   No pod that a live claim of an issue in the workflow holds is released for idle time, and the next start of a claim of the issue brings a new pod, whose workspace provisioning makes from the issue's pushed branch;
 
 - **the tree's root leaves the workflow**: the tree lingers, and every issue of it gets the same durable suspend effect, a child still in progress included (`beginLinger`, `internal/workflow/linger.go`).
@@ -396,9 +396,8 @@ A stored claim whose registered agent runs in a pod always shows the session tha
 So after a restart the daemon errs towards naming a role, never towards hiding a loss.
 Where the stored claim shows no session, the set is known and empty.
 
-At each role start on a kept volume, the store records the pod and its volume in `issue_pod_disks` (`store.StartKeptPod`) and marks the pod if it already recorded another pod of the issue on that volume.
-A Sandbox runs one pod at a time, so that other pod came before it.
-The first pod of a volume is never marked, and no later write clears a mark.
+At each role start on a kept volume, the store records the pod and its volume in `issue_pod_disks` (`store.StartKeptPod`).
+The record also marks a pod whose volume an earlier pod of the issue mounted, and the daemon decides nothing by that mark.
 No role starts in a pod of a kept volume while the store cannot write that pod's record: the runtime refuses the start before it sends it, with a sentence that names the pod and its volume's creation (`runtime.KeptPodUnrecorded`), and the supervisor charges it as a launch failure, so a claim whose launches run out on it fails with that sentence as its start failure, which the worker-died notice of that failure carries.
 The issue's close and its tree's close delete the issue's rows (`forgetIssuePods`); a linger and a park keep them, since the issue comes back.
 
