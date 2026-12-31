@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -199,7 +200,7 @@ func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL strin
 	logger := slog.New(slog.NewTextHandler(errOut, nil))
 	noGate := func(context.Context, dispatchversions.Querier) ([]string, error) { return nil, nil }
 	return dispatchversions.RepackCheck(ctx, connect, scratch, options, func(ctx context.Context) (dispatchversions.PassReport, error) {
-		return dispatchversions.Pass(ctx, database.Pool, noGate, store.ExecLockWait, dispatchversions.DefaultPassLimits, logger)
+		return dispatchversions.Pass(ctx, database.Pool, noGate, store.ExecLockWait, docs.TryLockDocumentRoom, dispatchversions.DefaultPassLimits, logger)
 	})
 }
 

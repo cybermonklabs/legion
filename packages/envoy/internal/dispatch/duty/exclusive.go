@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type Leases interface {
@@ -37,13 +38,6 @@ type trackedLeases interface {
 	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
 }
 
-const LeaseNamespace int32 = 0x4C4F4F50
-
-const (
-	takeLease = `select pg_try_advisory_lock($1, hashtext($2))`
-	freeLease = `select pg_advisory_unlock($1, hashtext($2))`
-)
-
 type LeaseReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -57,7 +51,7 @@ const leaseHeld = `
 
 func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
 	var held bool
-	if err := db.QueryRow(ctx, leaseHeld, LeaseNamespace, name).Scan(&held); err != nil {
+	if err := db.QueryRow(ctx, leaseHeld, advisorystore.LeaseNamespace, name).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
 	}
 	return held, nil
@@ -131,9 +125,8 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		reportFailure(logger, name, "dispatch duty: take the lease", err)
 		return false
 	}
-	var held bool
 	takeCtx, cancelTake := LeaseCallOn(c)
-	err = conn.QueryRow(takeCtx, takeLease, LeaseNamespace, name).Scan(&held)
+	held, err := advisorystore.LockDutyLease(name).Try(takeCtx, conn)
 	cancelTake()
 	if err != nil {
 		conn.Release()
@@ -156,6 +149,7 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		if err := detached.Close(closeCtx); err != nil {
 			reportFailure(logger, name, "dispatch duty: close the detached lease session", err)
 		}
+		advisorystore.ReportClosed(detached)
 	}()
 	if ctx.Err() != nil {
 		return false
@@ -271,7 +265,7 @@ func reportFailure(logger *slog.Logger, name, message string, err error) {
 }
 
 func freeLeaseOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string) {
-	if err := FreeSessionLockOn(c, conn, freeLease, LeaseNamespace, name); err != nil {
+	if err := FreeSessionUnlockOn(c, conn, advisorystore.LockDutyLease(name).Unlock()); err != nil {
 		logTo(logger).Error("dispatch duty: free the lease", "lease", name, "error", err)
 	}
 }

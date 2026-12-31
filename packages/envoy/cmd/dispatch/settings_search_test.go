@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -21,6 +22,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"0", "0s", "-9s", "15s", "1m", "9", "nine seconds"} {
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value},
 				`DISPATCH_SEARCH_HEDGE_AFTER="`+value+`" (expected a positive Go duration below 15s`)
+		}
+	},
+	"DISPATCH_FILE_SEARCH": func(t *testing.T) {
+		for value, want := range map[string]store.FileSearch{"": store.FileSearchOff, "off": store.FileSearchOff, "uploads": store.FileSearchUploads, "all": store.FileSearchAll} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_FILE_SEARCH": value}); boot.FileSearch != want {
+				t.Errorf("DISPATCH_FILE_SEARCH=%q: FileSearch = %d, want %d", value, boot.FileSearch, want)
+			}
+		}
+		for _, value := range []string{"ALL", " all", "on", "1", "files"} {
+			refusedWith(t, map[string]string{"DISPATCH_FILE_SEARCH": value}, `DISPATCH_FILE_SEARCH="`+value+`" (expected off, uploads or all)`)
 		}
 	},
 	"DISPATCH_SEARCH_ADDED_ISSUES": func(t *testing.T) {

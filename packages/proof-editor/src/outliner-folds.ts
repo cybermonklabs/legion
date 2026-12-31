@@ -433,16 +433,18 @@ export const outlinerFoldsPlugin = $prose(
             if (restoring) break;
             const mapped = tr.mapping.mapResult(pos, 1);
             const at = mapped.pos;
-            const id = oldState.doc.nodeAt(pos)?.attrs.blockId as string | null | undefined;
+            const node = oldState.doc.nodeAt(pos);
+            const id = node && blockIdOf(node);
             if (id && span && reaches(oldState.doc, pos, span)) touched.set(id, pos);
-            if (id && tr.doc.nodeAt(at)?.attrs.blockId !== id) missing.set(id, holds);
+            const now = tr.doc.nodeAt(at);
+            if (id && (now === null || blockIdOf(now) !== id)) missing.set(id, holds);
             else if (!mapped.deletedAcross) folds.set(at, holds);
             else if (id) missing.set(id, holds);
           }
           if (missing.size > 0) {
             tr.doc.descendants((node, pos) => {
-              const id = node.attrs.blockId;
-              if (missing.has(id)) {
+              const id = blockIdOf(node);
+              if (id !== null && missing.has(id)) {
                 folds.set(pos, missing.get(id));
                 missing.delete(id);
               }
@@ -471,8 +473,9 @@ export const outlinerFoldsPlugin = $prose(
           for (const [pos, holds] of folds) {
             const end = foldEnd(tr.doc, pos);
             const blocks = hiddenBlocks(tr.doc, pos, holds, end);
-            const was =
-              touched.size > 0 ? touched.get(tr.doc.nodeAt(pos)?.attrs.blockId) : undefined;
+            const node = tr.doc.nodeAt(pos);
+            const id = touched.size > 0 && node !== null ? blockIdOf(node) : null;
+            const was = id === null ? undefined : touched.get(id);
             if (
               blocks.length === 0 ||
               (holds !== undefined && blocks.length !== holds.size) ||

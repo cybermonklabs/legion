@@ -73,10 +73,14 @@ function statusChangeInput(
 
 export async function checkStatusChange(
   context: CommandContext,
-  options: readonly IssueStatusOption[]
+  options: readonly IssueStatusOption[],
+  basis: Pick<StatusChangeInput, "external_links" | "repo" | "parent">
 ): Promise<void> {
   try {
-    await context.client.dryRunStatusChange(context.issue(), statusChangeInput(context, options));
+    await context.client.dryRunStatusChange(context.issue(), {
+      ...statusChangeInput(context, options),
+      ...basis,
+    });
   } catch (error) {
     if (dispatchAnswered(error, 409) && error.code === "PARENT_STATUS_CONFLICT") return;
     const told =
