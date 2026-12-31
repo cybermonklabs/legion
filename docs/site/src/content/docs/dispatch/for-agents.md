@@ -732,7 +732,7 @@ nothing, after `503 TRANSACTION_OUTCOME_UNKNOWN` it says the outcome is unknown,
 it says that sending the write again is safe.
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
-Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow`, the `PUT` and `DELETE` of `dispatch config` settings, the `DELETE` of
+Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
 `dispatch unfollow` and `dispatch claim --release`, and the `DELETE` of
 `dispatch delete-comment` and `dispatch delete-message`, carry no key.
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a

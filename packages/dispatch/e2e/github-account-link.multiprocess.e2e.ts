@@ -1413,8 +1413,8 @@ async function iapProjectNaming(
     headers: { Origin: origin },
   });
   expect(create.status(), "a project on the IAP pair").toBe(201);
-  const named = await browser.request.put(`${origin}/api/v1/projects/VAULT/default-repository`, {
-    data: { repo },
+  const named = await browser.request.patch(`${origin}/api/v2/projects/VAULT`, {
+    data: { default_repository: repo },
     headers: { Origin: origin },
   });
   expect(named.status(), "the project names the private repository").toBeLessThan(300);
@@ -1776,13 +1776,10 @@ test("an existing link is not inherited by another issuer's same email and subje
       headers: { Origin: dispatchOrigin() },
     });
     expect(create.status(), "the OIDC person's project").toBe(201);
-    const named = await twin.request.put(
-      `${dispatchOrigin()}/api/v1/projects/VAULT/default-repository`,
-      {
-        data: { repo },
-        headers: { Origin: dispatchOrigin() },
-      }
-    );
+    const named = await twin.request.patch(`${dispatchOrigin()}/api/v2/projects/VAULT`, {
+      data: { default_repository: repo },
+      headers: { Origin: dispatchOrigin() },
+    });
     expect(named.status(), "the project names the private repository").toBeLessThan(300);
     const settings = await twin.newPage();
     await linkThroughSettings(settings, alice);
