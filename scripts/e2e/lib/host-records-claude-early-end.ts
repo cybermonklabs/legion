@@ -4801,7 +4801,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
   const isTheSecond = winner !== "the-first-plugin";
   const refusals: string[] = [];
   /** Dispatch refuses a person's message, or marks it as failed, while the session has no plugin. The person sends it once more then. Gives when it was taken. */
-  const sendsAsAPerson = async (to: string, body: string, isRead: () => boolean, end: number): Promise<number | null> => {
+  let lastMessage: string | null = null;
+  const sendsAsAPerson = async (to: string, body: string, isRead: () => boolean | Promise<boolean>, end: number): Promise<number | null> => {
     let takenAt: number | null = null;
     for (; Date.now() < end; await Bun.sleep(1_000)) {
       const at = Date.now();
@@ -4814,8 +4815,9 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
         });
       if (id === undefined) continue;
       takenAt = at;
+      lastMessage = id;
       for (; Date.now() < end; await Bun.sleep(500)) {
-        if (isRead()) return takenAt;
+        if (await isRead()) return takenAt;
         const { message } = await relay.messageThread(id);
         const deliveries = message.deliveries as Json[];
         if (deliveries.length === 0 || deliveries.some(({ state }) => state !== "failed")) continue;
@@ -4851,6 +4853,14 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     for (const end = Date.now() + COMES_AGAIN_MS; Date.now() < end; await Bun.sleep(50)) if (listens(of)) return true;
     return false;
   };
+  const holders: string[] = [];
+  /** The row judges nothing when the server that it means is not at the socket, or has no plugin yet. */
+  const notesTheHolder = async (of: Host): Promise<void> => {
+    if (!listens(of)) throw new Refusal("The socket belongs to another server than the one that the row means");
+    const holder = await pluginAt(socket);
+    if (holder === null) throw new Refusal("No plugin came to the server");
+    holders.push(holder);
+  };
   const startsTheServer = async (): Promise<void> => {
     await host.press("-l", "/mcp reconnect all");
     await Bun.sleep(1_000);
@@ -4859,7 +4869,6 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
   try {
     stage("two-terminals");
     const killedAt = Date.now();
-    const holders: (string | null)[] = [];
     let stoppedForMs: number;
     if (isTheSecond) {
       // The second terminal's own server must not take the socket meanwhile.
@@ -4879,7 +4888,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
         stopped.delete(pid);
       }
       await Bun.sleep(COMES_IN_MS);
-      holders.push(await pluginAt(socket));
+      await notesTheHolder(host);
       stoppedForMs = Date.now() - since;
     } else {
       // Before the socket is free, so that this terminal's plugin has no look open at the server that comes.
@@ -4888,7 +4897,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       await killServers(host);
       if (!(await takesTheSocket(beside))) throw new Refusal("The second terminal's server does not take the socket that is free now");
       await Bun.sleep(COMES_IN_MS);
-      holders.push(await pluginAt(socket));
+      await notesTheHolder(beside);
       stoppedForMs = Date.now() - since;
     }
     if (!isStill()) throw new Refusal("A process that the row stopped ran again before a plugin had won");
@@ -4900,8 +4909,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       await orRefuse("The first terminal has no server again", () => serversOf(host).length > 0);
     }
     await Bun.sleep(15_000);
-    holders.push(await pluginAt(socket));
-    const hasWon = holders.every((each) => each !== null && (each === firstPlugin) !== isTheSecond);
+    await notesTheHolder(isTheSecond ? host : beside);
+    const hasWon = holders.every((each) => (each === firstPlugin) !== isTheSecond);
     stage("before-the-clear");
     await host.capture("before-the-clear");
     await beside.capture("before-the-clear");
@@ -4943,17 +4952,19 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       const { steer, letGo, events } = heldBuild(host, jsonl(await host.file("events")).length);
       const words = tag("taken-by-a-plugin-that-dies");
       const firstRequest = (): Json | undefined => model.requests.slice(asked).find((request) => reads(request, words));
-      let id = "";
       const sentAt = Date.now();
       try {
         steer("mod-before-next", "hold");
-        id = (await relay.post(rig.dispatch, `/api/v1/agents/${host.id}/messages`, { body: words, delivery: "steer" }, true)).id as string;
-        await orRefuse("No plugin asked to write the message's row", async () => (await events("mod-before-next")).length > 0);
+        const isHeld = async (): Promise<boolean> => (await events("mod-before-next")).length > 0;
+        await sendsAsAPerson(host.id, words, isHeld, sentAt + COMES_AGAIN_MS);
+        if (!(await isHeld())) throw new Refusal(`No plugin asked to write the message's row: ${JSON.stringify(refusals)}`);
         await beside.kill();
       } finally {
         letGo();
       }
       const endedAt = Date.now();
+      const id = lastMessage;
+      if (id === null) throw new Refusal("Dispatch took no message");
       const deliveries = async (): Promise<Json[]> => (await relay.messageThread(id)).message.deliveries as Json[];
       const isToldOfAFailure = async (): Promise<boolean> => {
         const all = await deliveries();
@@ -4967,9 +4978,12 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       const rows = matching(await host.stored("transcript"), host.id, words).length;
       const isTold = await isToldOfAFailure();
       const whileTheFirstLives = await deliveries();
+      const wasSettled = isSettled(words);
+      const pluginAtTheEnd = await pluginAt(socket);
+      const restartedAt = Date.now();
       await host.kill();
       await host.start(true);
-      await soon(() => firstRequest() !== undefined, COMES_WITHIN_MS);
+      await soon(() => firstRequest() !== undefined, COMES_AGAIN_MS);
       await Bun.sleep(QUIET_MS);
       await host.capture("final");
       const seen = {
@@ -4985,8 +4999,11 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
         rows,
         isTold,
         whileTheFirstLives,
+        wasSettled,
+        pluginAtTheEnd,
+        refusals: [...new Set(refusals)],
         afterARestart: {
-          isRead: firstRequest() !== undefined,
+          readAfterMs: firstRequest() === undefined ? null : firstRequest()!.at - restartedAt,
           rows: matching(await host.stored("transcript"), host.id, words).length,
           deliveries: await deliveries(),
         },
