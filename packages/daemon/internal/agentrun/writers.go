@@ -66,8 +66,6 @@ func (r *runner) claim(line written) error {
 	return err
 }
 
-// findWriters looks who wrote the messages that nobody had found when the last launcher ended, because the program
-// sends the conversation again before anybody looks for them.
 func (r *runner) findWriters(conversation string) {
 	for _, id := range r.journal.Unproven(conversation) {
 		message := r.journal.Message(id)

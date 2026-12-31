@@ -30,6 +30,7 @@ package journal
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -217,6 +218,13 @@ func short(title string) string {
 	return title
 }
 
+// Choice is a setting that a client chose. The program forgets it at its end. Request is what the program got.
+// Without a Setting it is the mode of session/set_mode.
+type Choice struct {
+	Setting string          `json:"setting,omitempty"`
+	Request json.RawMessage `json:"request"`
+}
+
 // Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
 // result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
 // characters.
@@ -393,15 +401,31 @@ func (j *Journal) Conversation() (Conversation, bool) {
 }
 
 // SetConversation records the conversation that the agent is in now. An open turn keeps the
-// conversation that it started in. Another conversation drops what Hold recorded.
+// conversation that it started in. Another conversation drops what Hold and Choose recorded.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if conversation.ID != s.Conversation.ID {
-			s.Held = nil
+			s.Held, s.Choices = nil, nil
 		}
 		s.Conversation = conversation
 		return nil
 	})
+}
+
+// Choose records a setting that a client chose, in the place of an earlier choice of the same setting.
+func (j *Journal) Choose(choice Choice) error {
+	return j.change(func(s *state, _ time.Time) error {
+		earlier := func(c Choice) bool { return c.Setting == choice.Setting }
+		s.Choices = append(slices.DeleteFunc(s.Choices, earlier), choice)
+		return nil
+	})
+}
+
+// Choices gives what Choose recorded in this conversation, the last one last.
+func (j *Journal) Choices() []Choice {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Choices)
 }
 
 // Hold records these jobs, each in the place of one with the same ID.

@@ -45,6 +45,7 @@ type state struct {
 	Messages     map[string]entry  `json:"messages,omitempty"`
 	Held         []Held            `json:"held,omitempty"`
 	Taking       []string          `json:"taking,omitempty"`
+	Choices      []Choice          `json:"choices,omitempty"`
 }
 
 type entry struct {

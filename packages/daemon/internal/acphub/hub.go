@@ -121,7 +121,9 @@ type Hub struct {
 
 	public  map[string]bool
 	private map[string]*client
-	unknown map[string][]json.RawMessage
+	unknown []waiting
+	waits   int
+	dropped bool
 }
 
 // New gives a hub that keeps its lines in files in dir.
@@ -130,7 +132,7 @@ func New(dir string, agent Agent, log *slog.Logger) *Hub {
 		agent: agent, log: log, name: uuid.NewString(), began: time.Now(),
 		lines: newLines(dir), changed: make(chan struct{}), state: make(map[topic]standing),
 		cursors: make(map[string]spoken),
-		public:  make(map[string]bool), private: make(map[string]*client), unknown: make(map[string][]json.RawMessage),
+		public:  make(map[string]bool), private: make(map[string]*client),
 	}
 }
 

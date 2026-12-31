@@ -408,6 +408,9 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 			return err
 		}
 	}
+	if err := r.chooseAgain(ctx, session); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID

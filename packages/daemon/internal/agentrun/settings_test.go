@@ -211,6 +211,68 @@ func TestNoClientChoosesThePlanMode(t *testing.T) {
 	})
 }
 
+func TestASettingThatAClientChoseHoldsAfterANewStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := settable(t)
+		writer := r.viewAs(ana, "write")
+		for _, step := range []struct{ method, name, value string }{
+			{acp.AgentMethodSessionSetConfigOption, "effort", "low"},
+			{acp.AgentMethodSessionSetMode, "", "default"},
+			{acp.AgentMethodSessionSetConfigOption, "model", "opus"},
+			{acp.AgentMethodSessionSetConfigOption, "effort", "max"},
+			{acp.AgentMethodSessionSetMode, "", "acceptEdits"},
+		} {
+			writer.sets(step.method, step.name, step.value)
+		}
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		before := len(r.agent.Requests())
+		r.launch()
+		if got, want := settingsIn(r.view("watch").joined), settingsAre("max", "acceptEdits", "opus"); got != want {
+			t.Errorf("after a new start the settings are %q, want %q", got, want)
+		}
+		var again []string
+		for _, request := range r.agent.Requests()[before:] {
+			if request.Method == acp.AgentMethodSessionSetConfigOption || request.Method == acp.AgentMethodSessionSetMode {
+				var asked struct {
+					Option string `json:"configId"`
+					Value  string `json:"value"`
+					Mode   string `json:"modeId"`
+				}
+				if err := json.Unmarshal(request.Params, &asked); err != nil {
+					t.Fatal(err)
+				}
+				again = append(again, asked.Option+"="+asked.Value+asked.Mode)
+			}
+		}
+		if want := []string{"mode=bypassPermissions", "model=opus", "effort=max", "=acceptEdits"}; !slices.Equal(again, want) {
+			t.Errorf("at the new start the program got %q, want %q", again, want)
+		}
+		watcher := r.view("watch")
+		pass(time.Minute)
+		if got := watcher.settings(); len(got) != 0 {
+			t.Errorf("the launcher's own question changed the settings to %q", got)
+		}
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.agent.Settings = map[string]string{"model": "haiku", "mode": "auto"}
+		r.launch()
+		if got, want := settingsIn(r.view("watch").joined), "mode=acceptEdits or plan, model=opus or plan"; got != want {
+			t.Errorf("with a program that does not have one of the settings they are %q, want %q", got, want)
+		}
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.opened = ""
+		r.launch()
+		if got, want := settingsIn(r.view("watch").joined), "mode=bypassPermissions or plan, model=haiku or plan"; got != want {
+			t.Errorf("in another conversation the settings are %q, want those of the start, %q", got, want)
+		}
+	})
+}
+
 func TestTheLaunchersQuestionWaitsForAChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)

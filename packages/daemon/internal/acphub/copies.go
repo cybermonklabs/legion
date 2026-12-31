@@ -3,9 +3,17 @@ package acphub
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	acp "github.com/coder/acp-go-sdk"
 )
+
+const maxWaiting = 1 << 20
+
+type waiting struct {
+	session string
+	params  json.RawMessage
+}
 
 func (h *Hub) sort(params json.RawMessage) (public bool) {
 	line := about(params)
@@ -18,7 +26,7 @@ func (h *Hub) sort(params json.RawMessage) (public bool) {
 			}})
 		}
 	case h.session != "" && line.Session != "" && !h.public[line.Session]:
-		h.unknown[line.Session] = append(h.unknown[line.Session], params)
+		h.wait(waiting{session: line.Session, params: params})
 		return false
 	default:
 		h.add(h.named(params))
@@ -35,11 +43,29 @@ func (h *Hub) sort(params json.RawMessage) (public bool) {
 	return !private
 }
 
+func (h *Hub) wait(line waiting) {
+	h.unknown, h.waits = append(h.unknown, line), h.waits+len(line.params)
+	for ; h.waits > maxWaiting; h.unknown = h.unknown[1:] {
+		oldest := h.unknown[0]
+		h.waits -= len(oldest.params)
+		if !h.dropped {
+			h.log.Error("lines of a session that the program did not name are dropped, and later ones without a word here", "session", oldest.session)
+		}
+		h.dropped = true
+	}
+}
+
 func (h *Hub) release(session string) {
-	waited := h.unknown[session]
-	delete(h.unknown, session)
-	for _, params := range waited {
-		h.sort(params)
+	var waited []waiting
+	h.unknown = slices.DeleteFunc(h.unknown, func(line waiting) bool {
+		if line.session != session {
+			return false
+		}
+		waited, h.waits = append(waited, line), h.waits-len(line.params)
+		return true
+	})
+	for _, line := range waited {
+		h.sort(line.params)
 	}
 }
 

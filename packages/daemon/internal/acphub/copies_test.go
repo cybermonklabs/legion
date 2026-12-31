@@ -3,6 +3,7 @@ package acphub_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -92,6 +93,38 @@ func TestALineOfAnUnknownSessionWaitsUntilItsPlaceIsKnown(t *testing.T) {
 			if l := watcher.line(); l.Update.Content.Text != want {
 				t.Fatalf("the client got %+v, want %q", l, want)
 			}
+		}
+	})
+}
+
+func TestTheLinesOfASessionThatNobodyNamesDoNotFillTheMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := copying(t)
+		watcher, _ := r.join("watch")
+		for i := range 20 {
+			r.words("nobody's", fmt.Sprintf("%d %s", i, strings.Repeat("x", 100<<10)))
+		}
+		r.words("child", "too early")
+		r.names(session, "child")
+		r.names(session, "nobody's")
+		var got []string
+		for range 13 {
+			text, _, _ := strings.Cut(watcher.line().Update.Content.Text, " x")
+			got = append(got, text)
+		}
+		if want := []string{"", "too early", "", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"}; !slices.Equal(got, want) {
+			t.Fatalf("the client got %q, want the last MiB of the lines that waited, %q", got, want)
+		}
+		watcher.silent()
+		for i := range 20 {
+			r.words("another", fmt.Sprintf("%d %s", i, strings.Repeat("x", 100<<10)))
+		}
+		r.names(session, "another")
+		if l := watcher.line(); l.Update.Content.Text != "" {
+			t.Fatalf("the client got %.20q before the session was named", l.Update.Content.Text)
+		}
+		if text := watcher.line().Update.Content.Text; !strings.HasPrefix(text, "10 ") {
+			t.Fatalf("the oldest line of the second session is %.20q, want 10: the lines of the first one have left", text)
 		}
 	})
 }
