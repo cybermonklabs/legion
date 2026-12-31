@@ -25,6 +25,7 @@ bun_test(
         "//:.github/scripts/release-codex-envoy-check-packed.sh",
         "//:.github/scripts/repo-paths.sh",
         "//:LICENSE",
+        "//packages/claude-envoy:package.json",
         "//packages/test-fixtures:srcs",
         "//tools/legion-cli-release/cmd/legion-cli-release",
         "//tools/legion-cli-release/internal/shipfixture:go",
