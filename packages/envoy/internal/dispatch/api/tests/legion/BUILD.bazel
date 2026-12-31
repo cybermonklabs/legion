@@ -81,6 +81,7 @@ go_test(
         "task_pull_binding_test.go",
         "task_review_comparison_test.go",
         "task_running_archive_test.go",
+        "task_stop_session_requests_test.go",
         "task_take_authority_test.go",
         "task_take_races_test.go",
         "workflow_cancel_reopen_launch_test.go",
