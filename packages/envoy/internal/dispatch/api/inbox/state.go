@@ -332,21 +332,28 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 	if err != nil {
 		return userAgentStateWrite{}, err
 	}
-	readReplies := make([]string, 0, len(input.ReadReplies))
-	for _, id := range input.ReadReplies {
-		parsed, err := uuid.Parse(id)
-		if err != nil {
-			return userAgentStateWrite{}, core.Errorf(apicode.InvalidState,
-				"read_replies: %q is not a message id", id)
-		}
-		readReplies = append(readReplies, parsed.String())
+	readReplies, err := parseReadReplies(input.ReadReplies)
+	if err != nil {
+		return userAgentStateWrite{}, err
 	}
-	slices.Sort(readReplies)
 	if _, err := model.ParseRoute("session:" + sessionID); err != nil {
 		return userAgentStateWrite{}, core.Errorf(apicode.InvalidState,
 			"session id %q is not one Dispatch can route", sessionID)
 	}
 	return userAgentStateWrite{clearedBefore: clearedBefore, readThrough: readThrough, readReplies: readReplies, pinned: input.Pinned}, nil
+}
+
+func parseReadReplies(named []string) ([]string, error) {
+	replies := make([]string, 0, len(named))
+	for _, id := range named {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			return nil, core.Errorf(apicode.InvalidState, "read_replies: %q is not a message id", id)
+		}
+		replies = append(replies, parsed.String())
+	}
+	slices.Sort(replies)
+	return replies, nil
 }
 
 func requireMarkableAgent(ctx context.Context, q core.Queryer, sessionID string, readReplies []string) error {
