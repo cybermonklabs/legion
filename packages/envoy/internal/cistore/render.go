@@ -127,7 +127,11 @@ func checkAppID(check Check) uint64 {
 	return id
 }
 
+// StatusRef is one commit status as the window's legacy record keeps it. ID is GitHub's id of
+// the status (empty in a record written before the record kept it); GitHub orders the statuses of
+// one context and one second by it.
 type StatusRef struct {
+	ID        string `json:"id,omitempty"`
 	Context   string `json:"context"`
 	State     string `json:"state"`
 	CreatedAt string `json:"created_at"`

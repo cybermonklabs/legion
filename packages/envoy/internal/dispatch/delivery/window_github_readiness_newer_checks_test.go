@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -411,6 +412,59 @@ func TestReadinessChecksCompareStatusesOfBothRecordsAndTiesOfOne(t *testing.T) {
 					{Context: "deploy", State: row.event.state, CreatedAt: row.event.at}}}); err != nil {
 					t.Fatal(err)
 				}
+			}
+			records := windowCheckRecords{settlement: settlement, view: view, viewCurrent: row.viewCurrent}
+			if got := readinessChecksNotBehind(checks, rules, records); got != row.notBehind {
+				t.Errorf("head checks showing deploy SUCCESS at 09:04 beside %s: not behind = %t, want %t", row.name, got, row.notBehind)
+			}
+		})
+	}
+}
+
+// TestReadinessChecksOrderStatusesOfOneSecondByGitHubsID: #7's readiness head checks show deploy
+// passing as GitHub created it at 09:04. Where every deploy status of 09:04 that the two records
+// hold carries GitHub's id, the newest of them by id is the one the head checks must show, in
+// either record and whether or not the event view is current: an older one counts for nothing.
+// Where one of them has no id, the second is decided as before (see
+// TestReadinessChecksCompareStatusesOfBothRecordsAndTiesOfOne).
+func TestReadinessChecksOrderStatusesOfOneSecondByGitHubsID(t *testing.T) {
+	t.Parallel()
+	shown := time.Date(2026, 12, 20, 9, 4, 0, 0, time.UTC)
+	rules := &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"deploy"}, Checks: mergewindow.BranchRules{Read: true}}
+	checks := &mergewindow.GitHubReadinessChecks{Commit: "h1", Contexts: []mergewindow.GitHubCheckEvidence{{Name: "deploy", State: "SUCCESS", At: shown}}}
+	type status struct {
+		context, state string
+		id             int64
+	}
+	const current, stale = true, false
+	for _, row := range []struct {
+		name          string
+		legacy, event status
+		viewCurrent   bool
+		notBehind     bool
+	}{
+		{"an event failure newer by id than a legacy success, in a stale view", status{"deploy", "success", 1}, status{"deploy", "failure", 2}, stale, false},
+		{"a legacy failure beside a current view with no deploy status", status{"deploy", "failure", 1}, status{"lint", "success", 2}, current, false},
+		{"a legacy failure older by id than an event success, in a stale view", status{"deploy", "failure", 1}, status{"deploy", "success", 2}, stale, true},
+		{"a legacy failure newer by id than an event success, in a current view", status{"deploy", "failure", 2}, status{"deploy", "success", 1}, current, false},
+		{"a legacy success newer by id than an event failure, in a current view", status{"deploy", "success", 2}, status{"deploy", "failure", 1}, current, true},
+		{"a legacy failure with an id beside an event success with none, in a current view", status{"deploy", "failure", 2}, status{"deploy", "success", 0}, current, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			legacyID := ""
+			if row.legacy.id != 0 {
+				legacyID = strconv.FormatInt(row.legacy.id, 10)
+			}
+			settlement, err := json.Marshal(windowSettlement{Summary: cistore.Summary{Statuses: []cistore.StatusRef{
+				{ID: legacyID, Context: row.legacy.context, State: row.legacy.state, CreatedAt: shown.Format(time.RFC3339)}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := json.Marshal(cievents.WindowChecks{Statuses: []cievents.WindowStatus{
+				{ID: row.event.id, Context: row.event.context, State: row.event.state, CreatedAt: shown}}})
+			if err != nil {
+				t.Fatal(err)
 			}
 			records := windowCheckRecords{settlement: settlement, view: view, viewCurrent: row.viewCurrent}
 			if got := readinessChecksNotBehind(checks, rules, records); got != row.notBehind {

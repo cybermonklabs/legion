@@ -66,9 +66,12 @@ func (r RunRef) concluded() string {
 	return r.Conclusion
 }
 
-// WindowStatus is one commit status as the window keeps it: its context, state and time. The
-// record keeps no creator of a status (INFRA-7179's spec v29), so the window holds none.
+// WindowStatus is one commit status as the window keeps it: GitHub's id of it (zero in a view
+// written before the view kept it), its context, state and time. GitHub orders the statuses of one
+// context and one second by the id. The record keeps no creator of a status (INFRA-7179's spec
+// v29), so the window holds none.
 type WindowStatus struct {
+	ID        int64     `json:"id,omitempty"`
 	Context   string    `json:"context"`
 	State     string    `json:"state"`
 	CreatedAt time.Time `json:"created_at"`
