@@ -228,6 +228,42 @@ test("exploratory mode can count a bare question and copies only the table it op
   ]);
 });
 
+// Fails if a question that cannot get a verified count of the sessions reads the sessions that such
+// a count records (up to 10,001 rows), or if a verified count stops reading and recording them.
+test("only a verified count of the sessions reads the sessions it counts", async () => {
+  const deps = fixture();
+  const firstRead = async (question: string, options: Parameters<typeof ask>[2] = {}) => {
+    const reads: string[][] = [];
+    const { answer: result, shown } = await ask(deps, question, {
+      ...options,
+      reader(model, request) {
+        reads.push(request.statements.map(({ name }) => name));
+        return readModel(model, request);
+      },
+    });
+    return { kind: result.kind, statements: reads[0], shown };
+  };
+  const explored = exploratory("SELECT count(*) AS n FROM experiment_sessions", "Two memberships.");
+  expect({
+    count: await firstRead("How many sessions are there?"),
+    exploratoryCount: await firstRead("Count sessions.", {
+      mode: "exploratory",
+      complete: explored,
+    }),
+    list: await firstRead("Which sessions were recorded?", {
+      complete: exploratory("SELECT host FROM experiment_sessions", "Two hosts."),
+    }),
+  }).toMatchObject({
+    count: {
+      kind: "verified",
+      statements: ["count", "counted"],
+      shown: { sessions: [expect.anything(), expect.anything()] },
+    },
+    exploratoryCount: { kind: "exploratory", statements: ["count"] },
+    list: { kind: "exploratory", statements: ["count"] },
+  });
+});
+
 // Fails if the issue tables remain available in the experiment copy even when absent from its prompt.
 test("experiment SQL cannot query issues or pull request events", async () => {
   const deps = fixture();

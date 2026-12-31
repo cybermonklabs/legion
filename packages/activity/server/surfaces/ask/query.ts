@@ -53,6 +53,7 @@ import {
   timeTables,
   transcriptEvidence,
   transcriptOrUnknown,
+  uncheckedCountNote,
 } from "./evidence";
 import { type Complete, gatewayModel } from "./gateway";
 import type { ParsedQuestion } from "./question";
@@ -426,11 +427,14 @@ export function createQuery({
     plan: Exclude<Plan["read"], "explore" | "unsupported">,
     pull: Plan
   ) {
+    // An answer that reads the links also records the sessions they count (see below).
+    const links = ["sessions", "transcript", "investigate", "evidence"].includes(plan);
     const needs = {
       count: true,
       keys: plan === "pulls" || plan === "investigate",
       issues: plan === "issues" || plan === "investigate",
-      sessions: ["sessions", "transcript", "investigate", "evidence"].includes(plan),
+      sessions: links,
+      linked: links,
       dispatch: ["dispatch", "investigate", "evidence"].includes(plan),
     };
     let all: Statements | undefined;
@@ -510,12 +514,17 @@ export function createQuery({
         break;
     }
     const parts = evidence.filter((item): item is Evidence => item !== undefined);
+    // The links' sentence says how many of them link to a withheld session, so a hold that
+    // withholds another one makes the saved answer wrong: the sessions of the links it counts as
+    // not withheld are checked on each later read.
+    const linked = needs.linked ? countedSessionsOf(at("linked")) : [];
+    if (linked.length) run.onSessionsShown?.(linked);
     return answer(
       run,
       read,
       countOf(at("count")),
       "verified",
-      parts.map((item) => item.text).join("\n\n"),
+      parts.map((item) => item.text).join("\n\n") + uncheckedCountNote(linked),
       parts
     );
   }
@@ -549,14 +558,23 @@ export function createQuery({
     };
   }
 
-  function experimentRead(run: QueryRun, scope: ExperimentScope, transcript = false) {
+  /** The first read of an experiment question: its count, with the sessions that a verified count
+   * records (`counted`) or the named session's membership (`transcript`). */
+  function experimentRead(
+    run: QueryRun,
+    scope: ExperimentScope,
+    also: "counted" | "transcript" | null
+  ) {
     return readOnce(run, (read) => {
       requireExperimentCoverage(read);
       const { db } = run.deps.model;
       const count = experimentCount(db, read, scope);
-      return transcript
-        ? [count, experimentSession(db, read, scope, run.parsed.sessions, run.parsed.sessionHost)]
-        : [count, experimentCountedSessions(db, read, scope)];
+      if (also === "transcript")
+        return [
+          count,
+          experimentSession(db, read, scope, run.parsed.sessions, run.parsed.sessionHost),
+        ];
+      return also === "counted" ? [count, experimentCountedSessions(db, read, scope)] : [count];
     });
   }
 
@@ -575,23 +593,27 @@ export function createQuery({
     const evidence = experimentCountEvidence(statement, scope, count);
     // The count says how many sessions are withheld, so a hold that withholds another one makes the
     // saved answer wrong: the sessions it counts as not withheld are checked on each later read.
-    if (countOf(count) > 0) run.onSessionsShown?.(countedSessionsOf(result.results.counted));
+    const counted = countOf(count) > 0 ? countedSessionsOf(result.results.counted) : [];
+    if (counted.length) run.onSessionsShown?.(counted);
     return answer(
       run,
       read,
       countOf(count),
       "verified",
-      evidence.text + missingExperimentNote(count),
+      evidence.text + missingExperimentNote(count) + uncheckedCountNote(counted),
       [evidence]
     );
   }
 
   async function answerExperiment(run: QueryRun, scope: ExperimentScope) {
     run.onReading();
-    const initial = experimentRead(run, scope);
+    const { text, named, focus, sessions } = run.parsed;
+    // Only a verified count of the sessions records the sessions it counts, so only a question
+    // that can get one reads them (up to one past the shown-session limit).
+    const counting = run.input.mode !== "exploratory" && bareSessionCount.test(text);
+    const initial = experimentRead(run, scope, counting ? "counted" : null);
     if (countOf(initial.result.results.count) === 0)
       return verifiedExperimentCount(run, scope, initial);
-    const { text, named, focus, sessions } = run.parsed;
     if (isBareCount(text, named, focus) || barePull.test(text) || evidenceRequest.test(text))
       throw new HttpError(
         422,
@@ -604,7 +626,7 @@ export function createQuery({
       sessions.length === 1 &&
       (run.parsed.sessionQuestion || (run.prior?.followable && transcriptRequest.test(text)));
     if (!namedTranscript) return explore(run, initial);
-    const snapshot = experimentRead(run, scope, true);
+    const snapshot = experimentRead(run, scope, "transcript");
     const { read, result } = snapshot;
     const count = countOf(result.results.count);
     if (count === 0) return verifiedExperimentCount(run, scope, snapshot);
@@ -694,7 +716,7 @@ export function createQuery({
       let explore: ReturnType<typeof selectionTables> | undefined;
       const answer =
         scope.kind === "experiments"
-          ? (prepared ?? experimentRead(run, scope))
+          ? (prepared ?? experimentRead(run, scope, null))
           : readOnce(run, (resolved) => {
               explore = selectionTables(resolved);
               const all = statements(run.deps.model.db, resolved, run.focus);

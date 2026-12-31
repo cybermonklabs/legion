@@ -1087,8 +1087,10 @@ test("the check of a withheld session looks up that session's memberships by hos
 });
 
 // Fails if a saved Ask answer's listed sessions are not checked against the holds, if a session of
-// another project counts as withheld, or if an answer that kept only its first read's withdrawal
-// revision and generation is still served after a hold or a new generation.
+// another project counts as withheld, if an answer that kept only its first read's withdrawal
+// revision and generation is still served after a hold, or after a new generation while a hold is
+// recorded, or if it is refused after a new generation while no hold is recorded: then no session
+// is withheld.
 test("an Ask answer's shown sessions, or its first read's snapshot, tell whether a hold now withholds what it showed", () => {
   using db = new Database(":memory:");
   migrate(db);
@@ -1113,5 +1115,9 @@ test("an Ask answer's shown sessions, or its first read's snapshot, tell whether
   db.run("DELETE FROM issue_timeline_project_holds");
   expect(check()).toEqual([false, false, false]);
   db.run("UPDATE generation SET id = 'g2'");
+  expect(check()).toEqual([false, false, false]);
+  db.run("INSERT INTO issue_timeline_project_holds VALUES ('ZZZ', 'w2', 1)");
   expect(check()).toEqual([false, false, true]);
+  db.run("DELETE FROM issue_timeline_project_holds");
+  expect(check()).toEqual([false, false, false]);
 });

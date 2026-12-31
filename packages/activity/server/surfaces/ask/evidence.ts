@@ -149,10 +149,21 @@ ORDER BY members.host, members.session_id`,
   };
 }
 
-/** The sessions that `experimentCountedSessions` read, for `StoreContext.onSessionsShown`. */
+/** The sessions that `experimentCountedSessions` or the `linked` statement read, for
+ * `StoreContext.onSessionsShown`. */
 export function countedSessionsOf(result: Result | undefined) {
-  if (!result) throw new Error("The experiment's counted sessions were not read.");
+  if (!result) throw new Error("The counted sessions were not read.");
   return result.rows.map((row) => countedSessionRow.parse(row));
+}
+
+/**
+ * The sentence for an answer whose count covers more sessions than a saved answer lists for its
+ * later checks: while a hold is recorded, a later publication or change of the holds refuses it.
+ * Empty for `counted` at or under the limit.
+ */
+export function uncheckedCountNote(counted: readonly unknown[]) {
+  if (counted.length <= shownSessionLimit) return "";
+  return ` This count covers more than ${shownSessionLimit.toLocaleString("en-GB")} sessions, too many for Activity to check one by one when the saved answer is read again. While a hold is recorded, Activity refuses the saved answer after the next refresh of the data or a change of the holds; ask again then.`;
 }
 
 export function experimentSession(
@@ -242,7 +253,7 @@ export function issueScopeOf(
 }
 
 export type Statements = Record<
-  "count" | "keys" | "issues" | "sessions" | "dispatch",
+  "count" | "keys" | "issues" | "sessions" | "linked" | "dispatch",
   ReadStatement
 >;
 
@@ -265,6 +276,12 @@ WHERE k.at >= $from AND k.at < $to AND k.id LIKE '${dispatchIdPattern}'`;
     limit,
   });
   let sessionStatement: ReadStatement | undefined;
+  let linkedStatement: ReadStatement | undefined;
+  // `sessions` counts the links that pass this filter and `linked` records their sessions, so both
+  // must filter the same way.
+  const sessionFilter = (alias: string) =>
+    `(json_array_length($sessions) = 0 OR lower(${alias}.session_id) IN (SELECT value FROM json_each($sessions)))
+  AND ($sessionHost IS NULL OR ${alias}.host = $sessionHost)`;
   return {
     count: statement("count", "SELECT count(*) AS count FROM selected", 1),
     keys: statement(
@@ -290,8 +307,7 @@ ORDER BY i.issue_key`,
   count(*) OVER () AS total, sum(m.withheld) OVER () AS withheldTotal
 FROM (SELECT l.*, ${withheldSessionSql(db, "l.host", "l.session_id")} AS withheld
   FROM ${linksInWindow(db, read.receipt.generation, "selected")} l) m
-WHERE (json_array_length($sessions) = 0 OR lower(m.session_id) IN (SELECT value FROM json_each($sessions)))
-  AND ($sessionHost IS NULL OR m.host = $sessionHost)
+WHERE ${sessionFilter("m")}
 ORDER BY EXISTS (
   SELECT 1 FROM activity a WHERE a.host = m.host AND a.session_id = m.session_id
     AND a.at >= $from AND a.at < $to
@@ -299,6 +315,20 @@ ORDER BY EXISTS (
         shown
       );
       return sessionStatement;
+    },
+    // The sessions of the links that `sessions` counts which are not withheld, up to one past the
+    // shown-session limit, built at its first read like `sessions`. An answer that gives the count
+    // records them as shown sessions, so a later read of it is refused once a hold withholds one
+    // of them (its sentence would then count too few withheld links).
+    get linked() {
+      linkedStatement ??= statement(
+        "linked",
+        `SELECT DISTINCT l.host, l.session_id FROM ${linksInWindow(db, read.receipt.generation, "selected")} l
+WHERE ${sessionFilter("l")} AND NOT (${withheldSessionSql(db, "l.host", "l.session_id")})
+ORDER BY l.host, l.session_id`,
+        shownSessionLimit + 1
+      );
+      return linkedStatement;
     },
     dispatch: {
       ...statement(

@@ -21,6 +21,7 @@ import { openReadModel } from "./model";
 import {
   holdIssueTimelineVisibility,
   restoreIssueTimelineVisibility,
+  shownSessionLimit,
 } from "./model/issue-timeline";
 import { withSelection } from "./selection";
 import { createSources } from "./sources";
@@ -963,6 +964,23 @@ async function settleAsk(id: string) {
   throw new Error(`The Ask job ${id} did not end.`);
 }
 
+/** Asks a question in the scope `query` and returns its complete answer's job ID and text. */
+async function savedAnswer(query: Record<string, string>, question: string) {
+  const id = await startAsk(query, { question });
+  const answer = await settleAsk(id);
+  expect(answer).toMatchObject({ status: 200, job: { status: "complete" } });
+  return { id, text: z.string().parse(answer.job.answer.text) };
+}
+
+/** The status and error code of a read of a saved Ask answer's status. */
+async function savedStatus(id: string) {
+  const response = await call("/api/ask/status", { id });
+  return { status: response.status, code: JSON.parse(response.text).error?.code ?? null };
+}
+
+const servedRead = { status: 200, code: null };
+const staleRead = { status: 409, code: "stale_generation" };
+
 // Fails if an experiment question that the Ask child answers over this model still ends with its
 // answer once a hold that covers its scope is recorded while the child answers: the main process
 // checks the recorded holds when the answer arrives. The same question without the hold ends with
@@ -1270,6 +1288,95 @@ test("a saved count of an experiment's sessions is refused once a hold withholds
     service.answerAsk(undefined);
     restoreIssueTimelineVisibility(service.db, ["DEMO"]);
     unlink();
+  }
+});
+
+// Fails if a saved count of more than 10,000 experiment sessions, which keeps only its first
+// read's withdrawal revision and generation, is refused after a publication while no hold is
+// recorded (no session is withheld then), or if it does not say that while a hold is recorded a
+// publication or a change of the holds refuses it. Control: a hold recorded after the publication
+// refuses it, and the release serves it again.
+test("a saved count of more than 10,000 experiment sessions is served after a publication while no hold is recorded", async () => {
+  const bulk = `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${shownSessionLimit})`;
+  service.db.run(
+    `${bulk} INSERT INTO experiment_memberships (experiment_id, host, session_id, title, role, started_at, ended_at, evidence)
+     SELECT 'exp-bulk', m.host, 'bulk-' || n.i, m.title, m.role, m.started_at, m.ended_at, m.evidence
+     FROM n, experiment_memberships m WHERE m.experiment_id = 'exp-free' AND m.session_id = 'free-run'`
+  );
+  service.db.run(
+    `${bulk} INSERT INTO session_spans (host, session_id, from_at, to_at)
+     SELECT s.host, 'bulk-' || n.i, s.from_at, s.to_at FROM n, session_spans s WHERE s.session_id = 'free-run'`
+  );
+  const generation = service.generation();
+  try {
+    service.answerAsk(runQuery);
+    const { id, text } = await savedAnswer({ experiment: "exp-bulk" }, "How many sessions ran?");
+    expect(text).toContain(`${shownSessionLimit + 1} sessions`);
+    expect(text).toContain(
+      "This count covers more than 10,000 sessions, too many for Activity to check one by one when the saved answer is read again. While a hold is recorded, Activity refuses the saved answer after the next refresh of the data or a change of the holds; ask again then."
+    );
+    expect(await savedStatus(id)).toEqual(servedRead);
+    service.db.query("UPDATE generation SET id = ?").run(`${generation}-later`);
+    expect(await savedStatus(id)).toEqual(servedRead);
+    holdIssueTimelineVisibility(service.db, service.generation(), ["ZZZ"]);
+    expect(await savedStatus(id)).toEqual(staleRead);
+    restoreIssueTimelineVisibility(service.db, ["ZZZ"]);
+    expect(await savedStatus(id)).toEqual(servedRead);
+  } finally {
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["ZZZ"]);
+    service.db.query("UPDATE generation SET id = ?").run(generation);
+    service.db.run("DELETE FROM experiment_memberships WHERE experiment_id = 'exp-bulk'");
+    service.db.run("DELETE FROM session_spans WHERE session_id LIKE 'bulk-%'");
+  }
+});
+
+// Fails if a saved answer whose sentence counts the issue–session links, none of them to a withheld
+// session, is still served after a hold withholds a linked session that the answer does not show:
+// here an untitled one, which links to OTHER-1 and to an issue of no known project. Its sentence
+// would then count too few withheld links. An answer given during the hold counts that link as
+// withheld and is served; after the release both are served.
+test("a saved count of issue–session links is refused once a hold withholds a linked session it does not show", async () => {
+  const session = "untitled-run";
+  service.db
+    .query(
+      `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+       SELECT k.value, m.host, ?1, NULL, m.role, m.started_at, m.ended_at, m.evidence
+       FROM memberships m, json_each('["OTHER-1","GHOST-9"]') k
+       WHERE m.session_id = 'shared-run' AND m.issue_key = 'OTHER-1'`
+    )
+    .run(session);
+  service.db
+    .query(
+      `INSERT INTO session_spans (host, session_id, from_at, to_at)
+       SELECT host, ?1, from_at, to_at FROM session_spans WHERE session_id = 'shared-run'`
+    )
+    .run(session);
+  // A question about one issue reads its issue–session links without a model.
+  const linked = () => savedAnswer({ root: "OTHER-1" }, "What happened on OTHER-1?");
+  try {
+    service.answerAsk(runQuery);
+    const before = await linked();
+    expect(before.text).toContain("recorded issue–session links overlap the window.");
+    expect(before.text).not.toContain("withheld");
+    expect(await savedStatus(before.id)).toEqual(servedRead);
+    holdIssueTimelineVisibility(service.db, service.generation(), ["ZZZ"]);
+    expect(await savedStatus(before.id)).toEqual(staleRead);
+    const during = await linked();
+    expect(during.text).toContain(
+      "1 of them links to a session whose title and transcript are withheld because access to a project was withdrawn."
+    );
+    expect(await savedStatus(during.id)).toEqual(servedRead);
+    restoreIssueTimelineVisibility(service.db, ["ZZZ"]);
+    expect([await savedStatus(before.id), await savedStatus(during.id)]).toEqual([
+      servedRead,
+      servedRead,
+    ]);
+  } finally {
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["ZZZ"]);
+    service.db.query("DELETE FROM memberships WHERE session_id = ?").run(session);
+    service.db.query("DELETE FROM session_spans WHERE session_id = ?").run(session);
   }
 });
 

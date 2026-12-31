@@ -106,16 +106,14 @@ export function withdrawnIssues(db: Database, keys: readonly string[]): Set<stri
 }
 
 /**
- * SQL that is true for a session, named by the `host` and `session` expressions, that links in
- * `memberships` to an issue that a recorded hold withdraws, as `withdrawnIssues` decides: its
- * title and transcript are withheld in every scope. The SQL reads the holds itself, so it decides
- * by the holds of the read that runs it, also when it was built before a hold was recorded; while
- * no hold is recorded it reads no membership.
+ * The SQL of the recorded holds: `anyHeld` is true while any hold is recorded, `legacyHeld` while
+ * the legacy hold is, and `heldProject` when the project of `held_issue` is held. Null when the
+ * model has no hold tables.
  */
-export function withheldSessionSql(db: Database, host: string, session: string): string {
+function holdSql(db: Database) {
   const legacy = hasModelObject(db, "issue_timeline_visibility_hold");
   const projectHolds = hasModelObject(db, "issue_timeline_project_holds");
-  if (!legacy && !projectHolds) return "0";
+  if (!legacy && !projectHolds) return null;
   const legacyHeld = legacy
     ? "EXISTS (SELECT 1 FROM issue_timeline_visibility_hold h JOIN generation g ON g.id = h.generation_id)"
     : "0";
@@ -125,6 +123,20 @@ export function withheldSessionSql(db: Database, host: string, session: string):
   const heldProject = projectHolds
     ? "held_issue.project IN (SELECT project FROM issue_timeline_project_holds WHERE active = 1)"
     : "0";
+  return { anyHeld, legacyHeld, heldProject };
+}
+
+/**
+ * SQL that is true for a session, named by the `host` and `session` expressions, that links in
+ * `memberships` to an issue that a recorded hold withdraws, as `withdrawnIssues` decides: its
+ * title and transcript are withheld in every scope. The SQL reads the holds itself, so it decides
+ * by the holds of the read that runs it, also when it was built before a hold was recorded; while
+ * no hold is recorded it reads no membership.
+ */
+export function withheldSessionSql(db: Database, host: string, session: string): string {
+  const holds = holdSql(db);
+  if (!holds) return "0";
+  const { anyHeld, legacyHeld, heldProject } = holds;
   return `(CASE WHEN ${anyHeld} THEN EXISTS (SELECT 1 FROM memberships held_link
     LEFT JOIN issues held_issue ON held_issue.issue_key = held_link.issue_key
     WHERE held_link.host = ${host} AND held_link.session_id = ${session}
@@ -157,10 +169,11 @@ export function withheldSessions(
 
 /**
  * The sessions whose title or transcript an Ask answer shows (and those that its count of an
- * experiment's sessions reports as not withheld), listed when there are at most
- * `shownSessionLimit` of them. Past that, the answer keeps only its first read's withdrawal
- * `revision` (of all projects) and `generation`, so any later hold, release or publication counts
- * as a change that may withhold one of them.
+ * experiment's sessions or of issue–session links reports as not withheld), listed when there are
+ * at most `shownSessionLimit` of them. Past that, the answer keeps only its first read's withdrawal
+ * `revision` (of all projects) and `generation`. While no hold is recorded no session is withheld;
+ * while one is, any later hold, release or publication counts as a change that may withhold one
+ * of them.
  */
 export type ShownSessions =
   | { sessions: [host: string, sessionId: string][] }
@@ -178,6 +191,10 @@ export function answerWithholds(db: Database, shown: ShownSessions): boolean {
         shown.sessions.map(([host, sessionId]) => ({ host, sessionId }))
       ).size > 0
     );
+  // With no hold recorded no session is withheld, whichever generation the answer read.
+  const holds = holdSql(db);
+  if (!holds || db.query<{ held: number }, []>(`SELECT ${holds.anyHeld} AS held`).get()?.held !== 1)
+    return false;
   const generation = db.query<{ id: string | null }, []>("SELECT id FROM generation").get()?.id;
   return generation !== shown.generation || issueTimelineVisibility(db).revision !== shown.revision;
 }
