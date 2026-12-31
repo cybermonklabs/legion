@@ -102,8 +102,8 @@ func expectTrade(t *testing.T, what string, status int, body map[string]any, wan
 	switch {
 	case wantStatus == http.StatusOK && (status != http.StatusOK || body["access_token"] == nil):
 		t.Errorf("%s = %d %v %q, want 200 and an access token", what, status, body["error"], description)
-	case wantStatus != http.StatusOK && (status != wantStatus || body["error"] != code || body["access_token"] != nil || !strings.Contains(description, says)):
-		t.Errorf("%s = %d %v %q, want %d %s with no access token, saying %q", what, status, body["error"], description, wantStatus, code, says)
+	case wantStatus != http.StatusOK && (status != wantStatus || body["error"] != code || body["access_token"] != nil || body[oauthwire.ExtraAuthority] != nil || !strings.Contains(description, says)):
+		t.Errorf("%s = %d %v %q, want %d %s with no access token and no authority, saying %q", what, status, body["error"], description, wantStatus, code, says)
 	}
 }
 
