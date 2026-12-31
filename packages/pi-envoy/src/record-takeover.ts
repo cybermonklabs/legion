@@ -15,6 +15,7 @@ import {
   decodeHostRecord,
   type HostRead,
   type HostRecord,
+  hostRecord,
   type LegacyEvidence,
   type RecordView,
   type TakeoverCheckpoint,
@@ -34,7 +35,6 @@ import {
   type EntryRecords,
   entryLocation,
   entryReceipt,
-  hostRecord,
   type JournalSurvey,
   type StoredRow,
   tagOf,
@@ -106,7 +106,7 @@ type PlacedTrace = readonly [ordinal: number, trace: LegacyTrace<StoredRow>];
 
 function personTraces(
   { sessionId }: Binding,
-  { entries, tagged, copiedThrough }: JournalSurvey,
+  { entries, tagged, copiedThrough, olderCopiedThrough }: JournalSurvey,
   cards: readonly PrintedCard[],
   now: number
 ): ReadonlyMap<string, readonly LegacyTrace<StoredRow>[]> {
@@ -118,7 +118,7 @@ function personTraces(
       typeof data === "object" && data !== null && "attempt" in data ? data.attempt : undefined;
     if (id === undefined || typeof attempt !== "number") continue;
     if (!Number.isSafeInteger(attempt) || attempt < 1) continue;
-    if (copiedThrough >= 0) {
+    if (copiedThrough >= 0 || ordinal <= olderCopiedThrough) {
       const following = entries.slice(ordinal + 1);
       const next = following.findIndex(
         (candidate) =>
@@ -208,6 +208,7 @@ function olderCommands(
 
 function copiedFollows(binding: Binding, entries: readonly unknown[]): LedgerState | undefined {
   const records: RecordView["records"][number][] = [];
+  const taken = new Set<string>();
   for (const entry of entries) {
     const data = customData(entry, REPLAY_STATE_ENTRY);
     const state = data === undefined ? undefined : LedgerStateSchema.safeParse(data);
@@ -222,9 +223,11 @@ function copiedFollows(binding: Binding, entries: readonly unknown[]): LedgerSta
     for (const raw of hostRecordsFromEntry(entry) ?? []) {
       if (stringField(raw, "kind") !== "follow-change") continue;
       const decoded = decodeHostRecord(raw);
-      if (decoded.kind === "found" && decoded.value.record?.kind === "follow-change") {
-        records.push(decoded.value);
-      }
+      if (decoded.kind !== "found" || decoded.value.record?.kind !== "follow-change") continue;
+      const { id } = decoded.value.record;
+      if (taken.has(id)) continue;
+      taken.add(id);
+      records.push(decoded.value);
     }
   }
   return savedFollows({ records }).state;
