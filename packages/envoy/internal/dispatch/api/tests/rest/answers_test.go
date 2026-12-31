@@ -484,6 +484,38 @@ func TestARootPageForAReaderWhoMayNotReadEveryProjectComparesNoItemWithEachIssue
 	}
 }
 
+func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEveryProject(t *testing.T) {
+	t.Parallel()
+	f := seedAnswersOverATree(t)
+	apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec")
+	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	if _, err := f.database.Pool.Exec(t.Context(), `vacuum analyze person_answers`); err != nil {
+		t.Fatalf("mark the pages of person_answers visible: %v", err)
+	}
+	for _, route := range []string{"/api/v1/me/answers", "/api/v2/me/answers"} {
+		apitest.RequireTaken(t, "GET "+route, apitest.DispatchRequest(t, f.handler, http.MethodGet, route+"?limit=10", nil, "alice"), http.StatusOK)
+		sent := f.recorder.Matching("from person_answers mine")
+		statement := sent[len(sent)-1]
+		raw := apitest.PlanWithoutSeqScans(t, f.database, statement.SQL, statement.Args...)
+		var plan apitest.PlanNode
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			t.Fatalf("decode the plan of GET %s: %v", route, err)
+		}
+		scans := 0
+		for nodes := []apitest.PlanNode{plan}; len(nodes) > 0; nodes = append(nodes[1:], nodes[0].Plans...) {
+			if node := nodes[0]; node.Relation == "person_answers" {
+				scans++
+				if node.NodeType != "Index Only Scan" || node.IndexName != "person_answers_page" {
+					t.Errorf("GET %s reads person_answers by %s %s, want person_answers_page alone", route, node.NodeType, node.IndexName)
+				}
+			}
+		}
+		if scans != 2 || !strings.Contains(statement.SQL, "'sees'") {
+			t.Errorf("GET %s: %d scans of person_answers, want the count's and the page's, of a reader who may not read every project: %s", route, scans, raw)
+		}
+	}
+}
+
 func TestMyAnswersFiltersByThroughToken(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFilterFixture(t)
