@@ -23,11 +23,11 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 }
 
 // leaveHolding is leave where the caller knows whether this leave's writer is one whose move holds
-// what the leave reaches. R36 gives those writers: only a person or the project's controller can
-// remove the label, and Dispatch refuses the rest with 403. A leave from any other mover is an
-// internal park, which keeps the runs beneath the issue for its return, as a release for want of a
-// slot does. seq is the Dispatch sequence of the issue's own event that made the stop, zero where
-// the caller does not know it (see record.StopInput.BySeq).
+// what the leave reaches. R36 gives those writers: each writer whose move out of the workflow Dispatch
+// accepted, and for the label only a person or the project's controller, since Dispatch refuses the rest
+// with 403. Legion's own write of a status is an internal park, which keeps the runs beneath the issue
+// for its return, as a release for want of a slot does. seq is the Dispatch sequence of the issue's own
+// event that made the stop, zero where the caller does not know it (see record.StopInput.BySeq).
 func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, holds bool, seq int64, nativeRetros ...claim.Token) error {
 	if !holds || !stopsWork(status) {
 		return e.leave(ctx, tx, issue, status, by, nativeRetros...)

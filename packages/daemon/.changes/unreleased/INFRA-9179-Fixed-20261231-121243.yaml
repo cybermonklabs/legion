@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A session's move of an issue to the backlog now stops the work of the issue's open descendants, as a
+  person's move does. Previously Legion marked the descendants stopped and left them at work unless a
+  person or the project's controller made the move.
+time: 2026-12-31T12:12:43Z
+custom:
+  Issue: INFRA-9179
