@@ -1,6 +1,6 @@
 --- a/packages/envoy/cmd/listener/role_pass.go
 +++ b/packages/envoy/cmd/listener/role_pass.go
-@@ -167,7 +167,6 @@
+@@ -169,7 +169,6 @@
  		p.settle(p.subscribe)
  		return nil
  	})
