@@ -215,7 +215,7 @@ func resultIndexAtCall(err error) (*core.RuleAtCall, error) {
 }
 
 func (s *server) resolveResultCheckForStep(ctx context.Context, q core.Queryer, caller core.RuleCaller, key, value string) (resolvedCheck, error) {
-	if caller.Project.Key() == "" || caller.Viewer.Reads(caller.Project.Key()) {
+	if caller.Project == "" || caller.Viewer.Reads(caller.Project) {
 		return s.resolveCheckRows(ctx, q, key, caller.Project, value)
 	}
 	read, readErr := s.resolveCheckRows(core.WithHeldViewer(ctx, caller.Viewer), q, key, caller.Project, value)

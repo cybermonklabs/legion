@@ -119,6 +119,14 @@ type InvocationRefusalWriterForTest = invocationRefusalWriter
 
 func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
 
+const InvocationStateAnsweredForTest = invocationStateAnswered
+
+const InvocationStateCommittedForTest = invocationStateCommitted
+
+const InvocationStateInFlightForTest = invocationStateInFlight
+
+const InvocationStateRecoveredForTest = invocationStateRecovered
+
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
 func LayerJudgementAtCallForTest(v *layerJudgement) *core.RuleAtCall { return v.atCall }
@@ -275,10 +283,7 @@ var ServerBearerSessionActorForTest = (*server).BearerSessionActor
 var ServerCallerPrincipalForTest = (*server).callerPrincipal
 
 func ServerCallerProjectFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
-	return func(r *http.Request) (string, bool, error) {
-		tie, err := v.CallerProject(r)
-		return tie.Key(), tie.Tied(), err
-	}
+	return v.CallerProject
 }
 
 func ServerCallerSessionFuncForTest(v *server) func(r *http.Request) (string, bool, error) {

@@ -32,12 +32,8 @@ func heldToOneProject(caller ciphertoken.Caller) bool {
 	return (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 }
 
-func lostEveryProject(caller ciphertoken.Caller) bool {
-	return len(caller.Projects) == 0 && len(caller.RefusedProjects()) > 0
-}
-
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
-	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Lost: lostEveryProject(caller), Broker: true}
+	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Broker: true}
 	if heldToOneProject(caller) {
 		use.Project = caller.Projects[0]
 	}
@@ -53,7 +49,7 @@ func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 		use.Person = model.CanonicalLogin(*caller.Owner)
 	}
 	if caller.Credential != nil {
-		use.Projects, use.Lost = caller.Credential.Projects, caller.Credential.LostProjects
+		use.Projects = caller.Credential.Projects
 	}
 	return s.recordSessionUse(ctx, use)
 }
@@ -78,7 +74,7 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) err
 	ctx = store.WithSystemWork(store.WithoutBeforeCommit(ctx))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
 	if err != nil {
-		if s.knownPublic(ctx, s.Deps.Store.Pool) {
+		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 				"session", use.Session, "reason", reason, "count", s.SessionRecords.miss("use", reason), "error", err)
@@ -107,10 +103,10 @@ func missedRecordReason(err error) string {
 	return "error"
 }
 
-func (s *Server) knownPublic(ctx context.Context, q store.Queryer) bool {
+func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store.SessionUse) bool {
 	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
-	required, err := access.RecipientAccessRequired(ctx, q)
+	required, err := access.SessionUseRequired(ctx, q, use)
 	return err == nil && !required
 }
 
@@ -203,7 +199,7 @@ func (records *sessionRecords) recorded(use store.SessionUse) bool {
 	records.order.MoveToFront(element)
 	last := element.Value.(*sessionRecord).use
 	return last.Session == use.Session && last.Person == use.Person && last.Project == use.Project &&
-		last.Lost == use.Lost && last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
+		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
 }
 
 func (records *sessionRecords) miss(what, reason string) int {

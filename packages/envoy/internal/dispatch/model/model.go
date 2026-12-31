@@ -124,9 +124,8 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. LostProjects is a broker token that listed projects and may reach none of them any
-// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
-// this package's callers and its tests rely on.
+// only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
+// tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -145,7 +144,6 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
-	LostProjects         bool
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -362,6 +360,26 @@ type Anchor struct {
 // NamesNoBlock says that the anchor is one of no block. A nil anchor is not.
 func (a *Anchor) NamesNoBlock() bool {
 	return a != nil && (a.BlockID == nil || *a.BlockID == "")
+}
+
+// AnchorRefresh is a refresh of an anchor: the anchor that it left, the block id that it cleared, or
+// "", and whether the anchor was orphaned before it.
+type AnchorRefresh struct {
+	Anchor         Anchor
+	ClearedBlockID string
+	OrphanedBefore bool
+}
+
+// AnchorRefreshOf is the refresh that took an anchor from before to after, and whether it changed
+// the anchor's quote, orphaned flag or block id. It records the block id the refresh cleared, where
+// before named a block and after names none, and whether before was orphaned.
+func AnchorRefreshOf(before, after Anchor) (AnchorRefresh, bool) {
+	refresh := AnchorRefresh{Anchor: after, OrphanedBefore: before.Orphaned}
+	if held := before.BlockID; held != nil && *held != "" && after.BlockID == nil {
+		refresh.ClearedBlockID = *held
+	}
+	sameBlock := (before.BlockID == nil) == (after.BlockID == nil) && (before.BlockID == nil || *before.BlockID == *after.BlockID)
+	return refresh, before.Quote != after.Quote || before.Orphaned != after.Orphaned || !sameBlock
 }
 
 // DecodeAnchor decodes a stored anchor row, reading artifact_id only where the stored value is a
@@ -1017,6 +1035,8 @@ type AskEventPayload struct {
 	Quiet           bool     `json:"quiet,omitempty"`
 	ThreadLogins    []string `json:"thread_logins,omitzero"`
 	ScopeArtifactID string   `json:"scope_artifact_id,omitempty"`
+	ClearedBlockID  string   `json:"cleared_block_id,omitempty"`
+	OrphanedBefore  *bool    `json:"orphaned_before,omitempty"`
 	Under           string   `json:"under,omitempty"`
 }
 
@@ -1699,6 +1719,8 @@ type CommentEventPayload struct {
 	ReferenceChangesPayload
 	ThreadLogins   []string        `json:"thread_logins,omitzero"`
 	RenamedVersion *RenamedVersion `json:"renamed_version,omitempty"`
+	ClearedBlockID string          `json:"cleared_block_id,omitempty"`
+	OrphanedBefore *bool           `json:"orphaned_before,omitempty"`
 	Under          string          `json:"under,omitempty"`
 }
 

@@ -5,6 +5,7 @@ package documents_test
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"maps"
 	"net/http"
 	"net/url"
@@ -496,15 +497,13 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 const paragraphsOnlyManifest = 19
 
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestSavedPlanVersionConcealsANowPrivateQualifiedNeed(t *testing.T) {
+func TestSavedPlanVersionPreservesANowPrivateQualifiedNeed(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
-	privateIssue := rig.Issue(t, apitest.PrivateTestProject, "Producer that will become private", nil)
+	const privateTask = "later-private-build"
+	privateIssue := testserver.PrivatePlanProducer(t, rig, privateTask)
 	publicIssue := rig.Issue(t, apitest.BrokerTestProject, "Producer that will stay public", nil)
 	consumer := rig.Issue(t, apitest.BrokerTestProject, "Consumer of both tasks", nil)
-	const privateTask = "later-private-build"
-	testserver.CreateIssueDocument(t, rig.Handler, privateIssue, "plan.md",
-		":::plan_task{#"+privateTask+" role=\"implementer\"}\nBuild the first input.\n:::\n")
 	testserver.CreateIssueDocument(t, rig.Handler, publicIssue, "plan.md",
 		":::plan_task{#public-build role=\"implementer\"}\nBuild the second input.\n:::\n")
 	privateRef := "dispatch://" + privateIssue + "/artifact/plan-md#b-" + privateTask
@@ -512,7 +511,7 @@ func TestSavedPlanVersionConcealsANowPrivateQualifiedNeed(t *testing.T) {
 	const introduction = "The delivery plan stays public."
 	const taskBody = "Assemble both inputs for delivery."
 	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md",
-		introduction+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\n"+taskBody+"\n:::\n")
+		introduction+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\" issue=\"dispatch://"+privateIssue+"\"}\n"+taskBody+"\n:::\n")
 	apitest.EditToVersion(t, rig.Handler, plan.ID, 2, map[string]any{
 		"op": "replace", "find": taskBody, "with": "Deliver the assembled result.",
 	})
@@ -546,19 +545,13 @@ func TestSavedPlanVersionConcealsANowPrivateQualifiedNeed(t *testing.T) {
 				}
 				response := rig.Serve(request)
 				apitest.RequireTaken(t, "read the saved plan version", response, http.StatusOK)
+				testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 				checkText := func(part, text string) {
 					t.Helper()
-					for _, kept := range []string{introduction, taskBody, publicRef} {
+					for _, kept := range []string{introduction, taskBody, publicRef, privateRef, "dispatch://" + privateIssue + `"`} {
 						if !strings.Contains(text, kept) {
 							t.Errorf("%s lost %q: %s", part, kept, text)
 						}
-					}
-					if seesPrivate {
-						if !strings.Contains(text, privateRef) {
-							t.Errorf("%s lost the authorized producer pointer %q: %s", part, privateRef, text)
-						}
-					} else if strings.Contains(text, privateIssue) || strings.Contains(text, privateTask) {
-						t.Errorf("%s discloses the now-private producer pointer %q: %s", part, privateRef, text)
 					}
 				}
 				if read.download {
@@ -588,21 +581,17 @@ func TestSavedPlanVersionConcealsANowPrivateQualifiedNeed(t *testing.T) {
 					if block.ID != "assemble" || attributes["role"] != "implementer" {
 						t.Errorf("consumer task changed: %+v", block)
 					}
-					wantNeeds := publicRef
-					if seesPrivate {
-						wantNeeds = privateRef + " " + publicRef
-					}
+					wantNeeds := privateRef + " " + publicRef
 					if got := attributes["needs"]; got != wantNeeds {
 						t.Errorf("consumer task needs = %q, want %q", got, wantNeeds)
+					}
+					if got, want := attributes["issue"], "dispatch://"+privateIssue; got != want {
+						t.Errorf("consumer task issue = %q, want %q", got, want)
 					}
 					if block.From < 0 || block.To > len(answer.Markdown) || block.From >= block.To ||
 						!strings.Contains(answer.Markdown[block.From:block.To], taskBody) {
 						t.Errorf("consumer task byte range [%d,%d) does not span its body in %q", block.From, block.To, answer.Markdown)
 					}
-				}
-				if !seesPrivate && (strings.Contains(response.Body.String(), privateIssue) ||
-					strings.Contains(response.Body.String(), privateTask)) {
-					t.Errorf("version response discloses the now-private producer pointer %q", privateRef)
 				}
 			})
 		}
@@ -621,14 +610,12 @@ func TestSavedPlanVersionConcealsANowPrivateQualifiedNeed(t *testing.T) {
 }
 
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
+func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
-	producer := rig.Issue(t, apitest.PrivateTestProject, "Historical producer", nil)
+	producer := testserver.PrivatePlanProducer(t, rig, "private-build")
 	public := rig.Issue(t, apitest.BrokerTestProject, "Still-visible producer", nil)
 	consumer := rig.Issue(t, apitest.BrokerTestProject, "Historical consumer", nil)
-	testserver.CreateIssueDocument(t, rig.Handler, producer, "plan.md",
-		":::plan_task{#private-build role=\"implementer\"}\nBuild the first input.\n:::\n")
 	testserver.CreateIssueDocument(t, rig.Handler, public, "plan.md",
 		":::plan_task{#public-build role=\"implementer\"}\nBuild the second input.\n:::\n")
 	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-private-build"
@@ -640,16 +627,16 @@ func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
 	const introduction = "The delivery plan is public."
 	const oldBody = "Combine the original inputs."
 	const newBody = "Use the remaining input."
-	const task = ":::plan_task{#assemble role=\"implementer\" needs=\"%s\"}\n%s\n:::\n"
+	const task = ":::plan_task{#assemble role=\"implementer\" needs=\"%s\" issue=\"dispatch://%s\"}\n%s\n:::\n"
 	owner := "/api/v1/issues/" + consumer
 	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md",
-		introduction+"\n\n"+fmt.Sprintf(task, privateRef+" "+publicRef, oldBody))
+		introduction+"\n\n"+fmt.Sprintf(task, privateRef+" "+publicRef, producer, oldBody))
 	apitest.RequireIndexedAt(t, rig.Database, plan.ID, 1)
 	testserver.SettleServed(t, rig.Served)
 	cut := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
 	updated := apitest.UploadDocument(t, rig.Handler, owner, "plan.md",
-		introduction+"\n\n"+fmt.Sprintf(task, publicRef, newBody))
+		introduction+"\n\n"+fmt.Sprintf(task, publicRef, producer, newBody))
 	if updated.Artifact.ID != plan.ID || updated.Version.Number != 2 {
 		t.Fatalf("the second upload answered artifact %s version %d, want %s version 2",
 			updated.Artifact.ID, updated.Version.Number, plan.ID)
@@ -664,7 +651,7 @@ func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
 		{"text-with-blocks-at-cut", testserver.WithAsOf(t, textPath+"?blocks=true", cut)},
 		{"blocks-at-cut", testserver.WithAsOf(t, owner+"/artifacts/plan-md/blocks", cut)},
 		{"pinned-block", "/api/v1/references?view=node&to=" + url.QueryEscape(pinnedRef)},
-		{"pinned-reference-target", apitest.ReferenceTargetsOf(pinnedRef)},
+		{"pinned-reference-target", apitest.ReferenceTargetsOf(pinnedRef, privateRef, "dispatch://"+producer)},
 	}
 	var savedToken string
 	checkReads := func(t *testing.T, token string, seesPrivate bool) {
@@ -678,19 +665,20 @@ func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
 					if !strings.Contains(text, oldBody) || !strings.Contains(text, publicRef) || strings.Contains(text, newBody) {
 						t.Errorf("the historical text lost the old body or visible dependency: %q", text)
 					}
-					if seesPrivate && !strings.Contains(text, privateRef) {
-						t.Errorf("the historical text lost the authorized pointer %q: %q", privateRef, text)
+					if !strings.Contains(text, privateRef) {
+						t.Errorf("the historical text lost the typed pointer %q: %q", privateRef, text)
+					}
+					if !strings.Contains(text, `issue="dispatch://`+producer+`"`) {
+						t.Errorf("the historical text lost the typed issue attribute: %q", text)
 					}
 				}
 				checkBlocks := func(blocks []model.ArtifactBlock) {
 					t.Helper()
 					block := apitest.OnlyBlock(t, apitest.VersionBlocksAnswer{Blocks: &blocks}, "plan_task")
 					attrs := blockAttributes(block)
-					wantNeeds := publicRef
-					if seesPrivate {
-						wantNeeds = privateRef + " " + publicRef
-					}
-					if block.ID != "assemble" || attrs["role"] != "implementer" || attrs["needs"] != wantNeeds {
+					wantNeeds := privateRef + " " + publicRef
+					if block.ID != "assemble" || attrs["role"] != "implementer" || attrs["needs"] != wantNeeds ||
+						attrs["issue"] != "dispatch://"+producer {
 						t.Errorf("historical task block = %+v, want assemble with role implementer and needs %q", block, wantNeeds)
 					}
 				}
@@ -724,15 +712,24 @@ func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
 					checkText(node.Pin.Text)
 				case "pinned-reference-target":
 					targets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, response).Targets
-					if len(targets) != 1 || targets[0].Ref != pinnedRef || targets[0].Gone || targets[0].Pin == nil {
+					if len(targets) != 3 || targets[0].Ref != pinnedRef || targets[0].Gone || targets[0].Pin == nil {
 						t.Fatalf("read lost the address of the pinned task: %+v", targets)
 					}
 					checkText(targets[0].Pin.Text)
+					for _, target := range targets[1:] {
+						if seesPrivate {
+							if target.Gone || target.Name == "" {
+								t.Errorf("the accessible producer target lost its details: %+v", target)
+							}
+						} else if !target.Gone || target.Name != "" || target.Status != "" || target.Pin != nil {
+							t.Errorf("the inaccessible producer target adds details: %+v", target)
+						}
+					}
+					if seesPrivate && (targets[2].Name != testserver.PrivatePlanTitle || targets[2].Status != testserver.PrivatePlanState) {
+						t.Errorf("the accessible producer issue = %+v, want its title and state", targets[2])
+					}
 				}
-				if !seesPrivate && (strings.Contains(response.Body.String(), producer) ||
-					strings.Contains(response.Body.String(), "private-build")) {
-					t.Errorf("historical response discloses the now-private producer pointer %q: %s", privateRef, response.Body)
-				}
+				testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 			})
 		}
 	}
@@ -749,8 +746,9 @@ func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
 	t.Run("outsider-after-privacy-change", func(t *testing.T) { checkReads(t, apitest.ScopedToken, false) })
 	t.Run("current-block-in-pinned-read", func(t *testing.T) {
 		const currentBody = "Recombine both inputs for a later delivery."
+		typedIssue := "dispatch://" + producer + `"`
 		latest := apitest.UploadDocument(t, rig.Handler, owner, "plan.md",
-			introduction+"\n\n"+fmt.Sprintf(task, privateRef+" "+publicRef, currentBody))
+			introduction+"\n\n"+fmt.Sprintf(task, privateRef+" "+publicRef, producer, currentBody))
 		if latest.Artifact.ID != plan.ID || latest.Version.Number != 3 {
 			t.Fatalf("the third upload answered artifact %s version %d, want %s version 3",
 				latest.Artifact.ID, latest.Version.Number, plan.ID)
@@ -783,13 +781,13 @@ func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
 					if !strings.Contains(part.text, part.body) || !strings.Contains(part.text, publicRef) {
 						t.Errorf("%s lost the body or visible dependency: %s", part.name, part.text)
 					}
-					if reader.seesPrivate {
-						if !strings.Contains(part.text, privateRef) {
-							t.Errorf("%s lost the authorized pointer %q: %s", part.name, privateRef, part.text)
-						}
-					} else if strings.Contains(part.text, producer) || strings.Contains(part.text, "private-build") {
-						t.Errorf("%s discloses the now-private producer pointer %q: %s", part.name, privateRef, part.text)
+					if !strings.Contains(part.text, privateRef) {
+						t.Errorf("%s lost the typed pointer %q: %s", part.name, privateRef, part.text)
 					}
+					if !strings.Contains(part.text, typedIssue) {
+						t.Errorf("%s lost the typed issue attribute: %s", part.name, part.text)
+					}
+					testserver.AssertPrivatePlanDetailsHidden(t, part.text, reader.seesPrivate)
 				}
 			})
 		}
@@ -797,15 +795,13 @@ func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
 }
 
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding(t *testing.T) {
+func TestCurrentBlockAndSearchPreserveANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour, SearchAddedIssues: true})
 	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	producer := rig.Issue(t, apitest.PrivateTestProject, "Producer for the search fixture", nil)
+	producer := testserver.PrivatePlanProducer(t, rig, "private-material")
 	public := rig.Issue(t, apitest.BrokerTestProject, "Public producer for the search fixture", nil)
 	consumer := rig.Issue(t, apitest.BrokerTestProject, "Public document with historical search terms", nil)
-	testserver.CreateIssueDocument(t, rig.Handler, producer, "plan.md",
-		":::plan_task{#private-material role=\"implementer\"}\nPrepare the first input.\n:::\n")
 	testserver.CreateIssueDocument(t, rig.Handler, public, "plan.md",
 		":::plan_task{#public-material role=\"implementer\"}\nPrepare the second input.\n:::\n")
 	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-private-material"
@@ -813,13 +809,13 @@ func TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding(t *testing.T) {
 	const oldBody = "Record the orrery ledger before assembly."
 	const oldWords = "ledger before assembly."
 	const currentBody = "Use the newer checklist before delivery."
-	const task = ":::plan_task{#make role=\"implementer\" needs=\"%s %s\"}\n%s\n:::\n"
+	const task = ":::plan_task{#make role=\"implementer\" needs=\"%s %s\" issue=\"dispatch://%s\"}\n%s\n:::\n"
 	owner := "/api/v1/issues/" + consumer
-	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md", fmt.Sprintf(task, privateRef, publicRef, oldBody))
+	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md", fmt.Sprintf(task, privateRef, publicRef, producer, oldBody))
 	testserver.SettleServed(t, rig.Served)
 	cut := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	updated := apitest.UploadDocument(t, rig.Handler, owner, "plan.md", fmt.Sprintf(task, privateRef, publicRef, currentBody))
+	updated := apitest.UploadDocument(t, rig.Handler, owner, "plan.md", fmt.Sprintf(task, privateRef, publicRef, producer, currentBody))
 	if updated.Artifact.ID != plan.ID || updated.Version.Number != 2 {
 		t.Fatalf("the second upload answered artifact %s version %d, want %s version 2",
 			updated.Artifact.ID, updated.Version.Number, plan.ID)
@@ -841,13 +837,13 @@ func TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding(t *testing.T) {
 			if !strings.Contains(text, body) || !strings.Contains(text, publicRef) {
 				t.Errorf("%s lost the intended body or visible dependency: %s", name, text)
 			}
-			if seesPrivate {
-				if !strings.Contains(text, privateRef) {
-					t.Errorf("%s lost the authorized pointer %q: %s", name, privateRef, text)
-				}
-			} else if strings.Contains(text, producer) || strings.Contains(text, "private-material") {
-				t.Errorf("%s discloses the now-private producer pointer %q: %s", name, privateRef, text)
+			if !strings.Contains(text, privateRef) {
+				t.Errorf("%s lost the typed pointer %q: %s", name, privateRef, text)
 			}
+			if !strings.Contains(html.UnescapeString(text), "dispatch://"+producer+`"`) {
+				t.Errorf("%s lost the typed issue attribute: %s", name, text)
+			}
+			testserver.AssertPrivatePlanDetailsHidden(t, text, seesPrivate)
 		}
 		t.Run("unpinned-current-block", func(t *testing.T) {
 			request := rig.Caller.Presenting(t, http.MethodGet, blockPath, token, nil)
@@ -855,6 +851,7 @@ func TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding(t *testing.T) {
 			response := rig.Serve(request)
 			apitest.RequireTaken(t, "read the unpinned current block", response, http.StatusOK)
 			node := apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node
+			testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 			if node.Ref != blockRef || node.BlockID != "make" || node.Pin != nil {
 				t.Fatalf("read changed the current block's identity: %s", response.Body)
 			}
@@ -866,6 +863,7 @@ func TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding(t *testing.T) {
 			request.Header.Set("Dispatch-Trees", "1")
 			response := rig.Serve(request)
 			apitest.RequireTaken(t, "search for the public document at the cut", response, http.StatusOK)
+			testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 			if got := response.Header().Get(contracts.DispatchAsOfHeader); got != cut.String() {
 				t.Fatalf("search cut = %q, want %q", got, cut.String())
 			}
@@ -883,6 +881,7 @@ func TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding(t *testing.T) {
 			request.Header.Set("Dispatch-Trees", "1")
 			response := rig.Serve(request)
 			apitest.RequireTaken(t, "search for the current public document", response, http.StatusOK)
+			testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 			if got := response.Header().Get(contracts.DispatchAsOfHeader); got != "" {
 				t.Fatalf("current search answered as of %q", got)
 			}
@@ -900,6 +899,7 @@ func TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding(t *testing.T) {
 			request.Header.Set("Dispatch-Trees", "1")
 			response := rig.Serve(request)
 			apitest.RequireTaken(t, "search for the issue and its matching plan", response, http.StatusOK)
+			testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 			answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			issueHit := apitest.SearchResultOf(answer, "issue", consumer)
 			if issueHit == nil || apitest.SearchResultOf(answer, "document", plan.ID) == nil {
@@ -921,15 +921,110 @@ func TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding(t *testing.T) {
 }
 
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestCurrentDocumentReadsConcealANowPrivatePlanBinding(t *testing.T) {
+func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
-	producer := rig.Issue(t, apitest.PrivateTestProject, "Producer for the live document", nil)
+	producer := testserver.PrivatePlanProducer(t, rig, "private-input")
+	public := rig.Issue(t, apitest.BrokerTestProject, "Visible producer for the saved plan", nil)
+	testserver.CreateIssueDocument(t, rig.Handler, public, "plan.md",
+		":::plan_task{#public-input role=\"implementer\"}\nPrepare a public input.\n:::\n")
+	needs := "dispatch://" + producer + "/artifact/plan-md#b-private-input dispatch://" + public + "/artifact/plan-md#b-public-input"
+	const oldLine = "The delivery starts on Monday."
+	const newLine = "The delivery starts on Tuesday."
+
+	callers := []struct{ name, token, project string }{
+		{"authorized", apitest.NamingToken, apitest.PrivateTestProject},
+		{"outsider", apitest.ScopedToken, apitest.BrokerTestProject},
+	}
+	consumers := make([]string, len(callers))
+	plans := make([]model.Artifact, len(callers))
+	for i := range callers {
+		consumers[i] = rig.Issue(t, apitest.BrokerTestProject, "Consumer whose plan is saved again", nil)
+		plans[i] = testserver.CreateIssueDocument(t, rig.Handler, consumers[i], "plan.md",
+			oldLine+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+needs+"\" issue=\"dispatch://"+producer+"\"}\nAssemble the inputs.\n:::\n")
+	}
+	testserver.SettleServed(t, rig.Served)
+	rig.MakePrivate(t)
+	producerPath := "/api/v1/issues/" + producer
+	apitest.RequireTaken(t, "the outsider may not read the producer",
+		rig.Send(t, apitest.ScopedToken, http.MethodGet, producerPath, nil), http.StatusNotFound)
+	apitest.RequireTaken(t, "the authorized caller reads the producer",
+		rig.Send(t, apitest.NamingToken, http.MethodGet, producerPath, nil), http.StatusOK)
+
+	answers := make([]string, len(callers))
+	for i, caller := range callers {
+		t.Run(caller.name, func(t *testing.T) {
+			read := rig.Send(t, caller.token, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/text", nil)
+			apitest.RequireTaken(t, "read the live plan", read, http.StatusOK)
+			live := apitest.DecodeBody[core.ArtifactTextForTest](t, read)
+			if strings.Count(live.Markdown, oldLine) != 1 {
+				t.Fatalf("the live plan holds %q other than once: %s", oldLine, live.Markdown)
+			}
+			saved := rig.Send(t, caller.token, http.MethodPost, "/api/v1/issues/"+consumers[i]+"/artifacts", map[string]any{
+				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, newLine, 1),
+				"precondition": map[string]any{"document": live.Token},
+			})
+			apitest.RequireTaken(t, "save the whole plan", saved, http.StatusCreated)
+			answer := apitest.DecodeBody[map[string]json.RawMessage](t, saved)
+			uploaded := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, saved)
+			for j, author := range uploaded.Version.Authors {
+				if author.Kind == "session" && author.ID == apitest.BrokerTestSession {
+					if author.Project == nil || *author.Project != caller.project {
+						t.Errorf("the saved version's author project = %v, want %q", author.Project, caller.project)
+					}
+					uploaded.Version.Authors[j].Project = nil
+				}
+			}
+			var err error
+			if answer["version"], err = json.Marshal(uploaded.Version); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answers[i] = strings.NewReplacer(consumers[i], "<issue>", plans[i].ID, "<document>").Replace(string(body))
+			answers[i] = readerTimePattern.ReplaceAllString(answers[i], "<time>")
+			answers[i] = readerEventIDsPattern.ReplaceAllString(answers[i], `"event_ids":["<event>"]`)
+
+			stored := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/versions/2?blocks=true", nil)
+			apitest.RequireTaken(t, "read the saved version", stored, http.StatusOK)
+			version := apitest.DecodeBody[apitest.VersionBlocksAnswer](t, stored)
+			if !strings.Contains(version.Markdown, newLine) || strings.Contains(version.Markdown, oldLine) {
+				t.Errorf("the save did not change the line: %s", version.Markdown)
+			}
+			attributes := blockAttributes(apitest.OnlyBlock(t, version, "plan_task"))
+			if attributes["needs"] != needs || attributes["issue"] != "dispatch://"+producer {
+				t.Errorf("the saved task needs %q and names issue %q, want %q and the producer %s",
+					attributes["needs"], attributes["issue"], needs, producer)
+			}
+			refused := rig.Send(t, caller.token, http.MethodPost, "/api/v1/issues/"+consumers[i]+"/artifacts", map[string]any{
+				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, "A stale writer changes the date.", 1),
+				"precondition": map[string]any{"document": live.Token},
+			})
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "PRECONDITION_FAILED" {
+				t.Errorf("save with the old document token = %d %s, want 409 PRECONDITION_FAILED", refused.Code, refused.Body)
+			}
+			current := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/text", nil)
+			apitest.RequireTaken(t, "read after the refused save", current, http.StatusOK)
+			if text := apitest.DecodeBody[core.ArtifactTextForTest](t, current).Markdown; text != version.Markdown {
+				t.Errorf("the refused save changed the document: %s", text)
+			}
+		})
+	}
+	if answers[0] != answers[1] {
+		t.Errorf("one save is answered in two ways:\n%s: %s\n%s: %s", callers[0].name, answers[0], callers[1].name, answers[1])
+	}
+}
+
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestCurrentDocumentReadsPreserveANowPrivatePlanBinding(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
+	const privateTask = "umbraflint-seaquis"
+	producer := testserver.PrivatePlanProducer(t, rig, privateTask)
 	public := rig.Issue(t, apitest.BrokerTestProject, "Visible producer for the live document", nil)
 	consumer := rig.Issue(t, apitest.BrokerTestProject, "Live document and companion", nil)
-	const privateTask = "umbraflint-seaquis"
-	testserver.CreateIssueDocument(t, rig.Handler, producer, "plan.md",
-		":::plan_task{#"+privateTask+" role=\"implementer\"}\nPrepare a private input.\n:::\n")
 	testserver.CreateIssueDocument(t, rig.Handler, public, "plan.md",
 		":::plan_task{#public-input role=\"implementer\"}\nPrepare a public input.\n:::\n")
 	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-" + privateTask
@@ -938,7 +1033,7 @@ func TestCurrentDocumentReadsConcealANowPrivatePlanBinding(t *testing.T) {
 	const body = "Inspect the juniper copper rivets."
 	const siblingBody = "The companion document stays visible."
 	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md",
-		intro+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\n"+body+"\n:::\n")
+		intro+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\" issue=\"dispatch://"+producer+"\"}\n"+body+"\n:::\n")
 	sibling := testserver.CreateIssueDocument(t, rig.Handler, consumer, "notes.md",
 		":::requirement{#companion}\n"+siblingBody+"\n:::\n")
 	testserver.SettleServed(t, rig.Served)
@@ -1008,13 +1103,10 @@ func TestCurrentDocumentReadsConcealANowPrivatePlanBinding(t *testing.T) {
 				}
 				checkText := func(part, text string) {
 					t.Helper()
-					for _, expected := range []string{intro, body, publicRef} {
+					for _, expected := range []string{intro, body, publicRef, privateRef, "dispatch://" + producer + `"`} {
 						if !strings.Contains(text, expected) {
 							t.Errorf("%s lost %q: %s", part, expected, text)
 						}
-					}
-					if seesPrivate && !strings.Contains(text, privateRef) {
-						t.Errorf("%s lost the authorized pointer %q: %s", part, privateRef, text)
 					}
 				}
 				if read.markdown {
@@ -1039,15 +1131,12 @@ func TestCurrentDocumentReadsConcealANowPrivatePlanBinding(t *testing.T) {
 					}
 					block := apitest.OnlyBlock(t, apitest.VersionBlocksAnswer{Blocks: document.Blocks}, "plan_task")
 					attrs := blockAttributes(block)
-					wantNeeds := publicRef
-					if seesPrivate {
-						wantNeeds = privateRef + " " + publicRef
-					}
+					wantNeeds := privateRef + " " + publicRef
 					if taskToken == "" && seesPrivate {
 						taskToken = block.Token
 					}
 					if block.ID != "assemble" || taskToken == "" || block.Token != taskToken ||
-						attrs["role"] != "implementer" || attrs["needs"] != wantNeeds {
+						attrs["role"] != "implementer" || attrs["needs"] != wantNeeds || attrs["issue"] != "dispatch://"+producer {
 						t.Errorf("current plan task = %+v, want assemble with its original token, role implementer and needs %q", block, wantNeeds)
 					}
 					if markdown := document.Markdown; markdown != nil && (block.From < 0 || block.To > len(*markdown) ||
@@ -1055,10 +1144,7 @@ func TestCurrentDocumentReadsConcealANowPrivatePlanBinding(t *testing.T) {
 						t.Errorf("the task range [%d,%d) does not cover its body in the returned Markdown", block.From, block.To)
 					}
 				}
-				if !seesPrivate && (strings.Contains(response.Body.String(), producer) ||
-					strings.Contains(response.Body.String(), privateTask)) {
-					t.Errorf("current document response discloses the now-private producer pointer %q: %s", privateRef, response.Body)
-				}
+				testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 			})
 		}
 	}

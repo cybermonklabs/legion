@@ -3,8 +3,6 @@
 package core
 
 import (
-	"context"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -56,9 +54,7 @@ var ReadTaskPlanHolderForTest = ReadTaskPlanHolder
 
 const ReportSessionRefusalForTest = reportSessionRefusal
 
-func TaskDependencyContextForTest(ctx context.Context, callerProject string) context.Context {
-	return TaskDependencyContext(ctx, TiedTo(callerProject))
-}
+var TaskDependencyContextForTest = TaskDependencyContext
 
 const TelemetryNotConfiguredForTest = telemetryNotConfigured
 

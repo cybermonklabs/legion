@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
@@ -319,7 +320,7 @@ func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow
 }
 
-const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
+const TokenNotActiveCode = listenerwire.CodeBrokerTokenNotActive
 
 const MaxProjects = 16
 
@@ -495,12 +496,8 @@ type Introspection struct {
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
 	// unless the listener requested the effective-project answer, which keeps an explicit empty list.
 	Projects []string `json:"projects,omitzero"`
-	// IssuedProjects is every project that the token's trade named, also one that the broker left
-	// out of Projects at the trade already, since the token's person or service may not reach it. It
-	// says who the token is and grants nothing: Projects alone does that, and stands beside it as an
-	// explicit empty list where no project is left. A project here that Projects leaves out is one
-	// that the token lost. The listener gets the member by asking for the effective projects. No
-	// answer to another reader has it yet: it is for one whose token's trade left a project out.
+	// IssuedProjects is the token's original project list when the listener requests effective
+	// projects. It preserves the issued identity while Projects reflects current authorization.
 	IssuedProjects []string `json:"issued_projects,omitzero"`
 	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
 	// including refused ones, in Unix milliseconds. Tokens without a person or issued project
@@ -591,10 +588,6 @@ type Introspection struct {
 	// and not the one text of native.EncodeTokenAnswer. It is absent for a machine login's own token,
 	// which no exchange decided, and in every answer of a broker built before the member.
 	Authority json.RawMessage `json:"authority,omitempty"`
-	// SessionUse is what the token stores of the use of Session that it was issued for. A reader
-	// matches it by these facts to the row of the broker's record (NumberedUse), and it proves no row. It gives no authority, which the members above alone do. It is absent for a token
-	// that names no session, and in every answer of a broker built before the member.
-	SessionUse *SessionUse `json:"session_use,omitempty"`
 }
 
 // SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath): the
