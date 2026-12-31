@@ -61,7 +61,6 @@ go_test(
         "awaited_receipts_test.go",
         "changed_test.go",
         "copy_token_test.go",
-        "delivery_repo_test.go",
         "helpers_test.go",
         "lanestart_test.go",
         "lock_test.go",

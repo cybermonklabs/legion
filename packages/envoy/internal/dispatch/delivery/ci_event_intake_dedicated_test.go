@@ -134,7 +134,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	t.Cleanup(func() { _ = oldHold.Release(context.Background()) })
 	lane := dedicatedCILanes[0]
 	intake := newCILane(r.tuning, client, r.pool, leases, r.registry, lane.stream, lane.durable, lane.positionKey)
-	intake.metrics = registerCIIntakeMetrics(r.metrics, intake.heldCount, intake.replayer.Attempts)
+	intake.metrics = registerCIIntakeMetrics(r.metrics, intake.replayer.Attempts)
 	hold := intake.tryBind(ctx)
 	if hold == nil {
 		t.Fatalf("could not bind the provisioned copy durable: %s", r.logs.String())

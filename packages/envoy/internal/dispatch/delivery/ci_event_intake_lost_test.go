@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,24 +296,24 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 
 // A continuous stream of committed work does not become behind merely because
 // the intake never becomes quiet. Mutant: advance behind_since only when quiet.
-func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
-	// Not parallel: its holds of a second under a 2-second MaxAge are a bound a busy process can pass, which records a gap the row does not make.
-	counts := &heldCalls{}
+//
+//nolint:paralleltest // its hand-backs of a second under a 2-second MaxAge are a bound a busy process can pass, which records a gap the row does not make.
+func TestConstantTrafficLongerThanMaxAgeWithHandBacksRecordsNoGap(t *testing.T) {
+	var handedBack sync.Map
+	var handBacks atomic.Int64
 	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_traffic", &recordingCI{},
 		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
-			if !strings.HasPrefix(msg.ID, "held-") {
+			if !strings.HasPrefix(msg.ID, "later-") {
 				return nil
 			}
-			msg.AfterCommit(func(h cievents.HeldMessage) {
-				counts.started.Add(1)
-				testwait.Span(t, time.Second, "each hold must outlast the gaps between deliveries so holds overlap; no state of the intake shows held work running")
-				if err := h.Ack(); err != nil {
-					t.Errorf("acknowledge held traffic: %v", err)
-				}
-			})
-			return cievents.Held
+			if _, again := handedBack.LoadOrStore(msg.ID, true); again {
+				return nil
+			}
+			handBacks.Add(1)
+			return fmt.Errorf("%w: at its first delivery", cievents.RetryLater)
 		}))
 	r := newCIRig(t, registry, ciRigOptions{maxAge: 2 * time.Second})
+	r.tuning.retryLaterDelay = time.Second
 	r.start()
 	r.awaitBound()
 	end := time.Now().Add(6 * time.Second)
@@ -319,17 +321,17 @@ func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 	for i := 0; time.Now().Before(end); i++ {
 		id := fmt.Sprintf("traffic-%d", i)
 		if i%10 == 0 {
-			id = fmt.Sprintf("held-%d", i)
+			id = fmt.Sprintf("later-%d", i)
 		}
 		last = r.publishDelivery(ciTestKind, id, `{}`)
 		if i > 50 && i%10 == 0 && r.consumer().NumAckPending == 0 {
-			t.Error("the durable became quiet during overlapping holds")
+			t.Error("the durable became quiet during overlapping hand-backs")
 		}
 		testwait.Span(t, 20*time.Millisecond, "the traffic's pace is the fact under test: a steady stream of deliveries that never lets the durable go quiet")
 	}
 	r.awaitAckFloor(last)
-	if counts.started.Load() < 2 {
-		t.Errorf("held work started %d times, want overlapping holds", counts.started.Load())
+	if handBacks.Load() < 2 {
+		t.Errorf("%d messages were handed back, want overlapping hand-backs", handBacks.Load())
 	}
 	if gaps := r.gapRows(); len(gaps) != 0 {
 		t.Errorf("continuous traffic produced gaps %+v", gaps)
@@ -440,25 +442,23 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 	t.Parallel()
 	for _, mutant := range []bool{false, true} {
 		t.Run(fmt.Sprintf("delete-and-recreate=%t", mutant), func(t *testing.T) {
-			counts := &heldCalls{}
-			release := make(chan struct{})
-			r := newCIRig(t, holdingRegistry("pending", counts, func(h cievents.HeldMessage) {
-				<-release
-			}), ciRigOptions{ackWait: time.Second})
-			r.rowsTable()
+			var started atomic.Int64
+			applying := func(answer func(context.Context) error) *cievents.Registry {
+				return cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_handover", &recordingCI{}, func(ctx context.Context, _ pgx.Tx, _ cievents.Message) error {
+					started.Add(1)
+					return answer(ctx)
+				}))
+			}
+			untilTheStop := func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			r := newCIRig(t, applying(untilTheStop), ciRigOptions{ackWait: time.Second})
 			_, stop := r.start()
-			t.Cleanup(func() {
-				select {
-				case <-release:
-				default:
-					close(release)
-				}
-			})
 			r.awaitBound()
 			seq := r.publishDelivery(ciTestKind, "pending", `{}`)
-			testwait.Until(t, "first holder starts", func() (int64, bool) { return counts.started.Load(), counts.started.Load() == 1 })
+			testwait.Until(t, "first holder starts", func() (int64, bool) { return started.Load(), started.Load() == 1 })
 			created := r.consumer().Created
-			close(release)
 			stop()
 			if mutant {
 				if err := r.js.DeleteConsumer(ciRigStream, ciRigDurable); err != nil {
@@ -472,24 +472,20 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			r.startWith(holdingRegistry("pending", counts, func(h cievents.HeldMessage) {
-				if err := h.Ack(); err != nil {
-					t.Errorf("acknowledge after handover: %v", err)
-				}
-			}), r.metrics)
+			r.startWith(applying(func(context.Context) error { return nil }), r.metrics)
 			if mutant {
 				r.awaitGaps(1)
 				r.awaitFetches(2)
-				if counts.started.Load() != 1 || r.gapCounter() != 1 {
-					t.Errorf("mutant holder starts %d, gaps %+v, count %d; want lost copy and one gap", counts.started.Load(), r.gapRows(), r.gapCounter())
+				if started.Load() != 1 || r.gapCounter() != 1 {
+					t.Errorf("mutant holder starts %d, gaps %+v, count %d; want lost copy and one gap", started.Load(), r.gapRows(), r.gapCounter())
 				}
 				if gap := r.gapRows()[0]; gap.firstSeq != seq+1 || gap.lastSeq != seq+1 {
 					t.Errorf("the changed durable's gap is %+v, want unknown size at %d, the sequence after the last one fetched", gap, seq+1)
 				}
 			} else {
 				r.awaitAckFloor(seq)
-				if counts.started.Load() != 2 || len(r.gapRows()) != 0 {
-					t.Errorf("after handover holder starts %d, gaps %+v", counts.started.Load(), r.gapRows())
+				if started.Load() != 2 || len(r.gapRows()) != 0 {
+					t.Errorf("after handover holder starts %d, gaps %+v", started.Load(), r.gapRows())
 				}
 				if got := r.consumer().Created; !got.Equal(created) {
 					t.Errorf("the durable's created moved from %s to %s across the change of holder", created, got)

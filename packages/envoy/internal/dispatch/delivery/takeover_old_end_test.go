@@ -522,7 +522,7 @@ func (r *ciRig) newLane(durable string) (*CIIntake, *envoybustest.Client) {
 	r.t.Cleanup(client.Close)
 	intake := newCILane(r.tuning, client, r.pool, deliveryTestLeases(r.t, r.pool), r.registry, testnatsstream.NotificationsStream, durable, durable)
 	met := metrics.New()
-	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, func() map[string]int { return nil })
+	intake.metrics = registerCIIntakeMetrics(met, func() map[string]int { return nil })
 	intake.windowFailures = ciIntakeWindowFailures(met)
 	return intake, client
 }
