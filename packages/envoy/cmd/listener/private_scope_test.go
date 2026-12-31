@@ -1067,7 +1067,8 @@ func TestARefusedReadOfThePrivateProjectsIsAskedAgainOnlyAfterAMinute(t *testing
 
 // TestARecordAllowsOnlyTheTopicsOfItsOwnProjects: a listener took topics out of a session's row and stored
 // them again, and the session's record may name those that its own projects allow. A topic that the
-// listener cannot judge by them does not come back, and one of the others still does.
+// listener cannot judge by them does not come back, and one of the others still does. Each row makes its
+// listener as it runs, since a list that waited too long for its turn counts as unread.
 func TestARecordAllowsOnlyTheTopicsOfItsOwnProjects(t *testing.T) {
 	t.Parallel()
 	const team, infra, private = "notifications.team.authorization", contracts.DispatchRecordTopicPrefix + "INFRA.>", contracts.DispatchRecordTopicPrefix + "PRIV.>"
@@ -1078,37 +1079,40 @@ func TestARecordAllowsOnlyTheTopicsOfItsOwnProjects(t *testing.T) {
 		return session.NewKnownScope(principal, session.TokenProjects{Named: named, Refused: refused}).WithCredential(brokerToken)
 	}
 	both := []string{"INFRA", "PRIV"}
-	answers := func(projects ...string) *edgeRepositories {
-		repositories := map[string]string{"INFRA": "acme/two", "PRIV": "acme/priv"}
-		edge := &edgeRepositories{now: time.Now, answers: map[string]repositoryAnswer{}}
-		for _, project := range projects {
-			edge.answers[project] = repositoryAnswer{repositories: []string{repositories[project]}, readAt: time.Now()}
-		}
-		return edge
+	listed := func() *listenerDeps { return &listenerDeps{privateProjects: listedCopy("PRIV")} }
+	unread := func() *listenerDeps {
+		return &listenerDeps{privateProjects: newPrivateProjects(nil, logging.New("test"))}
 	}
-	unread := newPrivateProjects(nil, logging.New("test"))
+	answers := func(projects ...string) func() *listenerDeps {
+		return func() *listenerDeps {
+			repositories := map[string]string{"INFRA": "acme/two", "PRIV": "acme/priv"}
+			edge := &edgeRepositories{now: time.Now, answers: map[string]repositoryAnswer{}}
+			for _, project := range projects {
+				edge.answers[project] = repositoryAnswer{repositories: []string{repositories[project]}, readAt: time.Now()}
+			}
+			return &listenerDeps{repositories: edge}
+		}
+	}
 	for _, row := range []struct {
 		name         string
-		private      *privateProjects
-		repositories *edgeRepositories
+		deps         func() *listenerDeps
 		scope        *session.KnownScope
 		topics, want []string
 	}{
-		{"the record's projects hold the private one", listedCopy("PRIV"), nil, scope(both, nil, true), topics, topics},
-		{"the record's projects do not", listedCopy("PRIV"), nil, scope([]string{"INFRA"}, nil, true), topics, []string{team, infra, two}},
-		{"Dispatch refused the session's person the private one", listedCopy("PRIV"), nil, scope(both, []string{"PRIV"}, true), topics, []string{team, infra, two}},
-		{"a session with no token of its own", listedCopy("PRIV"), nil, scope(nil, nil, false), topics, []string{team, infra, two}},
-		{"a record with no scope", listedCopy("PRIV"), nil, nil, topics, nil},
-		{"the private projects cannot be read", unread, nil, scope([]string{"INFRA"}, nil, true), topics, []string{team, infra, two}},
-		{"an edge, and a project of the record holds the repository", nil, answers(both...), scope(both, nil, true), []string{two, pub}, []string{two}},
-		{"an edge, and no project of the record holds it", nil, answers(both...), scope([]string{"PRIV"}, nil, true), []string{two, pub}, nil},
-		{"an edge that has no answer for one project of the record", nil, answers("INFRA"), scope(both, nil, true), []string{two, pub}, nil},
+		{"the record's projects hold the private one", listed, scope(both, nil, true), topics, topics},
+		{"the record's projects do not", listed, scope([]string{"INFRA"}, nil, true), topics, []string{team, infra, two}},
+		{"Dispatch refused the session's person the private one", listed, scope(both, []string{"PRIV"}, true), topics, []string{team, infra, two}},
+		{"a session with no token of its own", listed, scope(nil, nil, false), topics, []string{team, infra, two}},
+		{"a record with no scope", listed, nil, topics, nil},
+		{"the private projects cannot be read", unread, scope([]string{"INFRA"}, nil, true), topics, []string{team, infra, two}},
+		{"an edge, and a project of the record holds the repository", answers(both...), scope(both, nil, true), []string{two, pub}, []string{two}},
+		{"an edge, and no project of the record holds it", answers(both...), scope([]string{"PRIV"}, nil, true), []string{two, pub}, nil},
+		{"an edge that has no answer for one project of the record", answers("INFRA"), scope(both, nil, true), []string{two, pub}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			deps := &listenerDeps{privateProjects: row.private, repositories: row.repositories}
 			record := session.KnownSession{SessionID: "ses_judged_by_its_record", Principal: principal, PrincipalRecorded: true, Scope: row.scope}
-			if got := deps.allowedByRecord(row.topics)(record); !slices.Equal(got, row.want) {
+			if got := row.deps().allowedByRecord(row.topics)(record); !slices.Equal(got, row.want) {
 				t.Errorf("the record may name %v of %v, want %v", got, row.topics, row.want)
 			}
 		})
