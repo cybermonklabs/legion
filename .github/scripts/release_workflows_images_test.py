@@ -206,7 +206,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_listener_smoke_checks_the_selected_revision(self):
         check_listener_smoke_source(WORKFLOWS, self.work)
 
-    def test_push_plan_guard_rejects_missing_resolved_version(self):
+    def test_push_plan_guard_rejects_invalid_versions_and_dispatch_resolves_manually(self):
         steps = load_workflow("release.yaml")["jobs"]["worker_image"]["steps"]
         [step] = [s for s in steps if s.get("id") == "image"]
         script = step["run"]
@@ -214,26 +214,65 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         end = script.index("done >>", start) + len('done >> "$GITHUB_OUTPUT"')
         loop = script[start:end]
         output = self.work / "guard-output"
-        plan = json.dumps({"pi_envoy": {"resolved_version": "1.0.0"}, "pi_legion": {"resolved_version": "2.0.0"}})
+        called = self.work / "guard-resolve-called"
         resolve = self.work / ".github" / "scripts" / "release-resolve-version.sh"
         resolve.parent.mkdir(parents=True, exist_ok=True)
-        resolve.write_text("#!/bin/bash\necho 0.0.0\n")
+        resolve.write_text("#!/bin/bash\ntouch \"$CALLED\"\necho 0.0.0\n")
         resolve.chmod(0o755)
-        base = os.environ | {"RELEASE_PLAN": plan, "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(self.work)}
-        for event, expect_fail in (("push", True), ("workflow_dispatch", False)):
-            with self.subTest(event=event):
-                output.write_text("")
-                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", loop],
-                                        env=base | {"GITHUB_EVENT_NAME": event},
-                                        capture_output=True, text=True)
-                if expect_fail:
-                    self.assertNotEqual(result.returncode, 0)
-                else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    resolved = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
-                    self.assertEqual(resolved["pi_envoy"], "1.0.0")
-                    self.assertEqual(resolved["pi_legion"], "2.0.0")
-                    self.assertEqual(resolved["pi_dispatch"], "0.0.0")
+        base = os.environ | {"GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(self.work), "CALLED": str(called)}
+        valid = {"pi_envoy": {"resolved_version": "33.4.5"}, "pi_legion": {"resolved_version": "44.5.6"}}
+        for name, dispatch_value, push_ok in (
+            ("current", "77.8.9", True),
+            ("previous", "76.7.8", True),
+            ("missing-key", None, False),
+            ("null", None, False),
+            ("empty", "", False),
+            ("whitespace", "  ", False),
+            ("wrong", "wrong", False),
+            ("number", 17, False),
+            ("bool", True, False),
+            ("object", {"a": 1}, False),
+            ("array", [1], False),
+            ("newline", "1.2.3\nextra=1", False),
+        ):
+            plan = dict(valid)
+            if name == "missing-key":
+                pass
+            elif name == "null":
+                plan["pi_dispatch"] = {"resolved_version": None}
+            else:
+                plan["pi_dispatch"] = {"resolved_version": dispatch_value}
+            plan_json = json.dumps(plan)
+            for event in ("push", "workflow_dispatch"):
+                with self.subTest(name=name, event=event):
+                    output.write_text("")
+                    if called.exists():
+                        called.unlink()
+                    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", loop],
+                                            env=base | {"RELEASE_PLAN": plan_json, "GITHUB_EVENT_NAME": event},
+                                            capture_output=True, text=True)
+                    lines = [l for l in output.read_text().splitlines() if "=" in l]
+                    if event == "push" and not push_ok:
+                        self.assertNotEqual(result.returncode, 0, f"push should reject {name}")
+                        self.assertFalse(called.exists(), f"push must not call resolve for {name}")
+                        self.assertNotIn("extra", output.read_text(), f"no extra output for {name}")
+                    elif event == "push":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        resolved = dict(l.split("=", 1) for l in lines)
+                        self.assertEqual(resolved["pi_dispatch"], dispatch_value)
+                        self.assertEqual(len(lines), 3)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        resolved = dict(l.split("=", 1) for l in lines)
+                        self.assertEqual(resolved["pi_envoy"], "33.4.5")
+                        self.assertEqual(resolved["pi_legion"], "44.5.6")
+                        if push_ok:
+                            self.assertEqual(resolved["pi_dispatch"], dispatch_value)
+                            self.assertFalse(called.exists())
+                        else:
+                            self.assertEqual(resolved["pi_dispatch"], "0.0.0")
+                            self.assertTrue(called.exists(), f"dispatch must call resolve for {name}")
+                        self.assertEqual(len(lines), 3, f"exactly 3 output lines for {name}")
 
 
 class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
