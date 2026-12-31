@@ -263,14 +263,14 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		bound = r.defaultBound
 	}
 	r.mu.Lock()
+	if err := r.store.PauseRefusesProjectRelease(ctx, r.dispatchProject); err != nil {
+		r.mu.Unlock()
+		return api.ProjectReleaseResponse{}, false, err
+	}
 	if r.run != nil {
 		r.mu.Unlock()
 		view, _, err := r.Read(ctx)
 		return view, false, err
-	}
-	if err := r.store.PauseRefusesProjectRelease(ctx, r.dispatchProject); err != nil {
-		r.mu.Unlock()
-		return api.ProjectReleaseResponse{}, false, err
 	}
 	if dryRun {
 		r.mu.Unlock()
