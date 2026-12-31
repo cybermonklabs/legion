@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 type line struct {
@@ -50,7 +51,9 @@ type update struct {
 	Recipient         string          `json:"recipientSessionId"`
 	Turn              string          `json:"turn"`
 	StopReason        string          `json:"stopReason"`
-	Meta              updateMeta      `json:"_meta"`
+	Command           string          `json:"command"`
+	legionacp.ShellResult
+	Meta updateMeta `json:"_meta"`
 }
 
 type updateMeta struct {

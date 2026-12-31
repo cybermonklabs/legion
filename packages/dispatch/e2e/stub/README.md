@@ -50,7 +50,7 @@ write that adds an event: the server then holds the mark already, and the page s
 about unread state, or about a page marking an issue as read, seeds no such mark.
 A recording answers only what one run sent, so a request the page sends only at
 some speeds has no recorded answer. The replay answers two kinds of such reads from the
-`/api/v1/reference-reads` answers the recording holds. When the page asks for reads in batches other
+`/api/v2/reference-reads` answers the recording holds. When the page asks for reads in batches other
 than the recorded ones, it builds the batch from the recorded members, if they hold one answer for
 each read. When the page sends alone a read that the recording holds only in batches, it answers
 with the member's body, if every batch that names the read answers it with status 200 and the same

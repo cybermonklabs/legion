@@ -320,6 +320,12 @@
   {
     "kind": "listener",
     "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
     "crosses": true
   },
@@ -1984,6 +1990,18 @@
     "kind": "daemon",
     "operation": "stored-publish",
     "subject": "notifications.envoy.github_rate.acme._",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.state",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.worker",
     "crosses": true
   },
   {

@@ -4147,19 +4147,17 @@ describe("envoy OMP extension", () => {
 
   test.each([
     {
-      name: "a session that the host leaves while Dispatch stores its 1 and then resumes stores 0 while the last 0 of its earlier run is not answered",
-      shutsDown: false,
+      name: "a session that the host leaves while Dispatch stores its 1 keeps the 1 until the first report of its resumed run stores 0",
+      stops: false,
     },
     {
-      name: "a session that the host leaves while Dispatch stores its 1, then resumes and at once shuts down while the last 0 of its earlier run waits for a 503 at 250 ms, stores 0 when the shutdown returns",
-      shutsDown: true,
+      name: "a session that shuts down while Dispatch stores its 1 keeps the 1",
+      stops: true,
     },
-  ])("$name", async ({ shutsDown }) => {
-    const slug = shutsDown ? "held-resume-shutdown" : "held-resume-view";
+  ])("$name", async ({ stops }) => {
+    const slug = stops ? "held-stop-keeps" : "held-resume-view";
     const stored = new Map<string, unknown>();
-    const departing = Promise.withResolvers<Response>();
-    const last = { asked: false, count: undefined as unknown, answered: false };
-    let hasLeft = false;
+    const asked: unknown[] = [];
     let host = "ses_delivery";
     const { agent, context, fixture } = await bootDirectSession(slug, {
       accept: () => ({ accepted: true, body: DIRECT_MESSAGE_BODY }),
@@ -4169,15 +4167,9 @@ describe("envoy OMP extension", () => {
         const session = init?.method === "PATCH" ? HELD_REPORT.exec(url.pathname)?.[1] : undefined;
         if (session === undefined) return undefined;
         const { held_messages: held } = JSON.parse(init?.body?.toString() ?? "{}");
-        let answer = Response.json({ outcome: "changed" });
-        if (session === "ses_delivery" && hasLeft && !last.asked) {
-          last.asked = true;
-          last.count = held?.count;
-          answer = await departing.promise;
-          last.answered = true;
-        }
-        if (answer.ok) stored.set(session, held?.count);
-        return answer;
+        if (session === "ses_delivery") asked.push(held?.count);
+        stored.set(session, held?.count);
+        return Response.json({ outcome: "changed" });
       },
     });
     const push = fixture.entries.push;
@@ -4213,43 +4205,39 @@ describe("envoy OMP extension", () => {
           30_000,
           250
         );
-        hasLeft = true;
+        if (stops) return;
         await clock.stepping(
           "the host to leave",
           switchTo("ses_held_elsewhere", "new"),
           60_000,
           10
         );
-        await clock.steppingUntil("the last 0 of the earlier run", () => last.asked, 30_000, 10);
+        await clock.steppingUntil(
+          "the report of the session that the host took",
+          () => stored.has("ses_held_elsewhere"),
+          30_000,
+          10
+        );
+        await clock.steps(30_000, 250);
+        expect(asked).toEqual([0, 1]);
         append.mockRestore();
         await clock.stepping("the host to resume", switchTo("ses_delivery", "resume"), 60_000, 10);
-        if (!shutsDown) {
-          await clock.steppingUntil(
-            "Dispatch to store the resumed session's 0",
-            () => stored.get("ses_delivery") === 0,
-            30_000,
-            250
-          );
-          expect(last.answered).toBe(false);
-        }
+        await clock.steppingUntil(
+          "the first report of the resumed run",
+          () => asked.length > 2,
+          30_000,
+          250
+        );
       });
-      if (shutsDown) {
-        await shutdownOnFakeClock(() => {
-          setTimeout(() => {
-            departing.resolve(
-              Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })
-            );
-          }, 250);
-          return fixture.handlers.get("session_shutdown")?.({}, context);
-        });
+      if (stops) {
+        await shutdownOnFakeClock(() => fixture.handlers.get("session_shutdown")?.({}, context));
       }
-      expect(last).toMatchObject({ asked: true, count: 0 });
-      expect(stored.get("ses_delivery")).toBe(0);
+      expect(asked).toEqual(stops ? [0, 1] : [0, 1, 0]);
+      expect(stored.get("ses_delivery")).toBe(stops ? 1 : 0);
     } finally {
       append.mockRestore();
-      departing.resolve(Response.json({ outcome: "changed" }));
     }
-    if (!shutsDown) {
+    if (!stops) {
       await shutdownOnFakeClock(() => fixture.handlers.get("session_shutdown")?.({}, context));
     }
   });

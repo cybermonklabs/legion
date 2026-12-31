@@ -70,7 +70,7 @@ func CurlCredentialOption(arg string) bool {
 // CurlCredentialShortOptions, whose value is the rest of the cluster or else the next word, as curl
 // and the broker's reader of an argument vector read it (-u<token>:, whose letters may hold a b or
 // an x), or any prefix of one of CurlCredentialLongOptions (--proxy-u reads as --proxy-user, as
-// curl reads it), before a blank or =. curlValueSpan reads its value. A value may start with -:
+// curl reads it), before a blank or =. curlWords reads its value. A value may start with -:
 // curl takes the word after the option whatever it is (--oauth2-bearer -R7q9…), and curlSpans
 // reads such a word as an option too, as the broker's reader of an argument vector does, so the
 // cluster of curl -oindex, whose first of those letters is the x at its end, hides its -b and the
@@ -453,8 +453,9 @@ func curlSpans(text string) [][]int {
 		}
 		line := text[start:end]
 		if pending {
-			if span := curlValueSpan(text, end-len(strings.TrimLeft(line, " \t")), end); span != nil {
-				found = append(found, span)
+			at := end - len(strings.TrimLeft(line, " \t"))
+			if start, _, longer, ok := newCurlWords(text, at, end).value(at); ok {
+				found = append(found, []int{start, longer})
 			}
 		}
 		pending = false
@@ -483,11 +484,18 @@ func curlSpans(text string) [][]int {
 // the next line. A \ after an option with only blanks after it to the line's end is a shell's mark
 // that the line goes on, and a \ and blanks before a value are that mark where the text's line
 // breaks were taken out (withoutLineBreaks), so neither is a value. A value that starts with - is
-// read as an option too, as curlOption says. An option that starts inside a value read before is
-// not read again, so the reader reads each byte in one value at most, and its work grows with the
-// line, where a value can run over the rest of a line (--cookie=-a\ --cookie=-a\ …).
+// read as an option too, as curlOption says.
+//
+// curlWords reads each value in two ways, and the span runs to the end of the longer reading. An
+// option inside the longer reading is a word of the value in one way and an option in the other,
+// so the next option is looked for after the end of the shorter reading, and an option that starts
+// inside the shorter reading is not read. A span starts after the end of the spans found before
+// it, so curlValues returns each byte of the line in one span at most. Its work grows with the line
+// too, however far the values run over the options after them (--cookie=-a\ --cookie=-a\ …), as
+// curlWords finds each closing quote and each word's end once for the line.
 func curlValues(text string, from, to int, option *stdregexp.Regexp) (found [][]int, pending bool) {
-	read := from
+	var words *curlWords
+	read, returned := from, from
 	for from < to {
 		at := option.FindStringIndex(text[from:to])
 		if at == nil {
@@ -510,111 +518,190 @@ func curlValues(text string, from, to int, option *stdregexp.Regexp) (found [][]
 				value = after
 			}
 		}
-		span := curlValueSpan(text, value, to)
-		if span == nil {
+		if words == nil {
+			words = newCurlWords(text, from, to)
+		}
+		start, shorter, longer, ok := words.value(value)
+		if !ok {
 			from = value
 			continue
 		}
-		found = append(found, span)
-		read = span[1]
+		if start = max(start, returned); start < longer {
+			found = append(found, []int{start, longer})
+			returned = longer
+		}
+		read = shorter
 		if text[value] == '-' {
 			from = value - 1
 		} else {
-			from = span[1]
+			from = shorter
 		}
 	}
 	return found, false
 }
 
-// curlValueSpan is the span of the value that starts at text[at] and ends by to, or nil where none
-// does. The value is the word there as a shell reads it, of quoted and unquoted parts up to a blank
-// or a backtick outside quotes (joe:"my pass"), where a backslash keeps the character after it in
-// the word, a blank among them (a=1\;\ sid=…), also a quote inside double quotes ("sid=a\" b"), and
-// the inside of a word that one pair of quotes holds whole. A quote after backslashes (\", \' or
-// \\\") opens a part, as a command inside another pair of quotes (a JSON string, an argument to
-// ssh) writes its value's quotes. The part runs to the next same quote after exactly as many
-// backslashes. A quote after more backslashes belongs to a deeper pair (\"x=\\\"q r\\\"\"), and a
-// quote after none belongs to another value (the " of -b "a=1; sid=…" after joe:p\"q), so neither
-// closes the part. A part that no quote closes runs to to: the line's end, or the text's end where
-// the line breaks were taken out (withoutLineBreaks). This hides the lines after a value that holds
-// one escaped quote alone (joe:p\"q). But a terminal may wrap a quoted value over lines, and a cut
-// may take its closing quote away, and then the rest of the value stands on those lines.
-func curlValueSpan(text string, at, to int) []int {
-	if at >= to {
-		return nil
-	}
-	if quote := text[at]; quote == '"' || quote == '\'' {
-		if end := closingQuote(text, at+1, to, quote, 0); end >= 0 && (end+1 == to || curlBlank(text[end+1])) {
-			if end == at+1 {
-				return nil
-			}
-			return []int{at + 1, end}
-		}
-	}
-	end := at
-word:
-	for end < to {
-		switch c := text[end]; {
-		case c == '"' || c == '\'':
-			end = afterPart(text, end+1, to, c, 0)
-		case c == '\\':
-			quote := end
-			for quote < to && text[quote] == '\\' {
-				quote++
-			}
-			if quote < to && (text[quote] == '"' || text[quote] == '\'') {
-				end = afterPart(text, quote+1, to, text[quote], quote-end)
-			} else {
-				end = min(end+2, to)
-			}
-		case c == '`' || curlBlank(c):
-			break word
-		default:
-			end++
-		}
-	}
-	if end == at {
-		return nil
-	}
-	return []int{at, end}
+// The two ways in which curlWords reads a word. A curl command inside another pair of quotes (a
+// JSON string, an argument to ssh) writes its value's quotes after backslashes (\", \' or \\\"),
+// and there such a quote opens a part of the value (escapedOpens). A shell reads a quote after a
+// backslash as a byte of the word (escapedStays), as in joe:p\"q. The reader cannot tell how many
+// pairs of quotes hold the command, so it reads each word in both ways and hides what either
+// reads.
+const (
+	escapedOpens = iota
+	escapedStays
+)
+
+// curlWords reads the words of one line, text[from:to], for curlValues. A word is the value of an
+// option as a shell reads it: quoted and unquoted parts up to a blank or a backtick outside quotes
+// (joe:"my pass"), or the inside of a word that one pair of quotes holds whole. In escapedOpens, a
+// run of backslashes keeps the one byte after it in the word, a blank too, whatever the length of
+// the run. Each pair of quotes around a command doubles the backslashes before an escaped blank, so
+// a shell's a=1\;\ sid=… is a=1\\;\\ sid=… in a JSON string. In escapedStays, as a shell reads the
+// command, an odd run keeps the one byte after it and an even run keeps none, so a blank after an
+// even run ends the word (-b a=1\\ -u joe:…). In escapedOpens, a quote after backslashes opens a
+// part that runs to the next same quote after exactly as many backslashes. A quote after more
+// backslashes belongs to a deeper pair (\"x=\\\"q r\\\"\"), and a quote after none belongs to
+// another value (the " of -b "a=1; sid=…" after joe:p\"q), so neither closes the part. In
+// escapedStays, a quote after an odd run is the one byte that the run keeps, and a quote after an
+// even run opens a part.
+//
+// A part that no quote closes runs to to: the line's end, or the text's end where the line breaks
+// were taken out (withoutLineBreaks). This hides the lines after a value that holds one escaped
+// quote alone (joe:p\"q). But a terminal may wrap a quoted value over lines, and a cut may take its
+// closing quote away, and then the rest of the value stands on those lines.
+type curlWords struct {
+	text     string
+	from, to int
+	// closer[i-from] is the index of the quote that closes the part that the quote at text[i]
+	// opens, or -1 where none does.
+	closer []int
+	// ends[way][i-from] is the end of the word read in way from text[i], or 0 where that word was
+	// not read yet. A word that is read ends after its first byte, so its end is not 0.
+	ends [2][]int
 }
 
-// afterPart is the end of a quoted part whose inside starts at text[from], after its closing quote
-// (closingQuote), or to where no quote closes it.
-func afterPart(text string, from, to int, quote byte, backslashes int) int {
-	if end := closingQuote(text, from, to, quote, backslashes); end >= 0 {
-		return end + 1
+// newCurlWords is curlWords of text[from:to], with the closing quote of each quote found in one
+// pass from to back to from. A " that opens a part is closed by the first " after an even run of
+// backslashes, which keep the byte after them in pairs inside double quotes. A ' that opens a part
+// is closed by the first '. A quote after a run of backslashes is closed by the first same quote
+// after exactly as many. Each backslash is in the run before one quote at most, so the pass counts
+// each byte of the line once.
+func newCurlWords(text string, from, to int) *curlWords {
+	w := &curlWords{text: text, from: from, to: to, closer: make([]int, to-from), ends: [2][]int{make([]int, to-from), make([]int, to-from)}}
+	double, single := -1, -1
+	type quoteRun struct {
+		quote byte
+		run   int
 	}
-	return to
-}
-
-// closingQuote is the index of the quote in text[from:to] that closes a part that quote opened
-// after backslashes backslashes, or -1 where none does. After none, a " closes at the first "
-// after an even run of backslashes, which keep the character after them in pairs, and a ' at the
-// first '. After one or more, the quote closes at the first same quote after exactly as many. The
-// quote that opened the part stands at text[from-1], so a run counted back from a quote in
-// text[from:to] holds no backslash before the part.
-func closingQuote(text string, from, to int, quote byte, backslashes int) int {
-	for from < to {
-		i := strings.IndexByte(text[from:to], quote)
-		if i < 0 {
-			return -1
+	nearest := map[quoteRun]int{}
+	for i := to - 1; i >= from; i-- {
+		quote := text[i]
+		if quote != '"' && quote != '\'' {
+			continue
 		}
-		at := from + i
 		run := 0
-		for text[at-run-1] == '\\' {
+		for i-run > 0 && text[i-run-1] == '\\' {
 			run++
 		}
-		closes := quote == '\'' || run%2 == 0
-		if backslashes > 0 {
-			closes = run == backslashes
+		closer := single
+		if quote == '"' {
+			closer = double
 		}
-		if closes {
-			return at
+		if run > 0 {
+			closer = -1
+			if at, ok := nearest[quoteRun{quote, run}]; ok {
+				closer = at
+			}
 		}
-		from = at + 1
+		w.closer[i-from] = closer
+		nearest[quoteRun{quote, run}] = i
+		if quote == '\'' {
+			single = i
+		} else if run%2 == 0 {
+			double = i
+		}
 	}
-	return -1
+	return w
+}
+
+// value is the value that starts at text[at], read in both ways: its start, and the ends of the
+// shorter and the longer reading, or false where there is none (at is to, a blank or a backtick is
+// there, or a pair of quotes holds nothing). A value that one pair of quotes holds whole, up to a
+// blank or to, starts inside the quotes, and both ways read it the same.
+func (w *curlWords) value(at int) (start, shorter, longer int, ok bool) {
+	if at >= w.to {
+		return 0, 0, 0, false
+	}
+	if quote := w.text[at]; quote == '"' || quote == '\'' {
+		if end := w.closer[at-w.from]; end >= 0 && (end+1 == w.to || curlBlank(w.text[end+1])) {
+			return at + 1, end, end, end > at+1
+		}
+	}
+	first, second := w.end(at, escapedOpens), w.end(at, escapedStays)
+	return at, min(first, second), max(first, second), first > at
+}
+
+// end is the end of the word that starts at text[at], read in way: at the first blank or backtick
+// outside its parts, or at to. How the word goes on from a byte does not depend on where the word
+// started. So a word that reaches a byte that an earlier word went through in the same way ends
+// where that word ends. end goes to such a byte or to the word's end, and then writes the end at
+// each byte it went through. So it goes through each byte of the line at most twice in each way.
+func (w *curlWords) end(at, way int) int {
+	ends := w.ends[way]
+	end := at
+	for end < w.to && ends[end-w.from] == 0 {
+		next, goesOn := w.next(end, way)
+		if !goesOn {
+			break
+		}
+		end = next
+	}
+	if end < w.to && ends[end-w.from] != 0 {
+		end = ends[end-w.from]
+	}
+	for i := at; i < end && ends[i-w.from] == 0; i, _ = w.next(i, way) {
+		ends[i-w.from] = end
+	}
+	return end
+}
+
+// next is where a word read in way goes on after text[i], or false where a blank or a backtick at
+// text[i] ends it. A quote opens a part that runs past its closing quote, or to to where none
+// closes it. In escapedOpens, a run of backslashes keeps the one byte after it, and a quote after
+// the run opens a part. In escapedStays, an odd run keeps the one byte after it, and an even run
+// keeps none: each pair of backslashes is one backslash of the word, so a blank after the run ends
+// the word and the next word is an option again (-b a=1\\ -u joe:…).
+func (w *curlWords) next(i, way int) (int, bool) {
+	switch c := w.text[i]; {
+	case c == '`' || curlBlank(c):
+		return i, false
+	case c == '"' || c == '\'':
+		return w.afterPart(i), true
+	case c == '\\':
+		run := i
+		for run < w.to && w.text[run] == '\\' {
+			run++
+		}
+		switch {
+		case run == w.to:
+			return w.to, true
+		case way == escapedOpens && (w.text[run] == '"' || w.text[run] == '\''):
+			return w.afterPart(run), true
+		case way == escapedStays && (run-i)%2 == 0:
+			return run, true
+		}
+		return run + 1, true
+	}
+	return i + 1, true
+}
+
+// afterPart is the end of the part that the quote at text[quote] opens: after its closing quote, or
+// to where none closes it.
+func (w *curlWords) afterPart(quote int) int {
+	if end := w.closer[quote-w.from]; end >= 0 {
+		return end + 1
+	}
+	return w.to
 }
 
 // curlBlank reports whether c ends a word outside quotes: a blank of Go's regexp \s, which is a

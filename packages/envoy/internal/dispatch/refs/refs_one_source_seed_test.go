@@ -127,8 +127,8 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	proseAsk := id("prose ask", `insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', $1) returning id::text`, "Run `ls`, then CORE-1?")
 	codeNoKey := comment("Run `ls` first.")
 	midLine := comment("Prose with    four spaces before CORE-1.")
-	spannedMessage := id("issue message", `insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', $1) returning id::text`, "See `CORE-1`.")
-	direct := id("direct message", `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, 'session:s1') returning id::text`, "See `CORE-1`.")
+	spannedMessage := id("issue message", `insert into comments (issue_key, author, body, moved) values ('CORE-1', '{"kind":"session","id":"s1"}', $1, true) returning id::text`, "See `CORE-1`.")
+	direct := id("direct message", `insert into comments (author, body, direct_session_id, moved) values ('{"kind":"user","id":"alice"}', $1, 's1', true) returning id::text`, "See `CORE-1`.")
 	want = []string{
 		"artifact " + answered, "artifact " + spanned, "artifact " + quoted,
 		"ask " + held, "ask " + codeQuestion, "ask " + codeOption, "ask " + escapedOption, "ask " + escapedAnswer,
@@ -340,10 +340,10 @@ func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 	rows, err := tx.Query(ctx, `
 		select kind,
 		       case kind when 'comment' then (select count(*) from comments)
-		                 when 'message' then (select count(*) from messages)
+		                 when 'message' then (select count(*) from comments where moved)
 		                 when 'ask' then (select count(*) from asks)
 		                 else (select count(*) from artifacts) end,
-		       case kind when 'message' then (select count(*) from messages where issue_key is not null) end
+		       case kind when 'message' then (select count(*) from comments where moved and issue_key is not null) end
 		from (values ('comment'), ('message'), ('ask'), ('artifact')) k (kind)`)
 	if err != nil {
 		t.Fatalf("count the tables: %v", err)

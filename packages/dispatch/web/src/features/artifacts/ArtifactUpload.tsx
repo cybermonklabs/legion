@@ -675,7 +675,6 @@ export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload 
             refused={
               upload.refusal === null ? undefined : { id: ownRefusalId, words: upload.refusal }
             }
-            variant="secondary-compact"
           >
             Upload
           </Button>
@@ -735,7 +734,6 @@ export function ArtifactUploadStaging({
       <Button
         onClick={heldPress(upload.isPending, upload.confirm).onClick}
         pending={upload.isPending}
-        variant="secondary-compact"
       >
         Upload
       </Button>

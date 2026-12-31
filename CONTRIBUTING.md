@@ -20,7 +20,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
   If no test holds them, or no BUILD or `.bzl` file names one of the two targets, the selection fails.
   A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make, and `//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test`, which reads the SQL of each migration.
-  A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
+  A change in or below `agentsession` or `taskgraph` of `packages/daemon/internal/core` also selects each `step_*_test` of its `lean` package, which compares the Go code with its Lean model, and the `modules_test` there, which checks that its `modules.bzl` is current.
+  A change in or below `lean` of `packages/daemon/internal/core`, whose tools both use, selects both.
   A change in `tests/models`, or in `packages/daemon` or a package below it, also selects `//packages/daemon/internal/platform/pg/lockorder:lockorder_test`, which wants a place for each class of advisory lock in the order that the model `lock-order` states.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
@@ -43,6 +44,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/graph-kinds` and `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
   A change to a mutant patch under `packages/envoy`, or to a file that one names, also selects the tests that check that each patch still applies.
+  A change to a file that a patch in a `faults` directory of `packages/envoy` names also selects the control of that patch, which has the name `control_<patch>`, where the package of the patch has a `control_run_inventory_test`.
 
 - A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
   See [Which tests a CI job ran](docs/testing/which-tests-a-ci-job-ran.md) for how to rename the Gazelle or architecture notes test.
@@ -82,7 +84,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   So what these rules say of one place holds for the other, and a package that moves between them takes its tests along in one change.
   A change in `packages/envoy` outside `packages/envoy/infra`, or in `dispatch/internal`, runs the vets of both modules where both exist, since each imports packages of the other.
 
-- On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
+- On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` or `DISTANT_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
   `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages, and the route censuses that `ROUTE_CENSUSES` names.
   An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
   A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file, a module extension or a repository rule names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
@@ -91,8 +93,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   CI, `.github/scripts/train-medium.sh` and `bazel/full-suite.sh` take the newest published `legion-envoy` release whose commit is at least a day older than the tested one, or the release that the pins name where that one is newer (`.github/actions/setup-bazel/day-old-release.sh`).
   A CI job whose search for it fails, and any other run, take the release that the pins name.
   Each test that `DISPATCH_TEST_INPUTS` names for a tree must read that tree in the graph, each test that `GRAPH_FILE_READERS` names for a file must read that file, each test that `GRAPH_TESTS` names and each target that `GRAPH_GAPS` names must be in the graph, and a repository rule must read each file that `GRAPH_GAPS` names.
-  Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
-  The graph's query takes the tests of `GRAPH_TESTS` by name from those of their packages that the comparison base holds, so a label or a package that the base lacks leaves its test out of the graph and does not fail the query.
+  Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS` and `DISTANT_TESTS`.
+  The graph's query takes the tests of `GRAPH_TESTS` and `DISTANT_TESTS` by name from those of their packages that the comparison base holds, so a label or a package that the base lacks leaves its test out of the graph and does not fail the query.
 
 - `.github/workflows/dispatch-graph.yaml` keeps the graph of each commit of `main` under the key of the commit's inputs of the graph and the commit, and then fails where a row does not hold.
   The key holds each path of the tree with its mode, and the content of the Bazel files, the Go module files, the files that the module files, a module extension or a repository rule name, and `ci-required.py`.
@@ -109,6 +111,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   So does a label that a change adds to `GRAPH_TESTS` and that names no such test.
   Without such a test, each later selection prints that error and selects every test of the graph.
   The comparison base's selector reads those labels from the tested `ci-required.py` without running it, so `GRAPH_TESTS` stays `{LEGIOND_TEST, *ROUTE_CENSUSES}`, each assigned once as a literal and changed by no other statement.
+
+- `DISTANT_TESTS` names small tests that judge what packages other than their own hold, such as a census of the Go module or the check of a contract, and that a change elsewhere has turned red on `main`.
+  A change that reaches one in that graph runs it, with each of its shards, before the merge.
+  The required `ci` job does not run every small test that a change reaches, because a package that much of a module imports reaches thousands.
+  Each test of the list costs that job up to a second on a change that reaches it, so the list holds at most 30 tests, and each runs for about half a minute at most.
+  When a pull request with a green `ci` turns such a test red on `main`, add the test's label with the repair.
+  A change that removes or renames one fails the selection: first merge a selector that no longer names it.
+  `.github/workflows/dispatch-graph.yaml` fails where the graph of `main` holds no small test at a label of the list.
 
 - `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
@@ -340,6 +350,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A function whose body runs `EXECUTE` or a `DO` block, in any form of body, does not parse, or is in another language refuses each new column, with the finding `FUNCTION <function> UNREAD FOR <column>`, which a record can accept after an audit of the body.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
+  It builds those tests outside Bazel.
+  It writes the previous release's store migrations to a runfiles archive and points the tests to its state file with `RUNFILES_DIR` and `DAEMON_MIGRATION_BASE_STATE`.
   It leaves out two tests that new migrations can fail by design, and its output names each one: `TestMigrateAppliesNothingASecondTime` asserts that no newer migration exists, and `TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase` asserts the exact catalog.
   It refuses new or changed test failures and missing test results.
   On the candidate-migrated schema it does not run a subtest, one level below a test, whose name is `<table>.<column>` for a column that a new migration adds with `CREATE TABLE` or `ALTER TABLE … ADD COLUMN`, unless a subtest of that name ran on the untouched schema.

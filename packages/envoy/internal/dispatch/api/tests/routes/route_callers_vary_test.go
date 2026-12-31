@@ -499,6 +499,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { api.ServerDepsForTest(v.w.Served).OutageIssueProjects = prior }()
 			return v.Send(t, callerSendRekeyed(v.built.Send), v.built.Target)
 		}},
+	{code: apicode.RunReportForbidden, check: "the take's hold of a session that is no project daemon to the current architect of a team (mutateTeamTask, errTakeCaller)",
+		why:     "the take admits every proven session of a project at the router, and only the handler reads which team that session is the current architect of",
+		mounts:  []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
+		witness: callerMounted{server: callerfixture.CallerServer{Public: true}, mount: "POST /api/v2/issues/{key}/tasks/{task}/take"},
+		admit:   admitAsIssueDaemon},
 	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
 		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",
 		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders"},
@@ -507,6 +512,22 @@ var callerHandlerChecks = []callerHandlerCheck{
 			built := v.fresh(t)
 			v.Exec(t, `update check_ins set session_id = $2 where issue_key = $1 and state <> 'removed'`,
 				v.mount.PathValue(built.Send.Target, "{key}"), v.credentialActor(t, built).ID)
+			return v.Send(t, built.Send, built.Target)
+		}},
+	{code: apicode.CloseCallerForbidden, check: "the verified close's hold of a proven session to the current architect of the issue or of an issue above it in its Legion tree (authorizeVerifiedClose)",
+		why:     "the issue closer's rule admits every proven session of the issue's project, and only the close's transaction reads which sessions the Legion daemon published as the architects of the issue's tree",
+		mounts:  []string{"POST /api/v2/issues/{key}/close"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/close"},
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			built := v.fresh(t)
+			key := v.mount.PathValue(built.Send.Target, "{key}")
+			if _, err := v.w.Database.Pool.Exec(context.Background(), `delete from issue_role_session_holders where issue_key = $1 and role = 'architect'`, key); err != nil {
+				t.Fatalf("clear the architect holders of %s: %v", key, err)
+			}
+			v.Exec(t, `insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
+				values ($1, 'architect', $2, $3, true, now(), true)
+				on conflict (issue_key, session) do update set role = excluded.role, claim = excluded.claim, works_step = true, daemon_proven = true`,
+				key, v.credentialActor(t, built).ID, testserver.ClaimTokenOf(key, "architect"))
 			return v.Send(t, built.Send, built.Target)
 		}},
 }

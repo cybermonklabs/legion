@@ -570,6 +570,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		case send.dest.unjudged != nil:
 			send.answer = failedAnswer(send.dest.unjudged)
 		case forward == nil:
+			// arch: sends id=dispatch-session-delivery in="Dispatch server" to="Envoy listener" via="NATS (JetStream)" crosses="Issue updates and messages addressed to sessions"
+			// arch: sends id=dispatch-daemon-issue-events in="Dispatch server" to="Legion daemon" via="NATS (JetStream)" crosses="Issue updates and changes to project priority and access" when="dispatch_url on the daemon"
+			// arch: sends id=dispatch-copier-events in="Dispatch server" to="Event copier (Redpanda Connect)" via="NATS JetStream" crosses="Dispatch application events and GitHub rate observations"
 			send.answer, send.published = publishCopy(sender, send.dest.subject, routed), plainSendKind(send.dest.subject)
 			send.busAnswer = send.answer
 		case forward.err != nil:

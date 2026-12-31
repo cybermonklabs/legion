@@ -2856,7 +2856,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/projects"],
     ["GET", "/api/v1/issues"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
-    ["POST", "/api/v1/issues"],
+    ["POST", "/api/v2/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
@@ -3051,11 +3051,11 @@ test("listAgentStates against a Dispatch with no states route answers the same r
 test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
   const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
   const stub = stubFetch(({ path }) => {
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
         {
           code: "NOT_FOUND",
-          error: "no route for GET /api/v1/reference-reads",
+          error: "no route for GET /api/v2/reference-reads",
           hint: "GET /api/v1 lists every route",
         },
         { status: 404 }
@@ -3096,7 +3096,7 @@ test("the read of several records against a Dispatch with no such route reads ea
     offset: 0,
     total: 2,
   });
-  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v1/reference-reads"));
+  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v2/reference-reads"));
   expect(several.length).toBeGreaterThan(0);
   expect(stub.requests.slice(several.length).map(({ path }) => path)).toEqual(reads);
 
@@ -3112,9 +3112,9 @@ test("the reads of each record alone run a few at a time, and answer in the orde
   let most = 0;
   const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
     const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { code: "NOT_FOUND", error: "no route for GET /api/v2/reference-reads" },
         { status: 404 }
       );
     }
@@ -3141,9 +3141,9 @@ test("the reads of each record alone stay a few at a time across reads of severa
   let most = 0;
   const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
     const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { code: "NOT_FOUND", error: "no route for GET /api/v2/reference-reads" },
         { status: 404 }
       );
     }
@@ -3277,6 +3277,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
   await api.removeAskFollower("ask-1", "planner/1", keyed("press-3"));
   await api.disconnectGitHubAccount(keyed("press-4"));
   await api.revokeAgentToken("token-1", keyed("press-5"));
+  await api.releaseIssueClaim("CORE-1", keyed("press-6"));
 
   expect(
     stub.requests.map(({ init, path }) => ({
@@ -3300,9 +3301,9 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
     },
     {
       keepalive: true,
-      key: null,
+      key: "press-3",
       method: "DELETE",
-      path: "/api/v1/asks/ask-1/followers/planner%2F1",
+      path: "/api/v2/asks/ask-1/followers/planner%2F1",
     },
     { keepalive: true, key: "press-4", method: "DELETE", path: "/api/v2/me/github-account" },
     {
@@ -3311,6 +3312,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       method: "DELETE",
       path: "/api/v2/tokens/token-1",
     },
+    { keepalive: true, key: null, method: "DELETE", path: "/api/v1/issues/CORE-1/claim" },
   ]);
 });
 

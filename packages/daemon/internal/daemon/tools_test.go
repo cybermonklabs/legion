@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
@@ -414,6 +415,38 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 	env["LEGION_CLAUDE_PLUGIN_DIR"] = "relative"
 	if _, err := resolve(); err == nil || !strings.Contains(err.Error(), "LEGION_CLAUDE_PLUGIN_DIR is not an absolute path") {
 		t.Errorf("a relative plugin dir = %v", err)
+	}
+}
+
+func TestARoleOnOhMyPiOverACPNeedsTheSkillInstaller(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{"PATH": t.TempDir(), "LEGION_OMP_PATH": executable(t, t.TempDir(), "omp")}
+	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+	getenv := func(name string) string { return env[name] }
+	onClaude := map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
+	for name, cfg := range map[string]config.Config{
+		"no role in acp_roles":               {},
+		"the role in acp_roles is on Claude": {ACPRoles: []claim.Role{claim.RoleImplementer}, WorkerBackends: onClaude},
+	} {
+		if _, err := resolveOmp(cfg, lookup, getenv); err != nil {
+			t.Errorf("%s: %v, want a boot without the installer", name, err)
+		}
+	}
+	cfg := config.Config{ACPRoles: []claim.Role{claim.RoleImplementer, claim.RoleTester}, WorkerBackends: onClaude}
+	_, err := resolveOmp(cfg, lookup, getenv)
+	want := "acp_roles names a role on Oh My Pi, and boot is missing activate-role (set LEGION_ACTIVATE_ROLE_PATH to an absolute executable path)"
+	if err == nil || err.Error() != want {
+		t.Fatalf("resolveOmp without the installer = %v\nwant %s", err, want)
+	}
+	env["LEGION_ACTIVATE_ROLE_PATH"] = executable(t, t.TempDir(), "activate-role")
+	read, err := resolveOmp(cfg, lookup, getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged strings.Builder
+	read.log(slog.New(slog.NewTextHandler(&logged, nil)))
+	if want := textAttr("skill_installer", env["LEGION_ACTIVATE_ROLE_PATH"]); !strings.Contains(logged.String(), want) {
+		t.Errorf("resolveOmp logged %q, want %s", logged.String(), want)
 	}
 }
 
