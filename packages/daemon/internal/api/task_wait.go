@@ -70,9 +70,6 @@ func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held su
 		s.taskWaitWriteFailed(w, r, held, err)
 		return true
 	}
-	if err := s.scheduleTaskWaitDeadline(ctx, held.Issue, wait); err != nil {
-		s.logRequestFailure(r, err, "api: write the deadline of a declared task wait; the next read of its issue writes it", "claim", held.Token, "wait", wait.ID)
-	}
 	s.writeAnswer(w, r, AnswerWait, http.StatusOK, WaitResponse{Wait: &WaitView{
 		ID: wait.ID, Issue: held.Issue, Generation: held.ServingRun(), Claim: held.Token, Kind: "task",
 		Task: wait.Task, TaskAttempt: wait.Attempt, TaskLaunch: wait.Launch, WaitingOn: wait.WaitingOn,
