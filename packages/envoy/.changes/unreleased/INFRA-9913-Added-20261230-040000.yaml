@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  From this release on, each `legion-envoy-v*` release carries `listener-grant.json` beside
+  `dispatch-grant.json`: the NATS rights that the release's auth service gives each kind of listener.
+  It is a JSON object with one grant, in the shape of `dispatch-grant.json`, for each kind of
+  `BROKER_NATS_SERVICES` entry that is a listener's: `listener`, `webhook-listener`, `edge-listener`,
+  and `dispatch-listener` for the listener beside Dispatch. So a deployment can compare the
+  files of two releases before it moves a listener ahead of the auth service. The grants are those of
+  the machine id `example-listener` and, for an edge listener, of the one project `EXAMPLE`. The
+  release lists the file in `SHA256SUMS`. An earlier release has no such file.
+  `go run ./cmd/dispatch-grant -listeners [<path>]`, run in `packages/envoy`, writes the same document
+  at this commit or any later one. `dispatch-grant.json` stays as it is.
+time: 2026-12-30T04:00:00Z
+custom:
+  Issue: INFRA-9913
