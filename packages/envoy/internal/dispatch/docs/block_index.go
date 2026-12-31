@@ -277,7 +277,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		return tick, err
 	}
 	for _, item := range items {
-		indexed, err := refs.ReindexOwed(ctx, s.store.Pool, item, s.origins)
+		indexed, err := s.reindexOwed(ctx, item)
 		if err != nil {
 			if ctx.Err() != nil {
 				return tick, ctx.Err()
@@ -296,7 +296,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		return tick, err
 	}
 	for _, item := range itemBlocks {
-		indexed, err := refs.IndexOwedItemBlocks(ctx, s.store.Pool, item, s.origins)
+		indexed, err := s.indexOwedItemBlocks(ctx, item)
 		if err != nil {
 			if ctx.Err() != nil {
 				return tick, ctx.Err()
@@ -853,7 +853,7 @@ func (s *Service) readOwedDocuments(ctx context.Context, listed string, args ...
 func (s *Service) reindexOwedText(ctx context.Context, source refs.Owed) (bool, error) {
 	switch source.Kind {
 	case "comment", "ask", "message":
-		return refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
+		return s.reindexOwed(ctx, source)
 	case "artifact":
 		return s.drainOwedDocument(ctx, source)
 	case "scope":
@@ -905,9 +905,9 @@ func (s *Service) reindexScope(ctx context.Context, doc string) (overtaken bool,
 	}
 	for _, source := range sources {
 		if source.Kind != "artifact" {
-			_, err := refs.ReindexScopeSource(ctx, s.store.Pool, source.Kind, source.ID, s.origins)
+			_, err := s.reindexScopeSource(ctx, source.Kind, source.ID)
 			switch {
-			case errors.Is(err, refs.ErrSchemaOvertaken):
+			case errors.Is(err, errIndexSchemaOvertaken):
 				overtaken = true
 			case err != nil:
 				return false, err

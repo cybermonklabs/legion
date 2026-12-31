@@ -134,11 +134,6 @@ func excerptNeedsWrite(cut string) string {
 		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (` + cut + `.block_id, ` + cut + `.text)))`
 }
 
-// recordRuleWrites holds its joins to a cost that grows with the references, whatever the planner
-// expects of a source it has no statistics for: a full join on equal keys runs as a hash or a merge
-// join only, and the update finds its rows by keys that cut brings, which refs_pkey answers whole. The
-// target stands in bounds, as in isNamedLink: with a plain equality on it, Postgres can look each row up
-// by its target alone, and read every reference to it.
 var recordRuleWrites = `
 	cut as materialized (
 		select r.from_kind, r.from_id, r.to_kind, r.to_id, e.block_id, e.text,
@@ -153,13 +148,11 @@ var recordRuleWrites = `
 	),
 	written as (
 		update refs r
-		set excerpt_version = $2, excerpt_block_id = c.block_id, excerpt_text = c.text
-		from cut c
-		where r.from_kind = c.from_kind and r.from_id = c.from_id
-		  and (r.to_kind, r.to_id) >= (c.to_kind, c.to_id) and (r.to_kind, r.to_id) <= (c.to_kind, c.to_id)
-		  and (r.to_id || '') = c.to_id
-		  and ` + excerptNeedsWrite("c") + `
-		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
+		set excerpt_version = $2, excerpt_block_id = p.block_id, excerpt_text = p.text
+		from cut p
+		where ` + isNamedReference + `
+		  and ` + excerptNeedsWrite("p") + `
+		returning r.to_kind, r.to_id, p.served_block, p.served_text, r.excerpt_text as text_after,
 		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after
 	),
 	checked as (
@@ -189,20 +182,18 @@ var queueRecordExcerptsStatement = `
 		       ` + freshnessBelowVersion + ` as unchecked
 	),` + recordRuleWrites
 
-const recordDifferingExcerptsStatement = `
-	with e(kind, id, block_id, text) as (
-		select s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
+var recordDifferingExcerptsStatement = `
+	with p(from_kind, from_id, to_kind, to_id, block_id, text) as materialized (
+		select 'artifact', $1::text, s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
 		from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bool[]) as s(kind, id, block_id, text, cleared)
 	),
 	document as (select ` + freshnessBelowVersion + ` as unchecked),
 	written as (
 		update refs r
-		set excerpt_version = $2, excerpt_block_id = e.block_id, excerpt_text = e.text
-		from e
-		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = e.kind and r.to_id = e.id
-		  and (r.excerpt_version is null
-		       or (r.excerpt_version < $2 and (select unchecked from document)
-		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (e.block_id, e.text)))
+		set excerpt_version = $2, excerpt_block_id = p.block_id, excerpt_text = p.text
+		from p
+		where ` + isNamedReference + `
+		  and ` + excerptNeedsWrite("p") + `
 	)
 	insert into reference_excerpt_freshness as f (artifact_id, version)
 	select $1::text::uuid, $2 from document where unchecked

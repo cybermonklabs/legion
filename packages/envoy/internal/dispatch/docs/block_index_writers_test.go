@@ -27,6 +27,11 @@ func deferredList(items int) string {
 
 func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database *store.Store, slug, markdown string) string {
 	t.Helper()
+	return writeDocumentThroughTheRequestPathAs(t, service, database, "", slug, markdown)
+}
+
+func writeDocumentThroughTheRequestPathAs(t *testing.T, service *Service, database *store.Store, id, slug, markdown string) string {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -48,10 +53,10 @@ func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database
 	}
 	var artifactID string
 	if err := tx.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
-		values ('CORE-1', 'CORE', $1, $1 || '.md', 'doc', false, '{"kind":"user","id":"alice"}', $2)
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+		values (coalesce(nullif($3, '')::uuid, gen_random_uuid()), 'CORE-1', 'CORE', $1, $1 || '.md', 'doc', false, '{"kind":"user","id":"alice"}', $2)
 		returning id::text
-	`, slug, createdAt).Scan(&artifactID); err != nil {
+	`, slug, createdAt, id).Scan(&artifactID); err != nil {
 		t.Fatalf("create document %s: %v", slug, err)
 	}
 	joined, ledger := service.Join(ctx, tx)

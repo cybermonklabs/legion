@@ -901,10 +901,10 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 		t.Fatalf("append the batch event %d: %v", event, err)
 	}
 	position := int64(37)
-	controls := map[string]struct{ name, locator string }{
-		"many blocks to one target/stamp": {"the locator of five plain equalities", `r.artifact_id = p.artifact_id and r.block_id = p.block_id
+	controls := map[string]struct{ mode, name, locator string }{
+		"many blocks to one target/stamp": {"force_generic_plan", "the locator of five plain equalities", `r.artifact_id = p.owner_id and r.block_id = p.block_id
 			and r.kind = p.kind and r.to_kind = p.to_kind and r.to_id = p.to_id`},
-		"many targets in one block/name": {"the locator with no equality on the target", `r.artifact_id = p.artifact_id and r.block_id = p.block_id
+		"many targets in one block/name": {"force_custom_plan", "the locator with no equality on the target", `r.artifact_id = p.owner_id and r.block_id = p.block_id
 			and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
 			and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)`},
 	}
@@ -998,7 +998,7 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 							t.Fatalf("the %s holds no locator to replace:\n%s", operation.name, statement.SQL)
 						}
 						replaced := explaintest.Statement{SQL: strings.Replace(statement.SQL, isNamedLink, control.locator, 1), Args: statement.Args}
-						plan := explaintest.ExplainBuffered(t, ctx, tx, replaced, "force_generic_plan", "json")
+						plan := explaintest.ExplainBuffered(t, ctx, tx, replaced, control.mode, "json")
 						explaintest.RequireControlFails(t, control.name, "in the "+operation.name+" of "+shape.name,
 							"work for each named link from work for each pair of links", plan,
 							func(tb testing.TB) { check(tb, plan) })
@@ -1108,7 +1108,13 @@ func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
 			"select pg_clear_attribute_stats('public', '"+table+"', attname::text, false) from pg_attribute "+
 				"where attrelid = 'public."+table+"'::regclass and attnum > 0 and not attisdropped")
 	}
+	replacement := PlanReplaceFrom([]Target{{Kind: "issue", ID: "HOT-1"}}, "artifact", document.artifact, nil, nil)
+	dropped := sentBy(t, ctx, replacement.queueDropped)
+	if len(dropped) != 1 {
+		t.Fatalf("the delete of one dropped reference sent %d statements, want one", len(dropped))
+	}
 	artifact, refKey := "'"+document.artifact+"'", "'"+document.refKey+"'"
+	targetAlone := [2]string{isNamedTarget, "r.to_kind = p.to_kind and r.to_id = p.to_id"}
 	for _, statement := range []struct {
 		name, sql            string
 		parameters, literals []string
@@ -1124,11 +1130,19 @@ func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
 			"the excerpts", queueRecordExcerptsStatement,
 			[]string{"text", "int", "text[]", "text[]", "text[]", "text[]"},
 			[]string{artifact, "2", "'{issue,issue,issue}'", "'{HOT-1,COLD-1,COLD-2}'", "'{b1,b2,b3}'", "'{one,two,three}'"},
-			[][2]string{{
-				`(r.to_kind, r.to_id) >= (c.to_kind, c.to_id) and (r.to_kind, r.to_id) <= (c.to_kind, c.to_id)
-		  and (r.to_id || '') = c.to_id`,
-				"r.to_kind = c.to_kind and r.to_id = c.to_id",
-			}},
+			[][2]string{targetAlone},
+		},
+		{
+			"the differing excerpts", recordDifferingExcerptsStatement,
+			[]string{"text", "int", "text[]", "text[]", "text[]", "text[]", "bool[]"},
+			[]string{artifact, "2", "'{issue,issue,issue}'", "'{HOT-1,COLD-1,COLD-2}'", "'{b1,b2,b3}'", "'{one,two,three}'", "'{f,f,f}'"},
+			[][2]string{targetAlone},
+		},
+		{
+			"the dropped references", dropped[0].SQL,
+			[]string{"text", "text", "text[]", "text[]"},
+			[]string{"'artifact'", artifact, "'{issue}'", "'{HOT-1}'"},
+			[][2]string{targetAlone},
 		},
 	} {
 		t.Run(statement.name, func(t *testing.T) {

@@ -41,7 +41,10 @@ function indicatorWrite(
 }
 
 const refusal = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
-const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
+const verdict = new ApiError(409, {
+  code: "STATUS_REFUSED",
+  error: "the status cannot change now",
+});
 
 function mountIndicator(): { client: QueryClient; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -666,7 +669,7 @@ test("a refused write names Dispatch's reason in a line that is no alert, and Re
 
     const indicator = await screen.findByTestId("pending-writes");
     expect(
-      within(indicator).getByText("Not saved: CORE-1 set to done — the key names another write")
+      within(indicator).getByText("Not saved: CORE-1 set to done — the status cannot change now")
     ).toBeTruthy();
     expect(within(indicator).queryByRole("alert")).toBeNull();
     expect(within(indicator).queryByRole("status")).not.toBeInTheDocument();
@@ -985,6 +988,32 @@ test("a resumed Advances refusal reads as a conflict, with no Retry and nothing 
     expect(within(indicator).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(within(indicator).queryByRole("button", { name: "Copy your text" })).toBeNull();
     expect(within(indicator).getByRole("button", { name: "Discard" })).toBeTruthy();
+  } finally {
+    unmount();
+  }
+});
+
+test("an Agree refused because its answer was replaced says so, with Discard and no Retry", async () => {
+  const user = userEvent.setup();
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  try {
+    resumedRefusal(
+      writes,
+      { detail: null, kind: plainWrite.name, label: "Answer agreed" },
+      { code: "ANSWER_NOT_CURRENT", message: "the answer was replaced", status: 409 }
+    );
+    await settle();
+    const indicator = await screen.findByTestId("pending-writes");
+    expect(
+      within(indicator).getByText(
+        "Not saved because a newer answer replaced the one it was for: Answer agreed"
+      )
+    ).toBeTruthy();
+    expect(within(indicator).queryByRole("button", { name: "Retry" })).toBeNull();
+    await user.click(within(indicator).getByRole("button", { name: "Discard" }));
+    await settle();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     unmount();
   }

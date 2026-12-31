@@ -25,7 +25,7 @@ func TestOhMyPiStartsWithBarePaneVariables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "eval.autoBackground.enabled", "--json")
+	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "async.widgets", "--json")
 	cmd.Dir = dir
 	cmd.Env = append(testbin.OMPEnviron(home), variables...)
 	cmd.Env = append(cmd.Env, "TMPDIR="+dir)

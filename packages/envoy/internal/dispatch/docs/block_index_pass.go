@@ -43,11 +43,11 @@ var errPassUnfinished = errors.New("the block index pass of the document is not 
 
 var errLockedReadOver = errors.New("the read of the document under its owner's lock reached its bound")
 
-// storedText is how the text that a pass read stands to the text of the version it indexes.
-type storedText int
+// passText is how the text that a pass read stands to the text of the version it indexes.
+type passText int
 
 const (
-	textSame storedText = iota
+	textSame passText = iota
 	// textStored is the document of the version itself, read from the stored edits.
 	textStored
 	// textRespelled is the version's document in the spelling of another renderer.
@@ -63,14 +63,11 @@ const (
 // the owner's lock.
 type preparedPass struct {
 	artifactID string
-	// schema is the block schema that the pass began to read under. Its batches stand only while no
-	// install replaced it.
-	schema    pmdoc.Schema
-	version   int
-	versionAt time.Time
-	issueKey  *string
-	eventID   int64
-	text      storedText
+	version    int
+	versionAt  time.Time
+	issueKey   *string
+	eventID    int64
+	text       passText
 	// read is where the stored document stood before the page was read.
 	read DocumentStamp
 	// pending says that a settlement of the document was due when the pass read it.
@@ -200,24 +197,35 @@ func (s *Service) runBlockPass(ctx context.Context, document owedDocument, settl
 }
 
 // passOverOneRead reads the document once and writes batches of it until none is left, or until the
-// read is of no use, and answers what ended them.
+// read is of no use, and answers what ended them. The read and its batches are of one block schema: a
+// batch of two would hold texts that no renderer writes together. So an install that comes between them
+// ends the pass, what stands is kept, and the document stays owed.
 func (s *Service) passOverOneRead(ctx context.Context, artifactID string, settle *refs.Owed, over func() bool) (batchResult, error) {
+	result, err := underIndexSchema(ctx, func(ctx context.Context) (batchResult, error) {
+		return s.batchesOfOneRead(ctx, artifactID, settle, over)
+	})
+	// After a batch stands, the refusal of a later one comes back as the schema check gave it.
+	if errors.Is(err, errIndexSchemaOvertaken) || IsTransactionSchemaChanged(err) {
+		s.log().Info("dispatch: an install of a block schema overtook the block index of a document; it stays owed for a later pass",
+			"artifact", artifactID)
+		return batchResult{outcome: batchStaysOwed}, nil
+	}
+	return result, err
+}
+
+func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settle *refs.Owed, over func() bool) (batchResult, error) {
 	state := s.blockPasses.of(artifactID)
 	var pass preparedPass
 	var result batchResult
 	var err error
 	if state.overtaken < overtakenReadsBeforeLock {
 		var found bool
-		schema := pmdoc.ServedSchema()
 		pass, found, err = s.preparePass(ctx, s.store.Pool, artifactID, state.ages)
-		switch {
-		case err != nil && pmdoc.ServedSchema() != schema:
-			return s.overtakenByInstall(artifactID), nil
-		case err != nil || !found:
+		if err != nil || !found {
 			return batchResult{outcome: batchGone}, err
 		}
 		s.blockPasses.update(artifactID, func(state *blockPassState) { state.keepAges(pass.ages) })
-		result, err = s.commitBlockBatch(ctx, artifactID, &pass, func(ctx context.Context, tx pgx.Tx) (batchResult, error) {
+		result, err = s.commitBlockBatch(ctx, artifactID, func(ctx context.Context, tx pgx.Tx) (batchResult, error) {
 			return s.writeBlockBatch(ctx, tx, &pass, s.blockBatchSize, s.blockBatchSize, settle)
 		})
 	} else {
@@ -241,7 +249,7 @@ func (s *Service) passOverOneRead(ctx context.Context, artifactID string, settle
 		if over() {
 			return batchResult{}, errPassUnfinished
 		}
-		result, err = s.commitBlockBatch(ctx, artifactID, &pass, func(ctx context.Context, tx pgx.Tx) (batchResult, error) {
+		result, err = s.commitBlockBatch(ctx, artifactID, func(ctx context.Context, tx pgx.Tx) (batchResult, error) {
 			return s.writeBlockBatch(ctx, tx, &pass, s.blockBatchSize, s.blockBatchSize, settle)
 		})
 	}
@@ -250,19 +258,16 @@ func (s *Service) passOverOneRead(ctx context.Context, artifactID string, settle
 // batchFromLockedRead prepares the pass under the owner's lock and writes its next batch there. The
 // read has a bound of its own, and the batch the share of its size that the read left.
 func (s *Service) batchFromLockedRead(ctx context.Context, artifactID string, settle *refs.Owed, ages refs.TextAges) (pass preparedPass, result batchResult, err error) {
-	result, err = s.commitBlockBatch(ctx, artifactID, &pass, func(queued context.Context, tx pgx.Tx) (batchResult, error) {
+	result, err = s.commitBlockBatch(ctx, artifactID, func(queued context.Context, tx pgx.Tx) (batchResult, error) {
 		began := time.Now()
 		// The document is read through the rooms' own connections, outside the transaction.
 		read, stop := context.WithTimeout(WithoutRecoveryWait(ctx), s.lockedReadBound)
 		defer stop()
 		var found bool
-		schema := pmdoc.ServedSchema()
 		pass, found, err = s.preparePass(read, tx, artifactID, ages)
 		switch {
 		case err != nil && read.Err() != nil && ctx.Err() == nil:
 			return batchResult{}, errLockedReadOver
-		case err != nil && pmdoc.ServedSchema() != schema:
-			return s.overtakenByInstall(artifactID), nil
 		case err != nil || !found:
 			return batchResult{outcome: batchGone}, err
 		}
@@ -288,22 +293,15 @@ func lockedBatchShare(size int, read time.Duration) int {
 	return max(int(int64(size)*int64(left)/int64(lockedBatchTime)), size/4, 1)
 }
 
-// overtakenByInstall leaves the document owed: a batch of two schemas would hold texts that no
-// renderer writes together.
-func (s *Service) overtakenByInstall(artifactID string) batchResult {
-	s.log().Info("dispatch: an install of a block schema overtook the block index of a document; it stays owed for a later pass",
-		"artifact", artifactID)
-	return batchResult{outcome: batchStaysOwed}
-}
-
 // commitBlockBatch runs write in a transaction that holds the lock of the document's owner, and
-// commits what it wrote of pass, which write may read itself.
-func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, pass *preparedPass, write func(ctx context.Context, tx pgx.Tx) (batchResult, error)) (batchResult, error) {
+// commits what it wrote.
+func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write func(ctx context.Context, tx pgx.Tx) (batchResult, error)) (batchResult, error) {
 	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
 	if err != nil {
 		return batchResult{}, err
 	}
 	defer tx.Rollback(ctx)
+	tx = FenceTransactionSchema(ctx, tx)
 	queued, _ := queueWrites(withWholeVersionBound(ctx), tx)
 	owner, _, err := lockArtifactOwner(queued, tx, artifactID)
 	switch {
@@ -320,9 +318,6 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, pass 
 	}
 	if err := s.blockIndexSeams.afterWrite(artifactID, result.writes); err != nil {
 		return batchResult{}, err
-	}
-	if s.overtaken(artifactID, pass.schema) {
-		return s.overtakenByInstall(artifactID), nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return batchResult{}, err
@@ -531,7 +526,7 @@ type versionRendering struct {
 // often in memory. Else the stored edits up to the version's end give its document while somebody
 // types on.
 func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifactID string, earlier refs.TextAges) (pass preparedPass, found bool, err error) {
-	pass.artifactID, pass.schema = artifactID, pmdoc.ServedSchema()
+	pass.artifactID = artifactID
 	var stored versionRendering
 	var changed bool
 	err = q.QueryRow(ctx, indexedVersionRead, artifactID).Scan(&pass.version, &stored.markdown, &stored.stamp, &stored.declared,

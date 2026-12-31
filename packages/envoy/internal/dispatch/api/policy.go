@@ -12,7 +12,7 @@ import (
 var operationOnlyFields = []string{
 	"Caller", "Sight", "OwnerRules", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
-	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
+	"ApproveOnly", "ApproveStates", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
 	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "SendsOnLaterPost", "OutsideTeam", "HidesRow",
 }
 
@@ -41,8 +41,10 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, NoSession: p.NoSession, Resumes: p.Resumes,
 		RequiresRequestKey: p.RequiresRequestKey, NoWriteRecipients: p.NoWriteRecipients,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
-		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
-		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
+		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm,
+		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields,
+		ApproveOnly: p.ApproveOnly, ApproveStates: p.ApproveStates, ApproveApprovalAsks: p.ApproveApprovalAsks,
+		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
 		TargetsPathIssue: p.TargetsPathIssue, SendsOnLaterPost: p.SendsOnLaterPost, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 	}

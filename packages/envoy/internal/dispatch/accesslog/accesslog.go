@@ -207,6 +207,7 @@ type recorder struct {
 	inboxPage                                        InboxPage
 	ciHeads                                          CIHeads
 	ciHeadsSet                                       bool
+	edit                                             editFacts
 }
 
 type streamFacts struct {
@@ -583,10 +584,8 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // Each request is timed on clk, nil being clock.Real(). Its line goes to logger, nil being the
 // line's output as it is when the line is written (SetOutput, else stderr), and the one debug line
 // of a request its client closed (ClosedByClient) goes to logger too, nil being the default logger.
-// A server that times work of its own inside the request on a clock a test drives (api's
-// Deps.Clock, which the answers read's sessionanswers.Latency shares in a test) times the request's
-// line on that clock too, so the line and that work read one clock; a server that writes its own
-// lines to a logger of its own (api's Deps.Logger) writes its requests' lines there too.
+// A server that writes its own lines to a logger of its own (api's Deps.Logger) writes its requests'
+// lines there too.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -826,6 +825,25 @@ func ActingSession(ctx context.Context) string {
 	return ""
 }
 
+// ChargedSession is the session the request's line is charged to, cut as the line cuts it (Clip):
+// the session a broker token proved, whether or not the request names it, the one a token acts for
+// (NoteActingSession), or the one a Note of KindSession named. It is "" for a line charged to no
+// session, and for a context no request made. A search's record stores it beside its caller, which
+// for a broker token is the person or the service that many sessions share (Caller).
+func ChargedSession(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	kind, id, _ := rec.caller.lineFields()
+	if kind != KindSession {
+		return ""
+	}
+	return Clip(id)
+}
+
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
 // as an agent's read of a route for its run's person (core's AgentListener.serveRead): that
 // request's line names kind and id, and its database time is charged to them, as after Note,
@@ -949,6 +967,26 @@ func Detached(ctx context.Context) context.Context {
 	return context.WithValue(context.WithValue(ctx, callerKey{}, (*recorder)(nil)), socketEndKey{}, nil)
 }
 
+// KeepCaller returns a function that puts back the caller ctx's request names now, with the session
+// it is charged to. A check that resolves the request's credential again on the request's own line
+// (core.CallerStillResolves) calls it after that resolution, which notes the credential alone and
+// so drops the session the request named. Unlike Detached, it leaves the check's statements
+// counted on the line.
+func KeepCaller(ctx context.Context) (restore func()) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return func() {}
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	kept := rec.caller
+	return func() {
+		rec.mu.Lock()
+		rec.caller = kept
+		rec.mu.Unlock()
+	}
+}
+
 // NoteSearch records a search on its request's line: key, the keyed hash of the normalized
 // request, which the line names as search_key, and shape, the statement the search chose, as
 // search_shape. The search calls it when it chooses a statement, before the statement runs, so a
@@ -1024,8 +1062,8 @@ const searchCausePrefix = "search_"
 // NoteSearchDegraded records the mark of a search's answer on its request's line: reason, the value
 // of the answer's degraded member, which the line names as search_degraded, and cause, the
 // reason's cause, which it names under the field search_<reason> and leaves out where it is empty.
-// A later call replaces what an earlier one recorded. Both are words of fixed lists (api's
-// SearchRecordDegradedReasons and SearchRecordDegradedCauses), never text a caller wrote.
+// A later call replaces what an earlier one recorded. Both are fixed words, never text a caller
+// wrote.
 func NoteSearchDegraded(ctx context.Context, reason, cause string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1751,6 +1789,14 @@ const (
 
 	fieldStreamEnd = "stream_end"
 
+	fieldEditQueueWaitMS   = "edit_queue_wait_ms"
+	fieldEditLockWaitMS    = "edit_lock_wait_ms"
+	fieldEditLockHeldMS    = "edit_lock_held_ms"
+	fieldEditLoadMS        = "edit_load_ms"
+	fieldEditServersWaitMS = "edit_servers_wait_ms"
+	fieldEditDocumentOpen  = "edit_document_open"
+	fieldEditHistoryBytes  = "edit_history_bytes"
+
 	fieldRequestID = "request_id"
 
 	fieldLogID = "log_id"
@@ -1807,6 +1853,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
+	edit := rec.edit
 	overloadRefusal := rec.overloadRefusal
 	rec.mu.Unlock()
 	status, closed := rec.status, rec.closedByClient.Load()
@@ -1920,6 +1967,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	} else if rec.stream.end != "" {
 		attrs = append(attrs, slog.String(fieldStreamEnd, rec.stream.end))
 	}
+	attrs = edit.attrs(attrs)
 	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closed && rec.request.Err() == nil {
 		attrs = append(attrs, slog.String(fieldRequestID, rec.browserTimingID))
 	}

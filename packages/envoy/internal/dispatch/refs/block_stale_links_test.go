@@ -222,7 +222,7 @@ func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 		columns       []string
 	}{
 		{"delete from block_refs", "block_refs_pkey", []string{"artifact_id", "block_id", "to_kind", "to_id", "kind"}},
-		{"delete from refs\n", "refs_pkey", []string{"from_kind", "from_id", "to_kind", "to_id"}},
+		{"delete from refs r", "refs_pkey", []string{"from_kind", "from_id", "to_kind", "to_id"}},
 	} {
 		deletes := 0
 		for _, statement := range sent.Sent {
@@ -250,7 +250,7 @@ func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 		t.Errorf("version 2 left %d block links and %d references, want %d of each", blockLinks, references, links/2)
 	}
 	for _, statement := range index(3, later, true).Sent {
-		if strings.Contains(statement.SQL, "delete from block_refs") || strings.Contains(statement.SQL, "delete from refs\n") {
+		if strings.Contains(statement.SQL, "delete from block_refs") || strings.Contains(statement.SQL, "delete from refs r") {
 			t.Errorf("a version that drops no link sends:\n%s", statement.SQL)
 		}
 	}

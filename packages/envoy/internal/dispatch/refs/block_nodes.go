@@ -606,25 +606,19 @@ func pairColumns(pairs []blockPair) (blockIDs, kinds, toKinds, toIDs []string) {
 	return blockIDs, kinds, toKinds, toIDs
 }
 
-// namedLinks is p, the links of the document $1 that $2 to $5 name (pairColumns), with the columns
-// that arrays adds. The key's artifact comes from p too. As a constant, it lets the planner read
-// the rows of the document once and compare each with every named link, wherever it expects few
-// rows, as it does of the rows that wait for a position or a node.
 func namedLinks(arrays, columns string) string {
 	return `with p as materialized (
-			select $1::uuid as artifact_id, named.*
+			select $1::uuid as owner_id, named.*
 			from unnest($2::text[], $3::text[], $4::text[], $5::text[]` + arrays + `) as named (block_id, kind, to_kind, to_id` + columns + `)
 		)`
 }
 
-// isNamedLink matches a row of block_refs to the link of p with its key. With a plain equality on
-// the target, the planner can look each link up by its target alone and read every link to it. The
-// last line follows from the bounds: a hash join needs it to tell the links of one block apart, and
-// no index on the target can serve it.
-const isNamedLink = `r.artifact_id = p.artifact_id and r.block_id = p.block_id
+const isLinkOfItsBlock = `r.block_id = p.block_id
 		  and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
 		  and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)
 		  and (r.to_id || '') = p.to_id`
+
+const isNamedLink = `r.artifact_id = p.owner_id and ` + isLinkOfItsBlock
 
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	if len(b.dropped) > 0 {
@@ -656,7 +650,7 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		update block_refs r
 		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
 		from p
-		where `+isNamedLink+` and r.node_kind is null
+		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
 		  and octet_length(r.to_id) <= $8
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
@@ -735,7 +729,7 @@ func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
 		`+namedLinks(", $6::bigint[]", ", source_seq")+`
 		update block_refs r set source_seq = p.source_seq
 		from p
-		where `+isNamedLink+` and r.source_seq is null
+		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
 }
 

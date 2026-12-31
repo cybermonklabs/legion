@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -109,4 +110,29 @@ func advanceEveryIssue(ctx context.Context, tx pgx.Tx, corpus issuelistseed.Corp
 		       last_seq, last_event_at, last_event_at_seq, rank, created_at
 		from issues`, ScaleEveryPriority)
 	return err
+}
+
+func PlanSpills(t *testing.T, plan json.RawMessage) (float64, int) {
+	t.Helper()
+	type node struct {
+		TempWrittenBlocks float64 `json:"Temp Written Blocks"`
+		SortSpaceType     string  `json:"Sort Space Type"`
+		Plans             []node  `json:"Plans"`
+	}
+	var root node
+	if err := json.Unmarshal(plan, &root); err != nil {
+		t.Fatalf("decode the plan: %v", err)
+	}
+	diskSorts := 0
+	var walk func(node)
+	walk = func(n node) {
+		if n.SortSpaceType == "Disk" {
+			diskSorts++
+		}
+		for _, child := range n.Plans {
+			walk(child)
+		}
+	}
+	walk(root)
+	return root.TempWrittenBlocks, diskSorts
 }

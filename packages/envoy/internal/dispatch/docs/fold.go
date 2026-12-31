@@ -91,9 +91,7 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 		return nil
 	}
 	if bytes > p.foldBuffer() {
-		if p.beforeFold != nil {
-			p.beforeFold(room)
-		}
+		p.persistenceSeams.onFold(room)
 		if err := use(storedUpdates(tx, room, version, cuts)); err != nil {
 			return err
 		}
@@ -115,9 +113,7 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 	if err := commit(); err != nil {
 		return err
 	}
-	if p.beforeFold != nil {
-		p.beforeFold(room)
-	}
+	p.persistenceSeams.onFold(room)
 	return use(memoryUpdates(updates))
 }
 
@@ -232,7 +228,7 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 			return nil, nil, nil, err
 		}
 		if state, err = crdt.MergeUpdatesV1(parts...); err != nil {
-			return nil, nil, nil, fmt.Errorf("keep parked document updates: %w", err)
+			return nil, nil, fmt.Errorf("keep parked document updates: %w", err), nil
 		}
 	}
 	doc = nil
@@ -310,7 +306,7 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 
 func (p *PgVersioned) loadDocumentThrough(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error)) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, generation, err := p.loadStored(ctx, room, end, func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stamp, generation, err := p.loadStored(ctx, room, end, refuseUncutRows, func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		doc, err = documentThrough(ctx, p.logger, room, through, updates, p.maxPendingItems)
 		if err != nil || doc == nil {
 			return err
@@ -329,7 +325,7 @@ func (p *PgVersioned) loadDocumentThrough(ctx context.Context, room string, end 
 // bound must be judged on the folded history with its operation updates replayed.
 func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, generation, err := p.loadStored(ctx, room, nil, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stamp, generation, err := p.loadStored(ctx, room, nil, refuseUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		if cuts != nil {
 			return nil
 		}

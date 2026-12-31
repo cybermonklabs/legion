@@ -15,13 +15,13 @@ import (
 )
 
 // PoolLimits holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
-// the same size: the health probe's pool and retirement allowance, the registry's pool of one
-// connection, the HNSW freeze's direct connection, the background index builds' pool
-// (IndexBuildConnections) and the listener connections (ListenerConnections). A pool added to the
-// sum and not here would open at production's size in a test process whatever its budget.
+// the same size: the health probe's pool and retirement allowance, the registry's and the event
+// wakes' pools of one connection, the HNSW freeze's direct connection, the background index builds'
+// pool (IndexBuildConnections) and the listener connections (ListenerConnections). A pool added to
+// the sum and not here would open at production's size in a test process whatever its budget.
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
-	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections; got != ConnectionsPerProcess {
+	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections; got != ConnectionsPerProcess {
 		t.Fatalf("production's PoolLimits and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }
@@ -49,11 +49,11 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 
 	minPlusOne := PoolLimits{
-		Shared: 2, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
-		t.Errorf("budget %d, one above MinBudget: %+v, %v; want the lease pool, which gives up most, at 5 and every other pool at its minimum", MinBudget()+1, sizes, err)
+		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the shared pool at 3, and the lease pool at 4", MinBudget()+1, sizes, err)
 	}
 	if _, err := ScaledPoolSizes(MinBudget() - 1); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
 		t.Errorf("budget %d, one below MinBudget: err = %v, want the refusal naming store.MinBudget", MinBudget()-1, err)

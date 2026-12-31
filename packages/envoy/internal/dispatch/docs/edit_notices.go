@@ -256,9 +256,6 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	if schemaMovedFrom(schema) != nil {
-		return false, nil
-	}
 	claimed := func(row pgx.Row) error {
 		var from, to int
 		err := row.Scan(&from, &to)
@@ -277,6 +274,9 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		if err := claimed(tx.QueryRow(ctx, claimEditNotice, artifactID)); err != nil {
 			return false, ignoreUnclaimed(err)
 		}
+		if schemaMovedFrom(schema) != nil {
+			return false, nil
+		}
 		return false, tx.Commit(ctx)
 	}
 	notice.payload.Name = owner.Name
@@ -290,6 +290,9 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		return nil
 	}); err != nil {
 		return false, ignoreUnclaimed(err)
+	}
+	if schemaMovedFrom(schema) != nil {
+		return false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit edit notice: %w", err)

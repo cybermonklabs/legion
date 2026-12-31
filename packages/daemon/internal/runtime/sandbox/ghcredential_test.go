@@ -265,7 +265,7 @@ func TestARefreshPassDeliversTheChangedSecretToItsRunningSlot(t *testing.T) {
 	}))
 	loc := g.spawn(rootSpec(t))
 	before := len(g.sent(rootToken))
-	if state, connected := g.r.launchers.state(rootToken, loc.Sandbox.PodUID); !connected || state.Child == nil {
+	if state, connected := g.r.launchers.State(rootToken, loc.Sandbox.PodUID); !connected || state.Child == nil {
 		t.Fatal("the role is not running before credential refresh")
 	}
 	lease.Store(new("second"))

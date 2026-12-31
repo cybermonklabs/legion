@@ -190,29 +190,32 @@ const insertReferencesWithExcerptsStatement = `
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 
+const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
+		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)
+		  and (r.to_id || '') = p.to_id`
+
+const isNamedReference = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and ` + isNamedTarget
+
+func (r Replacement) queueDropped(b *store.WriteBatch) {
+	if len(r.dropped) == 0 {
+		return
+	}
+	kinds, ids := make([]string, len(r.dropped)), make([]string, len(r.dropped))
+	for index, target := range r.dropped {
+		kinds[index], ids[index] = target.Kind, target.ID
+	}
+	b.Queue("clear references", `
+		with p as materialized (
+			select $1::text as from_kind, $2::text as from_id, named.*
+			from unnest($3::text[], $4::text[]) as named (to_kind, to_id)
+		)
+		delete from refs r using p where `+isNamedReference+`
+	`, r.fromKind, r.fromID, kinds, ids)
+}
+
 func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
 	if len(kinds) > 0 {
 		b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, kinds, ids, r.insertedAt)
-	}
-}
-
-// queueDropped sends one statement for each kind of target, because a join on the list of targets
-// is a nested loop that reads the list again for each stored reference: a source holds so few
-// references on average that a generic plan expects one.
-func (r Replacement) queueDropped(b *store.WriteBatch) {
-	var kinds []string
-	ids := make(map[string][]string)
-	for _, target := range r.dropped {
-		if _, listed := ids[target.Kind]; !listed {
-			kinds = append(kinds, target.Kind)
-		}
-		ids[target.Kind] = append(ids[target.Kind], target.ID)
-	}
-	for _, kind := range kinds {
-		b.Queue("clear references", `
-			delete from refs
-			where from_kind = $1 and from_id = $2 and to_kind = $3 and to_id = any($4::text[])
-		`, r.fromKind, r.fromID, kind, ids[kind])
 	}
 }
 

@@ -730,6 +730,36 @@ func TestATaskCountAnInstallOvertakesIsCountedAgainInItsPass(t *testing.T) {
 	}
 }
 
+// A task count that an install overtakes after its write reached the transaction is rolled back
+// and counted again in the same pass.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestATaskCountAnInstallOvertakesBeforeItsCommitIsCountedAgainInItsPass(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	database := storetest.Open(t)
+	key := seedUncountedIssue(t, database, 1, oneOfTwo)
+	service, _ := taskProgressService(t, database)
+	counts, writes := 0, 0
+	service.taskProgressTest = &taskProgressTest{
+		inCount: func(context.Context, []string) { counts++ },
+		publishWritten: func(context.Context, uint32) {
+			writes++
+			if writes == 1 {
+				installRespellingSchema(t)
+			}
+		},
+	}
+	if drift := service.ReconcileTaskProgress(context.Background()); drift {
+		t.Error("the pass left drift")
+	}
+	if counts != 2 || writes != 2 {
+		t.Errorf("the pass counted %d times and wrote %d times, want two of each", counts, writes)
+	}
+	if done, total, _ := taskCount(t, database, key); done != 1 || total != 2 {
+		t.Errorf("the issue's published count is %d of %d, want 1 of 2", done, total)
+	}
+}
+
 func dueNoticeOfAPersonsEdit(t *testing.T) (*Service, string) {
 	t.Helper()
 	useCalloutKindUncreatable(t)
@@ -802,6 +832,39 @@ func TestAnEditNoticeOvertakenWhileItWaitsForItsOwnerIsSentByTheNextSweep(t *tes
 	}
 	swept := testwait.Receive(t, "the sweep that waited for the owner", answered)
 	requireSentByTheNextSweep(t, service, document, swept.sent, swept.err)
+}
+
+// An install that lands while an edit notice's write waits for another writer sends nothing and
+// fails nothing; the next sweep sends the notice.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnEditNoticeWhoseWriteAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
+	service, document := dueNoticeOfAPersonsEdit(t)
+	ctx := context.Background()
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `select artifact_id from document_edit_notices where artifact_id = $1 for update`, document); err != nil {
+		t.Fatal(err)
+	}
+	type sweep struct {
+		sent int
+		err  error
+	}
+	swept := make(chan sweep, 1)
+	go func() {
+		sent, err := service.sendDueEditNotices(ctx)
+		swept <- sweep{sent, err}
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	installRespellingSchema(t)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the sweep the install overtook", swept)
+	requireSentByTheNextSweep(t, service, document, got.sent, got.err)
 }
 
 func requireRoomOpen(t *testing.T, service *Service, id, what string) {

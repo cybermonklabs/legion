@@ -15,10 +15,10 @@ import {
 } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  focusBorder,
+  overPageBoxLimit,
   pageFailedText,
   pageHairBorder,
   pagePaperBg,
@@ -45,6 +45,7 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
+import { useAskSubmitGuard } from "../inbox/second-press";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
@@ -58,7 +59,6 @@ const TONES = {
     dialog: card,
     explained: textMutedOnSurface,
     failed: dangerText,
-    field: undefined,
     heading: textSecondaryOnSurface,
     label: undefined,
   },
@@ -68,7 +68,6 @@ const TONES = {
     dialog: `${pageHairBorder} ${pagePaperBg}`,
     explained: pageMutedText,
     failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
     heading: pageInkText,
     label: `block text-sm font-medium ${pageMutedText}`,
   },
@@ -182,7 +181,7 @@ function DeclineDialog({
         <div
           aria-label={ASK_DECLINE_WORDS.decline}
           aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${tones.dialog}`}
+          className={`pointer-events-auto relative flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl short:-top-16 short:max-h-[calc(100%+4rem)] ${tones.dialog}`}
           ref={dialog.containerRef}
           role="dialog"
           {...marks?.authorText}
@@ -190,32 +189,33 @@ function DeclineDialog({
           <h2 className={`text-sm font-semibold ${tones.heading}`} {...marks?.pageChrome}>
             {ASK_DECLINE_WORDS.decline}
           </h2>
-          <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
-            {ASK_DECLINE_WORDS.explained}
-          </p>
-          <MentionField
-            body={note}
-            className="text-sm"
-            describedBy={[countId]}
-            fieldClassName={tones.field}
-            fieldRef={(handle) => {
-              textareaRef.current = handle?.textarea() ?? null;
-            }}
-            held={held}
-            issueKey={issueKey}
-            label={ASK_DECLINE_WORDS.note}
-            labelClassName={tones.label}
-            maxLength={DISPATCH_EVENT_BODY_MAX}
-            onChange={(change) => setNote(change.body)}
-            onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
-            project={project}
-            writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
-          />
-          <p className={`text-xs ${tones.count}`} id={countId} {...marks?.pageChrome}>
-            {authored(marks, left)}{" "}
-            {left === 1 ? ASK_DECLINE_WORDS.character : ASK_DECLINE_WORDS.characters}
-            {` ${ASK_DECLINE_WORDS.left}`}
-          </p>
+          <div className="-m-1 min-h-0 scroll-p-1 space-y-3 overflow-y-auto p-1">
+            <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
+              {ASK_DECLINE_WORDS.explained}
+            </p>
+            <MentionField
+              body={note}
+              className={overPageBoxLimit}
+              describedBy={[countId]}
+              fieldRef={(handle) => {
+                textareaRef.current = handle?.textarea() ?? null;
+              }}
+              held={held}
+              issueKey={issueKey}
+              label={ASK_DECLINE_WORDS.note}
+              labelClassName={tones.label}
+              maxLength={DISPATCH_EVENT_BODY_MAX}
+              onChange={(change) => setNote(change.body)}
+              onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
+              project={project}
+              writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
+            />
+            <p className={`text-xs ${tones.count}`} id={countId} {...marks?.pageChrome}>
+              {authored(marks, left)}{" "}
+              {left === 1 ? ASK_DECLINE_WORDS.character : ASK_DECLINE_WORDS.characters}
+              {` ${ASK_DECLINE_WORDS.left}`}
+            </p>
+          </div>
           {error === null ? null : (
             <p className={`text-sm ${tones.failed}`} role="alert">
               {declineRefusal(error)}
@@ -269,7 +269,7 @@ export function DeclineControl({
   palette?: AskPalette;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const submitGuard = useSubmitGuard();
+  const submitGuard = useAskSubmitGuard(ask.id);
   const setOpen = onOpenChange;
   const options: OutstandingAnswerWriteOptions<Ask, DeclinePress> = {
     label: (press) => `Decline of “${press.questionWords}”`,
