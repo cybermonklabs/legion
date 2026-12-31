@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -431,6 +432,41 @@ func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
 	require.Error(t, err, "it is told once")
 }
 
+// forHub is an envelope for this session as one for the launcher's.
+func forHub(e listenerwire.Envelope) listenerwire.Envelope {
+	e.Payload = strings.ReplaceAll(e.Payload, "session:"+ownSession, "session:"+hubSession)
+	return e
+}
+
+// sendEvent sends one of Dispatch's events to the agent, with change made to it, as Dispatch does: with
+// Dispatch's own login at the listener.
+func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event, message, delivery map[string]any)) {
+	t.Helper()
+	var key string
+	e = forHub(changed(t, e, func(event, message, delivery map[string]any) {
+		change(event, message, delivery)
+		key = fmt.Sprint(message["id"], ":", delivery["mode"])
+	}))
+	body, err := json.Marshal(listenerwire.SendRequest{TargetSession: hubSession, MessageBody: listenerwire.MessageBody{
+		Source: "dispatch", Message: readDispatchEvent(e.Payload).Payload.Body, Payload: &e.Payload, IdempotencyKey: key,
+	}})
+	require.NoError(t, err)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, p.server.URL+"/v1/messages/send", bytes.NewReader(body))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+p.server.Token(t, listenerservertest.DispatchPrincipal))
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	defer func() { _ = response.Body.Close() }()
+	answer, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, response.StatusCode, "%s", answer)
+}
+
+func asDelivery(mode string) func(event, message, delivery map[string]any) {
+	return func(_, _, delivery map[string]any) { delivery["mode"], delivery["attempt"] = mode, 2 }
+}
+
 // The word of Dispatch's envelope is enough to name a person, because the listener takes one only from
 // Dispatch's own login.
 func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
@@ -472,7 +508,10 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	defer p.mu.Unlock()
 	require.Equal(t, "d1", p.waiting[0])
 	require.Equal(t, "person:ana@example.com", p.writers["d1"])
-	require.Equal(t, []acp.ContentBlock{acp.TextBlock(text), acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png")}, p.blocks["d1"])
+	require.Equal(t, []acp.ContentBlock{
+		acp.TextBlock(text), acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png"),
+		acp.TextBlock("(A picture could not be loaded: dispatch://INFRA-12/artifact/gone@v1)"),
+	}, p.blocks["d1"])
 	require.Equal(t, "agent:session-2", p.writers[p.waiting[1]])
 	require.Contains(t, p.hub.texts[p.waiting[1]], "from: session-2")
 }
@@ -572,4 +611,31 @@ func TestDispatchHearsWhatTheAgentLeftAtItsEnd(t *testing.T) {
 			p.awaitConfirmed(t)
 		})
 	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestThePicturesOfOneMessageHaveOneLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const picture = "\x89PNG\r\n\x1a\nthe rest"
+		slow := roundTrip(func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-time.After(20 * time.Second):
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(picture)), Request: r}, nil
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		})
+		l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: slow, Timeout: callTimeout}}
+		began := time.Now()
+		blocks := l.pictures(t.Context(), "![a](dispatch://INFRA-1/artifact/a@v1) ![b](dispatch://agent/session-1/artifact/b@v2) ![c](dispatch://INFRA/artifact/c@v3)")
+		require.Equal(t, 30*time.Second, time.Since(began))
+		require.Equal(t, []acp.ContentBlock{
+			acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png"),
+			acp.TextBlock("(A picture could not be loaded: dispatch://agent/session-1/artifact/b@v2)"),
+			acp.TextBlock("(A picture could not be loaded: dispatch://INFRA/artifact/c@v3)"),
+		}, blocks)
+	})
 }

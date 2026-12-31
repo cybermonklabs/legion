@@ -159,21 +159,6 @@ func neverTaken(err error) bool {
 	return hasReason(err, reasonTakenBack) || hasReason(err, reasonPlanMode)
 }
 
-// Fork copies the session, so that a question to the copy leaves no trace in it. It fails with
-// ErrNotOffered where the agent does not offer it.
-func (s *Session) Fork(ctx context.Context, cwd string) (*Session, error) {
-	if s.c.agent.AgentCapabilities.SessionCapabilities.Fork == nil {
-		return nil, ErrNotOffered
-	}
-	resp, err := request(ctx, s.c, func(ctx context.Context) (acp.UnstableForkSessionResponse, error) {
-		return s.c.csc.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: s.id, Cwd: cwd})
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &Session{c: s.c, id: resp.SessionId, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, nil
-}
-
 // Close sends session/close: the agent frees what it holds for the session, and the stored
 // conversation stays, so Resume can open it again, also with another Cwd. It fails with
 // ErrNotOffered where the agent does not offer it.

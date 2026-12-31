@@ -369,11 +369,6 @@ func (i *inbox) one() Message {
 
 func TestAPersonIsNamedOnlyForTheirOwnWordsToThisSession(t *testing.T) {
 	t.Parallel()
-	byProgram := changed(t, dispatchFrame(t, personsMessage), func(event, message, _ map[string]any) {
-		for _, who := range []any{event["actor"], message["author"]} {
-			who.(map[string]any)["act"] = map[string]any{"session": "session-2"}
-		}
-	})
 	quoted := agentSent("m1", "")
 	quoted.Payload = dispatchFrame(t, personsMessage).Payload
 	for _, row := range []struct {
@@ -386,7 +381,8 @@ func TestAPersonIsNamedOnlyForTheirOwnWordsToThisSession(t *testing.T) {
 		{"a message to many sessions", dispatchFrame(t, "a broadcast's copy to the session"), "", "dispatch: message.created by alice\n"},
 		{"a message to another session", dispatchFrame(t, "a message on no issue aimed at another session"), "", "dispatch: message.created by alice\n"},
 		{"a message on an issue", dispatchFrame(t, "targeted message: PRIV's issue's message"), "", "dispatch: message.created on PRIV-1 by alice\n"},
-		{"a program with the person's login", byProgram, "", "dispatch: message.created by a program with the login of alice\n"},
+		{"a program with the person's login", dispatchFrame(t, "a message that an agent wrote with a person's login"), "", "dispatch: message.created by a program with the login of alice\n"},
+		{"a comment of such a program", dispatchFrame(t, "a comment that an agent wrote with a person's login"), "", "dispatch: comment.created on PRIV-1 by a program with the login of alice\n"},
 		{"an agent that sends Dispatch's own text", quoted, "agent:session-2", "from: session-2\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

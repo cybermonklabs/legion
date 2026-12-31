@@ -1,9 +1,7 @@
 package beside
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -18,7 +16,6 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
@@ -64,38 +61,6 @@ func (d *dispatched) wrote() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.writes)
-}
-
-// forHub is an envelope for this session as one for the launcher's.
-func forHub(e listenerwire.Envelope) listenerwire.Envelope {
-	e.Payload = strings.ReplaceAll(e.Payload, "session:"+ownSession, "session:"+hubSession)
-	return e
-}
-
-// sendEvent sends one of Dispatch's events to the agent, with change made to it, as Dispatch does: with
-// Dispatch's own login at the listener.
-func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event, message, delivery map[string]any)) {
-	t.Helper()
-	e = forHub(changed(t, e, change))
-	event := readDispatchEvent(e.Payload)
-	body, err := json.Marshal(listenerwire.SendRequest{TargetSession: hubSession, MessageBody: listenerwire.MessageBody{
-		Source: "dispatch", Message: event.Payload.Body, Payload: &e.Payload, IdempotencyKey: event.Payload.ID + ":" + event.Delivery.Mode,
-	}})
-	require.NoError(t, err)
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, p.server.URL+"/v1/messages/send", bytes.NewReader(body))
-	require.NoError(t, err)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+p.server.Token(t, listenerservertest.DispatchPrincipal))
-	response, err := http.DefaultClient.Do(request)
-	require.NoError(t, err)
-	defer func() { _ = response.Body.Close() }()
-	answer, err := io.ReadAll(response.Body)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, response.StatusCode, "%s", answer)
-}
-
-func asDelivery(mode string) func(event, message, delivery map[string]any) {
-	return func(_, _, delivery map[string]any) { delivery["mode"], delivery["attempt"] = mode, 2 }
 }
 
 const self = `"actor":{"kind":"session","id":"` + hubSession + `"}`

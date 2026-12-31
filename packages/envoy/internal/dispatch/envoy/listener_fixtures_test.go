@@ -372,6 +372,14 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		parent := frameParent
 		payload.InReplyTo, payload.ReplyBody, payload.ThreadTarget = &parent, "Can you look?", target
 	}
+	agentWithLogin := framePerson
+	agentWithLogin.Act = &model.ActorAct{Session: "ses_w"}
+	agentsMessage, agentsComment := frameMessagePayload("", "Look at the build.", target), frameCommentPayload("PRIV-1", "PRIV's comment")
+	agentsMessage.Author, agentsComment.Author = agentWithLogin, agentWithLogin
+	byAgent := func(event model.Event) model.Event {
+		event.Actor = agentWithLogin
+		return event
+	}
 	documentMention := func(project string) string {
 		event := frameAPIEvent("", "comment.created", frameCommentPayload("", "@ses_v please look"))
 		artifact := frameDocument
@@ -380,6 +388,10 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 	}
 	for name, frame := range map[string]string{
 		"a person's message in the session's own conversation": conversation(nil),
+		"a message that an agent wrote with a person's login": sentFrame(t,
+			byAgent(frameAPIEvent("", "message.created", agentsMessage)), targeted, "m-1:steer", ""),
+		"a comment that an agent wrote with a person's login": sentFrame(t,
+			byAgent(frameAPIEvent("PRIV-1", "comment.created", agentsComment)), mention, mentionKey, ""),
 		"a BTW in the session's own conversation": sentFrame(t, frameAPIEvent("", "message.created", frameMessagePayload("", "fyi", target)),
 			map[string]any{"attempt": 2, "mode": "btw"}, "m-1:btw", ""),
 		"a reply in the session's own conversation": conversation(reply),
