@@ -6,8 +6,8 @@ Run it in `packages/envoy` of the release whose reader you want to test; the Env
 It starts and stops only servers of its own process.
 
 ```sh
-go run ./internal/auditreader/cmd/harness keys
-go run ./internal/auditreader/cmd/harness run --out "$dir" -- --maker listener/envoy-hub --maker "$key"
+go run $(scripts/nats-server-stamp.sh) ./internal/auditreader/cmd/harness keys
+go run $(scripts/nats-server-stamp.sh) ./internal/auditreader/cmd/harness run --out "$dir" -- --maker listener/envoy-hub --maker "$key"
 ```
 
 ## `keys`

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -62,51 +63,39 @@ func sendIdentity(t *testing.T) Option {
 	return WithAccountTokenFile(path)
 }
 
-type authorizations struct {
-	mu   sync.Mutex
-	seen []string
-}
-
-func (a *authorizations) serve(w http.ResponseWriter, r *http.Request) {
-	a.mu.Lock()
-	a.seen = append(a.seen, r.Header.Get("Authorization"))
-	a.mu.Unlock()
-	_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1","state":"connected"}`))
-}
-
-func (a *authorizations) presented() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]string(nil), a.seen...)
-}
-
-func TestEachCallPresentsTheAccountTokenTheFileHoldsWhenTheCallIsMade(t *testing.T) {
-	stand := &authorizations{}
+func TestARewrittenAccountTokenFileIsPresentedOnceTheHeldTokenIsRefused(t *testing.T) {
+	t.Parallel()
+	first := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
+	rotated := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(2*time.Hour))
+	stand := &identityStand{takes: map[string]bool{"Bearer " + first: true}}
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
 	path := filepath.Join(t.TempDir(), "listener-account-token")
-	client := New(listener.URL, WithAccountTokenFile(path))
-	send := func() error {
+	send := func(client *Client) error {
 		_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
 		return err
 	}
 
-	first := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
 	writeAccountToken(t, path, first)
-	if err := send(); err != nil {
+	client := New(listener.URL, WithAccountTokenFile(path))
+	if err := send(client); err != nil {
 		t.Fatalf("send on the first token: %v", err)
 	}
-	rotated := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(2*time.Hour))
 	writeAccountToken(t, path, rotated)
-	if err := send(); err != nil {
+	stand.mu.Lock()
+	stand.takes = map[string]bool{"Bearer " + rotated: true}
+	stand.mu.Unlock()
+	if err := send(client); err != nil {
 		t.Fatalf("send after the rotation: %v", err)
 	}
-	if got, want := stand.presented(), []string{"Bearer " + first, "Bearer " + rotated}; strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("the listener was presented %q, want the first token and then the rotated one", got)
+	var presented []string
+	for _, call := range stand.taken() {
+		presented = append(presented, call.authorization)
+	}
+	if want := []string{"Bearer " + first, "Bearer " + first, "Bearer " + rotated}; strings.Join(presented, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("the listener was presented %q, want the first token, the held first token it then refuses, and the rotated one", presented)
 	}
 
-	expired := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(-time.Minute))
-	writeAccountToken(t, path, expired)
 	refusedNaming := func(what string, err error, want string) {
 		t.Helper()
 		if !errors.Is(err, ErrAccountToken) || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrReceiptTimeout) ||
@@ -114,16 +103,52 @@ func TestEachCallPresentsTheAccountTokenTheFileHoldsWhenTheCallIsMade(t *testing
 			t.Fatalf("%s = %v, want ErrAccountToken saying %q, made before any request, and no word of the path %s", what, err, want, path)
 		}
 	}
-	refusedNaming("a send on an expired token", send(), "the token in the file ENVOY_ACCOUNT_TOKEN_FILE names expires at ")
+	expired := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(-time.Minute))
+	writeAccountToken(t, path, expired)
+	refusedNaming("a send on an expired token", send(New(listener.URL, WithAccountTokenFile(path))), "ENVOY_ACCOUNT_TOKEN_FILE names: it expires at ")
 	if err := os.Remove(path); err != nil {
 		t.Fatalf("remove the token file: %v", err)
 	}
-	refusedNaming("a send with no token file", send(), "ENVOY_ACCOUNT_TOKEN_FILE names a file that cannot be read: it does not exist")
+	refusedNaming("a send with no token file", send(New(listener.URL, WithAccountTokenFile(path))), "ENVOY_ACCOUNT_TOKEN_FILE names: its file cannot be read: it does not exist")
 	writeAccountToken(t, path, "  ")
-	_, err := client.Session(context.Background(), "s1")
-	refusedNaming("a read with an empty token file", err, "the file ENVOY_ACCOUNT_TOKEN_FILE names holds no token")
-	if got := len(stand.presented()); got != 2 {
-		t.Fatalf("the listener was called %d times, want the two calls made on a live token and none after", got)
+	_, err := New(listener.URL, WithAccountTokenFile(path)).Session(context.Background(), "s1")
+	refusedNaming("a read with an empty token file", err, "ENVOY_ACCOUNT_TOKEN_FILE names: the file is empty")
+	if got := stand.taken(); len(got) != 0 {
+		t.Fatalf("the listener was called %+v with no token to present, want no call", got)
+	}
+}
+
+func TestATokenFileNearItsExpiryIsRefusedByTheListenerAndTheBrokerClient(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "account-token")
+	expiry := time.Now().Add(5 * time.Second)
+	writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", expiry))
+	for _, row := range []struct {
+		name string
+		call func(url string) error
+	}{
+		{"the listener client", func(url string) error {
+			_, err := New(url, WithAccountTokenFile(path)).Session(context.Background(), "s1")
+			return err
+		}},
+		{"the broker client", func(url string) error {
+			_, err := cipher.New(url, path).Pending(context.Background(), "ada")
+			return err
+		}},
+	} {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		err := row.call(server.URL)
+		server.Close()
+		if want := expiry.UTC().Format(time.RFC3339); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s with a token that expires in 5 s = %v, want an error naming the expiry %s", row.name, err, want)
+		}
+		if n := requests.Load(); n != 0 {
+			t.Errorf("%s made %d requests on a token that expires in 5 s, want none", row.name, n)
+		}
 	}
 }
 
