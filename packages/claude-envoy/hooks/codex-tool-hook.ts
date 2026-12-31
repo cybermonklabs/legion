@@ -1,10 +1,15 @@
 import { registeredCodexSession } from "@legion/envoy-client/dispatch-session-directory"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
+  forgetShownLines,
+  hookProcesses,
+  isRootsHook,
+  writeHookContext,
+} from "../src/codex/codex-hook-output"
+import {
   type CodexInboxItem,
   codexInboxDirectory,
   HOOK_CONTEXT_MAX_BYTES,
-  type HookTake,
   inboxContext,
   noteHookFinished,
   noteHookTake,
@@ -12,9 +17,6 @@ import {
   retryHookTake,
   takeInbox,
 } from "../src/codex/codex-inbox"
-import { processIdentity } from "../src/codex/codex-process-reads"
-import { rolloutThreadId } from "../src/codex/codex-rollout-name"
-import { codexProcessId } from "../src/codex/codex-session-record"
 import {
   codexHookContextDigest,
   completeCodexHookOutput,
@@ -70,9 +72,9 @@ async function postToolUse(text: string): Promise<void> {
   const sessionId = input.session_id
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
-  if ("agent_id" in input && typeof input.agent_id === "string" && input.agent_id !== "") return
   const rollout = "transcript_path" in input ? input.transcript_path : undefined
-  if (typeof rollout !== "string" || rolloutThreadId(rollout) !== sessionId.toLowerCase()) return
+  const agentId = "agent_id" in input ? input.agent_id : undefined
+  if (typeof rollout !== "string" || !isRootsHook(sessionId, rollout, agentId)) return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
   const toolUseId =
     "tool_use_id" in input && typeof input.tool_use_id === "string" ? input.tool_use_id : null
@@ -86,13 +88,12 @@ async function postToolUse(text: string): Promise<void> {
       retryHookTake(inbox, name)
     }
   }
-  let processes: Pick<HookTake, "hook" | "codex"> | undefined
+  let processes: ReturnType<typeof hookProcesses> | undefined
   const taken = await takeInbox(
     inbox,
     "hook",
     HOOK_CONTEXT_MAX_BYTES,
     async (name, item) => {
-      if (item.status === true) return undefined
       let release = async (): Promise<void> => undefined
       if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) {
         if (!turnId) return false
@@ -105,13 +106,10 @@ async function postToolUse(text: string): Promise<void> {
         release = () => releaseCodexHookTake(parent, inbox, name, reservation)
       }
       try {
-        processes ??= {
-          hook: processIdentity(process.pid),
-          codex: processIdentity(codexProcessId()),
-        }
+        processes ??= hookProcesses(pluginData, sessionId)
         const forget = await noteHookTake(inbox, name, {
           id: reservation,
-          ...processes,
+          ...(await processes),
           turnId: turnId ?? null,
           toolUseId,
         })
@@ -134,22 +132,15 @@ async function postToolUse(text: string): Promise<void> {
     }
   }
   const additionalContext = inboxContext(taken.map(({ item }) => item))
-  const context = JSON.stringify({
-    hookSpecificOutput: {
-      additionalContext,
-      hookEventName: "PostToolUse",
-    },
-  })
   let updateMark: string | undefined
   try {
     if (parent !== undefined) updateMark = readUpdateAnsweredMark(parent.updateDirectory)
-    if ((await Bun.write(Bun.stdout, context)) !== Buffer.byteLength(context)) {
-      throw new Error("The Codex hook context was not written in full")
-    }
+    await writeHookContext("PostToolUse", additionalContext)
   } catch (error) {
     await requeue()
     throw error
   }
+  forgetShownLines(inbox, taken)
   if (parent !== undefined) {
     const entries = taken
       .filter(({ item }) => isAcceptedDispatchMessage(item, sessionId))

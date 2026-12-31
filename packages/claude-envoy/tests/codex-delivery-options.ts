@@ -71,7 +71,11 @@ export function takesOf(
     hold: () => undefined,
     process: () => ({ pid: process.pid }),
     standing: () => ({ isPod: false, role: "none" }),
-    outage: { waits: () => undefined, refused: () => undefined, answered: () => undefined },
+    outageOf: () => ({
+      waits: () => undefined,
+      refused: () => undefined,
+      answered: () => undefined,
+    }),
     signal: new AbortController().signal,
     ...given,
   })

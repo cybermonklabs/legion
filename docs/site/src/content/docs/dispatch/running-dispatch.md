@@ -1875,6 +1875,100 @@ A restore that leaves the grants out loses the grants of every migration the dat
 Where `dispatch_reader` is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration.
 A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and Dispatch's error says that the deployment must make the role first: make it as a login that may, then start Dispatch again.
 
+**After you restore a backup and before Dispatch starts, make each project private again that was private before the restore, and take off each project's list again whom somebody took off since the backup.**
+The backup holds each project's visibility, its list and its owner as they were when it was taken, so a project that turned private since then can be public again, and a person who lost a private project since then would see it again.
+Stop the auto-deployer's service, which starts Dispatch as soon as a newer image is published, then every Dispatch process, and start none of them before step 7.
+An email can hold a `'`: write it twice in the SQL statements below, and as `'\''` in the command of step 5.
+
+A backup from before the migration `20261201141645_project_rank_order` lacks a table that these steps use, and an older one lacks more.
+On such a backup, take step 4 first, run `envoy-dispatch migrate` from the release that you start next, and then begin with step 1.
+
+1. Where you can still read the database that the backup replaces, run this query there and on the restored database, and compare the answers:
+
+   ```sql
+   select p.key, p.visibility, p.owner,
+     array(select a.principal from project_access a
+           where a.project_key = p.key and a.principal_kind = 'person' order by 1) as people
+   from projects p order by p.key;
+   ```
+
+   - A project is private in the replaced database, and public or missing in the restored one: make it private in step 2.
+
+   - A person is on the list in the restored database, and not in the replaced one: take them off in step 3.
+
+   - A project has another owner in the replaced database: give it to that owner in step 5.
+
+   Every other difference lets nobody see more than before the restore, and a project's owner can set it again once Dispatch runs.
+
+   Then copy which agent sessions could reach which private project.
+   Without that, the earlier sessions of a person who got a project after the backup, for a time or until now, are open to people who do not see the project:
+
+   ```sh
+   psql '<replaced database>' -c "\copy (select session_id, project_key from session_reached_projects union select o.session_id, p.key from session_owners o join projects p on p.visibility = 'private' and (p.owner = o.login or exists (select from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = o.login))) to 'reached.csv' csv"
+   psql '<restored database>' -c "\copy session_reached_projects (session_id, project_key) from 'reached.csv' csv"
+   ```
+
+   Where you cannot read the replaced database, run `nats kv ls envoy_private_projects` on the NATS hub, which the restore does not touch.
+   It prints the key of each project that was private or was turning private, and `synced`, which is no project.
+   That list can lack a project, so then also ask the projects' owners which project was private, which project changed its owner, and whom they added to a list or took off since the backup.
+   Take step 3 for each person whom they name, an added one too: the owner can add them again once Dispatch runs.
+
+2. For each project to make private, run this on the restored database as Dispatch's login:
+
+   ```sql
+   update projects set visibility = 'private' where key = '<KEY>';
+   ```
+
+   Where that prints `UPDATE 0`, the restored database does not have the project, because it was made after the backup.
+   Then make it again, private, with its owner's email in lower case, so that nobody else can take its key:
+
+   ```sql
+   begin;
+   insert into projects (key, name, default_assignee, visibility) values ('<KEY>', '<KEY>', '<email>', 'private');
+   insert into project_rank_orders (project_key) values ('<KEY>') on conflict do nothing;
+   commit;
+   ```
+
+3. For each person to take off, run this on the restored database as Dispatch's login, with the email in lower case:
+
+   ```sql
+   begin;
+   delete from project_access
+   where project_key = '<KEY>' and principal_kind = 'person' and principal = '<email>';
+   insert into session_reached_projects (session_id, project_key)
+   select owned.session_id, '<KEY>' from session_owners owned
+   where owned.login = '<email>' and not exists (
+     select from session_reached_projects known
+     where known.session_id = owned.session_id and known.project_key = '<KEY>');
+   commit;
+   ```
+
+   The second statement keeps the person's earlier agent sessions from everybody who does not see the project: without it, they are judged by what the person sees now.
+   These statements record no event, so write down whom you took off.
+
+4. If the release that you start next is older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` on an old backup, now raise the event ids by hand, as a role with `SELECT` and `UPDATE` on the sequence:
+
+   ```sql
+   select setval('public.events_id_seq',
+     greatest(last_value, (extract(epoch from clock_timestamp()) * 1000)::bigint))
+   from public.events_id_seq;
+   ```
+
+   A later release raises them itself at each start.
+   Without this, new events get ids that were in use after the backup, and Envoy drops such an event as a repeat for up to 72 hours, with no error.
+   The event of the next step can be the first.
+
+5. For each project that changed its owner, run `envoy-dispatch project-owner <KEY> '<email>'` with the new owner, from the release that you start next.
+   The command migrates the database as that release does, and a newer release drops the tables of fills that only an older one can finish.
+   It needs no running Dispatch, and it records the change and the former owner's sessions itself.
+   It refuses an owner who has not signed in as far as the restored database knows: then give the project first to a full member on its list in the replaced database, or to an administrator (`DISPATCH_ADMINS`) where you know of none, and to its owner once they have signed in again.
+
+6. Run the query of step 1 on the restored database again, and check that nobody sees more than before the restore.
+   Do not wait for a warning in Dispatch's log instead: it does not name each project that these steps missed.
+
+7. Start Dispatch, then the auto-deployer's service.
+   Where you start `legion-envoy-v51.1.1`, start that service only once [the query on the one-time fills](#migrations) answers `0`.
+
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 
 ```sh
@@ -1906,20 +2000,8 @@ select priority_members_recompute(array(select key from issues), null, false);
 
 While each of the last two runs, writes of issues, of their components and of the priorities they advance wait: about half a second at 30,000 issues, and 4 seconds at 163,710.
 
-**Before a release older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` or `legion-envoy-v51.5.9`, starts on a restored database, raise its event ids by hand.**
-`legion-envoy-v56.0.0` and each later release raise them at each start, and an older one does not.
-New events would then get ids that were in use after the backup, and Envoy drops such an event as a repeat for up to 72 hours, with no error.
-Stop the auto-deployer's service and every Dispatch process, restore the database, and run this as a role with `SELECT` and `UPDATE` on the sequence:
-
-```sql
-select setval('public.events_id_seq',
-  greatest(last_value, (extract(epoch from clock_timestamp()) * 1000)::bigint))
-from public.events_id_seq;
-```
-
-A sequence that stands ahead of the database's clock keeps its value, and the limits of that restore guide do not cover it.
-Then, if the restored database still has the tables, run the query above on it, and where it does not answer `0`, run `legion-envoy-v51.1.1` as above.
-Otherwise start Dispatch yourself before the auto-deployer's service, which starts nothing while `compose/.env` names the newest image.
+**Before a release older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` or `legion-envoy-v51.5.9`, starts on a restored database, raise its event ids by hand,** as step 4 after a restore says.
+If the restored database still has the tables of the one-time fills, run the query above on it before you choose the release, and where it does not answer `0`, start `legion-envoy-v51.1.1` first, as above.
 
 `migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
 the step off only logs a warning for that count.
