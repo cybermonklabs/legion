@@ -3952,7 +3952,7 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 			// was refused (supervise.ErrEndOutdated), and nothing it runs now is this stop's to end.
 			return "", false, nil
 		}
-		return fmt.Sprintf("%s:%s in tree %s", token, held.State, held.Tree), false, nil
+		return claimInTree(held), false, nil
 	}
 	return "", true, nil
 }

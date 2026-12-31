@@ -325,6 +325,12 @@ func (w *workflowRuntime) deferTaskLaunch(launch store.SavedTaskLaunch, revision
 	w.deferTaskRead(launch.Issue, revision, why, reason, "task", launch.Task, "attempt", launch.Attempt, "launch", launch.Launch)
 }
 
+// claimInTree names claim c, its state and the tree it runs in, as a move's end names a claim that still runs in a
+// tree its issue left.
+func claimInTree(c supervise.Claim) string {
+	return fmt.Sprintf("%s:%s in tree %s", c.Token, c.State, c.Tree)
+}
+
 func (w *workflowRuntime) deferTaskRead(issue string, revision int64, why string, reason error, attrs ...any) {
 	if w.taskIssues == nil {
 		return
@@ -339,7 +345,7 @@ func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot d
 	var left []string
 	for _, machine := range machines {
 		if c := machine.View().Claim; c.Tree != tree && !c.RunsNothing() {
-			left = append(left, fmt.Sprintf("%s:%s in tree %s", c.Token, c.State, c.Tree))
+			left = append(left, claimInTree(c))
 		}
 	}
 	stands := w.placedIn(issue, tree)
@@ -450,7 +456,7 @@ func (r *outbox) settleBeforeMove(ctx context.Context, machine *supervise.Machin
 	c := machine.View().Claim
 	if confirming && (c.Locator == nil || !c.ProcessEndedAt().IsZero()) {
 		release()
-		return fmt.Sprintf("%s:%s in tree %s, whose launch is under way", c.Token, c.State, c.Tree), nil
+		return claimInTree(c) + ", whose launch is under way", nil
 	}
 	if !c.UnfinishedLaunch() {
 		return "", release
@@ -461,7 +467,7 @@ func (r *outbox) settleBeforeMove(ctx context.Context, machine *supervise.Machin
 		return "", release
 	}
 	release()
-	why = fmt.Sprintf("%s:%s in tree %s, whose launch at generation %d has no process found or proven absent", c.Token, c.State, c.Tree, c.Generation)
+	why = fmt.Sprintf("%s, whose launch at generation %d has no process found or proven absent", claimInTree(c), c.Generation)
 	if searched != nil {
 		why += ": " + searched.Error()
 	}
