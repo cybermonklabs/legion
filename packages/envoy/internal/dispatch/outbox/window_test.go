@@ -488,7 +488,7 @@ func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	outbox := wiredOutbox(t, database, client, client, broker)
 	outbox.clock = timers
 	standby := make(chan struct{}, 1)
-	outbox.afterStandbyWait = notify(standby)
+	setBeforeStandbyWait(t, outbox, notify(standby))
 	stop := runOn(t, outbox)
 	defer stop()
 	testwait.Receive(t, "the standby waiting while NATS is disconnected", standby)
@@ -816,7 +816,7 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	standbyRegistry, standbyCount := publishedCounter()
 	standby.deps.EventsPublished = standbyCount
 	standby.clock = timers
-	waits := standbyWaits(standby)
+	waits := standbyWaits(t, standby)
 	stop = runOn(t, standby)
 	defer stop()
 	lapseTimer := testwait.Until(t, "the standby's timer for the still-live dead holder", func() (time.Time, bool) {
