@@ -698,7 +698,7 @@ interface GitCopyLimits {
   readonly entries: number;
 }
 
-export const GIT_COPY_LIMITS: GitCopyLimits = {
+const GIT_COPY_LIMITS: GitCopyLimits = {
   bytes: 256 * 1024 * 1024,
   entries: 65_536,
 };
@@ -931,14 +931,9 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
   }
 }
 
-export function scanGitRepository(
-  { repo, head }: FoundGitRepository,
-  terms: readonly Term[],
-  limits: GitCopyLimits = GIT_COPY_LIMITS,
-  scratchRoot: string = tmpdir()
-) {
+function scanGitRepository({ repo, head }: FoundGitRepository, terms: readonly Term[]) {
   try {
-    const { log, refs } = readGitRepository(head, limits, scratchRoot);
+    const { log, refs } = readGitRepository(head, GIT_COPY_LIMITS, tmpdir());
     search("git", `${repo} (log)`, log, terms);
     search("git", `${repo} (refs)`, refs, terms);
     count("git");
