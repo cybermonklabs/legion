@@ -413,14 +413,10 @@ func TestAPageJudgesItsBlockersInOneCallAndNeverAtAPastTime(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "leave "+delivered+" open", `update issues set status = 'in_progress' where key = $1`, delivered)
 	released, held := newDeliveryWaiter(t, rig, delivered), newDeliveryWaiter(t, rig, owing)
 
-	trace := &testserver.SpeedTrace{}
-	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: rig.Database, Tracer: trace, Identity: apitest.HeaderIdentity(rig.Database)})
+	page := newV2IssueScanRig(t, rig.Database, testserver.TestServerOptions{Identity: apitest.HeaderIdentity(rig.Database)}, false)
 	calls := func(what string) int {
 		t.Helper()
-		trace.Take()
-		apitest.WantStatus(t, "list the issues "+what, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?limit=50", nil, "alice"), http.StatusOK)
-		sent, _ := trace.Take()
+		_, sent := page.sendRequest(t, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/issues?limit=50", nil, "alice"))
 		sent = slices.DeleteFunc(sent, func(statement apitest.SpeedStatement) bool {
 			return !strings.Contains(statement.Sql, "issue_blocker_deliveries")
 		})
@@ -445,8 +441,8 @@ func TestAPageJudgesItsBlockersInOneCallAndNeverAtAPastTime(t *testing.T) {
 		}
 		return called
 	}
-	testserver.RequireListedEligibility(t, handler, "with its blocker delivered", released, true, []string{})
-	testserver.RequireListedEligibility(t, handler, "with its blocker's merge owed", held, false, []string{owing})
+	testserver.RequireListedEligibility(t, page.handler, "with its blocker delivered", released, true, []string{})
+	testserver.RequireListedEligibility(t, page.handler, "with its blocker's merge owed", held, false, []string{owing})
 	if called := calls("with the rule on"); called != 1 {
 		t.Errorf("a page with two blockers judged their delivery in %d calls, want 1", called)
 	}
