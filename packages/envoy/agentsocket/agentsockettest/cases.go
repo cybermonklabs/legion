@@ -44,13 +44,17 @@ func FirstBindingStarts() []Answer {
 // RefusedReason is Envoy's reason in the refused answer of SessionRefusals.
 const RefusedReason = "Envoy refuses the reply address subagent~QQ~task: its owner is not this session"
 
-// SessionRefusal is one refusal of local contract draft 11 that applies nothing: the Answer, and
-// the error's Code, Status, Detail (Envoy's text) and whether a second try can help. In
-// SessionRefusals it answers GET /session for a subagent whose reply address cannot be registered:
-// the client binds nothing, and the caller sends nothing. In RoleRefusals it answers POST /role:
-// no role is taken, and the write is not sent again.
+// SessionRefusal is one refusal of local contract draft 11 that applies nothing: its Method and
+// Route, the Request body that draws it (empty for a GET), the Answer, and the error's Code,
+// Status, Detail (Envoy's text) and whether a second try can help. In SessionRefusals it answers
+// GET /session for a subagent whose reply address cannot be registered: the client binds
+// nothing, and the caller sends nothing. In RoleRefusals it answers POST /role: no role is taken,
+// and the write is not sent again. Refusals gives every route of each code.
 type SessionRefusal struct {
 	Name      string
+	Method    string
+	Route     string
+	Request   string
 	Answer    Answer
 	Code      string
 	Status    int
@@ -63,12 +67,12 @@ type SessionRefusal struct {
 func SessionRefusals() []SessionRefusal {
 	return []SessionRefusal{
 		{
-			Name:   "refused",
+			Name: "refused", Method: http.MethodGet, Route: "/session",
 			Answer: Answer{Status: http.StatusForbidden, Body: `{"code":"refused","error":"` + RefusedReason + `"}`},
 			Code:   "refused", Status: http.StatusForbidden, Detail: RefusedReason,
 		},
 		{
-			Name:   "not_connected",
+			Name: "not_connected", Method: http.MethodGet, Route: "/session",
 			Answer: Answer{Status: http.StatusServiceUnavailable, Body: `{"code":"not_connected","error":"Envoy does not answer"}`},
 			Code:   "not_connected", Status: http.StatusServiceUnavailable, Detail: "Envoy does not answer", Retryable: true,
 		},
@@ -92,19 +96,20 @@ const RefusedRoleReason = "role " + RefusedRole + " is not claimed or read here:
 // refused (403) with Envoy's reason; and not_connected (503), for a role asked without a connection
 // to Envoy, when nothing is saved. Only after not_connected can a second try help.
 func RoleRefusals() []SessionRefusal {
+	request := `{"role":"` + RefusedRole + `"}`
 	return []SessionRefusal{
 		{
-			Name:   "role_fixed",
+			Name: "role_fixed", Method: http.MethodPost, Route: "/role", Request: request,
 			Answer: Answer{Status: http.StatusConflict, Body: `{"code":"role_fixed","error":"` + FixedRoleText + `"}`},
 			Code:   "role_fixed", Status: http.StatusConflict, Detail: FixedRoleText,
 		},
 		{
-			Name:   "refused",
+			Name: "refused", Method: http.MethodPost, Route: "/role", Request: request,
 			Answer: Answer{Status: http.StatusForbidden, Body: `{"code":"refused","error":"` + RefusedRoleReason + `"}`},
 			Code:   "refused", Status: http.StatusForbidden, Detail: RefusedRoleReason,
 		},
 		{
-			Name:   "not_connected",
+			Name: "not_connected", Method: http.MethodPost, Route: "/role", Request: request,
 			Answer: Answer{Status: http.StatusServiceUnavailable, Body: `{"code":"not_connected","error":"Envoy does not answer"}`},
 			Code:   "not_connected", Status: http.StatusServiceUnavailable, Detail: "Envoy does not answer", Retryable: true,
 		},
