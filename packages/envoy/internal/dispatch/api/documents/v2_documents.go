@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -324,7 +325,7 @@ func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
-	s.ApplyEdits(w, r, core.V2Body[core.EditArtifactInput](r), core.V2BodyBytes(r))
+	s.ApplyEdits(w, r.WithContext(docs.WithRemovalTokens(r.Context())), core.V2Body[core.EditArtifactInput](r), core.V2BodyBytes(r))
 }
 
 func (s *Server) createArtifactPlanReviewV2(w http.ResponseWriter, r *http.Request) {
