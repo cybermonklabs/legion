@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -445,7 +446,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if err != nil {
 				return fail("keep the judged issue pod", err)
 			}
-			if currentSandbox.ResourceVersion != s.ResourceVersion || !sameJudgedPod(pod, currentPod) {
+			if !sameJudgedSandbox(s, currentSandbox) || !sameJudgedPod(pod, currentPod) {
 				return fail("keep the judged issue pod and sandbox", runtime.ErrTaskPodHeld)
 			}
 			s, pod = currentSandbox, currentPod
@@ -758,6 +759,25 @@ func sameJudgedPod(judged, current *corev1.Pod) bool {
 		return judged == current
 	}
 	return judged.UID == current.UID && judged.ResourceVersion == current.ResourceVersion
+}
+
+func sameJudgedSandbox(judged, current *sandbox) bool {
+	if judged.ResourceVersion == current.ResourceVersion {
+		return true
+	}
+	if judged.Annotations[keptRefusalToldAnnotation] != "" || current.Annotations[keptRefusalToldAnnotation] == "" {
+		return false
+	}
+	return equality.Semantic.DeepEqual(withoutToldMark(judged), withoutToldMark(current))
+}
+
+func withoutToldMark(s *sandbox) sandbox {
+	unmarked := *s
+	unmarked.ResourceVersion = ""
+	unmarked.ManagedFields = nil
+	unmarked.Annotations = maps.Clone(s.Annotations)
+	delete(unmarked.Annotations, keptRefusalToldAnnotation)
+	return unmarked
 }
 
 func prepareTaskPodStart(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) error {

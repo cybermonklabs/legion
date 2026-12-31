@@ -673,11 +673,14 @@ type rig struct {
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
+	startClock            clock.Clock
 }
 
 type rigOption func(*rig, *Options)
 
 func withOptions(edit func(*Options)) rigOption { return func(_ *rig, o *Options) { edit(o) } }
+
+func withStartClock(c clock.Clock) rigOption { return func(g *rig, _ *Options) { g.startClock = c } }
 
 func withTestBootTimeout() rigOption {
 	return func(g *rig, o *Options) {
@@ -1008,12 +1011,17 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		if g.cacheDial != nil {
 			r.cacheDial = g.cacheDial
 		}
+		if g.startClock != nil {
+			r.clock = g.startClock
+		}
 		if err := r.start(ctx, g.clients); err != nil {
 			t.Fatal(err)
 		}
 		g.r = r
 	}
-	g.r.keptSettledAfter = time.Time{}
+	if g.startClock == nil {
+		g.r.keptSettledAfter = time.Time{}
+	}
 	g.awaitWatches(opened)
 	if !g.noController {
 		go g.control(g.trackerChanges())

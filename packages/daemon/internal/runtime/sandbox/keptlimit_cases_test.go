@@ -27,15 +27,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The spec's literals: the refusal record, the told mark and the Event's reason.
 const (
 	kcRefused = "legion.dev/kept-volume-refused"
 	kcTold    = "legion.dev/kept-volume-refusal-told"
 	kcReason  = "KeptVolumeLimitReached"
 )
 
-// kcProject is a microVM project that keeps issue volumes under limit (nil: no limit). A non-nil
-// logs takes the runtime's log as JSON lines.
 func kcProject(limit *int, logs *testlog.Buffer) func(*Options) {
 	return func(o *Options) {
 		o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}
@@ -52,8 +49,6 @@ func kcLogTo(logs *testlog.Buffer) func(*Options) {
 	}
 }
 
-// kcTells are the log lines that tell a refusal of the limit. A line that carries an error is a
-// failed write beside a telling, not a telling.
 func kcTells(t *testing.T, logs *testlog.Buffer) []logLine {
 	t.Helper()
 	return slices.DeleteFunc(allLines(t, logs), func(l logLine) bool { return l.str("reason") != kcReason || l.str("err") != "" })
@@ -78,8 +73,6 @@ func kcAwaitEvents(t *testing.T, g *rig, n int) []corev1.Event {
 	return events
 }
 
-// kcLoseCreate makes the first create of the Sandbox name fail as a connection that closed before
-// the API server answered. The object lands first when lands is set; lost runs before the answer.
 func kcLoseCreate(g *rig, name string, lands bool, lost func()) {
 	var once atomic.Bool
 	create := k8stesting.ObjectReaction(g.dyn.Tracker())
@@ -105,9 +98,6 @@ type kcWant struct {
 	record string
 }
 
-// kcEndTwoPods ends the issue's pod twice under g.r and checks each next pod: it runs in a new
-// Sandbox, not was, made once, that keeps a volume as want says, and the limit told at most one
-// refusal. It answers the new Sandbox.
 func kcEndTwoPods(t *testing.T, g *rig, logs *testlog.Buffer, spec runtime.SpawnSpec, loc runtime.Locator, was *sandbox, want kcWant) *sandbox {
 	t.Helper()
 	tells := 0
@@ -143,8 +133,6 @@ func kcEndTwoPods(t *testing.T, g *rig, logs *testlog.Buffer, spec runtime.Spawn
 	return first
 }
 
-// kcCheckTold checks the counter, the log line and the Event of the refusal want names, or that
-// there is none below the limit.
 func kcCheckTold(t *testing.T, g *rig, logs *testlog.Buffer, issue string, made *sandbox, want kcWant) {
 	t.Helper()
 	kept, keeps := g.r.KeptVolumes()

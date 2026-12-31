@@ -136,9 +136,13 @@ func (r *Runtime) decideKept(ctx context.Context, l *launch, replacing *sandbox)
 			r.forgetKeptWait(l.spec.Issue)
 			return nil
 		}
+		wait := r.keptSettledAfter.Sub(r.clock.Now())
+		if wait <= 0 {
+			continue
+		}
 		r.log.Info("sandbox runtime: the daemon started less than a minute ago, and a kept Sandbox create that an earlier daemon sent can still land, so the launch waits for that minute to end before it counts the project's kept volumes again",
 			"issue", l.spec.Issue, "kept", count, "limit", limit, "until", r.keptSettledAfter)
-		if err := r.clock.Sleep(ctx, r.keptSettledAfter.Sub(listed)); err != nil {
+		if err := r.clock.Sleep(ctx, wait); err != nil {
 			return fmt.Errorf("wait for kept Sandbox creates an earlier daemon sent to settle: %w", err)
 		}
 	}

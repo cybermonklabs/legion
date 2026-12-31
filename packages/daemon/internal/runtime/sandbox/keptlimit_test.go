@@ -734,6 +734,52 @@ func TestARestartedDaemonTellsAnUntoldRefusalOnce(t *testing.T) {
 	}
 }
 
+func TestAToldMarkWrittenWhileAPinnedLaunchReadsItsPodKeepsTheJudgedSandbox(t *testing.T) {
+	t.Parallel()
+	var waitFor atomic.Pointer[string]
+	var g *rig
+	g = newRig(t, nil, withOptions(keptLimit(0)), withPodReads(func(_ context.Context, name string) error {
+		if want := waitFor.Load(); want == nil || *want != name || !waitFor.CompareAndSwap(want, nil) {
+			return nil
+		}
+		awaitTold(t, g, name)
+		return nil
+	}))
+	root := g.spawn(rootSpec(t))
+	name := root.Sandbox.Name
+	awaitTold(t, g, name)
+	if refusalRecord(g.sandbox(name)) == "" {
+		t.Fatalf("Sandbox %s records no refusal, so this case proves nothing", name)
+	}
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: rootToken, Locator: &root}, stillDue); err != nil {
+		t.Fatalf("ReplacePod: %v", err)
+	}
+	if _, err := g.dyn.Resource(sandboxGVR).Namespace(testNamespace).Patch(g.ctx, name, types.MergePatchType,
+		[]byte(`{"metadata":{"annotations":{"legion.dev/kept-volume-refusal-told":null}}}`), metav1.PatchOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	awaitLimitEvents(t, g, 1)
+	secondRuntime(t, g, keptLimit(0))()
+	spec := workerSpec(t)
+	spec.ReviewHead = strings.Repeat("b", 40)
+	spec.WaitForPodRound = true
+	g.launcher(spec.Claim)
+	waitFor.Store(&name)
+	loc, err := g.r.Spawn(g.ctx, spec)
+	if waitFor.Load() != nil {
+		t.Fatalf("the pinned launch read no pod of Sandbox %s (locator %+v, error %v), so this case proves nothing", name, loc, err)
+	}
+	if err != nil {
+		t.Fatalf("the pinned launch whose own told mark landed while it read its pod answered %v, want it to keep the Sandbox it judged: the mark changes nothing the launch judged", err)
+	}
+	if loc.Sandbox == nil || loc.Sandbox.Name != name {
+		t.Fatalf("the pinned launch ran in %+v, want Sandbox %s", loc.Sandbox, name)
+	}
+	if events := limitEvents(t, g); len(events) != 1 {
+		t.Errorf("the restarted daemon left %d Events of the limit, want 1", len(events))
+	}
+}
+
 func TestAScopedCodexIssueAtTheLimitWaitsForAKeptVolume(t *testing.T) {
 	t.Parallel()
 	var logs testlog.Buffer
@@ -882,6 +928,99 @@ func TestAnEarlierDaemonsCreateThatLandsInTheFirstMinuteKeepsTheCountWithinTheLi
 		g.r.keptSettledAfter = time.Now().Add(time.Hour)
 		if next := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree)); next.Sandbox.Name != root.Sandbox.Name {
 			t.Fatalf("the second role of the issue launched in Sandbox %s, want %s", next.Sandbox.Name, root.Sandbox.Name)
+		}
+	})
+	t.Run("the daemon's start holds a count below the limit for its first minute", func(t *testing.T) {
+		t.Parallel()
+		var logs testlog.Buffer
+		fc := clocktest.New(rigNow)
+		g := newRig(t, nil, withOptions(keptLimit(1)), withJSONLog(&logs), withStartClock(fc))
+		l := keptLaunch(g, rootSpec(t))
+		decided := make(chan keptTurnAnswer, 1)
+		go func() {
+			release, err := g.r.keptCreateTurn(g.ctx, &l, nil)
+			decided <- keptTurnAnswer{release, err}
+		}()
+		waited := testwait.Until(t, "the started daemon's launch to wait for its first minute or to decide", func() (bool, bool) {
+			if len(decided) > 0 {
+				return false, true
+			}
+			return true, slices.ContainsFunc(allLines(t, &logs), func(line logLine) bool {
+				return line.msg() == settleWaitLine && line.str("issue") == l.spec.Issue
+			})
+		})
+		if !waited {
+			answer := <-decided
+			t.Fatalf("a launch below the limit in the daemon's first minute decided at once (%v): its start did not hold the count for the minute in which an earlier daemon's create can still land", answer.err)
+		}
+		var answer keptTurnAnswer
+		g.eventually("the launch to count again once the first minute ends", func() bool {
+			fc.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 {
+					return now, false
+				}
+				return armed[0], true
+			})
+			select {
+			case answer = <-decided:
+				return true
+			default:
+				return false
+			}
+		})
+		if answer.err != nil {
+			t.Fatalf("the launch after the first minute: %v", answer.err)
+		}
+		answer.release()
+		if l.keptLimited {
+			t.Fatalf("the launch in a project with no kept volume is limited with the refusal %+v, want a kept volume", l.keptRefusal)
+		}
+	})
+	t.Run("a count whose list ends after the minute counts again at once", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, nil, withOptions(keptLimit(1)))
+		fc := clocktest.New(rigNow)
+		g.r.clock = fc
+		g.r.keptSettledAfter = rigNow.Add(time.Minute)
+		fc.Advance(55 * time.Second)
+		var slow atomic.Bool
+		slow.Store(true)
+		g.dyn.PrependReactor("list", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			if slow.CompareAndSwap(true, false) {
+				fc.Advance(10 * time.Second)
+			}
+			return false, nil, nil
+		})
+		l := keptLaunch(g, rootSpec(t))
+		decided := make(chan keptTurnAnswer, 1)
+		go func() {
+			release, err := g.r.keptCreateTurn(g.ctx, &l, nil)
+			decided <- keptTurnAnswer{release, err}
+		}()
+		slept := testwait.Until(t, "the launch whose count's list ended after the first minute to decide or to sleep", func() (bool, bool) {
+			if len(decided) > 0 {
+				return false, true
+			}
+			armed := 0
+			fc.AdvanceWhen(func(now time.Time, at []time.Time) (time.Time, bool) {
+				armed = len(at)
+				return now, false
+			})
+			return true, armed > 0
+		})
+		if slept {
+			t.Fatal("a launch whose count's list began in the daemon's first minute and ended after it slept on past that minute before it counted again")
+		}
+		answer := <-decided
+		if answer.err != nil {
+			t.Fatalf("the launch whose list ended after the first minute: %v", answer.err)
+		}
+		answer.release()
+		if slow.Load() {
+			t.Fatal("the launch counted without a list of the project's Sandboxes")
+		}
+		if l.keptLimited {
+			t.Fatalf("the launch in a project with no kept volume is limited with the refusal %+v, want a kept volume", l.keptRefusal)
 		}
 	})
 }
