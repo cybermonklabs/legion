@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
+const lossWait = 30 * time.Second
+
 type loss struct {
 	*rig
 	running, stopped, other *agent
@@ -49,6 +51,7 @@ func (l loss) holdsAgain(before uint64) {
 	if got := l.running.release(native.RoleReleaseModeRelease); got != native.RoleEndResultClaimAgain {
 		l.t.Errorf("a release under the lost epoch hears %s, want that it has to claim again", got)
 	}
+	l.clock.Pass(lossWait)
 	if l.running.holds(); l.running.epoch <= before {
 		l.t.Errorf("the running agent's epoch is %d, want one above %d", l.running.epoch, before)
 	}

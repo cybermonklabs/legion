@@ -23,15 +23,21 @@ type ClaimDecision struct {
 	Next   *Lease
 }
 
-// Claim decides one claim. A hard one rests on no presence. A soft one that rests on something unknown is
-// unavailable. It wins against a live holder in one case: a process began a new session, and names its last
-// one, of the same principal, as the one that it replaces. A process without an id counts as the same one
-// there, as the listener counts it.
+const lossWait = 30 * time.Second
+
+// Claim decides one claim. For lossWait after a loss of the leases, a role without a lease goes to nobody: the
+// clock may still be behind that of an epoch from before. A hard claim rests on no presence. A soft one that
+// rests on something unknown is unavailable. It wins against a live holder in one case: a process began a new
+// session, and names its last one, of the same principal, as the one that it replaces. A process without an id
+// counts as the same one there, as the listener counts it.
 func Claim(in ClaimInput) ClaimDecision {
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
 	case No:
 		return ClaimDecision{Answer: native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed}}
 	case Unknown:
+		return claimLater()
+	}
+	if in.Lease.None() && in.Now.Sub(in.LeasesLostAt) < lossWait {
 		return claimLater()
 	}
 	held := in.Held()
