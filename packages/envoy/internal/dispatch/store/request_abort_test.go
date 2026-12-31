@@ -2062,25 +2062,18 @@ func requireNotParked(t *testing.T, pool *pgxpool.Pool) {
 }
 
 const (
-	cancelsAgain       = "pgconn.(*PgConn).CancelRequest("
-	readsTheConnection = "io.Copy("
+	cancelsAgain       = "pgconn.(*PgConn).CancelRequest"
+	readsTheConnection = "io.Copy"
 )
 
 func requirePlaceHeld(t *testing.T, pool *pgxpool.Pool, handler uint64, in, while string) {
 	t.Helper()
 	began := fmt.Sprintf("pgconn.(*PgConn).asyncClose in goroutine %d\n", handler)
 	testwait.Until(t, "pgx's close of the connection, at whose end the pool frees the place, to wait on the server "+while, func() (string, bool) {
-		var closing string
-		for _, trace := range goroutinetest.Traces() {
-			if strings.Contains(trace, began) {
-				closing = trace
-			}
-		}
 		if taken := pool.Stat().TotalConns(); taken != 1 {
 			t.Fatalf("the pool counts %d connections %s, want 1", taken, while)
 		}
-		header, frames, _ := strings.Cut(closing, "\n")
-		return closing, strings.Contains(header, " [IO wait") && strings.Contains(frames, in)
+		return goroutinetest.AnyWaitsIn(began, "IO wait", in)
 	})
 }
 

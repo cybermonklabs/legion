@@ -125,7 +125,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	rollbackRoomIssueChange(t, builds.dispatchPair, issue)
 	for side, writer := range []*dispatchProcess{previous, current} {
 		rolledBack := fmt.Sprintf("bridge-rolled-back-%d", side)
-		waitForSettled(t, builds, artifactID)
+		waitForSettlementOwed(t, builds.database, artifactID, false)
 		failEdit := func(failure string) {
 			roomProofFailCommit(t, builds, writer, failure, "doc_updates", fmt.Sprintf("new.artifact_id = '%s'::uuid", artifactID),
 				http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",

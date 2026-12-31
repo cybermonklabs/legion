@@ -70,6 +70,16 @@ func WaitsIn(id uint64, reason, function string) (trace string, waits bool) {
 	return trace, strings.Contains(header, " ["+reason) && strings.Contains(frames, function+"(")
 }
 
+func AnyWaitsIn(frame, reason, function string) (trace string, waits bool) {
+	trace = "no goroutine runs " + frame
+	for _, id := range Running(frame) {
+		if trace, waits = WaitsIn(id, reason, function); waits {
+			return trace, true
+		}
+	}
+	return trace, false
+}
+
 func Running(frame string) []uint64 {
 	var ids []uint64
 	for _, trace := range Traces() {

@@ -2241,8 +2241,16 @@ func settlementOwed(t *testing.T, database *store.Store, artifactID string) bool
 }
 
 func trySettlementOwed(ctx context.Context, database *store.Store, artifactID string) (bool, error) {
+	return readSettlementOwed(ctx, database.Pool, artifactID)
+}
+
+type rowReader interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func readSettlementOwed(ctx context.Context, database rowReader, artifactID string) (bool, error) {
 	var owed bool
-	if err := database.Pool.QueryRow(ctx,
+	if err := database.QueryRow(ctx,
 		`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID,
 	).Scan(&owed); err != nil {
 		return false, fmt.Errorf("read the pending settlement: %w", err)
@@ -2273,7 +2281,7 @@ func waitForSettlementOwed(t *testing.T, database *store.Store, artifactID strin
 	t.Helper()
 	state := map[bool]string{true: "there", false: "gone"}
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document's pending-settlement row to be "+state[owed], func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the pending-settlement row of document %s to be %s", artifactID, state[owed]), func() (string, bool) {
 		held, err := trySettlementOwed(reading, database, artifactID)
 		if err != nil {
 			return err.Error(), false
