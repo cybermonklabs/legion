@@ -476,7 +476,10 @@ export async function executeFallbackTool(
         const forms = expandSubscriptionTopics([...ended]).filter(
           (topic) => !topic.startsWith(ROLE_TOPIC_PREFIX),
         )
-        const topics = noLongerFollowed(forms, (form) => followed.has(form) && !ended.has(form))
+        const topics = noLongerFollowed(
+          forms,
+          (form) => form === inbox || (followed.has(form) && !ended.has(form)),
+        )
         if (topics.length > 0) {
           await client.unsubscribe({ sessionID: identity.id, topics, exactTopics: true })
         }

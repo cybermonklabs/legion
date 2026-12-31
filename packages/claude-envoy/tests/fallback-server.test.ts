@@ -1803,6 +1803,17 @@ describe("executeFallbackTool state on failure", () => {
     expect(releases).toEqual([[topic]])
   })
 
+  test("an unsubscribe of the wide form of the own inbox leaves the inbox at the listener", async () => {
+    const { releases, call } = fallbackSession()
+    const below = `${inbox}.>`
+    const topics = ["agent.test-session.>"]
+    for (const named of [{ topics }, {}]) {
+      await call("envoy_subscribe", { topics })
+      expect(await call("envoy_unsubscribe", named)).toEqual({ removed: [below], kept: [inbox] })
+    }
+    expect(releases).toEqual([[below], [below]])
+  })
+
   test("a wide form takes a topic along at the listener that was ended before", async () => {
     const { releases, call } = fallbackSession()
     await call("envoy_subscribe", { topics: [wide] })
