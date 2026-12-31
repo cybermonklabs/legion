@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"time"
 
@@ -219,6 +220,16 @@ func ReadRefusedReport(request json.RawMessage) (RefusedReport, bool) {
 	}
 	err := json.Unmarshal(request, &read)
 	return read.RefusedReport, err == nil && read.Kind == refusedKind
+}
+
+// LostToACorrection reports whether Dispatch refused a saved report because another report of its
+// launch, with other facts, already counts: the copy that lost to a correction, or the correction that
+// lost to its original. Neither the agent nor the architect hears of it, as when the other report's
+// receipt comes first.
+func LostToACorrection(status int, body string) bool {
+	var said struct{ Code, Error string }
+	return status == http.StatusConflict && json.Unmarshal([]byte(body), &said) == nil &&
+		said.Code == "RUN_REPORT_CONFLICT" && said.Error == "this submission already holds different report facts"
 }
 
 // LauncherSavedReportAnswer is the final answer to a saved report: the status and the body that

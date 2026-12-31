@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When Dispatch refuses a saved task report because another report of its launch, with other facts, already counts, the launcher no longer tells the agent that its report was refused and no longer passes the refusal to the daemon. Before, this happened when the refusal came before the other report's receipt, and the agent was told to report again.
+time: 2026-12-31T07:49:05Z
+custom:
+  Issue: report-correction-loser

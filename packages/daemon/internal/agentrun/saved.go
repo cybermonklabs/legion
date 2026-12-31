@@ -114,12 +114,16 @@ func (r *runner) readAnswer(saved *savedRequest) {
 		return
 	}
 	_, wait := saved.request.(launcherwire.SavedWait)
-	saved.answered, saved.answer, saved.refused = true, answer, !wait && answer.Status/100 != 2
+	saved.answered, saved.answer, saved.refused = true, answer, refusedReport(wait, answer.Status, answer.Body)
 	if answer.Status == http.StatusOK {
 		var receipt struct{ Status string }
 		_ = json.Unmarshal([]byte(answer.Body), &receipt)
 		saved.receipt = receipt.Status
 	}
+}
+
+func refusedReport(wait bool, status int, body string) bool {
+	return !wait && status/100 != 2 && !shimwire.LostToACorrection(status, body)
 }
 
 func (r *runner) savedAnswer(key string) (launcherwire.SavedAnswer, error) {
@@ -201,7 +205,7 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 	} else {
 		status, body, err = r.daemon.SendReport(ctx, request.content)
 	}
-	refused := err == nil && !wait && status/100 != 2
+	refused := err == nil && refusedReport(wait, status, body)
 	if refused {
 		if answer, err := r.savedAnswer(request.key); err == nil {
 			return answer, nil
