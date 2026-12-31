@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { Bench, copy, ID, list, NOW, start } from "../../test/native/session-judge/cases";
+import {
+  Bench,
+  copy,
+  ID,
+  list,
+  NOW,
+  page,
+  read,
+  start,
+} from "../../test/native/session-judge/cases";
 import type { SessionItem } from "../../test/native/session-judge/types";
 
 const untold =
@@ -33,6 +42,28 @@ test("a message that the host has put off twice stands still since its first cal
   b.now = NOW + 120_000;
   b.judge.silent(true, b.seen);
   expect(b.judge.faults).toEqual([]);
+});
+
+test("a wait that a page names is a standstill of the reads from that page on where more is known, and not where nothing is", () => {
+  const unheard = "silence: the reads stand still for two minutes, and the host does not hear of it";
+  for (const isMoreKnown of [false, true]) {
+    const b = new Bench();
+    b.signed();
+    if (isMoreKnown) b.judge.live("mailbox-1", 2n, ID(2));
+    const call = b.send(read);
+    b.now = NOW + 10_000;
+    b.copies = [copy(1)];
+    b.answer(call, page([copy(1)], "mailbox-1", 170_000));
+    b.now = NOW + 129_999;
+    b.judge.rests(b.seen);
+    expect(b.judge.faults).not.toContain(unheard);
+    b.now = NOW + 130_000;
+    const told = b.judge.copy();
+    told.silent(true, b.seen);
+    expect(told.faults.filter((fault) => fault === untold)).toEqual(isMoreKnown ? [] : [untold]);
+    b.judge.rests(b.seen);
+    expect(b.judge.faults.includes(unheard)).toBe(isMoreKnown);
+  }
 });
 
 test("a message that the host has taken is no standstill", () => {

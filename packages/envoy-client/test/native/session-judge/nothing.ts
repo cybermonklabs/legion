@@ -20,6 +20,7 @@ export const NOTHING: Facts = {
   hasGapWord: false,
   elsewhere: new Map(),
   bad: new Map(),
+  isListMalformed: false,
   freed: new Set(),
   isCut: false,
   hasRead: false,

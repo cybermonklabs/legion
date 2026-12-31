@@ -56,22 +56,25 @@ function pastAnswered(facts: Facts, call: number, answer: SessionAnswer, now: nu
  * `no_list` to a read from before a sign-in begin another one, and to an older try of a read that has its page the first one, an older try
  * of a refusal settle it, and `bad_request` to a receipt for a mailbox that was left stop the receipts. */
 export function answerFacts(
-  facts: Facts,
+  before: Facts,
   call: number,
   given: SessionAnswer,
   reads: readonly number[],
   seen: Seen,
   takesOlder = false
 ): Facts {
-  const asked = facts.ending?.isOut ? undefined : facts.open.get(call);
-  if (asked === undefined) return pastAnswered(facts, call, given, seen.now);
-  if (asked.id !== given.request_id || asked.link !== facts.link) return facts;
+  const asked = before.ending?.isOut ? undefined : before.open.get(call);
+  if (asked === undefined) return pastAnswered(before, call, given, seen.now);
+  if (asked.id !== given.request_id || asked.link !== before.link) return before;
   const request = asked.request;
   const key = callKey(request);
   const answer = heardAs(given, request);
+  const isMalformed = "refusal" in answer && answer.refusal.code === "bad_request";
+  const isListMalformed =
+    isMalformed && request.verb === "list" && isReplaced(before, call, request);
+  const facts = isListMalformed ? { ...before, isListMalformed } : before;
   const unread = { ...facts, open: new Map(facts.open).set(call, { ...asked, id: UNREAD }) };
   if (request.verb === "mail" && seen.now - asked.at >= GIVEN_UP_MS) return unread;
-  const isMalformed = "refusal" in answer && answer.refusal.code === "bad_request";
   if (isOfNoUse(answer, request) || (isMalformed && asked.isRepeated)) return unread;
   const isList = request.verb === "list" && !("end" in request.request);
   const saysList =
@@ -141,19 +144,10 @@ export function answerFacts(
     const isPage = "result" in answer && call > next.invalidatedThrough;
     const isNewer = (id: number) =>
       request.verb === "mail" && (!isPage || call < facts.droppedThrough) && id > call;
-    const isOfOther = (id: number, other: SessionRequest) =>
-      request.verb === "receipt" &&
-      other.verb === "receipt" &&
-      id > call &&
-      other.request.mailbox_id !== request.request.mailbox_id;
     const isOver = ([id, one]: readonly [number, Asked]) =>
-      one.id === UNREAD &&
-      !isObsolete &&
-      !isNewer(id) &&
-      callKey(one.request) === key &&
-      !isOfOther(id, one.request);
+      one.id === UNREAD && !isObsolete && !isNewer(id) && callKey(one.request) === key;
     next = { ...next, open: new Map([...next.open].filter((one) => !isOver(one))) };
-    if (isSettled && request.verb !== "mail") next = { ...next, answeredCalls };
+    if (request.verb !== "mail") next = { ...next, answeredCalls };
     if (request.verb === "mail" && "result" in answer && !isPage && call >= next.newestRead)
       next = { ...next, refusedReads: NO_REFUSED_READS };
     if (request.verb === "mail" && isPage && call <= next.movedAt)

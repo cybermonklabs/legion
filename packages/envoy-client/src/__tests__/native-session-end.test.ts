@@ -88,6 +88,29 @@ test("EN3: a late answer to any list-end try completes only this ending", () => 
   expect(hasEnded(rig.state, rig.now)).toBe(true);
 });
 
+for (const isFirst of [true, false])
+  test(`EN3: a bad_request to the ${isFirst ? "first" : "newest"} try of a list end answers it, and the host is told once`, () => {
+    const rig = idle();
+    rig.event({ kind: "end", withinMs: 5_000 }).run().advance(250);
+    const tries = rig.calls("list").slice(-2);
+    expect(tries.map(({ request }) => request.request)).toMatchObject([
+      { end: true },
+      { end: true },
+    ]);
+    const [first, newest] = tries;
+    if (first === undefined || newest === undefined) throw new Error("no two tries");
+    const before = rig.acts.length;
+    const answer = { request_id: "wrong", refusal: { code: "bad_request" } } as const;
+    rig.event({ kind: "answer", call: (isFirst ? first : newest).call, answer }).run();
+    rig.event({ kind: "answer", call: (isFirst ? newest : first).call, answer }).run();
+    rig.advance(4_000);
+    expect(rig.acts.slice(before)).toEqual([
+      { kind: "tell", notice: { kind: "call-unfit", call: "list" } },
+    ]);
+    rig.event({ kind: "presence-ended" }).run();
+    expect(hasEnded(rig.state, rig.now)).toBe(true);
+  });
+
 test("EN3: unavailable list ends repeat after the short pause, not the named wait", () => {
   const rig = idle().event({ kind: "end", withinMs: 5000 }).run();
   const first = rig.last("list");

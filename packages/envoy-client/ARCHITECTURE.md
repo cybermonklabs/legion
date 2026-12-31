@@ -892,6 +892,8 @@ A message that a page only hides stays in the reading at its number.
 Where the pages show another message there, or have not come so far, the refusal waits until one shows its own, and that wait is no standstill.
 An end waits for such a refusal until the first page of the connection has come, and further where that page says `more` and none of its copies waits for the host, since the next page can show the message then (`isRefusalAhead`).
 A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
+Any refusal but `unavailable` answers an end, whichever of its tries hears it, and no further try goes.
+The host hears it once: `call-unfit` for `list` says that the session's list still stands, and `presence-refused` that the service can count the session as live until its record runs out.
 While the program ends, a pause of the library's own for either is cut to one second before that end (`hurry`), so that one more try can still be answered, or the next program would get the message again.
 A wait that the service has named is not cut, and neither is the pause of a try that is still out, that of a receipt which was answered with a lower place, or one that would leave less than 250 ms between two tries.
 They stay open until their answers or the bound, because the actor takes back a request that the step no longer waits for.
