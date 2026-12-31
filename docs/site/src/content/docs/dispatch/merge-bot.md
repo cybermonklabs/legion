@@ -1072,16 +1072,28 @@ A failed manager Job, a manager Job marked for deletion before it completed or r
 The bot's command writes those manifest fields from `PROOF_POD_NAME`, `PROOF_POD_UID` and `PROOF_JOB_UID`, and the digest to `$RUNNER_TEMP/legion-remote-test-manifest.sha256`, which the launcher puts in the termination message.
 A Kata template's fixed entrypoint must write the same fields and digest.
 Dispatch's identity needs to create, read, list, watch and delete Jobs and read Workloads in the namespace on the manager, and to read, list and watch Jobs and pods there on each worker.
-`remote_cache` in the build tester's settings is optional. When it names a Bazel cache URL, the
-native and Arm builder scripts read from that cache and upload local results. Where Bazel
-authenticates directly, set `cache_credential_helper` to its credential-helper argument and supply
-the helper and its credential in the Job template. Where a Job connects to a cache proxy, the
-proxy can hold the credential. A Kata template's fixed entrypoint receives `MB_REMOTE_CACHE` and
-`MB_CACHE_CREDENTIAL_HELPER` and applies the same Bazel options. Without `remote_cache`, native
-and Arm Jobs carry no `MB_REMOTE_CACHE` or `MB_CACHE_CREDENTIAL_HELPER`, and a Kata Job sets both
-empty, even where the template sets them. The native and Arm scripts then run Bazel with no remote
-cache, and a Kata entrypoint must do the same for an empty `MB_REMOTE_CACHE`.
-`cache_credential_helper` without `remote_cache` refuses startup.
+Remote execution in the build tester's settings is optional: `remote_executor` (`grpcs://<host>:<port>`),
+`remote_instance_name`, `remote_audience` (an https URL), `remote_ca_file` (a file of PEM
+certificates) and `remote_exec_image` (a `docker://` image pinned by `@sha256:`), all five or none.
+With them, the native and Arm scripts run Bazel with the repository's `--config=remote` and
+`--remote_executor`, `--remote_cache`, `--remote_instance_name`, `--tls_certificate`,
+`--credential_helper` and `--remote_default_exec_properties=container-image=...`, as `main`'s full
+suite does on the build service. The credential helper, which the script writes, asks the metadata
+server for an ID token of the Job's Google identity for `remote_audience`. Bazel reads the build
+service's action cache and uploads no local result to it: the build service refuses a client's
+action-cache write. A Kata template's fixed entrypoint receives `MB_REMOTE_EXECUTOR`,
+`MB_REMOTE_INSTANCE_NAME`, `MB_REMOTE_AUDIENCE`, `MB_REMOTE_CA` (the PEM text) and
+`MB_REMOTE_EXEC_IMAGE` and applies the same Bazel options. Without remote execution, native and Arm
+Jobs carry none of these, and a Kata Job sets each empty, even where the template sets them. The
+native and Arm scripts then run Bazel with no remote executor or cache, and a Kata entrypoint must
+do the same for an empty `MB_REMOTE_EXECUTOR`.
+`max_running_parts`, from 1 to `parts` + 1, is required with remote execution and refused without
+it. The tester then runs at most that many part Jobs at once, counted across every run and staging:
+before it creates a part Job, it counts the Jobs in its namespace that carry the run-token label,
+have not completed or failed, are not being deleted and are not the plan Job of a run with no
+result. A run sends its parts in the plan's order while the count is below the cap, and the end of
+any of those Jobs lets a held run send its next part. The count comes from the manager and the
+journal, so a restarted Dispatch holds the same parts back. The plan Job is not a part.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
 
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or

@@ -708,8 +708,7 @@ func newBuildRig(t *testing.T) *buildRig {
 	watchClock.MoveAtEachArm(t)
 	r.tester = &BuildTester{
 		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
-			NativeJob: rigNativeJob, ArmJob: rigArmJob, Parts: 2,
-			RemoteCache: "grpcs://cache.example.invalid"}.WithDefaults(),
+			NativeJob: rigNativeJob, ArmJob: rigArmJob, Parts: 2}.WithDefaults(),
 		Manager: r.mgr, Workers: map[string]BuildWatchSource{rigWorker: r.workers, rigSecondWorker: r.second},
 		Bucket: r.bkt, Journal: r.jr, Clock: watchClock,
 		PublishTargetReports: r.publishTargetReports,
@@ -1427,5 +1426,155 @@ func TestBuildAdmissionBindsTheWorker(t *testing.T) {
 				t.Fatalf("Workload with no worker gave state %v and admission events %v", read.State, r.jr.kinds(BuildJobAdmitted))
 			}
 		})
+	}
+}
+
+// activeBuildParts counts the part Jobs of every run on the rig's manager that are created and
+// not ended.
+func activeBuildParts(r *buildRig) int {
+	r.t.Helper()
+	n := 0
+	for _, e := range r.jr.kinds(BuildJobIntent) {
+		if e.Role != BuildRolePart {
+			continue
+		}
+		if j, found, err := r.mgr.GetJob(r.t.Context(), r.jobName(e.Job)); err != nil {
+			r.t.Fatal(err)
+		} else if found && !j.Complete && !j.Failed {
+			n++
+		}
+	}
+	return n
+}
+
+// withBuildCap gives the rig's tester remote execution with a cap of running part Jobs, as a new
+// process's settings.
+func withBuildCap(r *buildRig, parts, running int) {
+	r.t.Helper()
+	settings := r.tester.Settings
+	settings.Parts = parts
+	settings = withRemoteExecution(r.t, settings, running)
+	if err := settings.Validate(); err != nil {
+		r.t.Fatal(err)
+	}
+	r.restart(func(t *BuildTester) { t.Settings = settings })
+}
+
+// TestBuildRunsAtMostMaxRunningPartsAtOnce: with remote execution, a run of 4 native parts and an
+// Arm part under a cap of 2 has at most 2 part Jobs created and not ended after each read, sends
+// the rest in the plan's order as they end, and holds the same parts back across a restart.
+func TestBuildRunsAtMostMaxRunningPartsAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	withBuildCap(r, 4, 2)
+	r.targets = append(r.targets, buildTarget{Label: "//c:c_test", Test: true}, buildTarget{Label: "//d:d_test", Test: true})
+	arm := r.armPart()
+	sent := func() []int {
+		var parts []int
+		for _, name := range r.jobsOf(BuildRolePart) {
+			parts = append(parts, r.jobEvent(name, BuildJobIntent).Part)
+		}
+		return parts
+	}
+	read := func(want ...int) {
+		t.Helper()
+		if read := r.read(); read.State != BuildPending {
+			t.Fatalf("state %v (%s), want pending", read.State, read.Reason)
+		}
+		if got := sent(); !slices.Equal(got, want) {
+			t.Fatalf("the run sent parts %v, want %v", got, want)
+		}
+		if n := activeBuildParts(r); n > 2 {
+			t.Fatalf("%d part Jobs are created and not ended, want at most 2", n)
+		}
+	}
+	finish := func(part int) {
+		t.Helper()
+		for _, name := range r.jobsOf(BuildRolePart) {
+			if r.jobEvent(name, BuildJobIntent).Part == part {
+				r.run(name, jobRun{objects: r.partObjects(part, 0, nil)})
+				return
+			}
+		}
+		t.Fatalf("no Job of part %d", part)
+	}
+	read()
+	r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	read(1, 2)
+	read(1, 2)
+	r.restart(nil)
+	read(1, 2)
+	finish(1)
+	r.restart(nil)
+	read(1, 2, 3)
+	finish(2)
+	finish(3)
+	read(1, 2, 3, 4, arm)
+	finish(4)
+	read(1, 2, 3, 4, arm)
+	finish(arm)
+	if read := r.read(); read.State != BuildPassed {
+		t.Fatalf("after every part ended: state %v (%s), want passed", read.State, read.Reason)
+	}
+}
+
+// TestBuildCapsThePartJobsOfEveryStagingTogether: the cap counts the tester's part Jobs of every
+// run. A second staging's run, whose plan ends while the first run's parts fill the cap, sends no
+// part until one of them ends, also across a restart, and then sends one part per freed slot.
+// A plan Job takes no slot.
+func TestBuildCapsThePartJobsOfEveryStagingTogether(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	withBuildCap(r, 2, 2)
+	first, firstPush := r.s, r.push
+	second := r.s
+	second.ID = uuid.MustParse("01940000-0000-7000-8000-000000000002")
+	secondPush := StagingPush{N: 1, Ref: "automation/merge-bot-build/y/1"}
+	on := func(s Staging, push StagingPush) { r.s, r.push = s, push }
+	read := func(s Staging, push StagingPush, parts int) BuildRead {
+		t.Helper()
+		on(s, push)
+		read := r.read()
+		if got := len(r.jobsOf(BuildRolePart)); got != parts {
+			t.Fatalf("staging %s: %d part Jobs after the read (state %v, %s), want %d", s.ID, got, read.State, read.Reason, parts)
+		}
+		if n := activeBuildParts(r); n > 2 {
+			t.Fatalf("%d part Jobs of the two stagings are created and not ended, want at most 2", n)
+		}
+		return read
+	}
+	runPlan := func(s Staging, push StagingPush) {
+		t.Helper()
+		on(s, push)
+		r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	}
+	runPart := func(s Staging, push StagingPush, i int) {
+		t.Helper()
+		on(s, push)
+		r.run(r.jobsOf(BuildRolePart)[i-1], jobRun{objects: r.partObjects(i, 0, nil)})
+	}
+	read(first, firstPush, 0)
+	read(second, secondPush, 0)
+	runPlan(first, firstPush)
+	read(first, firstPush, 2)
+	runPlan(second, secondPush)
+	if got := read(second, secondPush, 0); got.State != BuildPending {
+		t.Fatalf("a run held by the cap: state %v (%s), want pending", got.State, got.Reason)
+	}
+	read(second, secondPush, 0)
+	runPart(first, firstPush, 1)
+	read(second, secondPush, 1)
+	r.restart(nil)
+	read(second, secondPush, 1)
+	read(first, firstPush, 2)
+	runPart(first, firstPush, 2)
+	if got := read(first, firstPush, 2); got.State != BuildPassed {
+		t.Fatalf("the first run after its parts ended: state %v (%s), want passed", got.State, got.Reason)
+	}
+	read(second, secondPush, 2)
+	runPart(second, secondPush, 1)
+	runPart(second, secondPush, 2)
+	if got := read(second, secondPush, 2); got.State != BuildPassed {
+		t.Fatalf("the second run after its parts ended: state %v (%s), want passed", got.State, got.Reason)
 	}
 }

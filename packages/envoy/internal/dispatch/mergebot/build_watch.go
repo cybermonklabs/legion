@@ -26,6 +26,9 @@ type buildWatched struct {
 	retired     map[string]bool
 	restoreGone map[string]map[string]bool
 	reads       map[string]buildReadMark
+	// ends counts the versions of the manager's Jobs that the watch saw end: completed, failed,
+	// being deleted or deleted. Each frees a slot of MaxRunningParts.
+	ends int
 }
 
 type buildSeen struct {
@@ -37,6 +40,11 @@ type buildSeen struct {
 type buildReadMark struct {
 	listed int
 	again  time.Time
+	// ends is the watch's count of Job ends at the read, and held says that the read held parts
+	// back because the tester's part Jobs filled MaxRunningParts: a Job end after it makes the run
+	// due again, whichever run the Job is of.
+	ends int
+	held bool
 }
 
 type buildObserved struct {
@@ -240,6 +248,10 @@ func (t *BuildTester) observe(cluster, resource string, manager bool, batch Buil
 		}
 		if manager {
 			w.seeManager(o)
+			if j := o.Job; j != nil && (o.Deleted || j.Complete || j.Failed || !j.DeletionAt.IsZero()) {
+				w.ends++
+				changed = changed || w.holdsLocked()
+			}
 		} else {
 			w.see(cluster, resource, o)
 		}
@@ -479,7 +491,7 @@ func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, t
 		}
 	}
 	mark, read := w.reads[key]
-	due := !read || mark.listed < w.listed || !mark.again.IsZero() && !now.Before(mark.again)
+	due := !read || mark.listed < w.listed || !mark.again.IsZero() && !now.Before(mark.again) || mark.held && mark.ends < w.ends
 	for _, j := range run.jobs {
 		due = due || w.changed[j.token]
 	}
@@ -489,7 +501,7 @@ func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, t
 	for _, j := range run.jobs {
 		delete(w.changed, j.token)
 	}
-	w.reads[key] = buildReadMark{listed: w.listed}
+	w.reads[key] = buildReadMark{listed: w.listed, ends: w.ends}
 	return true, time.Time{}, observed, listed
 }
 
@@ -509,6 +521,27 @@ func (t *BuildTester) readAgain(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.watchedLocked().reads, key)
+}
+
+// hold marks the run's read as one that held parts back for MaxRunningParts, so the next end of
+// any of the manager's Jobs makes the run due.
+func (t *BuildTester) hold(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w := t.watchedLocked()
+	if mark, ok := w.reads[key]; ok {
+		mark.held = true
+		w.reads[key] = mark
+	}
+}
+
+func (w *buildWatched) holdsLocked() bool {
+	for _, mark := range w.reads {
+		if mark.held {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *BuildTester) setReadAgainAt(key string, at time.Time) {

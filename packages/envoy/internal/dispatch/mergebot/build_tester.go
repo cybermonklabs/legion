@@ -30,6 +30,9 @@ type BuildTester struct {
 
 	mu      sync.Mutex
 	watched buildWatched
+	// sending holds the count of running part Jobs and the creates that it allows together, so
+	// two runs read at once do not both take the last slot of MaxRunningParts.
+	sending sync.Mutex
 }
 
 func (t *BuildTester) Kind() string { return TesterBuild }
@@ -215,7 +218,19 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	for _, j := range jobs {
 		if !t.ended(seen, j) {
-			return pending(nil)
+			sent, held, err := t.sendHeldParts(ctx, s, push, plan, jobs[1:], seen, now)
+			if err != nil {
+				return BuildRead{}, err
+			}
+			if sent {
+				t.readAgain(key)
+				return BuildRead{Moved: true}, nil
+			}
+			read, err := pending(nil)
+			if held {
+				t.hold(key)
+			}
+			return read, err
 		}
 	}
 	events, err = t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
@@ -252,13 +267,14 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		bindings[j.name] = binding
 	}
 	budget := t.Settings.MaxRunBytes
-	planEvidence, why, err := t.readJobResult(ctx, s, plan, bindings[plan.name], []string{BuildPlanObject, BuildInventoryObject}, &budget)
+	planRead, err := t.readPlan(ctx, s, plan, bindings[plan.name], &budget)
 	if err != nil {
 		return BuildRead{}, err
 	}
-	if why != "" {
-		return t.lose(ctx, s, push.N, jobs, plan, why, now)
+	if planRead.lost != "" {
+		return t.lose(ctx, s, push.N, jobs, plan, planRead.lost, now)
 	}
+	planEvidence, p := planRead.evidence, planRead.plan
 	rejectPlan := func(reason string) (BuildRead, error) {
 		read, err := t.abandon(ctx, s, push.N, jobs, reason)
 		if err == nil {
@@ -266,39 +282,21 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		}
 		return read, err
 	}
-	var p buildPlan
-	if err := json.Unmarshal(planEvidence.objects[BuildPlanObject], &p); err != nil {
-		return rejectPlan("plan.json does not decode: " + err.Error())
+	if planRead.rejected != "" {
+		return rejectPlan(planRead.rejected)
 	}
-	var inventory []buildTarget
-	if err := json.Unmarshal(planEvidence.objects[BuildInventoryObject], &inventory); err != nil {
-		return rejectPlan("target inventory does not decode: " + err.Error())
-	}
-	if planEvidence.manifest.TargetsSHA256 != p.TargetsSHA256 {
-		return rejectPlan("the plan's manifest gives another list digest than plan.json")
-	}
-	if why := checkPlan(s, t.Settings, p, inventory, t.Settings.Parts); why != "" {
-		return rejectPlan("the plan is inconsistent: " + why)
-	}
-	if len(parts) == 0 {
-		prepared := make([]preparedBuildJob, len(p.Parts))
-		for i, part := range p.Parts {
-			job := &prepared[i]
-			job.req = buildJobRequest{Role: BuildRolePart, Part: part.Part, Arch: part.Arch, PlanJob: plan.name,
-				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets}
-			if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
-				return BuildRead{}, err
-			}
-			job.body, job.oneShot, err = t.Settings.renderJob(job.req)
-			if err != nil {
-				return rejectPlan(fmt.Sprintf("part %d (%s) cannot be rendered; affected tests %q: %v",
-					part.Part, part.Arch, buildPartTests(part, inventory), err))
-			}
+	if len(parts) == 0 || t.Settings.MaxRunningParts > 0 && len(parts) < len(p.Parts) {
+		sent, held, rejected, err := t.sendParts(ctx, s, push, plan.name, planRead, parts, now)
+		if err != nil {
+			return BuildRead{}, err
 		}
-		for i := range prepared {
-			if err := t.launch(ctx, s, push.N, &prepared[i], now); err != nil {
-				return BuildRead{}, err
-			}
+		if rejected != "" {
+			return rejectPlan(rejected)
+		}
+		if held && !sent {
+			read, err := pending(nil)
+			t.hold(key)
+			return read, err
 		}
 		t.readAgain(key)
 		return BuildRead{Moved: true}, nil
@@ -370,6 +368,149 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		read.State, read.Failures = BuildFailed, failures
 	}
 	return read, nil
+}
+
+// buildPlanRead is the plan Job's read result. lost says why the result is not the Job's, and
+// rejected says why the plan is refused.
+type buildPlanRead struct {
+	evidence  buildJobResult
+	plan      buildPlan
+	inventory []buildTarget
+	lost      string
+	rejected  string
+}
+
+// readPlan reads the ended plan Job's result, bound to binding, with its plan and target
+// inventory, and checks the plan.
+func (t *BuildTester) readPlan(ctx context.Context, s Staging, plan *buildJobState, binding buildResultBinding, budget *int64) (buildPlanRead, error) {
+	var out buildPlanRead
+	var err error
+	out.evidence, out.lost, err = t.readJobResult(ctx, s, plan, binding, []string{BuildPlanObject, BuildInventoryObject}, budget)
+	if err != nil || out.lost != "" {
+		return out, err
+	}
+	if err := json.Unmarshal(out.evidence.objects[BuildPlanObject], &out.plan); err != nil {
+		out.rejected = "plan.json does not decode: " + err.Error()
+		return out, nil
+	}
+	if err := json.Unmarshal(out.evidence.objects[BuildInventoryObject], &out.inventory); err != nil {
+		out.rejected = "target inventory does not decode: " + err.Error()
+		return out, nil
+	}
+	if out.evidence.manifest.TargetsSHA256 != out.plan.TargetsSHA256 {
+		out.rejected = "the plan's manifest gives another list digest than plan.json"
+		return out, nil
+	}
+	if why := checkPlan(s, t.Settings, out.plan, out.inventory, t.Settings.Parts); why != "" {
+		out.rejected = "the plan is inconsistent: " + why
+	}
+	return out, nil
+}
+
+// sendParts creates the Jobs of the plan's parts that the run's journal holds no Job of, in the
+// plan's order. It renders every part it has not sent before it sends any, and a part that cannot
+// be rendered sends nothing and gives the reason the plan is refused. Where MaxRunningParts is set,
+// it sends only while fewer than that many of the tester's part Jobs run on the manager, across
+// every run and staging (BUILD's load cap, INFRA-7964), and held says that parts are left unsent.
+func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush, planJob string, pr buildPlanRead, parts []*buildJobState, now time.Time) (sent, held bool, rejected string, err error) {
+	created := make(map[int]bool, len(parts))
+	for _, j := range parts {
+		created[j.part] = true
+	}
+	var prepared []preparedBuildJob
+	for _, part := range pr.plan.Parts {
+		if created[part.Part] {
+			continue
+		}
+		job := preparedBuildJob{req: buildJobRequest{Role: BuildRolePart, Part: part.Part, Arch: part.Arch, PlanJob: planJob,
+			Ref: push.Ref, TargetsSHA256: pr.plan.TargetsSHA256, Labels: part.Targets}}
+		if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
+			return false, false, "", err
+		}
+		if job.body, job.oneShot, err = t.Settings.renderJob(job.req); err != nil {
+			return false, false, fmt.Sprintf("part %d (%s) cannot be rendered; affected tests %q: %v",
+				part.Part, part.Arch, buildPartTests(part, pr.inventory), err), nil
+		}
+		prepared = append(prepared, job)
+	}
+	if limit := t.Settings.MaxRunningParts; limit > 0 && len(prepared) > 0 {
+		t.sending.Lock()
+		defer t.sending.Unlock()
+		var running int
+		if running, err = t.runningParts(ctx); err != nil {
+			return false, false, "", err
+		}
+		free := max(limit-running, 0)
+		held = len(prepared) > free
+		prepared = prepared[:min(len(prepared), free)]
+	}
+	for i := range prepared {
+		if err := t.launch(ctx, s, push.N, &prepared[i], now); err != nil {
+			return false, held, "", err
+		}
+	}
+	return len(prepared) > 0, held, "", nil
+}
+
+// runningParts counts the tester's part Jobs that run on the manager, of every run and staging:
+// each Job in the namespace that carries the run-token label, has not completed or failed, and is
+// not being deleted, less the plan Jobs of the runs that have no result. A Job of the label that
+// the journal does not place, such as one of a staging that ended, counts as a part until it ends.
+func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
+	intents, err := t.Journal.UnfinishedBuildIntents(ctx)
+	if err != nil {
+		return 0, err
+	}
+	plans := map[string]bool{}
+	for _, e := range intents {
+		if e.Role == BuildRolePlan && e.Token != "" {
+			plans[e.Token] = true
+		}
+	}
+	listed, err := t.Manager.ListWatch(ctx, BuildWatchQuery{Resource: BuildWatchJobs, Label: t.Settings.TokenLabel})
+	if err != nil {
+		return 0, err
+	}
+	running := 0
+	for _, o := range listed.Objects {
+		if j := o.Job; j != nil && o.Token != "" && !plans[o.Token] && !j.Complete && !j.Failed && j.DeletionAt.IsZero() {
+			running++
+		}
+	}
+	return running, nil
+}
+
+// sendHeldParts sends the plan's next parts while the run waits for its Jobs, where
+// MaxRunningParts held them back. It counts from the journal and the manager's Jobs alone, so a
+// new process holds the same parts back. It reads the plan's result, which ended before any part
+// was sent, again; where that result or plan is not accepted, it sends nothing, and the read after
+// the run's Jobs end judges the plan. held says that parts are left unsent because other runs'
+// part Jobs fill MaxRunningParts.
+func (t *BuildTester) sendHeldParts(ctx context.Context, s Staging, push StagingPush, plan *buildJobState, parts []*buildJobState, seen map[string]BuildJob, now time.Time) (sent, held bool, err error) {
+	limit := t.Settings.MaxRunningParts
+	if limit == 0 || len(parts) == 0 || len(parts) > t.Settings.Parts || !t.ended(seen, plan) {
+		return false, false, nil
+	}
+	running := 0
+	for _, j := range parts {
+		if !t.ended(seen, j) {
+			running++
+		}
+	}
+	if running >= limit {
+		return false, false, nil
+	}
+	binding, why, err := t.bindJobResult(ctx, plan)
+	if err != nil || why != "" {
+		return false, false, err
+	}
+	budget := t.Settings.MaxRunBytes
+	pr, err := t.readPlan(ctx, s, plan, binding, &budget)
+	if err != nil || pr.lost != "" || pr.rejected != "" {
+		return false, false, err
+	}
+	sent, held, _, err = t.sendParts(ctx, s, push, plan.name, pr, parts, now)
+	return sent, held, err
 }
 
 func buildPartTests(part buildPlanPart, inventory []buildTarget) []string {
