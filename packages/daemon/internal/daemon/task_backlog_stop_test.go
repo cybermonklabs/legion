@@ -1014,6 +1014,60 @@ func TestBacklogStopAChildThatMissedItsStopsEndsAsTheirDeliveryLeavesIt(t *testi
 	}
 }
 
+// TestBacklogStopAReadTakesTheTodoALaterMovePassed: a person's backlog, delivered, stops the running
+// root. The daemon misses the todo that follows and a person's later in_progress, so each read shows the
+// root at in_progress. A person's todo resumes the root at the todo's own event, as the delivered events
+// do. A session's todo does not (R36): that root stays stopped on both paths.
+func TestBacklogStopAReadTakesTheTodoALaterMovePassed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		todo    dispatch.Actor
+		resumed bool
+	}{
+		{name: "a person's todo", todo: backlogStopPerson, resumed: true},
+		{name: "a session's todo", todo: backlogStopSession},
+	} {
+		stoppedThenMissed := func(t *testing.T, rig *backlogStopRig) (todo, later intake.DispatchIssue) {
+			t.Helper()
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			if got := readIssue(t, rig.w.pool, backlogStopRoot); got.StoppedBy != backlogStopRoot || got.Generation != 1 {
+				t.Fatalf("premise: the delivered backlog leaves %s at generation %d stopped by %q, want generation 1 stopped by itself",
+					backlogStopRoot, got.Generation, got.StoppedBy)
+			}
+			todo = rig.client.move(t, backlogStopRoot, "status", tc.todo, backlogStopTo("todo"))
+			later = rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("in_progress"))
+			return todo, later
+		}
+		for _, read := range []struct {
+			name string
+			take func(t *testing.T, rig *backlogStopRig, todo, later intake.DispatchIssue)
+		}{
+			{name: "the control, both events delivered", take: func(t *testing.T, rig *backlogStopRig, todo, later intake.DispatchIssue) {
+				rig.receive(t, todo)
+				rig.receive(t, later)
+			}},
+			{name: "the gap's roster read", take: func(t *testing.T, rig *backlogStopRig, _, _ intake.DispatchIssue) { rig.rosterRead(t) }},
+			{name: "the later event alone", take: func(t *testing.T, rig *backlogStopRig, _, later intake.DispatchIssue) { rig.receive(t, later) }},
+		} {
+			t.Run(tc.name+", "+read.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newBacklogStopRig(t, true)
+				todo, later := stoppedThenMissed(t, rig)
+				read.take(t, rig, todo, later)
+				got, generation := readIssue(t, rig.w.pool, backlogStopRoot), uint64(1)
+				if tc.resumed {
+					generation = 2
+				}
+				if (got.StoppedBy == "") != tc.resumed || uint64(got.Generation) != generation {
+					t.Fatalf("%s left %s at %s/%s generation %d stopped by %q, want generation %d and no stop: %t",
+						read.name, backlogStopRoot, got.Phase, got.Status, got.Generation, got.StoppedBy, generation, tc.resumed)
+				}
+			})
+		}
+	}
+}
+
 func (r *backlogStopRig) walk(t *testing.T) {
 	t.Helper()
 	snapshot, err := backlogStopTasks{client: r.client}.WorkflowSnapshot(t.Context(), backlogStopRoot)
