@@ -56,9 +56,9 @@ var storeOperatorUsers = map[string]map[string]string{
 }
 
 // placementRig decides as the auth service does, through Decide and the answer's admit, for one
-// client of each kind it is made with: a BROKER_NATS_SERVICES entry of each kind, each of its own
-// account, read by config.ParseNATSServices, with ClickHouse's reader and a session beside them,
-// over a hold row the test signs (setPhase), with BROKER_NATS_ACCOUNT set to placementAccount.
+// client of each kind it is made with: a BROKER_NATS_SERVICES entry of each kind, on the account that
+// placementAccountOf gives it, read by config.ParseNATSServices, with ClickHouse's reader and a
+// session beside them, over a hold row the test signs (setPhase), with BROKER_NATS_ACCOUNT set to placementAccount.
 type placementRig struct {
 	services   []config.NATSService
 	deps       Deps
@@ -69,8 +69,12 @@ type placementRig struct {
 	clickHouse string
 }
 
-// placementAccountOf is the platform account of the rig's entry of kind.
+// placementAccountOf is the platform account of the rig's entry of kind. Fan-out's two entries name one
+// account.
 func placementAccountOf(kind config.NATSServiceKind) string {
+	if kind == config.NATSFanoutAnswer {
+		kind = config.NATSFanout
+	}
 	return "system:serviceaccount:example-placement:" + string(kind)
 }
 
@@ -808,8 +812,7 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
-		natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupCensus, natslayout.KindSession,
-		natslayout.KindStatic,
+		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
 	}
 	for _, kind := range kinds {
 		known = append(known, string(kind))

@@ -49,12 +49,14 @@ const (
 	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
 	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
 	NATSSessionMove       NATSServiceKind = natsgrant.KindSessionMove
+	NATSFanout            NATSServiceKind = natsgrant.KindFanout
+	NATSFanoutAnswer      NATSServiceKind = natsgrant.KindFanoutAnswer
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSDispatch: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
-	NATSCatchupStore: false, NATSCatchupAnswer: false,
+	NATSCatchupStore: false, NATSCatchupAnswer: false, NATSFanout: false, NATSFanoutAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
@@ -68,7 +70,7 @@ func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsS
 func (kind NATSServiceKind) RequiresKubernetes() bool {
 	switch kind {
 	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl,
-		NATSCatchupStore, NATSCatchupAnswer:
+		NATSCatchupStore, NATSCatchupAnswer, NATSFanout, NATSFanoutAnswer:
 		return true
 	default:
 		return false
@@ -76,7 +78,11 @@ func (kind NATSServiceKind) RequiresKubernetes() bool {
 }
 
 func onlyOne(kind NATSServiceKind) bool {
-	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier || kind == NATSConsumerDrill
+	switch kind {
+	case NATSOperator, NATSProbe, NATSProofFrontier, NATSConsumerDrill, NATSFanout, NATSFanoutAnswer:
+		return true
+	}
+	return false
 }
 
 type NATSService struct {
@@ -104,6 +110,10 @@ func (s NATSService) User() string {
 		return natscred.CatchupStoreUser
 	case NATSCatchupAnswer:
 		return natscred.CatchupAnswerUser
+	case NATSFanout:
+		return natscred.FanoutUser
+	case NATSFanoutAnswer:
+		return natscred.FanoutAnswerUser
 	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl:
 		return string(s.Kind)
 	case NATSRoleService:
@@ -176,7 +186,21 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		kinds[entry.Kind] = text
 		services = append(services, entry)
 	}
+	if err := oneFanoutAccount(services); err != nil {
+		return nil, err
+	}
 	return services, nil
+}
+
+func oneFanoutAccount(services []NATSService) error {
+	at := func(kind NATSServiceKind) int {
+		return slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == kind })
+	}
+	store, answer := at(NATSFanout), at(NATSFanoutAnswer)
+	if store < 0 || answer < 0 || services[store].Account == services[answer].Account {
+		return nil
+	}
+	return fmt.Errorf("%s names one account in %q and another in %q; fan-out signs in as both with its own account, so name that account in both", NATSServicesVariable, services[store].Text, services[answer].Text)
 }
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
@@ -261,6 +285,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it names one stream that cannot exist and no project's messages, so write *", NATSServicesVariable, text, entry.Kind)
 		case NATSSessionMove:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the move tool to its exchange projects, which its entry cannot be held to: a session's mail path belongs to no project, so write *", NATSServicesVariable, text)
+		case NATSFanout, NATSFanoutAnswer:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes fan-out to exchange projects; it serves every project's sessions, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}

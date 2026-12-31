@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/cipher/config/nats_services.go b/packages/envoy/internal/cipher/config/nats_services.go
+--- a/packages/envoy/internal/cipher/config/nats_services.go
++++ b/packages/envoy/internal/cipher/config/nats_services.go
+@@ -197,7 +197,7 @@
+ 		return slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == kind })
+ 	}
+ 	store, answer := at(NATSFanout), at(NATSFanoutAnswer)
+-	if store < 0 || answer < 0 || services[store].Account == services[answer].Account {
++	if store < 0 || answer < 0 || services[store].AllProjects == services[answer].AllProjects {
+ 		return nil
+ 	}
+ 	return fmt.Errorf("%s names one account in %q and another in %q; fan-out signs in as both with its own account, so name that account in both", NATSServicesVariable, services[store].Text, services[answer].Text)

@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags natslive
 
+# gazelle:exclude row_life_live_test.go
+# gazelle:exclude state_forms_live_test.go
+
 go_library(
     name = "state",
     srcs = ["state.go"],
@@ -41,11 +44,56 @@ go_test(
     ],
 )
 
+# keep
+go_test(
+    name = "row_life_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["row_life_live_test.go"],
+    deadline = 60,  # keep
+    embed = [":state"],
+    gotags = ["natslive"],  # keep
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+go_test(
+    name = "state_forms_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["state_forms_live_test.go"],
+    deadline = 60,  # keep
+    embed = [":state"],
+    gotags = ["natslive"],  # keep
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
 _CONTROLS = [
     ("began-from-current-place", "TestLaterPlaceKeepsTheFirstBegan", "later place changed began:"),
     ("began-reset-after-unknown", "TestAPlaceWithoutAReadableBeganStartsAtNumberZero", "began after an unknown one:"),
     ("request-without-limit", "TestARequestWithoutAnAnswerEndsAtTheClientsLimit", "still waits after 10s, with a client's limit of 300ms"),
+    ("row-ttl-as-copy-age", "TestARowStandsUntil144HoursAfterItsLastWrite", "no row of copied 73h0m0s after the first write:"),
 ]
+
+_CONTROL_TESTS = {"row-ttl-as-copy-age": ":row_life_live_test"}
 
 # keep
 [go_control_run_test(
@@ -59,7 +107,7 @@ _CONTROLS = [
     patch = "faults/" + fault + ".patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":state_test",
+    test = _CONTROL_TESTS.get(fault, ":state_test"),
 ) for fault, test, message in _CONTROLS]
 
 # keep

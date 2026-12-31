@@ -107,6 +107,15 @@ type hub struct {
 
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	t.Helper()
+	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate)
+	h.open(t, user("admin")).api(t, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", nats.StreamConfig{
+		Name: "ENVOY_NOTIFICATIONS", Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
+	}, nil)
+	return h
+}
+
+func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool) *hub {
+	t.Helper()
 	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}
 	t.Cleanup(h.http.CloseIdleConnections)
@@ -115,7 +124,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	h.keys = filepath.Join(h.dir, "keys")
 	require.NoError(t, os.Mkdir(h.keys, 0o700))
 	require.NoError(t, keys.WriteSeeds(h.keys))
-	seededGrant := natsgrant.Topology()
+	seededGrant := topologyGrant
 	if cutConsumerCreate {
 		before := len(seededGrant.Publish)
 		seededGrant.Publish = slices.DeleteFunc(seededGrant.Publish, func(subject string) bool {

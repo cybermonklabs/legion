@@ -187,6 +187,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 			if name == "kind:"+natsgrant.KindRoleStorage {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.RoleStorageInbox))
 			}
+			if name == "kind:"+natsgrant.KindFanout {
+				options = append(options, nats.CustomInboxPrefix(natsgrant.FanoutInbox))
+			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
 			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
@@ -208,6 +211,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 			"notifications.legion.INFRA.wake",
 			"$KV.envoy_role_leases.INFRA.r", "$KV.envoy_role_succession.INFRA.r", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.o",
 		},
+		"kind:" + natsgrant.KindFanout: {"notifications.legion.INFRA.wake"},
 	} {
 		for _, subject := range written {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)

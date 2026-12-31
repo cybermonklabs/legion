@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
+--- a/packages/envoy/internal/fanout/state/state.go
++++ b/packages/envoy/internal/fanout/state/state.go
+@@ -194,7 +194,7 @@
+ 	}
+ 	header := nats.Header{jetstream.ExpectedLastSubjSeqHeader: {strconv.FormatUint(revision, 10)}}
+ 	if strings.HasPrefix(key, "newest.") {
+-		header.Set(jetstream.MsgTTLHeader, "144h")
++		header.Set(jetstream.MsgTTLHeader, "72h")
+ 	}
+ 	if body == nil {
+ 		header.Set("KV-Operation", "DEL")

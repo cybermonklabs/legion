@@ -465,6 +465,13 @@ own `listener` or a `tailnet.listener` with `clientNamespaces`; a `tailnet.liste
 project's sessions and messages, a private project's among them, to every caller the tailnet hosts
 forward.
 
+The fan-out service has two logins under one Kubernetes ServiceAccount: the entries `fanout/-/*=system:serviceaccount:<namespace>:<name>` and `fanout-answer/-/*=` with the same account.
+A connection names its kind as its CONNECT user.
+The broker does not start with a second entry of either kind, or with two different accounts.
+`fanout` gets `natsgrant.Fanout()`, which stores mail and the service's own keys and answers nobody.
+`fanout-answer` gets `natsgrant.FanoutAnswer()`, which hears `envoy.fanout.ask`, answers under `_INBOX_envoy._dispatch.fanout` and reaches no store.
+Each of the two logins ends at the latest ten minutes after the hub's request (`natsgrant.MailLoginLife`).
+
 The provisioning Job that runs `envoy-infra topology apply` is admitted the same way, by its
 service identity: the broker's entry `topology/-/*=system:serviceaccount:<namespace>:<name>`
 answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
@@ -521,6 +528,10 @@ The service is not ready until each store is there in the right form: its `/read
 is missing or wrong ([Connections and stores](../../cmd/role-service/README.md#connections-and-stores)).
 The buckets of the leases, the succession and the groups must keep 3 values of a key, and a bucket
 keeps 1 unless you say otherwise.
+
+After the stores of the topology table, the Job makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS`, `fanout-log-<slice>` and `fanout-oldlog-<slice>`, each by its name.
+The grant holds no other create on that stream, and the Job never writes the stream's configuration.
+On a hub that has no such stream yet, run the Job again once the stream stands.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -2250,6 +2261,10 @@ The intake receiver sits in `INTAKE`, an account of its own with no JetStream: t
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
 Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups` and `KV_envoy_role_outcomes` into `STORE`; no call of the three crosses into `CLIENTS`.
+
+`FANOUT`, the account of fan-out's storing login, has no JetStream: each call of `natsgrant.Fanout` that a store answers is a same-name service import from the account that holds the store.
+Its stores `KV_envoy_fanout` and `KV_envoy_fanout_liveness` sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, and no call of the two crosses into `CLIENTS`.
+The answering login sits in `CLIENTS`, where Dispatch asks it.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
 The notification stream's acknowledgement returns through that service response to the brokers' `_INBOX_envoy._broker_wake` prefix.

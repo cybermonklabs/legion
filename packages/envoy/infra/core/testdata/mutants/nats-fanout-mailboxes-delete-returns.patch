@@ -1,0 +1,15 @@
+# nats-fanout-mailboxes-delete-returns: FANOUT imports the delete of a mailbox message, so a fan-out client removes a stored mailbox message.
+# package: ./infra/core/
+# must fail: TestTheBookingImportsAreGone/first-hold/fanout/mailboxes-delete
+# must fail: TestTheBookingImportsAreGone/containment/fanout/mailboxes-delete
+# must fail: TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts/fanout/mailboxes-delete
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -381,6 +381,7 @@
+ 	for _, wake := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), natsgrant.PrivateRoleWakes} {
+ 		b.service(holder(bus.Stream), FanoutAccount, wake, Response{})
+ 	}
++	b.service(holder(native.MailboxStream), FanoutAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+ 
+ 	for _, entry := range natsgrant.RoleStorage().Publish {
+ 		if stream := calledStream(entry); stream != "" {

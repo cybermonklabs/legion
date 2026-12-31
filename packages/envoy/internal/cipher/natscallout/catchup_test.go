@@ -126,7 +126,7 @@ func TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther(t *testing.T) {
 	for _, user := range []string{"stepdown", "capture-read", "hold-census"} {
 		refused(both, catchupAccount, user, labelServiceNotListed, "service not listed: "+catchupAccount+" as user "+user)
 	}
-	for _, user := range []string{"catchup", "catchup-census", "fanout", "Catchup-store", "catchup-answer "} {
+	for _, user := range []string{"catchup", "catchup-census", "fanout-other", "Catchup-store", "catchup-answer "} {
 		refused(both, catchupAccount, user, labelNoCredential, "no credential this hub admits")
 	}
 	refused(storeAlone, catchupAccount, "catchup-answer", labelServiceNotListed, "service not listed: "+catchupAccount+" as user catchup-answer")

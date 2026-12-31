@@ -494,6 +494,34 @@ func TestParseNATSServicesReadsTheAuditKinds(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsBothFanoutKindsFromOneServiceAccount(t *testing.T) {
+	const account, other = "system:serviceaccount:example-ns:example-fanout", "system:serviceaccount:example-ns:example-other"
+	const store, answer = "fanout/-/*=" + account, "fanout-answer/-/*=" + account
+	services, err := ParseNATSServices(store+" "+answer, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSFanout, Account: inCluster(account), AllProjects: true, Text: store},
+		{Kind: NATSFanoutAnswer, Account: inCluster(account), AllProjects: true, Text: answer},
+	}, services)
+	for i, user := range []string{"fanout", "fanout-answer"} {
+		require.Equal(t, user, services[i].User())
+		for entry, why := range map[string]string{
+			user + "/host-a/*=" + account:                           "names a machine id",
+			user + "/-/-=" + account:                                "scopes fan-out to exchange projects",
+			user + "/-/EXAMPLE=" + account:                          "scope * or - where allowed",
+			user + "/-/*=google:" + measureAccount:                  "must name a Kubernetes ServiceAccount",
+			user + "/-/*=" + account + " " + user + "/-/*=" + other: "lists a second " + user + " entry",
+		} {
+			_, err := ParseNATSServices(entry, noIssuers)
+			require.ErrorContains(t, err, why, "ParseNATSServices(%q)", entry)
+		}
+	}
+	for _, raw := range []string{store + " fanout-answer/-/*=" + other, answer + " fanout/-/*=" + other} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, "name that account in both", "another account than fan-out's signs in for it")
+	}
+}
+
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-proof-frontier"
 	const raw = "proof-frontier/-/SECOND,EXAMPLE=" + account

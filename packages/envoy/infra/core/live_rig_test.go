@@ -254,6 +254,8 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
+	{natsgrant.KindFanout, "fanout/-/*", natscred.FanoutUser, natsgrant.FanoutInbox},
+	{natsgrant.KindFanoutAnswer, "fanout-answer/-/*", natscred.FanoutAnswerUser, ""},
 }
 
 // Every kind the auth service admits at the hub has an entry in rigServices: each kind config
@@ -269,8 +271,16 @@ func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	require.Equal(t, []string{natsgrant.KindSessionMove}, missing, "the kinds that rigServices holds no entry of, want the one the hub refuses")
 }
 
-func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + kind }
-func rigTokenOf(kind string) string   { return "token-of-" + kind }
+// rigHolderOf names the account of the rig's entry of kind. Fan-out's two entries name one account.
+func rigHolderOf(kind string) string {
+	if kind == natsgrant.KindFanoutAnswer {
+		return natsgrant.KindFanout
+	}
+	return kind
+}
+
+func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + rigHolderOf(kind) }
+func rigTokenOf(kind string) string   { return "token-of-" + rigHolderOf(kind) }
 
 func rigService(t *testing.T, kind string) rigServiceEntry {
 	t.Helper()

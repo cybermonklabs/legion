@@ -126,6 +126,13 @@ func (c grantCase) namesRow(subject string) bool {
 	return slices.Contains(strings.Split(subject, "."), c.last)
 }
 
+// madeBefore is apply's output when the grant lacks the calls of the last declared row: each store
+// and consumer made before that row, and none of the fixed readers, which apply makes after the rows.
+func (c grantCase) madeBefore() []string {
+	made := madeLines()
+	return made[:slices.Index(made, "made stream "+c.last)]
+}
+
 func (c grantCase) widen(t *testing.T, file grantFile) (func(string), *bool) {
 	widened := false
 	return func(refused string) {
@@ -190,7 +197,7 @@ func TestTopologyApplyEndsItsGrantWaitAtTheBound(t *testing.T) {
 	require.Equal(t, []time.Duration{grantRetry, grantRetry, 5 * time.Second}, r.waits)
 	require.Equal(t, 25*time.Second, r.elapsed)
 	require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+r.refused[2].subject)
-	made := slices.DeleteFunc(madeLines(), func(line string) bool { return strings.HasSuffix(line, " "+c.last) })
+	made := c.madeBefore()
 	require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
 }
 
@@ -279,6 +286,6 @@ func TestTopologyApplyKeepsItsLastGrantRefusalWhenAdmissionEnds(t *testing.T) {
 	require.Equal(t, 25*time.Second, r.elapsed)
 	require.Contains(t, r.stderr, "connect: admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
 	require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+subject)
-	made := slices.DeleteFunc(madeLines(), func(line string) bool { return strings.HasSuffix(line, " "+c.last) })
+	made := c.madeBefore()
 	require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
 }

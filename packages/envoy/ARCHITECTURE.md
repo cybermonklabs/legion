@@ -1151,6 +1151,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
   Once the body is gone, the reference stands for the message without its body, unless the session's follows also take the receipt, which then stands for both.
 
+- The topology declares `envoy_fanout`, with the reader of each slice's rows and behind marks, and `envoy_fanout_liveness`.
+  No program in this build uses them.
+  `envoy_fanout` keeps one value of each key, refuses roll-ups and lets a message carry an age of its own, so a row ends by itself while places, owners and behind marks stand.
+  Provisioning makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS` by name (`topology.FanoutLogReaders`) and never writes that stream's configuration, which belongs to the listener.
+  Only fan-out's storing login (`natsgrant.Fanout`) sets one of the 24 readers back or pulls from it.
+  That grant holds no direct get, since a server that is behind can answer one, and no right on a reply prefix but its own.
+
 - The topology declares `envoy_waiting_items` for items whose receivers a listener cannot judge while an access answer is missing.
   No listener in this build uses it.
   It keeps one immutable message per opaque item key, without expiry, on three file-backed replicas.

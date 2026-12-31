@@ -66,7 +66,6 @@ var (
 	fanoutStream          = kvStream + native.FanoutBucket
 	contextStream         = kvStream + native.ContextRecordsBucket
 	contextKeys           = kvKeys + native.ContextRecordsBucket + ".>"
-	readinessGet          = jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutReadinessKey
 	streamLevelGet        = jsAPI + "DIRECT.GET." + fanoutStream
 	checkpointGet         = streamLevelGet + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
 	mailboxMsgDelete      = jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream
@@ -421,7 +420,7 @@ func deleteImport(j *judge) {
 				continue
 			}
 			for _, d := range []struct{ subject, taker string }{
-				{mailboxMsgDelete, natslayout.FanoutAccount},
+				{mailboxMsgDelete, ""},
 				{roleMailPurge, natslayout.RoleAccount},
 				{notificationMsgDelete, ""},
 			} {
@@ -502,7 +501,7 @@ func wakeCrossing(j *judge) {
 				j.refuse(RuleWakeCrossing, x.Account, x.Subject, "a wake crossing from %s that is no same-name service import of %s from its writers' accounts", x.From, wake)
 			}
 		}
-		writes := x.From == natslayout.ClientsAccount || x.From == natslayout.RoleAccount
+		writes := slices.Contains([]string{natslayout.ClientsAccount, natslayout.RoleAccount, natslayout.FanoutAccount}, x.From)
 		if natsgrant.SubjectsOverlap(x.Subject, bus.LegionWakeTopic) && !(sameName && writes && x.Subject == bus.LegionWakeTopic) {
 			j.refuse(RuleWakeCrossing, x.Account, x.Subject, "the crossing from %s reaches the shared wake %s", x.From, bus.LegionWakeTopic)
 		}
@@ -1121,8 +1120,7 @@ func fanoutCrossing(j *judge) {
 			}
 			sameName := i.Alias == ""
 			switch {
-			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
-			case a.Name == natslayout.ClientsAccount && i.Subject == readinessGet && sameName && i.From == holder && j.l.Step == natslayout.StepContainment:
+			case a.Name == natslayout.FanoutAccount && sameName && i.From == holder && slices.Contains(natsgrant.Fanout().Publish, i.Subject):
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
 			case j.firstHoldAPI(a.Name, i):
@@ -1138,6 +1136,9 @@ func fanoutCrossing(j *judge) {
 	}
 }
 
+// The import of a call for every consumer of the notification stream gives CLIENTS the reset and the
+// create of fan-out's readers there too, and only the deny of each user of CLIENTS on those readers
+// refuses them.
 func readerReset(j *judge) {
 	for _, r := range j.l.FanoutReaders {
 		reset := jsAPI + "CONSUMER.RESET." + r.Stream + "." + r.Durable
@@ -1148,7 +1149,8 @@ func readerReset(j *judge) {
 		}
 		for _, a := range j.l.Accounts {
 			for _, i := range a.ServiceImports {
-				if j.firstHoldAPI(a.Name, i) {
+				anyConsumer := r.Stream == bus.Stream && a.Name == natslayout.ClientsAccount && i.From == j.holder(bus.Stream)
+				if j.firstHoldAPI(a.Name, i) || anyConsumer {
 					continue
 				}
 				if a.Name != natslayout.FanoutAccount && natsgrant.SubjectsOverlap(i.Subject, reset) {

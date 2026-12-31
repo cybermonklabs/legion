@@ -37,8 +37,8 @@ var (
 	}
 	fixtureStreams = []natslayout.ContextStream{{Subject: "envoyctx.deliver.>"}}
 	fixtureReaders = []natslayout.Reader{
-		{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"},
-		{Stream: "KV_envoy_session_positions", Durable: "fanout-positions-0"},
+		{Stream: "KV_envoy_fanout", Durable: "fanout-rows-0"},
+		{Stream: "ENVOY_NOTIFICATIONS", Durable: "fanout-log-0"},
 	}
 )
 
@@ -111,7 +111,9 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		case natsgrant.KindClickHouse:
 			grant = natsgrant.ClickHouse()
 		case natsgrant.KindFanout:
-			grant = writers[reviewed.IdentityFanout]
+			grant = natsgrant.Fanout()
+		case natsgrant.KindFanoutAnswer:
+			grant = natsgrant.FanoutAnswer()
 		case natsgrant.KindCatchupStore:
 			grant = writers[reviewed.IdentityCatchupStore]
 		case natslayout.KindSession:
@@ -344,31 +346,32 @@ func dropAccount(t *testing.T, l *natslayout.Layout, name string) {
 }
 
 var (
-	fanoutOccupant       = natslayout.Occupant{Kind: natsgrant.KindFanout, User: "service"}
-	roleStorage          = natslayout.Occupant{Kind: reviewed.IdentityRoleStorage, User: "role-storage"}
-	roleNonWriter        = natslayout.Occupant{Kind: reviewed.IdentityRoleNonWriter, User: "service"}
-	releasedOperator     = natslayout.Occupant{Kind: natsgrant.KindOperator, User: "service"}
-	notificationsCreate  = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS"
-	readinessKeyGet      = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"
-	fanoutStreamGet      = "$JS.API.DIRECT.GET.KV_envoy_fanout"
-	wakeKeyGet           = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.wake-key"
-	checkpointKeyGet     = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.*"
-	checkpointOneKeyGet  = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.0"
-	notificationsDelete  = "$JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS"
-	roleMailboxesPurge   = "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"
-	mailboxesDelete      = "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"
-	firstHold            = natslayout.StepFirstHold
-	containment          = natslayout.StepContainment
-	contextInfo          = fixtureServices[0]
-	contextReset         = fixtureServices[1]
-	contextFlowFirst     = fixtureServices[2]
-	contextFlowSecond    = fixtureServices[3]
-	mailboxCapture       = []string{"notifications.envoy.mailbox.>"}
-	readerPresenceReset  = "$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-0"
-	readerPresenceCreate = "$JS.API.CONSUMER.CREATE.KV_envoy_presence.fanout-presence-0"
-	dispatchOccupant     = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
-	controlKeyGets       = "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"
-	operatorFanoutLane   = natsgrant.Permissions{Publish: []string{"notifications.envoy.control.fanout.zz"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
+	fanoutOccupant      = natslayout.Occupant{Kind: natsgrant.KindFanout, User: "fanout"}
+	roleStorage         = natslayout.Occupant{Kind: reviewed.IdentityRoleStorage, User: "role-storage"}
+	roleNonWriter       = natslayout.Occupant{Kind: reviewed.IdentityRoleNonWriter, User: "service"}
+	releasedOperator    = natslayout.Occupant{Kind: natsgrant.KindOperator, User: "service"}
+	notificationsCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS"
+	readinessKeyGet     = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"
+	fanoutStreamGet     = "$JS.API.DIRECT.GET.KV_envoy_fanout"
+	wakeKeyGet          = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.wake-key"
+	checkpointKeyGet    = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.*"
+	checkpointOneKeyGet = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.0"
+	notificationsDelete = "$JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS"
+	roleMailboxesPurge  = "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"
+	mailboxesDelete     = "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"
+	firstHold           = natslayout.StepFirstHold
+	containment         = natslayout.StepContainment
+	contextInfo         = fixtureServices[0]
+	contextReset        = fixtureServices[1]
+	contextFlowFirst    = fixtureServices[2]
+	contextFlowSecond   = fixtureServices[3]
+	mailboxCapture      = []string{"notifications.envoy.mailbox.>"}
+	readerRowsReset     = "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-0"
+	readerRowsCreate    = "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0"
+	readerLogReset      = "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-0"
+	dispatchOccupant    = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
+	controlKeyGets      = "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"
+	operatorFanoutLane  = natsgrant.Permissions{Publish: []string{"notifications.envoy.control.fanout.zz"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
 )
 
 type verifierRow struct {
@@ -608,6 +611,9 @@ func verifierRows() []verifierRow {
 		{"mailboxes-delete-into-serving", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, mailboxesDelete, "")
 		}, RuleDeleteImport, mailboxesDelete, false},
+		{"mailboxes-delete-into-fanout", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.MailboxesAccount, mailboxesDelete, "")
+		}, RuleDeleteImport, mailboxesDelete, false},
 		{"notifications-delete-elsewhere", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, notificationsDelete, "")
 		}, RuleDeleteImport, notificationsDelete, false},
@@ -625,7 +631,7 @@ func verifierRows() []verifierRow {
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.FanoutAccount, "notifications.legion.*.wake", natslayout.SameName())
 		}, RuleWakeCrossing, "notifications.legion.*.wake", false},
 		{"wake-crossing-onto-shared-wake", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, bus.LegionWakeTopic, "")
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, bus.LegionWakeTopic, "")
 		}, RuleWakeCrossing, bus.LegionWakeTopic, false},
 		{"wake-crossing-widened", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, "notifications.legion.>", "")
@@ -729,7 +735,6 @@ func verifierRows() []verifierRow {
 			importService(t, &in.Layout, natslayout.ClickHouseAccount, natslayout.StoreAccount, readinessKeyGet, "")
 		}, RuleFanoutCrossing, readinessKeyGet, false},
 		{"readiness-widened", containment, func(t *testing.T, in *Input) {
-			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, readinessKeyGet)
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, fanoutStreamGet+".>", "")
 		}, RuleFanoutCrossing, fanoutStreamGet + ".>", false},
 		{"readiness-widened-stream-level", firstHold, func(t *testing.T, in *Input) {
@@ -747,13 +752,15 @@ func verifierRows() []verifierRow {
 		{"fanout-wildcard-verb-into-role", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, "$JS.API.DIRECT.*.*.$KV.envoy_fanout.>", "")
 		}, RuleFanoutCrossing, "$JS.API.DIRECT.*.*.$KV.envoy_fanout.>", false},
-		{"fanout-get-from-another-exporter", containment, func(t *testing.T, in *Input) {
-			dropServiceImport(t, &in.Layout, natslayout.FanoutAccount, fanoutStreamGet)
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, fanoutStreamGet, "")
+		{"fanout-call-from-another-exporter", containment, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.FanoutAccount, readerRowsReset)
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, readerRowsReset, "")
+		}, RuleFanoutCrossing, readerRowsReset, false},
+		{"fanout-direct-get", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, fanoutStreamGet, "")
 		}, RuleFanoutCrossing, fanoutStreamGet, false},
-		{"readiness-get-from-another-exporter", containment, func(t *testing.T, in *Input) {
-			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, readinessKeyGet)
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, readinessKeyGet, "")
+		{"readiness-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, readinessKeyGet, "")
 		}, RuleFanoutCrossing, readinessKeyGet, false},
 		{"readiness-into-role", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, readinessKeyGet, "")
@@ -774,11 +781,14 @@ func verifierRows() []verifierRow {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, "$KV.>", "")
 		}, RuleFanoutCrossing, "$KV.>", false},
 		{"reader-reset-elsewhere", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.PresenceAccount, readerPresenceReset, "")
-		}, RuleReaderReset, readerPresenceReset, false},
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, readerRowsReset, "")
+		}, RuleReaderReset, readerRowsReset, false},
+		{"log-reader-reset-elsewhere", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, readerLogReset, "")
+		}, RuleReaderReset, readerLogReset, false},
 		{"reader-create-form", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.PresenceAccount, readerPresenceCreate, "")
-		}, RuleReaderReset, readerPresenceCreate, false},
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, readerRowsCreate, "")
+		}, RuleReaderReset, readerRowsCreate, false},
 		{"relay-at-the-first-hold", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.>", "")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.role.>", false},

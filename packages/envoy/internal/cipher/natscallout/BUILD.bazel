@@ -250,6 +250,7 @@ go_test(
         "deps_test.go",
         "early_family_test.go",
         "expiry_image_test.go",
+        "fanout_test.go",
         "hand_out_test.go",
         "hold_budget_test.go",
         "holdview_test.go",

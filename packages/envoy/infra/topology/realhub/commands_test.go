@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -40,6 +41,18 @@ var madeLines = []string{
 	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 	"made stream ENVOY_CI_RECEIPTS",
 	"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
+}
+
+func init() {
+	madeLines = append(madeLines, "made stream KV_envoy_fanout")
+	for slice := range 8 {
+		madeLines = append(madeLines, fmt.Sprintf("made consumer fanout-rows-%d on stream KV_envoy_fanout", slice))
+	}
+	madeLines = append(madeLines, "made stream KV_envoy_fanout_liveness")
+	for slice := range 8 {
+		madeLines = append(madeLines, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
+			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
+	}
 }
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
@@ -98,9 +111,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		t.Run("step_09_refuse_other_stream_update", func(t *testing.T) {
 			admin := h.open(t, user("admin"))
 			var stream nats.StreamInfo
-			admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
-				Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3,
-			}, &stream)
+			admin.api(t, jsAPI+"STREAM.INFO."+bus.Stream, nil, &stream)
 			stream.Config.MaxMsgs = 1
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
 		})
@@ -171,13 +182,17 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
 	durables := map[string][]string{}
 	var ciEventsBytes int64
+	var fanoutMsgSize int32
 	for _, row := range topology.Declared() {
 		declared = append(declared, row.Name())
 		for _, consumer := range row.Consumers {
 			durables[row.Name()] = append(durables[row.Name()], consumer.Config.Durable)
 		}
-		if row.Name() == "ENVOY_CI_EVENTS" {
+		switch row.Name() {
+		case "ENVOY_CI_EVENTS":
 			ciEventsBytes = row.Config().MaxBytes
+		case "KV_envoy_fanout":
+			fanoutMsgSize = row.Config().MaxMsgSize
 		}
 	}
 	streams := []struct {
@@ -290,6 +305,25 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.True(t, got.DenyDelete)
 			require.False(t, got.AllowMsgTTL)
 		}},
+		{"KV_envoy_fanout", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_fanout.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.Zero(t, got.MaxAge, "age")
+			require.EqualValues(t, 16536<<20, got.MaxBytes, "byte limit")
+			require.Equal(t, fanoutMsgSize, got.MaxMsgSize, "largest message declared at the head")
+			require.False(t, got.AllowRollup, "rollup headers")
+			require.True(t, got.AllowMsgTTL, "per-message ages")
+			require.True(t, got.DenyDelete, "deny delete")
+			require.False(t, got.DenyPurge, "deny purge")
+			require.True(t, got.AllowDirect, "direct reads")
+		}},
+		{"KV_envoy_fanout_liveness", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_fanout_liveness.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, 7*time.Second, got.MaxAge, "age")
+			require.EqualValues(t, 1<<20, got.MaxBytes, "byte limit")
+		}},
 	}
 	var names []string
 	for _, stream := range streams {
@@ -301,6 +335,10 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		"ENVOY_CI_COPIES":   {"dispatch-ci"},
 		"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
 		intakeStream:        {githubDurable, slackDurable},
+		"KV_envoy_fanout": {
+			"fanout-rows-0", "fanout-rows-1", "fanout-rows-2", "fanout-rows-3",
+			"fanout-rows-4", "fanout-rows-5", "fanout-rows-6", "fanout-rows-7",
+		},
 	}, durables, "the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))
@@ -521,7 +559,7 @@ func stepAdmissionRecovers(t *testing.T, h *hub) {
 }
 
 func controlNoTopology(t *testing.T, bin binaries) {
-	h := newHub(t, bin, false)
+	h := newHubWithoutLog(t, bin, natsgrant.Topology(), false)
 	h.startCallout(t, true)
 	admin := h.open(t, user("admin"))
 	streamNames := func() (int, []string) {

@@ -14,8 +14,8 @@ import (
 // the prefix to the role service's.
 const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 
-// PrivateRoleWakes are the subjects on which the role service wakes the daemon of a private project: each
-// that listenerwire.ProjectWakeSubject gives for one.
+// PrivateRoleWakes are the subjects on which the role service and fan-out wake the daemon of a private
+// project: each that listenerwire.ProjectWakeSubject gives for one.
 const PrivateRoleWakes = "private.*." + bus.LegionWakeTopic
 
 // RoleStorage is the grant of the role service's storage identity, on which its engine keeps the
@@ -75,7 +75,7 @@ func RoleStorage() Permissions {
 }
 
 func asksAboutItsLogin(p Permissions) bool {
-	return slices.ContainsFunc([]Permissions{RoleStorage(), RoleService()}, func(grant Permissions) bool {
+	return slices.ContainsFunc([]Permissions{RoleStorage(), RoleService(), Fanout()}, func(grant Permissions) bool {
 		return slices.Equal(p.Publish, grant.Publish) && slices.Equal(p.Subscribe, grant.Subscribe) &&
 			slices.Equal(p.PublishDeny, grant.PublishDeny) && slices.Equal(p.SubscribeDeny, grant.SubscribeDeny)
 	})

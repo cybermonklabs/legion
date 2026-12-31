@@ -193,6 +193,16 @@ Before you deploy a listener that uses the store, take these steps in this order
 4. Deploy the listener only once the grants, the stream and the alerts are live.
    Where the hub sets `accountLayout`, first run `envoy-infra step-read` with the hub's `auth.conf` as its `--expected-render`: it must pass.
 
+### Fan-out's stores
+
+`envoy-infra topology apply` also creates `envoy_fanout`, which keeps fan-out's rows, places, owners and behind marks, and `envoy_fanout_liveness`, whose keys end 7 seconds after their last write.
+It makes fan-out's 24 readers: eight of `envoy_fanout`, and sixteen of `ENVOY_NOTIFICATIONS`, whose configuration it leaves as it is.
+No program of this release uses the two stores or the readers, so making them changes no delivery.
+
+`envoy_fanout` has a limit of 16,536 MiB on each of three servers.
+At the limit it refuses new writes and drops nothing.
+Make room as [the waiting-items store](#waiting-items-store) says, and update the hub configuration and the NATS auth service first, since the hub refuses the new stores and readers without their grants.
+
 ### Listener settings
 
 | Var | Required | Notes |

@@ -30,3 +30,7 @@ This package writes only session rows, slice places and owner claims; mark answe
 It includes a gap row with its change and log number, behind marks, their end markers, both forms of a sign note and mail answers to bound their later writers without implementing those writers here.
 Its mail case replaces a delete marker on that marker's revision.
 The twenty-digit conditions pad real revisions because the server reserves the high sequence bits.
+
+`TestTheLargestFormsReadBackUnchangedThroughOneImport` writes each form at its largest into the bucket that `topology.Declared` declares, from an account that reaches it by service imports alone, and reads it back at the leader.
+It holds the bucket's largest message to the largest behind mark with the line that the server adds at an import.
+`TestARowStandsUntil144HoursAfterItsLastWrite` runs a server on a controlled clock: a row ends 144 hours after its last write, and each kind of list entry gives it a new life and leaves its copy fields as they were.

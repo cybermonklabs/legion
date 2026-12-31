@@ -377,7 +377,7 @@ func IsLegionWakeSubject(topic string) bool {
 
 // PrivateLegionWakeSubjects are the private wake lane's subjects: private.*. followed by every
 // project's wake subject (contracts.LegionWakeSubject). No program of this module publishes on the
-// lane; the account layout crosses it from fan-out's account (natslayout).
+// lane.
 func PrivateLegionWakeSubjects() string {
 	return "private.*." + contracts.LegionWakeSubject("*")
 }

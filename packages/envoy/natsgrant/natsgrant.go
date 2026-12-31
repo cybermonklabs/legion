@@ -605,14 +605,16 @@ func DispatchOutboxInbox(machineID string) string {
 // refusal), the session-access replies and requests, the writes of the privacy answer and
 // session-use floor, the sessions' presence records' two leader reads (KVRead) and batched direct
 // get, which lists every session without a consumer, since a create under a free name would cover
-// fan-out's reader of that bucket too, the control store's two leader reads (DispatchControlReads),
-// and last the read of the held roles from the role service (native.RoleHoldersSubject) under its own
-// machine id in the listener's spelling. The presence and control reads are allows with no deny
+// each other reader of that bucket too, the control store's two leader reads (DispatchControlReads),
+// the read of the held roles from the role service (native.RoleHoldersSubject) under its own
+// machine id in the listener's spelling, and last the question who follows a topic (FanoutAsk). The
+// presence and control reads are allows with no deny
 // beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: the account
 // replies of the listener beside envoy-dispatch, for storeWords as Listener takes them, every
 // session's agent stream frames, the document-room subjects, the session-access requests and replies,
-// the server's answers about the stored privacy answer and session-use floor, and every subject under
-// Dispatch's reply prefix (DispatchReplyPrefix). Only Dispatch subscribes bus.SessionUseFloorReplyPrefix.
+// the server's answers about the stored privacy answer and session-use floor, every subject under
+// Dispatch's reply prefix (DispatchReplyPrefix), and fan-out's answers (FanoutDispatchAnswers).
+// Only Dispatch subscribes bus.SessionUseFloorReplyPrefix.
 // Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in
 // the cluster and of each edge listener on its own subject, and publishes their replies. Its
 // co-located listener can ask the same service as one of the cluster's.
@@ -723,9 +725,10 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	publish = append(publish, DispatchControlReads()...)
 	publish = append(publish, roleCall(native.RoleHoldersSubject(bus.ListenerSpelling(machineID)))...)
+	publish = append(publish, FanoutAsk)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>", FanoutDispatchAnswers+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }
@@ -1039,20 +1042,28 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
+	publish = append(publish, jsAPI+"STREAM.INFO."+bus.Stream)
+	for _, reader := range topology.FanoutLogReaders() {
+		publish = append(publish, consumerMakingCalls(reader.Stream, reader.Consumer)...)
+	}
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
 
 func declaredConsumerCalls(store topology.Store) []string {
 	var calls []string
 	for _, consumer := range store.Consumers {
-		durable := store.Name() + "." + consumer.Config.Durable
-		calls = append(calls,
-			jsAPI+"CONSUMER.INFO."+durable,
-			jsAPI+"CONSUMER.CREATE."+durable,
-			jsAPI+"CONSUMER.CREATE."+durable+".>",
-		)
+		calls = append(calls, consumerMakingCalls(store.Name(), consumer)...)
 	}
 	return calls
+}
+
+func consumerMakingCalls(stream string, consumer topology.Consumer) []string {
+	durable := stream + "." + consumer.Config.Durable
+	return []string{
+		jsAPI + "CONSUMER.INFO." + durable,
+		jsAPI + "CONSUMER.CREATE." + durable,
+		jsAPI + "CONSUMER.CREATE." + durable + ".>",
+	}
 }
 
 const ReplyRoot = "_INBOX_envoy"
@@ -1298,8 +1309,8 @@ func HoldProbe() Permissions {
 const systemAccountPrefix = "$SYS"
 
 // NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
-// where p has none. It passes over LoginSubject in exactly the two grants that hold it, RoleStorage
-// and RoleService, with the same lists in the same order, and in no other grant.
+// where p has none. It passes over LoginSubject in exactly the three grants that hold it, RoleStorage,
+// RoleService and Fanout, with the same lists in the same order, and in no other grant.
 func NamesSystemSubject(p Permissions) (string, bool) {
 	if asksAboutItsLogin(p) {
 		return "", false

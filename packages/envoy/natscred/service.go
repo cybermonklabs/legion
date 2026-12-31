@@ -52,6 +52,14 @@ const (
 
 const ClickHouseUser = "clickhouse"
 
+// FanoutUser and FanoutAnswerUser are the two CONNECT users of fan-out, which signs in with one token
+// as both: its storing login holds the natsgrant.Fanout grant and its answering login the
+// natsgrant.FanoutAnswer grant.
+const (
+	FanoutUser       = "fanout"
+	FanoutAnswerUser = "fanout-answer"
+)
+
 // HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
 // admits only while the hold row reads held, in the system account.
 const HoldCensusUser = "hold-census"
@@ -64,14 +72,14 @@ const OperatorUserPrefix = "operator-"
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
-// HoldCensusUser, or OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is
-// no service's, so the auth service reads no platform token beside it. Which entry a user asks for,
-// and whether a step declares the store account an operator user names, is the auth service's to
-// decide.
+// FanoutUser, FanoutAnswerUser, HoldCensusUser, or OperatorUserPrefix and one account word of
+// lower-case letters, digits and '_'. Every other user is no service's, so the auth service reads no
+// platform token beside it. Which entry a user asks for, and whether a step declares the store
+// account an operator user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
 	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
-		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser:
+		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)

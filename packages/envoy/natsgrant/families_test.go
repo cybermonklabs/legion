@@ -98,6 +98,8 @@ func earlyFamilyName(label string) string {
 		return "kind:broker-wake"
 	case "RoleStorage":
 		return "kind:role-storage"
+	case "Fanout":
+		return "kind:fanout"
 	}
 	return name
 }
@@ -227,13 +229,13 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-wake)", "DaemonGenerationGrant(legion-go-FIXTURE-project)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-project-access)", "DaemonGenerationGrant(legion-go-FIXTURE-wake)",
 		"DaemonGenerationGrant(legion-go-fixture-answers)",
-		"Dispatch", "Edge",
+		"Dispatch", "Edge", "FanoutAnswer",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
 		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)", "kind:broker-wake", "kind:role-storage",
+		"WithinProjects(Daemon)", "kind:broker-wake", "kind:fanout", "kind:role-storage",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {

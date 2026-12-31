@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:exclude testdata
@@ -9,9 +10,11 @@ go_library(
         "context_source.go",
         "control_names.go",
         "fanout_names.go",
+        "fanout_stores.go",
         "fixed_infra-9512.go",
         "intake.go",
         "lacking_servers.go",
+        "request_info.go",
         "role_stores.go",
         "topology.go",
         "waiting_items.go",
@@ -32,6 +35,7 @@ go_test(
     size = "small",
     srcs = [
         "fanout_slice_test.go",
+        "fanout_stores_test.go",
         "fixed_infra-9512_test.go",
         "lacking_servers_test.go",
         "role_stores_test.go",
@@ -40,6 +44,7 @@ go_test(
     ],
     deps = [
         ":topology",
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
@@ -47,6 +52,30 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+go_control_run_test(
+    name = "control_fanout_ttl_disabled",
+    size = "small",
+    timeout = "short",
+    filter = "TestFanoutRows/settings",
+    library = ":topology",
+    message = "a row and the end of a behind mark name their time to live",
+    patch = "faults/fanout-ttl-disabled.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/topology/faults/"],
+    runs = [":control_fanout_ttl_disabled"],
 )
 
 exports_files(

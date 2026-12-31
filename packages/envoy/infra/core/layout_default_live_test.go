@@ -56,6 +56,22 @@ func handsASendToAListener(t *testing.T, url string, roles *rigClient) {
 	require.Equal(t, "stored a send", string(answer.Data))
 }
 
+func answersFollowers(t *testing.T, url string, fanout *rigClient) {
+	t.Helper()
+	dispatch, err := service(t, url, natsgrant.KindDispatch, "", "")
+	require.NoError(t, err)
+	_, err = fanout.Subscribe(natsgrant.FanoutAsk, func(m *natsgo.Msg) { _ = m.Respond([]byte("s1")) })
+	require.NoError(t, err)
+	require.NoError(t, fanout.Flush())
+	reply := natsgrant.FanoutDispatchAnswers + ".question-1"
+	answers, err := dispatch.SubscribeSync(reply)
+	require.NoError(t, err)
+	require.NoError(t, dispatch.PublishRequest(natsgrant.FanoutAsk, reply, []byte("a topic")))
+	answer, err := answers.NextMsg(testwait.UntilGiveUp(t))
+	require.NoError(t, err, "fan-out's answering login did not answer Dispatch")
+	require.Equal(t, "s1", string(answer.Data))
+}
+
 const auditDrillDelete = "$JS.API.STREAM.DELETE." + natsgrant.AuditDrillStream
 
 func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
@@ -74,12 +90,13 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 }
 
 // With no step tag, Cipher's real decisions place every callout kind, the operator in each phase,
-// ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
-// completing one operation: its first reviewed request succeeds on the stores it names, which a
-// test-only admin provides; the probe's own subject comes back to it; the audit reader receives the
-// event of a request in that account, and each audit drill's delete is answered; a session receives a
-// delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
-// refused released, so its grant never sits in the configured account.
+// ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each completing
+// one operation: its first reviewed request succeeds on the stores it names, which a test-only admin
+// provides; the probe's own subject comes back to it; the audit reader receives the event of a request
+// in that account, and each audit drill's delete is answered; fan-out's storing login is told of itself
+// and its answering login answers the question who follows a topic; a session receives a delivery. The
+// hold census user is placed in $SYS while the row is held, its CONNZ answered, and refused released,
+// so its grant never sits in the configured account.
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -117,6 +134,12 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				stream := createIn(t, store, "BROKER_WAKE_FIXTURE", "notifications.envoy.brokerwake.*")
 				requireStored(t, c.Conn, stream, "notifications.envoy.brokerwake.s1")
 				require.NoError(t, rigJetStream(t, store).DeleteStream(rigContext(t), "BROKER_WAKE_FIXTURE"))
+			case natsgrant.KindFanout:
+				login, err := c.Request(natsgrant.LoginSubject, nil, testwait.UntilGiveUp(t))
+				require.NoError(t, err, "fan-out's question about its login was not answered")
+				require.Contains(t, string(login.Data), natsgrant.KindFanout)
+			case natsgrant.KindFanoutAnswer:
+				answersFollowers(t, s.url, c)
 			default:
 				completesFirstRequest(t, store, c.Conn, entry.kind)
 			}

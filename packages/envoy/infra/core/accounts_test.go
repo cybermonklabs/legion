@@ -142,8 +142,8 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 
 	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
 	withoutBarriers := text
-	for _, barrier := range barriers {
-		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
+	for _, entry := range slices.Concat(barriers, []string{natsgrant.FanoutAsk, natsgrant.FanoutDispatchAnswers + ".>"}) {
+		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+entry+`"`, "")
 	}
 	lines := strings.Split(withoutBarriers, "\n")
 	for i := 1; i < len(lines); i++ {

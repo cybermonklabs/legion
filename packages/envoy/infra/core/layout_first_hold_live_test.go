@@ -278,6 +278,18 @@ func grantSubjects(f reviewed.Family, grant natsgrant.Permissions) []string {
 	return subjects
 }
 
+// fanoutCrossings are the subjects that FANOUT may publish: fan-out's grant, and each family that the
+// family table gives to fan-out alone, which crosses from FANOUT also where the grant names none of it.
+func fanoutCrossings() natsgrant.Permissions {
+	grant := natsgrant.Fanout()
+	for _, f := range reviewed.Families() {
+		if slices.Equal(f.Writers, []string{reviewed.IdentityFanout}) {
+			grant.Publish = append(grant.Publish, f.Pattern)
+		}
+	}
+	return grant
+}
+
 func writerSubjects(t *testing.T, step string, f reviewed.Family, account string) []string {
 	t.Helper()
 	if f.Class == reviewed.ClassNoCrossing || f.CaptureAccount[step] == "" || !slices.Contains(f.WriterAccounts[step], account) {
@@ -286,6 +298,7 @@ func writerSubjects(t *testing.T, step string, f reviewed.Family, account string
 	subjects := crossingSubjects(step, f, placedKinds(step, account))
 	grants := reviewed.WriterGrants()
 	grants[reviewed.IdentityRoleStorage] = natsgrant.RoleStorage()
+	grants[reviewed.IdentityFanout] = fanoutCrossings()
 	for _, writer := range f.Writers {
 		if grant, ok := grants[writer]; ok && reviewedWriterAccount(t, step, writer) == account {
 			subjects = append(subjects, grantSubjects(f, grant)...)
@@ -363,9 +376,9 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 			added = append(added, fixtures[identity])
 		}
 	}
-	fixtures[reviewed.IdentityRoleStorage] = roleStorageFixture()
+	fixtures[reviewed.IdentityRoleStorage], fixtures[reviewed.IdentityFanout] = roleStorageFixture(), fanoutFixture()
 	intake := &rigStatic{name: "fixture-intake-receiver", account: natslayout.IntakeAccount, grant: natsgrant.IntakeReceiver()}
-	added = append(added, intake, fixtures[reviewed.IdentityRoleStorage])
+	added = append(added, intake, fixtures[reviewed.IdentityRoleStorage], fixtures[reviewed.IdentityFanout])
 	r := startStepRig(t, step, &in, "held", added...)
 
 	conns := map[string]*rigClient{}
@@ -710,9 +723,9 @@ func TestTheHeldOperatorRestoresIntoJETSTREAM(t *testing.T) {
 // An operation of one account through another is refused at the first hold: under a grant that
 // allows the whole API, a stream info, a stored-message get and a consumer create of the
 // notification stream from each of the role, fan-out, Serving and ClickHouse accounts, none of
-// which imports them but the role account the stream info, come back as the server's no-responders
-// status, and no consumer is made; the store side's same three requests are answered and its
-// consumer is made.
+// which imports them but the role account the stream info and fan-out's the info and the get, come
+// back as the server's no-responders status, and no consumer is made; the store side's same three
+// requests are answered and its consumer is made.
 func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 	t.Parallel()
 	l := natsLayout(t, natslayout.StepFirstHold)
@@ -733,12 +746,13 @@ func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 		{"stream-info", "$JS.API.STREAM.INFO." + bus.Stream, ""},
 		{"msg-get", "$JS.API.STREAM.MSG.GET." + bus.Stream, `{"last_by_subj":"notifications.agent.p1.s1"}`},
 	}
+	imported := map[string][]string{natslayout.RoleAccount: {"stream-info"}, natslayout.FanoutAccount: {"stream-info", "msg-get"}}
 	for account, probe := range probes {
 		c := connectStatic(t, r.s.url, probe)
 		for _, request := range requests {
 			t.Run(strings.ToLower(account)+"/"+request.name, func(t *testing.T) {
-				if account == natslayout.RoleAccount && request.name == "stream-info" {
-					requireAPIAnswer(t, c.Conn, request.subject, nil)
+				if slices.Contains(imported[account], request.name) {
+					requireAPIAnswer(t, c.Conn, request.subject, []byte(request.body))
 					return
 				}
 				requireNoRespondersTo(t, c.Conn, request.subject, []byte(request.body))
@@ -1540,6 +1554,11 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 	}
 	for _, f := range reviewed.Families() {
 		sends = append(sends, writerSubjects(t, step, f, account)...)
+	}
+	if account == natslayout.FanoutAccount {
+		for _, subject := range natsgrant.Fanout().Publish {
+			sends = append(sends, instance(subject))
+		}
 	}
 	if account == natslayout.ClientsAccount {
 		for _, carried := range bus.StreamCarriedSubjects() {
