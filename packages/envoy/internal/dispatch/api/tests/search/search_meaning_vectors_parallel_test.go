@@ -666,3 +666,32 @@ func TestASearchAndItsHelperOutliveTheirWaitForEachOther(t *testing.T) {
 		t.Errorf("after the wait the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
 	}
 }
+
+// A cancelled statement ends one item where the item's own share of the time ran out, and the whole search where
+// the search's bound ran out or its caller left.
+func TestACancelledItemStatementEndsTheSearchUnlessItsOwnShareRanOut(t *testing.T) {
+	t.Parallel()
+	ended, end := context.WithCancel(t.Context())
+	end()
+	for _, row := range []struct {
+		name    string
+		ctx     context.Context
+		timeout time.Duration
+		stops   bool
+	}{
+		{"the item's own share ran out", t.Context(), time.Second, false},
+		{"the search's bound ran out", t.Context(), 10 * time.Second, true},
+		{"the caller left", ended, time.Second, true},
+	} {
+		q := &core.MeaningQueueForTest{}
+		(*core.MeaningQueueChangedForTest(q)) = sync.NewCond(core.MeaningQueueMuForTest(q))
+		(*core.MeaningQueueRunningForTest(q)) = 1
+		item := core.NewMeaningItemForTest(core.MeaningItemFieldsForTest{
+			Kind: core.MeaningWalkItemForTest, Arm: core.MeaningVectorIssueArmForTest, Project: "SHARE", Cold: true})
+		answer := core.NewMeaningItemAnswerForTest(core.MeaningItemAnswerFieldsForTest{Timeout: row.timeout, Left: 10 * time.Second, RolledBack: true})
+		if stops := core.MeaningQueueSettleForTest(q, row.ctx, core.MeaningFirstHelperForTest, item, *answer,
+			&pgconn.PgError{Code: pgerrcode.QueryCanceled}); stops != row.stops {
+			t.Errorf("%s: a cancelled statement ends the search %t, want %t", row.name, stops, row.stops)
+		}
+	}
+}
