@@ -107,6 +107,18 @@ func (v *sessionView) Order(ids []int64, mentioned map[string]int64, commentEven
 	return taken, own
 }
 
+func (v *sessionView) copiesOf(id int64, channel string) int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	n := 0
+	for _, copied := range v.copies {
+		if copied.eventID == id && copied.channel == channel {
+			n++
+		}
+	}
+	return n
+}
+
 func commentEventID(t *testing.T, database *store.Store, commentID string) int64 {
 	t.Helper()
 	var id int64
