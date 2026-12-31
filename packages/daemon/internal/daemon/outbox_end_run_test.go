@@ -1,0 +1,236 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+)
+
+// lateEndRig is a claim of an issue that moved from oldTree to its own tree, still running in oldTree, whose
+// machine lets one end that passed its first checks reach it late: another stop ends the run the end was decided
+// on, the claim moves to nextTree, and its next run spawns there, all before the end goes on.
+type lateEndRig struct {
+	runner  *outbox
+	rt      *fake.Runtime
+	machine *supervise.Machine
+	token   claim.Token
+	armed   atomic.Bool
+	moved   chan error
+	// endsBefore is the count of stops and releases the runtime had when the next run spawned.
+	endsBefore atomic.Int64
+}
+
+const lateEndOldTree, lateEndKey = "LEGION-207", "LEGION-208"
+
+func newLateEndRig(t *testing.T, nextTree string) *lateEndRig {
+	t.Helper()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: lateEndKey, Tree: lateEndKey, Project: "LEGION", Title: lateEndKey,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Planning, Generation: 2, Status: "todo", Rank: "V"})
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	r := &lateEndRig{rt: rt, moved: make(chan error, 1)}
+	sup.deps.BeforeStartCut = func(ctx context.Context, _ supervise.RequestEnd) {
+		if !r.armed.CompareAndSwap(true, false) {
+			return
+		}
+		r.moved <- r.runAfter(ctx, nextTree)
+	}
+	r.token = launchedClaim(t, sup, lateEndOldTree, lateEndKey, claim.RoleImplementer)
+	r.machine, _ = sup.Machine(r.token)
+	r.runner = &outbox{pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, lateEndOldTree),
+		project: "legion", log: quietLogger(), now: time.Now}
+	return r
+}
+
+func (r *lateEndRig) ends() int64 {
+	return int64(len(r.rt.CallsOf("Stop")) + len(r.rt.CallsOf("Release")))
+}
+
+func (r *lateEndRig) runAfter(ctx context.Context, tree string) error {
+	if err := r.machine.Handle(ctx, supervise.RequestEnd{Claim: r.token, Reason: "another stop ended the run first", CutsTurn: true}); err != nil {
+		return err
+	}
+	if r.machine.Claim().Tree != tree {
+		if err := r.machine.Retree(ctx, tree); err != nil {
+			return err
+		}
+	}
+	if err := r.machine.Handle(ctx, supervise.RequestSpawn{Claim: r.token}); err != nil {
+		return err
+	}
+	r.endsBefore.Store(r.ends())
+	return nil
+}
+
+// wantMovedFirst reports whether the armed move ran, and fails the test with its error.
+func (r *lateEndRig) wantMovedFirst(t *testing.T) {
+	t.Helper()
+	select {
+	case err := <-r.moved:
+		if err != nil {
+			t.Fatalf("end the run, move the claim and spawn its next run: %v", err)
+		}
+	default:
+		t.Fatal("no end came between its first checks and its cut, so this case tests nothing")
+	}
+}
+
+func lateEndSenders() []struct {
+	name string
+	stop func(t *testing.T, r *lateEndRig) error
+} {
+	return []struct {
+		name string
+		stop func(t *testing.T, r *lateEndRig) error
+	}{
+		{"a start in the issue's tree that stops its claims elsewhere (stopElsewhereWhile)", func(t *testing.T, r *lateEndRig) error {
+			return r.runner.stopElsewhereWhile(t.Context(), record.Issue{Key: lateEndKey, Tree: lateEndKey}, nil)
+		}},
+		{"an end of the tree the issue left (stopInLeftTree)", func(t *testing.T, r *lateEndRig) error {
+			return r.runner.execute(t.Context(), mustOutboxRow(t, lateEndKey, record.SuperviseRequest{Op: "end_session", Tree: lateEndOldTree,
+				Role: claim.RoleImplementer, Generation: 1, Reason: "the stop queued before the tree changed", CutsTurn: true}, time.Now()))
+		}},
+	}
+}
+
+func TestALateEndOfAClaimsRunInTheTreeItLeftEndsNotItsRunInTheIssuesTree(t *testing.T) {
+	t.Parallel()
+	for _, sender := range lateEndSenders() {
+		t.Run(sender.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLateEndRig(t, lateEndKey)
+			r.armed.Store(true)
+			if err := sender.stop(t, r); err != nil {
+				t.Fatalf("the stop of the claim's run in tree %s = %v, want it done: the claim runs in the issue's tree now", lateEndOldTree, err)
+			}
+			r.wantMovedFirst(t)
+			c := r.machine.Claim()
+			if c.RunsNothing() || c.Tree != lateEndKey || c.Generation != 2 || r.ends() != r.endsBefore.Load() {
+				t.Fatalf("the claim is %s at generation %d in tree %s after %d more stops or releases; want its run after the end's running at generation 2 in tree %s, and nothing ended",
+					c.State, c.Generation, c.Tree, r.ends()-r.endsBefore.Load(), lateEndKey)
+			}
+		})
+	}
+}
+
+func TestARefusedEndOfAClaimStillInTheTreeItLeftIsDecidedAgainUntilTheClaimStops(t *testing.T) {
+	t.Parallel()
+	for _, sender := range lateEndSenders() {
+		t.Run(sender.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLateEndRig(t, lateEndOldTree)
+			r.armed.Store(true)
+			var err error
+			for try := range 3 {
+				if err = sender.stop(t, r); err == nil {
+					break
+				}
+				if !errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("stop try %d = %v, want it done or waiting to stop the claim's run in tree %s", try, err, lateEndOldTree)
+				}
+			}
+			r.wantMovedFirst(t)
+			if err != nil {
+				t.Fatalf("the stop still waits after 3 tries: %v", err)
+			}
+			if c := r.machine.Claim(); !c.RunsNothing() || c.Tree != lateEndOldTree || r.ends() == r.endsBefore.Load() {
+				t.Fatalf("the claim is %s at generation %d in tree %s after %d more stops or releases; want its run in tree %s, which the issue left, stopped",
+					c.State, c.Generation, c.Tree, r.ends()-r.endsBefore.Load(), lateEndOldTree)
+			}
+		})
+	}
+}
+
+// moveClaim moves the claim of machine as a claim whose issue moved to tree: it ends the claim's run, points the
+// claim at tree, and starts and readies the claim's next run there with the claim's session.
+func moveClaimRun(ctx context.Context, machine *supervise.Machine, tree string) error {
+	held := machine.Claim()
+	if err := machine.Handle(ctx, supervise.RequestEnd{Claim: held.Token, Reason: "the claim's issue moved to another tree", CutsTurn: true}); err != nil {
+		return fmt.Errorf("end the claim's run: %w", err)
+	}
+	if err := machine.Retree(ctx, tree); err != nil {
+		return err
+	}
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: held.Token}); err != nil {
+		return fmt.Errorf("spawn the claim's next run: %w", err)
+	}
+	generation := machine.Claim().Generation
+	for _, ev := range []supervise.Event{
+		supervise.StreamHello{Claim: held.Token, Generation: generation},
+		supervise.RequestRegister{Claim: held.Token, Generation: generation, Session: held.Session,
+			SessionFile: "/tmp/" + strings.TrimPrefix(held.Session, "ses-") + ".jsonl"},
+		supervise.RequestReady{Claim: held.Token, Generation: generation, Session: held.Session},
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			return fmt.Errorf("handle %T of the claim's next run: %w", ev, err)
+		}
+	}
+	if c := machine.Claim(); c.RunsNothing() || c.Tree != tree || c.Generation == held.Generation {
+		return fmt.Errorf("the claim's next run is %s at generation %d in tree %s, want a run after generation %d running in %s",
+			c.State, c.Generation, c.Tree, held.Generation, tree)
+	}
+	return nil
+}
+
+func TestAPauseThatMeetsAClaimMovingToAnotherTreeLeavesNoAgentOfTheProjectRunning(t *testing.T) {
+	t.Parallel()
+	const newTree = "LEGION-300"
+	r := newPauseRig(t, claim.RoleArchitect)
+	sup, _ := r.supervisor()
+	var relaunching, armed atomic.Bool
+	paused := sup.deps.Paused
+	// The claim's next run starts before the pause's flag reaches its gate, so the pause's end meets that run.
+	sup.deps.Paused = func() (int64, bool) {
+		if relaunching.Load() {
+			return 0, false
+		}
+		return paused()
+	}
+	var machine *supervise.Machine
+	moved := make(chan error, 1)
+	sup.deps.BeforeStartCut = func(ctx context.Context, _ supervise.RequestEnd) {
+		if !armed.CompareAndSwap(true, false) {
+			return
+		}
+		relaunching.Store(true)
+		defer relaunching.Store(false)
+		moved <- moveClaimRun(ctx, machine, newTree)
+	}
+	token := launchedClaim(t, sup, pauseIssue, pauseIssue, claim.RoleArchitect)
+	machine, _ = sup.Machine(token)
+	held := r.pauseLegion()
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+	armed.Store(true)
+	if err := runner.execute(r.ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
+		Role: claim.RoleArchitect, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())); err != nil {
+		t.Fatalf("the pause's stop of the claim that moved at its moment = %v, want it done", err)
+	}
+	select {
+	case err := <-moved:
+		if err != nil {
+			t.Fatalf("end the claim's run, move it and start its next run: %v", err)
+		}
+	default:
+		t.Fatal("the claim never moved at the pause's moment, so this case tests nothing")
+	}
+	if c := machine.Claim(); !c.RunsNothing() || c.Locator != nil || c.Tree != newTree {
+		t.Fatalf("after the pause's stop the claim is %s in tree %s with process %+v; want no agent of the project running, in the old tree or in %s",
+			c.State, c.Tree, c.Locator, newTree)
+	}
+	if got := r.stops(held.ID, claim.RoleArchitect); len(got) != 1 || got[0].end != store.PauseStopStopped {
+		t.Fatalf("the claim's stops = %+v, want one ended stopped", got)
+	}
+}

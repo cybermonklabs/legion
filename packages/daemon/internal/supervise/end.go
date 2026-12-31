@@ -15,8 +15,6 @@ var ErrInTurn = wait.New("the claim's agent is in a turn, and the daemon's end c
 
 var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing was ended")
 
-var errTreeLeft = errors.New("the claim starts in another tree than the one this end was decided in")
-
 func endFenced(c Claim, request RequestEnd) bool {
 	if request.PodUID != "" && locatorPod(c.Locator) != request.PodUID {
 		return true
@@ -28,13 +26,69 @@ func endFenced(c Claim, request RequestEnd) bool {
 	return at != nil && c.LastTurnStart.Truncate(time.Microsecond).After(*at)
 }
 
-func (m *Machine) leftTree(request RequestEnd, now string) bool {
-	if request.Tree == "" || request.Tree == now {
-		return false
+// ErrEndOutdated refuses an end decided on a run the claim no longer holds: since the end was decided, the
+// claim moved to another tree or started another process generation. The end cuts and ends nothing; its sender reads
+// the claim again and decides anew.
+var ErrEndOutdated = errors.New("the claim moved to another tree or started another process generation after this end was decided")
+
+// endRun is the run of its claim an end was decided on. The zero endRun names none: only this package's
+// tests send such an end, since every sender in the daemon and the API names one (the daemon's
+// TestEverySenderOfAnEndNamesTheRunItWasDecidedOn).
+type endRun struct {
+	kind       runKind
+	tree       string
+	generation uint64
+}
+
+type runKind int
+
+const (
+	runUnnamed runKind = iota
+	// runAny stops whatever run the claim holds, in any tree, as a project release's or a project pause's end must.
+	runAny
+	// runOf is the claim's tree and process generation.
+	runOf
+)
+
+// Of names on the end the run of c it was decided on: c's claim, tree and process generation. The machine refuses
+// the end with ErrEndOutdated, before it cuts a start in flight and again under its lock, once the claim is in
+// another tree or at another generation, so an end decided on one run never ends the run that came after it.
+func (r RequestEnd) Of(c Claim) RequestEnd {
+	r.Claim, r.run = c.Token, endRun{kind: runOf, tree: c.Tree, generation: c.Generation}
+	return r
+}
+
+// AnyRun names on the end any run of its claim: the end stops whatever the claim runs, in whatever tree.
+func (r RequestEnd) AnyRun() RequestEnd {
+	r.run = endRun{kind: runAny}
+	return r
+}
+
+// endOutdated is the one judgment of an end's run: it refuses the request with ErrEndOutdated unless run is the
+// claim's run in tree at generation. next also takes the generation after run's: a start in flight that an end cut can
+// write it after the cut, and that start was the end's run when the end cut it.
+func endOutdated(request string, run endRun, state ClaimState, tree string, generation uint64, next bool) error {
+	if run.kind != runOf {
+		return nil
 	}
-	m.log.Info("supervise: the claim has left the tree this end was decided in; nothing is ended", "reason", request.Reason,
-		"decidedIn", request.Tree, "tree", now)
-	return true
+	var why string
+	switch {
+	case tree != run.tree:
+		why = fmt.Sprintf("it was decided on the claim in tree %s, and the claim is in tree %s", run.tree, tree)
+	case generation != run.generation && (!next || generation != run.generation+1):
+		why = fmt.Sprintf("it was decided on process generation %d, and the claim is at generation %d", run.generation, generation)
+	default:
+		return nil
+	}
+	return &RefusedError{State: state, Request: request, Err: fmt.Errorf("%w: %s", ErrEndOutdated, why)}
+}
+
+// endRunOf is the request name and the run an end names, and the zero endRun for any other event.
+func endRunOf(ev Event) (string, endRun) {
+	if end, ok := ev.(RequestEnd); ok {
+		return "end", end.run
+	}
+	return "", endRun{}
 }
 
 func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
@@ -51,7 +105,7 @@ func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
 	m.askEnd(askedEnd(request))
-	if endFenced(m.claim, request) || m.leftTree(request, m.claim.Tree) || m.endNamesAnotherStart(request) {
+	if endFenced(m.claim, request) || m.endNamesAnotherStart(request) {
 		return nil
 	}
 	if request.ProjectRelease && m.launchRecordsNoProcess() {

@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,7 +33,7 @@ func movedHarness(t *testing.T) (*harness, RequestEnd) {
 	}
 	h.start(queuedClaim())
 	h.reach(StateReady)
-	late := RequestEnd{Claim: h.token, Tree: h.claim().Tree, Reason: "the tree its issue left lingers", CutsTurn: true}
+	late := RequestEnd{Reason: "the tree its issue left lingers", CutsTurn: true}.Of(h.claim())
 	h.must(RequestEnd{Claim: h.token, Reason: "another stop ended the run first"})
 	h.wantState(StateQueued)
 	moved := "LEGION-300"
@@ -47,8 +48,8 @@ func TestAnEndDecidedInATreeTheClaimLeftEndsNothing(t *testing.T) {
 		h, late := movedHarness(t)
 		h.reach(StateWorking)
 		ends := len(h.calls("Stop")) + len(h.calls("Release"))
-		if err := h.m.Handle(h.ctx, late); err != nil {
-			t.Fatalf("the late end = %v, want it done with nothing to end", err)
+		if err := h.m.Handle(h.ctx, late); !errors.Is(err, ErrEndOutdated) {
+			t.Fatalf("the late end = %v, want it refused as outdated (%v), with nothing ended", err, ErrEndOutdated)
 		}
 		if c := h.claim(); c.State != StateWorking || c.Generation != 2 || c.Tree != "LEGION-300" || len(h.calls("Stop"))+len(h.calls("Release")) != ends {
 			t.Fatalf("the claim is %s at generation %d in tree %s after %d more stops or releases, want its turn at generation 2 in LEGION-300 going on",
@@ -81,8 +82,8 @@ func TestAnEndDecidedInATreeTheClaimLeftEndsNothing(t *testing.T) {
 		case cause := <-cut:
 			t.Fatalf("the late end cut the start in the new tree short (%v)", cause)
 		case err := <-ended:
-			if err != nil {
-				t.Fatalf("the late end = %v, want it done with nothing to end", err)
+			if !errors.Is(err, ErrEndOutdated) {
+				t.Fatalf("the late end = %v, want it refused as outdated (%v), with nothing ended", err, ErrEndOutdated)
 			}
 		case <-time.After(helperWait(t)):
 			t.Fatal("the late end neither ended nor cut the start in flight")
@@ -99,7 +100,7 @@ func TestAnEndDecidedInATreeTheClaimLeftEndsNothing(t *testing.T) {
 		t.Parallel()
 		h, late := movedHarness(t)
 		h.reach(StateWorking)
-		late.Tree = "LEGION-300"
+		late = RequestEnd{Reason: late.Reason, CutsTurn: true}.Of(h.claim())
 		if err := h.m.Handle(h.ctx, late); err != nil {
 			t.Fatalf("the end = %v, want it done", err)
 		}
