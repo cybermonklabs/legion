@@ -347,8 +347,8 @@ type cutSender struct {
 	losing *atomic.Bool
 }
 
-func (s cutSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return s.heard(s.Sender.PublishStoredAsync(subject, item, msgID))
+func (s cutSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
+	return s.heard(s.Sender.PublishStoredAsync(subject, item, msgID, identity))
 }
 
 func (s cutSender) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {

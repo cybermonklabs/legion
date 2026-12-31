@@ -303,12 +303,10 @@ start_process() {
 }
 
 provision_fixture_buckets() {
-  local bin=$1 url=$2 log=${3:-}
-  shift "$(($# < 3 ? $# : 3))"
-  if [ -n "$log" ]; then
-    "$bin" -url "$url" "$@" >"$log" 2>&1 || fail "fixturebuckets could not provision $url with the buckets a listener copies; see $log"
+  if [ -n "${3:-}" ]; then
+    "$1" -url "$2" "${@:4}" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
   else
-    "$bin" -url "$url" "$@" >/dev/null || fail "fixturebuckets could not provision $url with the buckets a listener copies"
+    "$1" -url "$2" "${@:4}" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
   fi
 }
 
