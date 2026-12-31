@@ -96,7 +96,6 @@ import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
-import { SearchPalette } from "./features/search/SearchPalette";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
@@ -108,7 +107,7 @@ import {
 } from "./features/shell/keymap";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
-import { ShellDialogs } from "./features/shell/ShellDialogs";
+import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
@@ -1196,7 +1195,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             />
           </ErrorBoundary>
         </PageReadTogether>
-        <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
+        <ShellSearch onClose={() => setBarOpen(false)} open={barOpen} />
         {inboxDrawer !== "unopened" ? (
           <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
             <Suspense fallback={null}>

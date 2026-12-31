@@ -43,6 +43,7 @@ const THREADS_DIR = "threads/";
 const DIALOG_PARTS_SRC = "src/features/shell/dialog-parts.ts";
 const IN_DIALOG_PARTS: readonly string[] = [
   "packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx",
+  "packages/dispatch/web/src/features/search/SearchPalette.tsx",
   "packages/dispatch/web/src/features/shell/ShortcutHelp.tsx",
 ];
 

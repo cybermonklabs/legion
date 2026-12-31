@@ -1,13 +1,13 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
-import { useEarlyWords } from "./early-words";
-import type { KeyBindingDescription } from "./keymap";
+import { caretPlace, NOTHING_SAID, useEarlyWords } from "./early-words";
+import { DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "./keymap";
 
 export function ShellDialogs({
   creating,
@@ -26,6 +26,49 @@ export function ShellDialogs({
       {creating ? <NewIssue onClose={onCreateClose} /> : null}
     </>
   );
+}
+
+export function ShellSearch({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
+  const parts = useDialogParts();
+  const [words, say] = useEarlyWords();
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    say(open ? { ...NOTHING_SAID, openedAt: caretPlace() } : NOTHING_SAID);
+  }
+  const { pathname, search } = useLocation();
+  const project = useProjectHere(pathname, search);
+  useKeymap(
+    DIALOG_SCOPE,
+    open && parts === undefined
+      ? [
+          {
+            effect: "moves the reader",
+            id: "search-close",
+            inEditable: true,
+            keys: "$mod+k",
+            label: "Close search",
+            run: onClose,
+          },
+        ]
+      : []
+  );
+  if (parts !== undefined) {
+    return <parts.SearchPalette early={words} onClose={onClose} open={open} />;
+  }
+  return open ? (
+    <EarlyDialog
+      bar={project === undefined ? "plain" : "scoped"}
+      field="Search"
+      name="Search"
+      onClose={onClose}
+      onEnter={() => say({ entered: true })}
+      placeholder="Search Dispatch"
+      say={say}
+      type="search"
+      words={words}
+    />
+  ) : null;
 }
 
 function Shortcuts({
@@ -65,8 +108,10 @@ function NewIssue({ onClose }: { onClose: () => void }): ReactNode {
       maxLength={ISSUE_TITLE_MAX}
       name="Create issue"
       onClose={onClose}
+      onEnter={() => {
+        if (words.text.trim() !== "") say({ sendsTo: project });
+      }}
       say={say}
-      sendsTo={project}
       type="text"
       words={words}
     />

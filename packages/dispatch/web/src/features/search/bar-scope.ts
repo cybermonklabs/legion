@@ -2,6 +2,7 @@ import { cutText } from "@legion/contracts/text-cut";
 
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import { parseIssuePath, parseProjectPath, routeProjectOf } from "../refs/page-routes";
+import { caretPlace } from "../shell/early-words";
 
 const BLOCK_TEXT_MAX = 60;
 const NAMED_SELECTION_MAX = 3;
@@ -33,12 +34,12 @@ function blockText(text: string): string {
   return `${(lastSpace === -1 ? cut : cut.slice(0, lastSpace)).trimEnd()}…`;
 }
 
-export function scopeAtCursor(): { label: string; id: string } | undefined {
-  const focused = document.activeElement;
+export function scopeAtCursor(
+  { anchor, focused } = caretPlace()
+): { label: string; id: string } | undefined {
   if (!(focused instanceof HTMLElement) || !focused.isContentEditable) {
     return undefined;
   }
-  const anchor = window.getSelection()?.anchorNode ?? null;
   const from = anchor instanceof Element ? anchor : (anchor?.parentElement ?? focused);
   const inside = focused.contains(from) ? from : focused;
   const block = inside.closest<HTMLElement>(BLOCK_ID_SELECTOR);

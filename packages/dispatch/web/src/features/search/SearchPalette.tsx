@@ -13,6 +13,7 @@ import {
   type ReactNode,
   Suspense,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -62,6 +63,7 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
@@ -427,9 +429,11 @@ function useSearchNarrowing({
 }
 
 export function SearchPalette({
+  early,
   onClose,
   open,
 }: {
+  early?: EarlyWords;
   onClose: () => void;
   open: boolean;
 }): ReactNode {
@@ -448,6 +452,7 @@ export function SearchPalette({
   }
   return (
     <PaletteDialog
+      early={early}
       onAction={(run) => {
         pendingAction.current = run;
       }}
@@ -457,13 +462,15 @@ export function SearchPalette({
 }
 
 function PaletteDialog({
+  early,
   onAction,
   onClose,
 }: {
+  early: EarlyWords | undefined;
   onAction: (run: () => void) => void;
   onClose: () => void;
 }): ReactNode {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(early?.text ?? "");
   const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
     hits: "",
     id: null,
@@ -473,11 +480,12 @@ function PaletteDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<SearchBarFilters>({});
-  const scope = useBarScope(query);
+  const scope = useBarScope(query, early?.openedAt);
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   const [actions] = useState(() => appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
+  useTakeCaret(early, inputRef);
   useKeymap(DIALOG_SCOPE, [
     {
       effect: "moves the reader",
@@ -698,6 +706,13 @@ function PaletteDialog({
     }
     onClose();
   };
+  const entered = useRef(early?.entered);
+  const openEntered = useEffectEvent(() => {
+    if (entered.current !== true) return;
+    entered.current = false;
+    if (activeRow?.kind === "recent" || activeRow?.kind === "project") selectRow(activeRow);
+  });
+  useEffect(() => openEntered(), []);
   const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
