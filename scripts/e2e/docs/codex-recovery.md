@@ -53,7 +53,10 @@ The staging runner requires an authorization for the exact stopped issue and eve
 Its cleanup receipt records the authorized sequence.
 After a confirmed stop, cleanup may retry the ref operations while the issue remains stopped.
 If the issue reopens, the command reports that state and refuses another stop.
+The driver retains each native workflow status and revision a controller reports, even when another read in the same capture fails.
+An issue read and a workflow read at the same revision must agree before cleanup can proceed.
 The final workflow census checks the dense event history against the cleanup receipt and the events and revisions already observed during cleanup.
+Each stopped workflow observation must agree with the completion already verified from the event history at that revision.
 The workflow must reach the newest observed revision before the driver writes a passing result.
 If a cleanup reply is lost after the ref operations finish, the driver keeps the original receipt and verifies the newer issue history before the census.
 After a lost stop reply, a retry at a newer sequence checks the dense event history for a completed stop and any subsequent reopen.

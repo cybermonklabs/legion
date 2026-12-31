@@ -3,11 +3,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
-  rmdirSync,
+  rmSync,
   symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,6 +31,13 @@ const initialIssue = {
 };
 const firstStoppedIssue = { ...initialIssue, status: "backlog", last_seq: 11 };
 const finalStoppedIssue = { ...firstStoppedIssue, last_seq: 12 };
+const controllerWorkflow = {
+  issue: initialIssue.key,
+  project: target.project,
+  repository: target.repo,
+  revision: initialIssue.last_seq,
+  status: "backlog",
+};
 const branch = "legion/TEST-1";
 const pull = {
   number: 7,
@@ -48,15 +53,7 @@ type Call = { name: string; [key: string]: unknown };
 const directories: string[] = [];
 
 afterEach(() => {
-  for (const dir of directories.splice(0)) {
-    const runDir = join(dir, "run");
-    if (existsSync(runDir)) {
-      for (const file of readdirSync(runDir)) unlinkSync(join(runDir, file));
-      rmdirSync(runDir);
-    }
-    for (const file of readdirSync(dir)) unlinkSync(join(dir, file));
-    rmdirSync(dir);
-  }
+  for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 function fixture({
@@ -152,6 +149,8 @@ if (action === "api" && path === issuePath) {
 } else if (action === "api" && path === issuePath + "/steps") {
   record("dispatch:steps");
   json({issue: ${JSON.stringify(initialIssue.key)}, tasks: []});
+} else if (action === "api" && path.startsWith(issuePath + "/events?")) {
+  json([]);
 } else throw new Error("unexpected Dispatch command");
 `
   );
@@ -215,6 +214,10 @@ if (action === "before-refs") {
 }
 `
   );
+  const controller = executable(
+    "controller",
+    `json({ workflow: ${JSON.stringify(controllerWorkflow)} });`
+  );
   const env = {
     HOME: dir,
     PATH: dir,
@@ -226,6 +229,7 @@ if (action === "before-refs") {
     STAGING_RUN_PROJECT: target.project,
     STAGING_RUN_REPOSITORY: target.repo,
     STAGING_RUN_STOP_COMMAND: stop,
+    STAGING_RUN_CONTROLLER_READER: controller,
     STAGING_RUN_SCRATCH_TOKEN: scratchToken,
     DISPATCH_SESSION_ID: session,
     CODEX_RECOVERY_OBSERVE_NATIVE: observeNative ? "1" : "0",
@@ -243,7 +247,7 @@ if (action === "before-refs") {
       stderr: result.stderr.toString(),
     };
   }
-  function cleanup(...args: string[]) {
+  function seedManifest() {
     mkdirSync(runDir);
     writeFileSync(
       manifest,
@@ -256,10 +260,30 @@ if (action === "before-refs") {
         branches: [],
       })
     );
+  }
+  function cleanup(...args: string[]) {
+    seedManifest();
     return run("cleanup", ...args);
   }
-  return { calls, cleanup, hook, manifest, observationLog, pendingObservation, receipt, run, spec };
+  function capture(...args: string[]) {
+    seedManifest();
+    return run("capture", "--label", "later", ...args);
+  }
+  return { calls, capture, cleanup, hook, manifest, observationLog, pendingObservation, receipt, run, spec };
 }
+
+test("keeps the workflow status read when a staging capture fails", () => {
+  const rig = fixture({ observeNative: true });
+  const result = rig.capture("--session", session);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("staging capture incomplete");
+  const observations = readFileSync(rig.observationLog, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(observations).toContainEqual({ workflow: { ...controllerWorkflow, phase: "later" } });
+  expect(existsSync(rig.pendingObservation)).toBe(false);
+});
 
 test("keeps the named update's newer issue read when the write refuses", () => {
   const beforeUpdate = { ...initialIssue, status: "done", last_seq: 13 };

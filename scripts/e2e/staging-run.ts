@@ -416,11 +416,11 @@ async function finishRecoveryObservation(dir: string, pending: string, record: o
 async function recordRecoveryRead<T>(
   dir: string,
   read: () => Promise<T>,
-  observation: (value: T) => object
+  observation: (value: T) => object | undefined
 ) {
   const pending = await beginRecoveryObservation(dir);
   let value: T;
-  let record: object;
+  let record: object | undefined;
   try {
     value = await read();
     record = observation(value);
@@ -428,7 +428,8 @@ async function recordRecoveryRead<T>(
     await unlink(pending);
     throw error;
   }
-  await finishRecoveryObservation(dir, pending, record);
+  if (record === undefined) await unlink(pending);
+  else await finishRecoveryObservation(dir, pending, record);
   return value;
 }
 
@@ -761,9 +762,21 @@ async function capture(
   }
   const receipts = env.STAGING_RUN_CONTROLLER_READER;
   if (receipts?.startsWith("/")) {
-    await get("controller-receipts.json", () =>
-      nativeRecord([receipts, "--issue", run.issue, "--label", label])
-    );
+    await get("controller-receipts.json", () => {
+      const read = () => nativeRecord([receipts, "--issue", run.issue, "--label", label]);
+      if (!observeNative) return read();
+      return recordRecoveryRead(dir, read, (value) => {
+        const { workflow } = parsed<{
+          workflow?: Pick<Wire, "issue" | "project" | "status"> & {
+            repository: string;
+            revision: number;
+          };
+        }>(value);
+        if (!workflow || (workflow.status === undefined && workflow.revision === undefined)) return;
+        const { issue, project, repository, status, revision } = workflow;
+        return { workflow: { issue, project, repository, status, revision, phase: label } };
+      });
+    });
   } else {
     errors["controller-receipts.json"] =
       "no authorized daemon, pod and Envoy receipt reader configured";
