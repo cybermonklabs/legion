@@ -118,8 +118,8 @@ const (
 // Turn is the open turn. Conversation and Run are the ones that the agent had when it started.
 // Message is the ID that Envoy gave the message that the turn was started for, and is empty for a
 // turn without one. Stopped says that the turn was stopped, and Cancelled that the controller did that
-// and no person. Settled says that it is work which a stop before it had ended. Busy has the messages that the
-// launcher answered busy for during the turn.
+// and no person. Settled says that the turn was there when an earlier turn was stopped. Busy has the messages that
+// the launcher answered busy for during the turn.
 type Turn struct {
 	ID           string    `json:"id"`
 	Conversation string    `json:"conversation"`
@@ -765,7 +765,7 @@ func (j *Journal) stop(turn string, cancelled bool) error {
 	})
 }
 
-// Settle records that the open turn is work which a stop before it had ended. It holds back no message.
+// Settle records that the open turn was there when an earlier turn was stopped. It holds back no message.
 func (j *Journal) Settle(turn string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if s.Open == nil || s.Open.ID != turn {
@@ -776,10 +776,10 @@ func (j *Journal) Settle(turn string) error {
 	})
 }
 
-// EndTurn closes the open turn and adds its end, in one save. A turn with a saved stop, or one that Settle
-// recorded, ends as stopped, whatever reason the caller gives. One that ends as stopped without a stop of its own was
-// cut off by the stop of the turn before, so its end says as that one whether the controller did it. A turn that
-// completed or was stopped clears the count
+// EndTurn closes the open turn and adds its end, in one save. A turn with a saved stop ends as stopped, whatever
+// reason the caller gives. So does one that Settle recorded, unless it completed: that was before the stop, so it frees
+// no message that the stop holds. An end as stopped without a stop of its own says as the end before it whether the
+// controller did that. A turn that completed or was stopped clears the count
 // of failed tries, a failed one adds to it, and an interrupted one leaves it.
 //
 // The same save changes what the launcher owes. An interrupted turn is owed, with the calls that had
@@ -816,7 +816,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		cancelled := open.Cancelled
 		if open.Stopped {
 			ending.Reason = launcherwire.EndReasonStopped
-		} else if before, _ := s.lastEnd(); open.Settled || ending.Reason == launcherwire.EndReasonStopped {
+		} else if before, _ := s.lastEnd(); ending.Reason == launcherwire.EndReasonStopped || open.Settled && ending.Reason != launcherwire.EndReasonCompleted {
 			ending.Reason, cancelled = launcherwire.EndReasonStopped, before.Cancelled
 		}
 		if ending.Reason != launcherwire.EndReasonFailed {
@@ -840,7 +840,9 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		s.Ends = append(s.Ends, end)
 		switch {
 		case ending.Reason == launcherwire.EndReasonCompleted:
-			s.drop(false)
+			if !open.Settled {
+				s.drop(false)
+			}
 		case ending.Error.Code == CodeContextOverflow, ending.Error.Code == CodeModelRefused:
 			s.drop(true)
 			s.Owed = nil

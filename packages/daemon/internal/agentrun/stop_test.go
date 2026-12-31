@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"encoding/json"
 	"errors"
 	"runtime"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
@@ -509,10 +511,13 @@ func (s said) with(message map[string]any) map[string]any {
 func (s said) begins() []map[string]any {
 	messages := []map[string]any{{"type": "system", "subtype": "session_state_changed", "state": "running"}}
 	if s.prompt != "" {
-		messages = append(messages, map[string]any{"type": "command_lifecycle", "command_uuid": s.prompt, "state": "queued"},
-			map[string]any{"type": "command_lifecycle", "command_uuid": s.prompt, "state": "started"})
+		messages = append(messages, map[string]any{"type": "command_lifecycle", "command_uuid": s.prompt, "state": "queued"}, s.started())
 	}
 	return append(messages, s.with(map[string]any{"type": "system", "subtype": "status", "status": "requesting"}))
+}
+
+func (s said) started() map[string]any {
+	return map[string]any{"type": "command_lifecycle", "command_uuid": s.prompt, "state": "started"}
 }
 
 func (s said) ends(cost float64, result map[string]any) map[string]any {
@@ -639,6 +644,7 @@ func TestStoppedWorkOfClaudeCodeDoesNotStartAgain(t *testing.T) {
 					t.Errorf("a client saw %q, want %d turns that were cancelled", lines, want)
 				}
 				wantRefused(t, r.turn("m-2", "And this.").next(), launcherwire.RefusalStopped)
+				r.view("write").steer("m-2", "And this.", held)
 				r.turn("m-3", "Go on.").next()
 				pass(time.Minute)
 				wantPrompts(t, r, "Begin.", "And this.", "Go on.")
@@ -651,10 +657,19 @@ func TestStoppedWorkOfClaudeCodeDoesNotStartAgain(t *testing.T) {
 // already.
 func TestAMessageAfterAStopIsNotTakenForTheStoppedOne(t *testing.T) {
 	t.Parallel()
-	for name, late := range map[string]func(said) []map[string]any{
-		"Claude Code never got the stopped one": func(said) []map[string]any { return nil },
-		"Claude Code begins the stopped one":    func(first said) []map[string]any { return append(first.begins(), first.aborts(1)) },
-		"the stopped one ends with an error":    func(first said) []map[string]any { return append(first.begins(), first.fails(1)) },
+	for name, works := range map[string]func(first, second said) []map[string]any{
+		"Claude Code never got the stopped one": func(_, second said) []map[string]any {
+			return append(second.begins(), second.completes(2))
+		},
+		"Claude Code begins the stopped one": func(first, second said) []map[string]any {
+			return slices.Concat(first.begins(), []map[string]any{first.aborts(1)}, second.begins(), []map[string]any{second.completes(2)})
+		},
+		"the stopped one ends with an error": func(first, second said) []map[string]any {
+			return slices.Concat(first.begins(), []map[string]any{first.fails(1)}, second.begins(), []map[string]any{second.completes(2)})
+		},
+		"Claude Code works for both at once": func(first, second said) []map[string]any {
+			return append(second.begins(), first.started(), second.completes(2))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -675,14 +690,75 @@ func TestAMessageAfterAStopIsNotTakenForTheStoppedOne(t *testing.T) {
 				r.turn("m-2", "Do this instead.")
 				pass(time.Millisecond)
 				wantPrompts(t, r, "Begin.", "Do this instead.")
-				r.agent.Raw(late(messages[0])...)
-				pass(time.Millisecond)
-				r.agent.Raw(append(messages[1].begins(), messages[1].completes(2), claudeRests)...)
-				pass(time.Millisecond)
+				for _, message := range append(works(messages[0], messages[1]), claudeRests) {
+					r.agent.Raw(message)
+					pass(time.Millisecond)
+				}
 				answers[1](acp.StopReasonEndTurn)
 				pass(time.Hour)
 				wantPrompts(t, r, "Begin.", "Do this instead.")
 				wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted)
+			})
+		})
+	}
+}
+
+// Claude Code can begin a message that went into a turn before the adapter has answered the stop of that turn.
+func TestAMessageInsideAStoppedTurnDoesNotStartAgain(t *testing.T) {
+	t.Parallel()
+	for name, dies := range map[string]bool{"it ends with an error": false, "the launcher dies": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				sent := func(method string) said {
+					var params struct {
+						Meta map[string]any `json:"_meta"`
+					}
+					for _, asked := range slices.Backward(r.agent.Requests()) {
+						if asked.Method == method {
+							if err := json.Unmarshal(asked.Params, &params); err != nil {
+								t.Error(err)
+							}
+							break
+						}
+					}
+					id, _ := params.Meta[legionacp.KeyMessageID].(string)
+					if id == "" {
+						t.Errorf("no %s with an ID", method)
+					}
+					return said{id}
+				}
+				answered := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					<-turn.Steers()
+					<-turn.Done()
+					r.agent.Raw(append([]map[string]any{sent(acp.AgentMethodSessionPrompt).aborts(1)}, sent(legionacp.MethodSteering).begins()...)...)
+					<-answered
+					return agentruntest.Outcome{Stop: acp.StopReasonCancelled, Silent: true, Subagent: true}
+				}
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				r.view("write").steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				inside := sent(legionacp.MethodSteering)
+				r.stopTurn(r.running())
+				pass(time.Millisecond)
+				close(answered)
+				pass(time.Millisecond)
+				if r.running() == "" {
+					t.Fatal("Claude Code began the message, and the daemon sees no turn")
+				}
+				if dies {
+					r.dies()
+				} else {
+					r.agent.Raw(inside.fails(2), claudeRests)
+				}
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.")
+				if !dies {
+					wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonStopped)
+				}
 			})
 		})
 	}
