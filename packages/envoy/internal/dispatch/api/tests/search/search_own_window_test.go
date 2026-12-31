@@ -412,13 +412,17 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 }
 
 type ownWindowPages struct {
-	mu   sync.Mutex
-	sent []explaintest.Statement
+	mu     sync.Mutex
+	sent   []explaintest.Statement
+	before func()
 }
 
 func (p *ownWindowPages) record(sql string, args []any) {
 	if !strings.Contains(sql, "own_window_") {
 		return
+	}
+	if p.before != nil {
+		p.before()
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

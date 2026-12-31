@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A project whose vectors move into or out of its partition of `meaning_vectors` no longer takes the
+  answered questions of the other projects from a related-item check. The check leaves out that
+  project alone, says so in the log, and counts it in the new column
+  `related_checks.cross_project_left_out`. The marks of repeated windows (`text_repeat`) stay right
+  around such a move. The repeat pass clears a stale mark also between a project's return to public
+  and the first build of its graphs. It leaves an owner queued while the project's partition stands
+  detached, and so does the marking before the first graph build, which then builds no graph of that
+  partition. A window that is embedded again to the vector that it had queues its owner too.
+time: 2026-12-31T06:09:53Z
+custom:
+  Issue: INFRA-7302

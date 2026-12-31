@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func residencyPartition(t *testing.T, db *Store, project string, copies map[string]int) string {
@@ -202,16 +204,16 @@ func TestTheReachAnswersEachSliceExactWalkedColdOrMissing(t *testing.T) {
 		kind, project string
 		reach         MeaningReach
 	}{
-		{"issue", "MVRCH", MeaningReach{MeaningReachWalked, 30}},
-		{"ask", "MVRCH", MeaningReach{MeaningReachCold, 30}},
-		{"message", "MVRCH", MeaningReach{MeaningReachMissing, 30}},
-		{"document", "MVRCH", MeaningReach{MeaningReachExact, 30}},
-		{"comment", "MVRCH", MeaningReach{MeaningReachExact, 30}},
-		{"message", "MVRC2", MeaningReach{MeaningReachMissing, 11}},
-		{"issue", "MVRC2", MeaningReach{MeaningReachExact, 0}},
-		{"document", "MVRC2", MeaningReach{MeaningReachExact, 0}},
-		{"message", "MVRC3", MeaningReach{MeaningReachMissing, 11}},
-		{"comment", "MVRC3", MeaningReach{MeaningReachExact, 0}},
+		{"issue", "MVRCH", MeaningReach{State: MeaningReachWalked, Copies: 30}},
+		{"ask", "MVRCH", MeaningReach{State: MeaningReachCold, Copies: 30}},
+		{"message", "MVRCH", MeaningReach{State: MeaningReachMissing, Copies: 30}},
+		{"document", "MVRCH", MeaningReach{State: MeaningReachExact, Copies: 30}},
+		{"comment", "MVRCH", MeaningReach{State: MeaningReachExact, Copies: 30}},
+		{"message", "MVRC2", MeaningReach{State: MeaningReachMissing, Copies: 11}},
+		{"issue", "MVRC2", MeaningReach{State: MeaningReachExact, Copies: 0}},
+		{"document", "MVRC2", MeaningReach{State: MeaningReachExact, Copies: 0}},
+		{"message", "MVRC3", MeaningReach{State: MeaningReachMissing, Copies: 11}},
+		{"comment", "MVRC3", MeaningReach{State: MeaningReachExact, Copies: 0}},
 	} {
 		if got := reach[want.kind][want.project]; got != want.reach {
 			t.Errorf("the reach of %s's %s slice is %+v, want %+v", want.project, want.kind, got, want.reach)
@@ -229,9 +231,56 @@ func TestTheReachAnswersEachSliceExactWalkedColdOrMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := reach["ask"]["MVRCH"]; got != (MeaningReach{MeaningReachWalked, 30}) {
+	if got := reach["ask"]["MVRCH"]; got != (MeaningReach{State: MeaningReachWalked, Copies: 30}) {
 		t.Errorf("control: once recorded, the reach of MVRCH's ask slice is %+v, want Walked with 30 copies", got)
 	}
+}
+
+// A detach that commits after the reading transaction's snapshot leaves the partition and its warm
+// graph in the snapshot's catalog, but a walk of meaning_vectors finds nothing of the project any
+// more. So its large slices are Missing, not Walked or Cold, and moving.
+func TestALargeSliceWhosePartitionIsDetachedAfterTheSnapshotIsNotWalked(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := t.Context()
+	partition := residencyPartition(t, db, "MVRCH", map[string]int{"issue": 30, "ask_part": 30})
+	issue, _ := MeaningGraphKindOf("issue")
+	ask, _ := MeaningGraphKindOf("ask")
+	buildResidencyGraph(t, db, partition, issue)
+	buildResidencyGraph(t, db, partition, ask)
+	execFixture(t, ctx, db, "analyze the partition", `analyze `+partition)
+	epoch, err := db.MeaningVectorResidencyEpoch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, residencyGraphs(t, db, "MVRCH")["issue"], epoch); err != nil || !recorded {
+		t.Fatalf("record MVRCH's issue graph: recorded %t, error %v", recorded, err)
+	}
+	search, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = search.Rollback(context.Background()) }()
+	if _, err := search.Exec(ctx, `select from projects limit 1`); err != nil {
+		t.Fatal(err)
+	}
+	reached := func(stage string, q Queryer, ofIssue, ofAsk MeaningReach) {
+		t.Helper()
+		reach, err := ReadMeaningReach(ctx, q, []string{"MVRCH"}, reachKinds(map[string]int{"issue": 10, "ask": 10}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := reach["issue"]["MVRCH"]; got != ofIssue {
+			t.Errorf("%s: the reach of the issue slice is %+v, want %+v", stage, got, ofIssue)
+		}
+		if got := reach["ask"]["MVRCH"]; got != ofAsk {
+			t.Errorf("%s: the reach of the ask slice is %+v, want %+v", stage, got, ofAsk)
+		}
+	}
+	reached("control: before the detach", db.Pool, MeaningReach{State: MeaningReachWalked, Copies: 30}, MeaningReach{State: MeaningReachCold, Copies: 30})
+	execFixture(t, ctx, db, "detach the partition", `alter table meaning_vectors detach partition `+partition)
+	missing := MeaningReach{State: MeaningReachMissing, Copies: 30, Moving: true}
+	reached("detached after the snapshot", search, missing, missing)
 }
 
 // TestARecordedGraphGoesColdWhenItsFilesOrTheServersStartChange holds the reach to the record of

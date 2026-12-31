@@ -543,7 +543,7 @@ func TestTheQueueTakesEachSliceByItsState(t *testing.T) {
 }
 
 // TestTheQueueMarksASliceThatMoves holds the queue's choice for a slice whose project's copies are
-// partly outside meaning_vectors (store.MeaningReachMoving): each arm marks the search
+// partly outside meaning_vectors (store.MeaningReach.Moving): each arm marks the search
 // graph_missing. The arm that reads an unwalkable slice exactly reads it at any size; the document
 // arm reads it only within its kind's exact bound.
 func TestTheQueueMarksASliceThatMoves(t *testing.T) {
@@ -552,16 +552,17 @@ func TestTheQueueMarksASliceThatMoves(t *testing.T) {
 		name   string
 		arm    *core.MeaningVectorArmKindForTest
 		copies int64
+		state  store.MeaningReachState
 		reads  int
 	}{
-		{"a small issue slice", core.MeaningVectorIssueArmForTest, 1, 1},
-		{"a large issue slice", core.MeaningVectorIssueArmForTest, 1 << 20, 1},
-		{"a small document slice", core.MeaningVectorDocumentArmForTest(), 1, 1},
-		{"a large document slice", core.MeaningVectorDocumentArmForTest(), 1 << 20, 0},
+		{"a small issue slice", core.MeaningVectorIssueArmForTest, 1, store.MeaningReachExact, 1},
+		{"a large issue slice", core.MeaningVectorIssueArmForTest, 1 << 20, store.MeaningReachMissing, 1},
+		{"a small document slice", core.MeaningVectorDocumentArmForTest(), 1, store.MeaningReachExact, 1},
+		{"a large document slice", core.MeaningVectorDocumentArmForTest(), 1 << 20, store.MeaningReachMissing, 0},
 	} {
 		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
 		core.MeaningQueueBuildForTest(q, []core.MeaningSliceForTest{*core.NewMeaningSliceForTest(core.MeaningSliceFieldsForTest{
-			Arm: row.arm, Project: "MOVE", Reach: store.MeaningReach{State: store.MeaningReachMoving, Copies: row.copies}})}, false)
+			Arm: row.arm, Project: "MOVE", Reach: store.MeaningReach{State: row.state, Copies: row.copies, Moving: true}})}, false)
 		items := core.MeaningQueueSharedForTest(q)
 		if len(items) != row.reads || slices.ContainsFunc(items, func(item *core.MeaningItemForTest) bool {
 			return core.MeaningItemMarkerForTest[core.MeaningItemKindFieldForTest(item)] != "exact"

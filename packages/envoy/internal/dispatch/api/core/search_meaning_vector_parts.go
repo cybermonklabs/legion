@@ -377,7 +377,7 @@ func meaningGraphCurrentSQL(projects, key string) string {
                                     else x.oid = to_regclass(format('public.%I', x.relname))::oid
                                          and x.relfilenode = pg_relation_filenode(x.oid)
                                          and c.relfilenode = pg_relation_filenode(c.oid)
-                                         and pg_partition_root(c.oid) is not null end), false) as current
+                                         and ` + store.MeaningVectorPartitionAttachedSQL("c.oid") + ` end), false) as current
     from unnest(` + projects + `) k
     left join pg_class c on c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(k)
     left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '` + store.MeaningGraphName("", key) + `'`

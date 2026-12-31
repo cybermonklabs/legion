@@ -120,15 +120,16 @@ func prepareAwaitedMeaningGraphs(ctx context.Context, coordinator *pgx.Conn) ([]
 		if err := coordinator.QueryRow(ctx, `select `+meaningVectorPartitionTakesNoGraph, partition).Scan(&skip); err != nil {
 			return nil, fmt.Errorf("read whether %s takes a graph: %w", partition, err)
 		}
+		if !skip {
+			err := markPartitionRepeats(ctx, coordinator, partition)
+			skip = errors.Is(err, errMeaningVectorPartitionDetached) || ReadSQLState(err).Is(pgerrcode.UndefinedTable)
+			if err != nil && !skip {
+				return nil, err
+			}
+		}
 		if skip {
+			builds = slices.DeleteFunc(builds, func(b MeaningGraphBuild) bool { return b.Partition == partition })
 			continue
-		}
-		err := markPartitionRepeats(ctx, coordinator, partition)
-		if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
-			continue
-		}
-		if err != nil {
-			return nil, err
 		}
 		if !slices.ContainsFunc(builds, func(b MeaningGraphBuild) bool { return b.Partition == partition && !meaningSliceExact(b.Kind, b.Rows) }) {
 			continue
@@ -223,6 +224,8 @@ func meaningGraphKindOfSuffix(suffix string) (MeaningGraphKind, bool) {
 
 const meaningVectorRepeatRanges = 256
 
+var errMeaningVectorPartitionDetached = errors.New("the partition stands detached, so meaning_vectors does not hold all of its project's vectors")
+
 func markPartitionRepeats(ctx context.Context, conn *pgx.Conn, partition string) error {
 	var project string
 	var windows bool
@@ -271,8 +274,13 @@ func markRepeatRange(ctx context.Context, conn *pgx.Conn, project, lo string, hi
 		where q.project_key = $1 and q.kind in ('document_block', 'comment_block')
 		  and q.owner_id >= $2 and ($3::text is null or q.owner_id < $3)`, project, lo, hi)
 	QueueExec(batch, "mark the range", `select public.meaning_vectors_set_repeats($1, null, $2, $3)`, project, lo, hi)
+	var detached bool
+	batch.Queue(meaningVectorProjectDetachedSQL, project).QueryRow(func(row pgx.Row) error { return row.Scan(&detached) })
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
+	}
+	if detached {
+		return errMeaningVectorPartitionDetached
 	}
 	return tx.Commit(ctx)
 }
