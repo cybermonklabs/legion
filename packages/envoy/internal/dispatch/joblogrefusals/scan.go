@@ -15,8 +15,9 @@
 // holds no "shell: " line, and its lines count), Bazel's output of a failed test (from
 // "==================== Test output for " to the line of 80 "=" that ends it), and a line that
 // quotes another (a shell's trace "+ ", a diff's "+" or "-" at the line's start or after a test
-// runner's process prefix "[0] ", a go test line "    x_test.go:12: "). Nor does a line that names
-// an installation ID below 1,000,000, a test's value (testInstallation).
+// runner's process prefix "[0] ", a go test line "    x_test.go:12: "). Nor does a line of Python
+// unittest's report, which names a test (unittestLine), or a line that names an installation ID
+// below 1,000,000, a test's value (testInstallation).
 //
 // It groups the prints of one answer, only by what names it: the same request ID anywhere in the
 // log; a script's copy of its mark and the mark the mark step prints of the same line (the i-th copy
@@ -130,6 +131,17 @@ var (
 	testOutputEnd   = bytes.Repeat([]byte("="), 80)
 )
 
+// unittestTest is how Python unittest names a test in its report: the test's name, its dotted path,
+// and a subtest's label.
+const unittestTest = `[A-Za-z_]\w* \([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\)(?: \[[^\]]*\])?`
+
+// unittestLine is a line of Python unittest's report, after a test runner's process prefix and an
+// indent: the verbose result line "NAME (DOTTED.PATH) [LABEL] ... RESULT", and the head of a
+// failure's report "FAIL: NAME (DOTTED.PATH) [LABEL]" or "ERROR: ...". It names a test, and its
+// words are none of GitHub's. Only the whole shape is such a line.
+var unittestLine = regexp.MustCompile(`^(?:\[\d+\] )? *(?:` + unittestTest +
+	` \.\.\. (?:ok|FAIL|ERROR|skipped(?: .*)?|expected failure|unexpected success)|(?:FAIL|ERROR): ` + unittestTest + `)$`)
+
 const (
 	scanBuffer  = 64 << 10
 	headerLines = 20_000
@@ -239,7 +251,7 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 		stripped = bytes.TrimPrefix(stripped, annotation)
 	}
 	annotated := len(stripped) < len(text)
-	if quotedLine.Match(stripped) || goTestLine.Match(stripped) || testInstallation(stripped) {
+	if quotedLine.Match(stripped) || goTestLine.Match(stripped) || unittestLine.Match(stripped) || testInstallation(stripped) {
 		return
 	}
 	if marksNotKept.Match(text) || inMarkStep && (bytes.HasPrefix(text, catWords) && bytes.Contains(text, markFile) || bytes.HasPrefix(text, stepFailed)) {
