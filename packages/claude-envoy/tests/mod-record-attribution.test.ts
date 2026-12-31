@@ -352,7 +352,7 @@ async function handedOver(
 const promptOf = (token: string) =>
   ({ token, uuid: "row-1", door: "prompt", submitted: true, phase: "before-next" }) as const
 
-const REFUSED = { saved: false, ended: true }
+const REFUSED = { saved: false, ended: true } as const
 
 test.each(["card", "person's message"] as const)(
   "a %s whose append was refused is not written again once a Stop has ended it",
