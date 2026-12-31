@@ -15,8 +15,7 @@ func TestTheServersFirstLogLineNamesItsProcessor(t *testing.T) {
 		t.Fatalf("a server with no database exited 0, want its start refused:\n%s", logged)
 	}
 	first, _, _ := strings.Cut(logged, "\n")
-	_, name, found := strings.Cut(first, `msg="dispatch: starting" processor=`)
-	if got := strings.Trim(name, `"`); !found || got != processor.Name() {
-		t.Errorf("the server's first log line is %q, want it to name the processor %q:\n%s", first, processor.Name(), logged)
+	if want := logLine("dispatch: starting", "processor", processor.Name()); !want.in(first + "\n") {
+		t.Errorf("the server's first log line is %q, want %s:\n%s", first, want, logged)
 	}
 }
