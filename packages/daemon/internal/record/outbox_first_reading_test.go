@@ -2,7 +2,10 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -96,5 +99,63 @@ func TestARowKeepsTheReadingOfItsFirstAttemptUntilItIsGone(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) { must(t, records.FinishLeasedOutbox(ctx, tx, id, fresh.LeaseToken)) })
 	if _, err := keep(fresh.LeaseToken, 13); !errors.Is(err, ErrOutboxLeaseLost) {
 		t.Fatalf("a keep for a row that is gone = %v, want ErrOutboxLeaseLost", err)
+	}
+}
+
+func TestTakingAnOwnWriteRecordKeepsItsReadingOnTheRowItNames(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC)
+	const issue, elsewhere = "LEGION-303", "LEGION-304"
+	payload, err := json.Marshal(PersonHandoverStatusWrite("todo", "triage"))
+	must(t, err)
+	var row, other int64
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		row, err = records.EnqueueID(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: issue, Payload: payload, NextAt: now})
+		must(t, err)
+		other, err = records.EnqueueID(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: elsewhere, Payload: payload, NextAt: now})
+		must(t, err)
+	})
+	put := func(reading int64, operation string) {
+		t.Helper()
+		_, err := st.Pool().Exec(ctx, `insert into own_write_askers (issue, reading_seq, status, requester, operation) values ($1, $2, 'todo', '', $3)`,
+			issue, reading, operation)
+		must(t, err)
+	}
+	take := func(below int64) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) {
+			_, err := records.TakeOwnWriteAsker(ctx, tx, issue, below)
+			must(t, err)
+		})
+	}
+	kept := func(id int64) string {
+		t.Helper()
+		var reading *int64
+		must(t, st.Pool().QueryRow(ctx, `select first_reading from outbox where id = $1`, id).Scan(&reading))
+		if reading == nil {
+			return "none"
+		}
+		return strconv.FormatInt(*reading, 10)
+	}
+
+	put(2, "dispatch:comment:"+issue)
+	put(4, fmt.Sprintf("legion:outbox:%d:4", row))
+	put(6, fmt.Sprintf("legion:outbox:%d", row))
+	put(7, fmt.Sprintf("legion:outbox:%d", other))
+	take(8)
+	if got := kept(row); got != "4" {
+		t.Fatalf("after intake took the records of %s, the row they name keeps the reading %s, want 4: the lowest reading of its records, under either form of its key", issue, got)
+	}
+	if got := kept(other); got != "none" {
+		t.Fatalf("a record of %s names the row of %s, and that row keeps the reading %s, want none: the row is not that issue's", issue, elsewhere, got)
+	}
+
+	put(9, fmt.Sprintf("legion:outbox:%d", row))
+	take(10)
+	if got := kept(row); got != "4" {
+		t.Fatalf("after intake took a later record of the row, the row keeps the reading %s, want the earlier 4", got)
 	}
 }

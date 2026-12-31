@@ -301,9 +301,10 @@ func TestOutboxRetriesAPersonsHandoverThatNeverReachedDispatchPastAPersonsEdit(t
 // read before that write queues no new handover. Intake takes that record when it applies the todo,
 // often before the retry; the row keeps its first reading, so the person's triage stands then too.
 // A retry that cannot read Dispatch's events keeps the row. The release before keeps no first reading,
-// so a row whose first attempt it made has only that attempt's record: the retry keeps the record's
-// reading as the row's first, and the person's triage stands even when intake takes the record after a
-// retry that could not read the events.
+// so a row whose first attempt it made has only that attempt's record. The retry keeps the record's
+// reading as the row's first, and intake keeps it on the row when it takes the record, so the person's
+// triage stands whether intake takes the record before the first retry or after a retry that could
+// not read the events.
 func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWasLost(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("the reply to the status write was lost")
@@ -317,6 +318,8 @@ func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWas
 		{name: "the retry comes before intake applies the todo", landed: map[int64]int64{2: 3}},
 		{name: "intake applied the todo and took the first attempt's record before the retry", intakeTook: true, landed: map[int64]int64{}},
 		{name: "Dispatch's event history cannot be read at the first retry", eventsMissing: true, landed: map[int64]int64{2: 3}},
+		{name: "the release before made the first attempt, and intake took its record before the first retry",
+			releaseBefore: true, intakeTook: true, landed: map[int64]int64{}},
 		{name: "the release before made the first attempt, and intake took its record after a retry that could not read Dispatch's events",
 			releaseBefore: true, eventsMissing: true, intakeTook: true, landed: map[int64]int64{}},
 	} {
@@ -501,6 +504,8 @@ func TestOutboxKeepsAPersonsHandoverRowWhoseLandingTheDatabaseRefused(t *testing
 // writes nothing, and lands the record from the answer the key's replay reads. When Dispatch
 // committed the write and lost its answer, the retry lands the record at the daemon's own event of
 // the write past the reading, and keeps the row while Dispatch shows no event past that reading.
+// A record keyed with its reading as well, as the release after this one keys a write after an
+// edit, is found and replayed under its own key, so a rollback to this release lands it too.
 func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
@@ -510,6 +515,7 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		took       bool
 		unsettled  bool
 		personTodo bool
+		readingKey bool
 		movedTo    string
 		committed  bool
 		eventLate  bool
@@ -526,6 +532,7 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		{name: "Dispatch committed the write and lost its answer", took: true, committed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch committed the write and shows no event past the reading yet", took: true, committed: true, eventLate: true, statuses: []string{"todo"}, landed: 4, sends: 3},
 		{name: "Dispatch committed the write, and an event Dispatch holds past the write's own cannot be decoded", took: true, committed: true, malformed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
+		{name: "Dispatch took the write, whose record the release after this one keyed with its reading", took: true, readingKey: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -553,6 +560,16 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 			if requester != string(record.RequesterPerson) || named != person || operation != fmt.Sprintf("legion:outbox:%d", row.ID) {
 				t.Fatalf("premise: the approved handover's own write names requester %q, person %q and operation %q, want the person %s and the row's key",
 					requester, named, operation, person)
+			}
+			first := fmt.Sprintf("%s at %d", operation, 3)
+			if tc.readingKey {
+				keyed := operation + ":3"
+				if _, err := pool.Exec(ctx, `update own_write_askers set operation = $2 where issue = $1 and reading_seq = 3`, key, keyed); err != nil {
+					t.Fatalf("key the own write of %s with its reading, as the release after this one does: %v", key, err)
+				}
+				client.answers[keyed] = client.answers[operation]
+				delete(client.answers, operation)
+				operation = keyed
 			}
 			if tc.personTodo {
 				client.issue.Status, client.issue.LastSeq = "todo", 4
@@ -602,8 +619,9 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 				t.Fatalf("after the retry the own writes of %s read and landed at %v, want read at 3 and landed at %d", key, landed, tc.landed)
 			}
 			replay := fmt.Sprintf("%s at %d", operation, 3)
-			if len(client.sends) != tc.sends || slices.ContainsFunc(client.sends, func(sent string) bool { return sent != replay }) {
-				t.Fatalf("the keyed writes sent %v, want %d sends of the first attempt's write, %s: each retry replays it under its key and reading", client.sends, tc.sends, replay)
+			if len(client.sends) != tc.sends || client.sends[0] != first || slices.ContainsFunc(client.sends[1:], func(sent string) bool { return sent != replay }) {
+				t.Fatalf("the keyed writes sent %v, want %d sends: the first attempt's write, %s, then each retry's replay under the key and reading its record names, %s",
+					client.sends, tc.sends, first, replay)
 			}
 			var gateSees bool
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
