@@ -79,6 +79,9 @@ func newNearCopyCheckRow(id, project string, actor model.Actor, title, spec, par
 	}
 }
 
+const nearCopyConflict = "another write was in the way of this one, and no issue was created. " +
+	"The record of its near-copy check may be stored, which changes no issue. Send the request again"
+
 const nearCopyCheckInsert = `
 	insert into near_copy_checks
 		(id, project_key, actor_kind, actor_id, outcome, reason, force, title, spec, spec_sha256,
@@ -141,6 +144,7 @@ func (s *Server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckR
 	err = tx.Commit(ctx)
 	if store.CommitHadNoAnswer(err) {
 		store.AttemptFrom(ctx).RecordDurable("the near-copy check's record may be stored: its COMMIT had no answer")
+		answerConflictWith(ctx, nearCopyConflict)
 	}
 	return err
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -146,6 +147,72 @@ func TestAGraphWriteEndedAsADeadlockCanBeSentAgain(t *testing.T) {
 			t.Errorf("the series count the trees of %d writes, want 1", writes)
 		}
 	})
+}
+
+//nolint:paralleltest // it installs the process's default log.
+func TestAStatusChangeWhoseLaterStepEndsAsADeadlockKeepsItsEarlierSteps(t *testing.T) {
+	const route = "POST /api/v1/issues/{key}/status-change"
+	logged := apitest.CaptureLog(t)
+	apitest.ExpectConflict(t)
+	rig := newDependencyRig(t)
+	apitest.SeedExec(t, rig.Database, "the step that PostgreSQL ends", `create sequence closes_of_the_issue`)
+	apitest.SeedExec(t, rig.Database, "the step that PostgreSQL ends", `
+		create function end_first_close() returns trigger language plpgsql as $$
+		begin
+			if nextval('closes_of_the_issue') = 1 then
+				raise exception 'deadlock detected' using errcode = 'deadlock_detected';
+			end if;
+			return new;
+		end $$`)
+	for i, sent := range []struct{ name, key string }{{"without a key", ""}, {"with a key", uuid.NewString()}} {
+		t.Run(sent.name, func(t *testing.T) {
+			roles := planting("issue").then(func(roles dependencyRoles) { roles.plant("child", "issue") })(t, rig, fmt.Sprintf("STEPS%d", i))
+			apitest.SeedExec(t, rig.Database, "start to end steps", `alter sequence closes_of_the_issue restart`)
+			apitest.SeedExec(t, rig.Database, "start to end steps", fmt.Sprintf(`create trigger end_first_close before update on issues for each row
+				when (new.key = '%s' and new.status = 'done' and old.status <> 'done') execute function end_first_close()`, roles.key("issue")))
+			defer apitest.SeedExec(t, rig.Database, "end no more steps", `drop trigger end_first_close on issues`)
+			change := requesting(http.MethodPost, "v1", "issue", "/status-change", func(dependencyRoles) map[string]any {
+				return map[string]any{"status": "done", "include_children": true}
+			})
+			send := func() *httptest.ResponseRecorder {
+				request := change(roles)
+				if sent.key != "" {
+					keyed(request, sent.key)
+				}
+				return rig.Serve(request)
+			}
+
+			before := len(logged.String())
+			answer := send()
+			wantConflict(t, answer)
+			refusal := apitest.DecodeBody[core.StatusChangeRefusalForTest](t, answer)
+			if len(refusal.Changed) != 1 || refusal.Changed[0].Key != roles.key("child") ||
+				!strings.HasPrefix(refusal.Error, "another write was in the way of this one; the changes that this answer lists stand. ") {
+				t.Errorf("the refusal is %+v, want one that lists the change of %s, which stands", refusal, roles.key("child"))
+			}
+			requireStatusOf(t, roles, "child", "done")
+			requireStatusOf(t, roles, "issue", "todo")
+			requireSeries(t, rig, fmt.Sprintf(`envoy_dispatch_write_conflicts_total{route=%q} %d`, route, i+1),
+				fmt.Sprintf(`envoy_dispatch_write_attempts_retried_total{route=%q} 0`, route))
+			lines := logged.String()[before:]
+			wantConflictLogged(t, lines, `route="`+route+`"`, "PostgreSQL ended it as a deadlock", "attempt=1", "error.sqlstate=40P01")
+			if strings.Contains(lines, "API handler failed") {
+				t.Errorf("the log calls the conflict a failure of the handler:\n%s", lines)
+			}
+
+			events := eventsOf(t, rig.Database, roles.key("child"))
+			apitest.WantStatus(t, "the same request again", send(), http.StatusOK)
+			requireStatusOf(t, roles, "issue", "done")
+			if again := eventsOf(t, rig.Database, roles.key("child")); again != events {
+				t.Errorf("the same request again wrote %d events of the child, want none", again-events)
+			}
+			for _, role := range []string{"child", "issue"} {
+				if closes := apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and type = 'issue.closed'`, roles.key(role)); closes != 1 {
+					t.Errorf("the %s was closed %d times, want once", role, closes)
+				}
+			}
+		})
+	}
 }
 
 type lockTake func(context.Context, pgx.Tx) error

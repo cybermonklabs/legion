@@ -240,6 +240,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	err = s.uploadRefusal(err)
 	conflicted := AnswersConflict(r, err)
+	if conflicted {
+		err = answeredConflictOf(r).refusal()
+	}
 	if r != nil {
 		err = s.RefuseWriteConflict(r.Context(), err)
 	}

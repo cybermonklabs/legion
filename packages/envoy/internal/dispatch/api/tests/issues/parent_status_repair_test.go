@@ -515,6 +515,23 @@ func TestTheRepairRunsAgainAfterADeadlock(t *testing.T) {
 	}
 	rig.requireIssues(t, rig.repaired("ACME", "ZETA"))
 	requireLoggedReopened(t, records, len(repairMoved))
+	var met []string
+	for _, record := range records {
+		if record.Message != "dispatch: a write met another in the database" {
+			continue
+		}
+		line := record.Level.String()
+		record.Attrs(func(attribute slog.Attr) bool {
+			if attribute.Key != "error" {
+				line += " " + attribute.String()
+			}
+			return true
+		})
+		met = append(met, line)
+	}
+	if want := []string{"WARN issue=ACME-922 attempt=1"}; !slices.Equal(met, want) {
+		t.Errorf("the repair logged the deadlock as %q, want %q: the reopen of ACME-922 reopens ACME-921 above it", met, want)
+	}
 	var updates int64
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select last_value from updates_of_acme_921`).Scan(&updates); err != nil {
 		t.Fatalf("read the updates of ACME-921: %v", err)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -110,6 +111,9 @@ func (s *Server) repairParentStatus(ctx context.Context, repair parentStatusRepa
 		written, err := s.WriteIssue(attemptCtx, repair.call(attemptCtx))
 		if number == parentStatusRepairAttempts || !lostToAnotherWrite(attempt, err) {
 			return written, err
+		}
+		if attempt.RefusedWith(err) {
+			s.Log().Warn("dispatch: a write met another in the database", "issue", repair.key, "attempt", number, "error", docs.LoggedFault(err))
 		}
 		delay := s.Clock().NewTimer(parentStatusRepairPause)
 		select {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,6 +23,7 @@ type AnsweredConflictKey struct{}
 type AnsweredConflict struct {
 	Attempt *store.Attempt `json:"-" dispatch:"private"`
 	Err     error          `json:"-" dispatch:"private"`
+	message string
 }
 
 // AnswersConflict says that the handler of r's attempt answers r with err, and is whether err is a
@@ -37,6 +39,27 @@ func AnswersConflict(r *http.Request, err error) bool {
 		answered.Err = err
 	}
 	return answered.Err != nil
+}
+
+// ConflictRefusal is the WRITE_CONFLICT of a write that had stored something before it met the conflict
+// err, so no attempt follows it. message says what stands.
+func ConflictRefusal(err error, message string) *apicode.Refused {
+	refusal := WriteConflictRefusal(message)
+	refusal.Cause = err
+	return refusal
+}
+
+func answerConflictWith(ctx context.Context, message string) {
+	if answered, ok := ctx.Value(AnsweredConflictKey{}).(*AnsweredConflict); ok {
+		answered.message = message
+	}
+}
+
+func (answered *AnsweredConflict) refusal() error {
+	if answered.message != "" {
+		answered.Err = ConflictRefusal(answered.Err, answered.message)
+	}
+	return answered.Err
 }
 
 func answeredConflictOf(r *http.Request) *AnsweredConflict {

@@ -763,7 +763,7 @@ func TestARefusedCreatesRecordDecidesWhetherItsConflictRunsAgain(t *testing.T) {
 						and database = (select oid from pg_database where datname = current_database())`) == 1
 				})
 				return func() {}
-			}, 1, http.StatusInternalServerError},
+			}, 1, http.StatusServiceUnavailable},
 	} {
 		t.Run(record.name, func(t *testing.T) {
 			t.Parallel()
@@ -799,6 +799,16 @@ func TestARefusedCreatesRecordDecidesWhetherItsConflictRunsAgain(t *testing.T) {
 			if attempts := testserver.AttemptsOf(t, handler, http.MethodPost, path)[before:]; response.Code != record.status || len(attempts) != record.attempts {
 				t.Fatalf("the create answered %d %s after %+v, want %d after %d attempts",
 					response.Code, response.Body.String(), attempts, record.status, record.attempts)
+			}
+			if record.status != http.StatusServiceUnavailable {
+				return
+			}
+			code, text := testserver.RefusalOf(t, response)
+			if code != "WRITE_CONFLICT" || response.Header().Get("Retry-After") != "1" || !strings.HasPrefix(text, "another write was in the way of this one, and no issue was created.") {
+				t.Errorf("the create answered %s %q with Retry-After %q, want WRITE_CONFLICT, that no issue was created, and 1", code, text, response.Header().Get("Retry-After"))
+			}
+			if created := apitest.CountRows(t, database, `select count(*) from issues where project_key = 'TEST'`); created != 1 {
+				t.Errorf("the database holds %d issues, want the first create's alone", created)
 			}
 		})
 	}

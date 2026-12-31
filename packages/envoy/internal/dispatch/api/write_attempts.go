@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -90,7 +91,10 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 
 			conflicted := answered.Err != nil && status >= http.StatusInternalServerError
 			if !conflicted || answer.Passed || len(attempt.Durable()) != 0 {
-				if conflicted {
+				if refused, ok := errors.AsType[*apicode.Refused](answered.Err); conflicted && ok && refused.Code == apicode.WriteConflict {
+					s.WriteConflicts.Inc(route)
+					s.logEndedInConflict(route, number, answered.Err)
+				} else if conflicted {
 					s.LogHandlerError(r, slog.LevelError, "dispatch: API handler failed", answered.Err, "status", status, "attempt", number)
 				}
 				break
@@ -113,8 +117,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 			if client.Err() != nil {
 				accesslog.MarkClosedByClient(answer.W)
 			} else {
-				s.Log().Error("dispatch: a write's attempts ended in a conflict", "route", route[1], "code", apicode.WriteConflict.Name(),
-					"cause", core.ConflictCause(answered.Err), "attempt", number, "error", docs.LoggedFault(answered.Err))
+				s.logEndedInConflict(route, number, answered.Err)
 			}
 			answer.Reset()
 			answer.Header().Set("Cache-Control", "no-store")
@@ -130,6 +133,11 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 			answer.Deliver()
 		}
 	}
+}
+
+func (s *server) logEndedInConflict(route [2]string, number int, err error) {
+	s.Log().Error("dispatch: a write's attempts ended in a conflict", "route", route[1], "code", apicode.WriteConflict.Name(),
+		"cause", core.ConflictCause(err), "attempt", number, "error", docs.LoggedFault(err))
 }
 
 func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, number int, body *attemptBody, decoder *v2Decoder, handler http.HandlerFunc) {

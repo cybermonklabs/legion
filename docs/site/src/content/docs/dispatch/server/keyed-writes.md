@@ -122,7 +122,9 @@ Where the third run meets another write too, the answer is `503 WRITE_CONFLICT` 
 The same answer comes earlier where the time for the request has ended, the caller has left, a document that the write changed does not come back in time, or Dispatch could not keep the request's body for another run.
 A write that changes or reads parents or dependencies also gets this answer from the run in which the issues that it must lock changed in each of three rounds, or in which an issue was created that it had looked for and not found: Dispatch does not run it again, and it stored nothing.
 Such a request leaves nothing of its own under its key; a recovery point or a commit mark that an earlier holder of the key left there stays.
-A write that had already stored a part answers as its route does, such as a status change with the changes it made.
+A write that had already stored a part does not run again, and it answers as its route does.
+A status change with `include_children` answers `503 WRITE_CONFLICT` with the changes that stand when a later issue meets another write, and the same request goes on after them.
+A create gets the same code where the record of its near-copy refusal may be stored: no issue was created, and the same request can be sent again.
 A repeat under the same key goes on from there only on a route that keeps a recovery point or finishes what is left; on the others it answers the resource as stored now, or `409 KEY_COMMITTED`.
 The reversal of a command (`PUT /api/v2/going-runs/{id}/reversal`) reverses one row at a time and also answers `503 WRITE_CONFLICT` when a later row meets another write: the rows before it stay reversed, and the same request finishes the rest.
 The dashboard and the `dispatch` command send a keyed write that got this answer again under the same key: the dashboard after its backoff, the command after its own pause or `Retry-After`, whichever is longer (`retriesUnderKey`).
