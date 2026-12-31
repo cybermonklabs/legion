@@ -579,3 +579,39 @@ func TestAConsumerDeleteCountsPerformedExpiryEvenWhenSelectionClearFails(t *test
 		})
 	}
 }
+
+func TestAFreshRegistrationThatAdoptedAConsumerDidNotMakeIt(t *testing.T) {
+	t.Parallel()
+	uri, admin := selectionHub(t)
+	_, register := freshDelivery(t, uri)
+	const own, adopts, candidate = "ses_fresh_made", "ses_fresh_adopts", bus.SessionConsumerNamePrefix + "~MADEBYANOTHERLISTENER"
+	if refusal, outcome := register(own); refusal != nil || !outcome.made {
+		t.Fatalf("the registration of %s = %+v, made %t; want the consumer that it created counted as made here", own, refusal, outcome.made)
+	}
+
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable:        candidate,
+		DeliverPolicy:  natsgo.DeliverByStartSequencePolicy,
+		OptStartSeq:    1,
+		AckPolicy:      natsgo.AckExplicitPolicy,
+		FilterSubjects: []string{contracts.LegacyAgentSubject(adopts)},
+		Metadata:       map[string]string{consumernames.LogicalMetadataKey: adopts, bus.SessionIDMetadataKey: adopts},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
+	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(testwait.Context(t), adopts, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+		t.Fatal(err)
+	}
+	refusal, outcome := register(adopts)
+	if names := consumersOf(t, admin, adopts); refusal != nil || !slices.Equal(names, []string{candidate}) {
+		t.Fatalf("the plant did not take: the registration of %s = %+v and left its consumers %q, want %s adopted", adopts, refusal, names, candidate)
+	}
+	if outcome.made {
+		t.Fatalf("the registration that adopted %s counts it as made here: another listener's late update can still change its filter", candidate)
+	}
+}

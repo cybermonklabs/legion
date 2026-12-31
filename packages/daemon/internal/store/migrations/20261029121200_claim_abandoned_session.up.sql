@@ -2,7 +2,7 @@
 --
 -- A claim leaves a session behind in three ways: the provider refused it out of the launch failure
 -- budget and the retry starts a new one, an operator asked for a new one (`legion claims retry
--- --fresh-session`, `legion claims forget-session`), or no session store holds it any more. The
+-- --fresh-session`), or no session store holds it any more. The
 -- session itself is never deleted, so until now the only record of where it went was a line in the
 -- daemon's log: the claim's own session column was blanked and nothing said that an older session
 -- existed (dispatch://INFRA-714, item 4 of the refusal section).

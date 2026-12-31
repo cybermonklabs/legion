@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -38,6 +42,7 @@ type keptPlace struct {
 	names      []keptName
 	text       keptSpan
 	unreadable []byte
+	member     keptSpan
 }
 
 func keptPlacesOf(stored []byte) []keptPlace {
@@ -51,7 +56,7 @@ func keptPlacesOf(stored []byte) []keptPlace {
 var keptMembers = map[string]bool{
 	"outcome": true, "code": true, "error": true,
 	"related": true, "other_projects": true, "title_matches": true, "likely_duplicate": true, "candidates": true,
-	"near_copy_check": true,
+	"near_copy_check": true, "design_gates": true,
 }
 
 func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) error {
@@ -90,6 +95,10 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 			}
 			end := int(decoder.InputOffset())
 			start := end - len(member)
+			whole := keptSpan{before, end}
+			if first {
+				whole.end = afterComma(stored, end)
+			}
 			switch name {
 			case "outcome":
 				result = len(member) > 0 && member[0] == '"'
@@ -102,6 +111,10 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 				if names := keptNameList(member, start, offerReader); len(names) > 0 {
 					offers = append(offers, keptPlace{names: names})
 				}
+			case "design_gates":
+				if names := keptNameList(member, start, nearCopyReader); len(names) > 0 {
+					*places = append(*places, keptPlace{names: names, member: whole})
+				}
 			case "title_matches":
 				if names := keptNameList(member, start, nearCopyReader); len(names) > 0 {
 					nearCopies = append(nearCopies, keptPlace{names: names})
@@ -112,10 +125,7 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 				}
 			case "likely_duplicate":
 				if named, ok := keptNameOf(member, nearCopyReader); ok {
-					named.start, named.end = before, end
-					if first {
-						named.end = afterComma(stored, end)
-					}
+					named.start, named.end = whole.start, whole.end
 					nearCopies = append(nearCopies, keptPlace{names: []keptName{named}})
 				}
 			case "near_copy_check":
@@ -184,18 +194,17 @@ func keptNameOf(value []byte, reader keptReader) (keptName, bool) {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 		Key  string `json:"key"`
+		// A design gate names its issue so.
+		Issue string `json:"issue"`
 	}
 	if json.Unmarshal(value, &item) != nil {
 		return keptName{}, false
 	}
 	if reader == nearCopyReader {
-		return keptName{kind: "issue", id: item.Key, reader: reader}, item.Key != ""
+		key := cmp.Or(item.Key, item.Issue)
+		return keptName{kind: "issue", id: key, reader: reader}, key != ""
 	}
 	return keptName{kind: item.Kind, id: item.ID, reader: reader}, item.Kind != "" && item.ID != ""
-}
-
-func possibleDuplicateText(candidate model.DuplicateCandidate) string {
-	return fmt.Sprintf("possible duplicate of %s: %s", candidate.Key, candidate.Title)
 }
 
 var possibleDuplicateUnreadableText = fmt.Sprintf(
@@ -219,6 +228,10 @@ func answerLessNames(stored []byte, places []keptPlace, readable []bool) []byte 
 			edits = append(edits, edit{keptSpan{place.names[0].start, place.names[0].end}, place.unreadable})
 			continue
 		}
+		if place.member != (keptSpan{}) && !slices.Contains(marks, true) {
+			edits = append(edits, edit{place.member, nil})
+			continue
+		}
 		var kept [][]byte
 		first := -1
 		for index, name := range place.names {
@@ -234,7 +247,7 @@ func answerLessNames(stored []byte, places []keptPlace, readable []bool) []byte 
 			text := possibleDuplicateUnreadableText
 			var candidate model.DuplicateCandidate
 			if first >= 0 && json.Unmarshal(stored[place.names[first].start:place.names[first].end], &candidate) == nil {
-				text = possibleDuplicateText(candidate)
+				text = core.PossibleDuplicateText(candidate)
 			}
 			encoded, _ := json.Marshal(text)
 			edits = append(edits, edit{place.text, encoded})
@@ -257,7 +270,7 @@ select named.place
        then named.kind = 'issue'
             and ` + refs.VisibleKind("issue", "named.id", "$5") + `
             and ` + access.IssueProjectClause("named.id", "$6") + `
-       else ` + refs.VisibleEnd(searchRowKinds, `case named.kind when 'document' then 'artifact' else named.kind end`, "named.id", false, "$4") + `
+       else ` + refs.VisibleEnd(core.SearchRowKinds, `case named.kind when 'document' then 'artifact' else named.kind end`, "named.id", false, "$4") + `
             and case named.kind
               when 'issue' then ` + access.IssueProjectClause("named.id", "$6") + `
               when 'document' then exists (select from artifacts a
@@ -265,7 +278,7 @@ select named.place
               when 'comment' then exists (select from comments c
                 where c.id = ` + store.CastableUUID("named.id") + ` and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$6") + `
                   and ` + refs.StatusCommentBodySQL("c.body", "c.author", "$6") + ` = c.body offset 0)
-              when 'ask' then exists (select from asks k
+              when 'ask' then exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID) + ` k
                 where k.id = ` + store.CastableUUID("named.id") + `
                   and ` + access.ItemOwnerClause("k.issue_key", "coalesce(k.artifact_id, k.block_artifact_id)", "$6") + ` offset 0)
               when 'message' then exists (select from messages m
@@ -277,27 +290,30 @@ select named.place
 // now, and whether the delete of an item it still holds ended it. One snapshot reads the caller's
 // access, the items and the deletes, so an item that the caller loses while they run is left out or
 // is not yet deleted: the answer never tells the caller of its delete.
-func (s *server) heldAnswerNow(r *http.Request, held heldRequestKey) (now heldRequestKey, ended bool, err error) {
+func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now core.HeldRequestKey, ended bool, err error) {
 	ctx := asof.WithoutCut(r.Context())
 	var places []keptPlace
-	if held.kept {
-		places = keptPlacesOf(held.response)
+	if held.Kept {
+		places = keptPlacesOf(held.Response)
+	}
+	if viewer, read := core.ViewerFrom(ctx); read && access.SeesEveryRow(viewer) {
+		places = slices.DeleteFunc(places, func(place keptPlace) bool { return place.member != (keptSpan{}) })
 	}
 	if len(places) == 0 {
-		ended, err = answerEndedByDelete(ctx, s.deps.Store.Pool, held)
+		ended, err = answerEndedByDelete(ctx, s.Deps.Store.Pool, held)
 		return held, ended, err
 	}
-	caller, _, ok := admittedCallerOf(r)
+	caller, _, ok := core.AdmittedCallerOf(r)
 	if !ok {
-		return held, false, errNoAdmittedCaller
+		return held, false, core.ErrNoAdmittedCaller
 	}
-	err = s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err = s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
 		readable, err := readableKeptNames(ctx, tx, caller, places)
 		if err != nil {
 			return err
 		}
 		if slices.Contains(readable, false) {
-			held.response = answerLessNames(held.response, places, readable)
+			held.Response = answerLessNames(held.Response, places, readable)
 		}
 		ended, err = answerEndedByDelete(ctx, tx, held)
 		return err
@@ -306,6 +322,7 @@ func (s *server) heldAnswerNow(r *http.Request, held heldRequestKey) (now heldRe
 }
 
 func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, places []keptPlace) ([]bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	var kinds, ids []string
 	var near []bool
 	for _, place := range places {
@@ -331,4 +348,25 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 		readable[place-1] = true
 	}
 	return readable, nil
+}
+
+// keptAnswerFor is a kept answer less the hidden issues that its own members name. What the stored answer has behind its
+// last brace stays, since the encoder of a cut one leaves it out and the repeat would tell by that that it was cut.
+func (s *server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
+	ctx, stored := r.Context(), held.StoredSuccess()
+	route, mounted := core.MountedRoute(ctx)
+	if stored == nil || !mounted || !core.ViewerHidesRows(ctx) {
+		return held.Response, nil
+	}
+	var cut []byte
+	var err error
+	if _, plan := route.Shape.Response.(model.PlanRecord); plan {
+		cut, err = core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
+	} else {
+		cut, err = (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, *route, stored)
+	}
+	if err != nil || bytes.Equal(cut, stored) {
+		return cut, err
+	}
+	return slices.Concat(cut, stored[bytes.LastIndexByte(stored, '}')+1:]), nil
 }

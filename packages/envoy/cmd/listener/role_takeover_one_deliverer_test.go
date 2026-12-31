@@ -273,8 +273,9 @@ func TestTheRelaySaysItCopiedARoleMessageOnlyWhereItStoredTheCopy(t *testing.T) 
 			}
 			before := len(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(role)))
 			relays := &sessionRelays{cfg: cfg, logger: cfg.logger}
-			taken := relays.takeOverFrame(ctx, reader, "stream-1", bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: marshalListenerEnvelope(t, item),
-				StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}, nil)
+			msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: marshalListenerEnvelope(t, item),
+				StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}
+			taken := relays.takeOverCheckedFrame(ctx, reader, "stream-1", msg, checkedStoredFrame(t, msg.Subject, msg.Data), nil)
 			if !taken.handled || taken.ended {
 				t.Fatalf("the relay handled the message %t and acknowledged it %t, want it handled and its acknowledgement refused", taken.handled, taken.ended)
 			}
@@ -718,12 +719,13 @@ func newRelayBench(b *testing.B) *relayBench {
 		roleDeadLetters:     met.NewCounter("bench_role_dead_letters", "bench"),
 		roleReceipts:        met.NewCounter("bench_role_receipts", "bench"),
 		roleKeptUndecodable: met.NewCounter("bench_role_kept_undecodable", "bench"),
-		publishDeadLetter:   client.PublishStoredAs,
+		publishDeadLetter:   client.PublishOwnNotice,
 		publishExpiryNotice: client.PublishKeptCopyExpiry,
 		keepPublish:         client.PublishStoredAckKeptFor,
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
+		reports:             newTestReportKeeper(b, held),
 		now:                 time.Now,
 		consumerGrant:       &consumerGrantAnswer{},
 	})

@@ -1,0 +1,2 @@
+v2 problem v2 POSITION_INVALID 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#position_invalid","title":"Bad Request","status":400,"detail":"m","code":"POSITION_INVALID","error":"m"}
+v2 v2 POSITION_INVALID 400, v1 none	400	application/json	{}	{"code":"POSITION_INVALID","error":"m"}

@@ -8,6 +8,7 @@ go_library(
         "dedupe.go",
         "env.go",
         "frames.go",
+        "launcheragent.go",
         "reader.go",
         "shimargv.go",
         "totals.go",
@@ -19,6 +20,8 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
+        "//packages/envoy/commitid",
+        "//packages/envoy/launcherwire",
         "//packages/envoy/steprecord",
     ],
 )
@@ -32,6 +35,8 @@ go_test(
         "dedupe_test.go",
         "frames_test.go",
         "keeper_start_test.go",
+        "launcher_last_try_test.go",
+        "launcheragent_test.go",
         "leak_check_test.go",
         "reader_test.go",
         "totals_test.go",
@@ -44,7 +49,9 @@ go_test(
     race = "on",  # keep
     tags = ["x86_64"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/launcherwire",
     ],
 )

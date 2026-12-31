@@ -112,9 +112,7 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	deps := Deps{ServiceToken: serviceTokens(tokens)}
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-of-first"))
 	require.NoError(t, err)
-	want, err := natsgrant.Edge("edge-a", []string{"PRIV"})
-	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour)}, decision)
+	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: edgeAnswer(t, "edge-a", "PRIV"), Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour), Drawn: true}, decision)
 	_, err = Decide(t.Context(), deps, services, serviceRequest("edge-of-second"))
 	requireNotListed(t, err, "service not listed: "+edgeAccount)
 }
@@ -132,10 +130,10 @@ func TestTheNatsCalloutRefusesAnUnnamedIssuer(t *testing.T) {
 
 	decision, err := Decide(t.Context(), deps, services, stepDownRequest("of-second"))
 	require.NoError(t, err, "the user stepdown with a token of the issuer its entry names")
-	require.Equal(t, Decision{Name: "stepdown/" + both, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)}, decision)
+	require.Equal(t, Decision{Name: "stepdown/" + both, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour), Drawn: true}, decision)
 	decision, err = Decide(t.Context(), deps, services, serviceRequest("of-first"))
 	require.NoError(t, err, "the user service with a token of the issuer its entry takes")
-	require.Equal(t, Decision{Name: "jsread/" + both, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)}, decision)
+	require.Equal(t, Decision{Name: "jsread/" + both, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour), Drawn: true}, decision)
 
 	_, err = Decide(t.Context(), deps, services, stepDownRequest("of-first"))
 	requireNotListed(t, err, "service not listed: "+both+" as user stepdown")
@@ -193,7 +191,7 @@ func TestCaptureReadAndJSReadGiveOneKubernetesAccountSeparateGrants(t *testing.T
 
 	jsread, err := Decide(t.Context(), deps, services, serviceRequest("listed"))
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "jsread/" + account, Grant: natsgrant.JSRead(), Expires: expiry}, jsread)
+	require.Equal(t, Decision{Name: "jsread/" + account, Grant: natsgrant.JSRead(), Expires: expiry, Drawn: true}, jsread)
 	require.Contains(t, jsread.Grant.Publish, "$JS.API.STREAM.NAMES")
 	require.NotContains(t, jsread.Grant.Publish, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
 }
@@ -213,6 +211,7 @@ func TestEachAuditKindIsAnsweredWithItsOwnGrantForTheUserItConnectsAs(t *testing
 	as := func(user, token string) Request {
 		req := serviceRequest(token)
 		req.User = user
+		req.Received = now
 		return req
 	}
 	for _, row := range []struct {
@@ -224,16 +223,19 @@ func TestEachAuditKindIsAnsweredWithItsOwnGrantForTheUserItConnectsAs(t *testing
 		{"audit-drill", "of-pods", "audit-drill/" + pods, natsgrant.AuditDrill()},
 		{"audit-drill-control", "of-pods", "audit-drill-control/" + pods, natsgrant.AuditDrillControl()},
 	} {
-		req := as(row.user, row.token)
-		decision, err := Decide(t.Context(), deps, services, req)
-		require.NoError(t, err, "%s as %s", row.token, row.user)
-		require.Equal(t, Decision{Name: row.name, Grant: row.grant, Expires: expiry}, decision)
-		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, decision, nil)
-		require.Nil(t, refused, "%s", row.name)
-		require.Equal(t, row.grant, natsgrant.Permissions{
-			Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny,
-			Subscribe: user.Sub.Allow, SubscribeDeny: user.Sub.Deny,
-		}, "the user issued to %s", row.name)
+		for _, operatorMade := range []bool{false, true} {
+			deps.StreamsOperatorMade = operatorMade
+			req := as(row.user, row.token)
+			decision, err := Decide(t.Context(), deps, services, req)
+			require.NoError(t, err, "%s as %s, streams operator-made: %t", row.token, row.user, operatorMade)
+			require.Equal(t, Decision{Name: row.name, Grant: row.grant, Expires: expiry, Drawn: true}, decision, "streams operator-made: %t", operatorMade)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now, nil)
+			require.Nil(t, refused, "%s, streams operator-made: %t", row.name, operatorMade)
+			require.Equal(t, row.grant, natsgrant.Permissions{
+				Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny,
+				Subscribe: user.Sub.Allow, SubscribeDeny: user.Sub.Deny,
+			}, "the user issued to %s, streams operator-made: %t", row.name, operatorMade)
+		}
 	}
 	_, err = Decide(t.Context(), deps, services, as("audit-drill", "of-reader"))
 	requireNotListed(t, err, "service not listed: "+reader+" as user audit-drill")

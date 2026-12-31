@@ -324,7 +324,31 @@ const listenerTestToken = "listener-test-token"
 
 type listenerProcess struct {
 	*cmdtest.Process
-	port int
+	port   int
+	reader string
+}
+
+func (p *listenerProcess) list(t *testing.T, path string) (int, string) {
+	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
+	return do(t, p.listRequest(t, ctx, path))
+}
+
+func (p *listenerProcess) listInWait(t *testing.T, path string) (int, string, error) {
+	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
+	return doInWait(t, p.listRequest(t, ctx, path))
+}
+
+func (p *listenerProcess) listRequest(t *testing.T, ctx context.Context, path string) *http.Request {
+	t.Helper()
+	request := listenerRequest(t, ctx, p.port, http.MethodGet, path, "")
+	if p.reader != "" {
+		request.Header.Set("Authorization", "Bearer "+p.reader)
+	}
+	return request
 }
 
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {

@@ -57,7 +57,7 @@ func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, 
 		go func() {
 			defer done.Done()
 			request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
-			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, GitHubProxyCaller)), client, nil, cache)
+			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, GitHubProxyCaller)), client, nil, nil, cache)
 		}()
 		testwait.Receive(t, fmt.Sprintf("reader %d to wait in the cache for the shared answer", i), waiter.joined)
 	}
@@ -138,7 +138,7 @@ func cacheRequest(client *githubapp.Client, cache *responseCache, path string) *
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 	request = request.WithContext(githubrate.WithCaller(request.Context(), GitHubProxyCaller))
-	proxyREST(response, request, client, nil, cache)
+	proxyREST(response, request, client, nil, nil, cache)
 	return response
 }
 
@@ -638,7 +638,7 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 	leaderDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx), client, nil, cache)
+		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx), client, nil, nil, cache)
 		leaderDone <- response
 	}()
 	testwait.Receive(t, "the first caller to reach GitHub", entered)
@@ -646,7 +646,7 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 	waiterDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, nil, cache)
+		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, nil, nil, cache)
 		waiterDone <- response
 	}()
 	testwait.Receive(t, "the second caller to join the shared read", waiter.joined)
@@ -716,5 +716,115 @@ func TestProxyCacheBoundsASharedReadNoCallerEnds(t *testing.T) {
 	limits.stall.Store(false)
 	if got := cacheRequest(client, cache, path); got.Code != http.StatusOK || len(fake.seen()) != 1 {
 		t.Fatalf("read after the stalled one ended: status %d body %s, %d upstream reads; want 200 and 1", got.Code, got.Body.String(), len(fake.seen()))
+	}
+}
+
+// Each row reads its paths through one cache at the given times and counts every request GitHub
+// saw (reads, installation lookups and token mints) and every one it charged: all but a 304.
+// GitHub reads a repository's owner and name in any case, so a pull request or an issue in two
+// spellings is one answer, and a refusal in either spelling withdraws it. A commit's check runs
+// and workflow runs keep their spelling: a changed check-runs answer stales the workflow runs of
+// its own spelling only.
+func TestProxyCacheCountsGitHubRequestsForEachSpellingOfARepository(t *testing.T) {
+	t.Parallel()
+	pull := func(repository string) string { return "repos/" + repository + "/pulls/7" }
+	issue := func(repository string) string { return "repos/" + repository + "/issues/9" }
+	checks := func(repository, sha string) string {
+		return "repos/" + repository + "/commits/" + sha + "/check-runs?per_page=100&page=1"
+	}
+	runs := func(repository, sha string) string {
+		return "repos/" + repository + "/actions/runs?head_sha=" + sha + "&per_page=100&page=1"
+	}
+	upperSHA := strings.ToUpper(headSHA)
+	// github is the status GitHub answers the read with, where it does not answer as usual; status
+	// is the proxy's, where it is not 200.
+	type read struct {
+		at             time.Duration
+		path           string
+		github, status int
+	}
+	for _, row := range []struct {
+		name           string
+		reads          []read
+		total, charged int
+	}{
+		{"a pull request in two spellings", []read{{0, pull("acme/web"), 0, 0}, {5 * time.Second, pull("AcMe/WeB"), 0, 0}}, 4, 4},
+		{"an issue in two spellings", []read{{0, issue("AcMe/WeB"), 0, 0}, {5 * time.Second, issue("ACME/WEB"), 0, 0}}, 4, 4},
+		{"a pull request in two spellings 20 seconds apart", []read{{0, pull("AcMe/WeB"), 0, 0}, {20 * time.Second, pull("ACME/WEB"), 0, 0}}, 5, 4},
+		{"a pull request in one spelling", []read{{0, pull("acme/web"), 0, 0}, {5 * time.Second, pull("acme/web"), 0, 0}}, 3, 3},
+		{"a pull request in one spelling 20 seconds apart", []read{{0, pull("acme/web"), 0, 0}, {20 * time.Second, pull("acme/web"), 0, 0}}, 4, 3},
+		{"pull requests of two repositories", []read{{0, pull("acme/web"), 0, 0}, {5 * time.Second, pull("acme/api"), 0, 0}}, 5, 5},
+		{"check runs in two spellings", []read{{0, checks("acme/web", headSHA), 0, 0}, {5 * time.Second, checks("AcMe/WeB", headSHA), 0, 0}}, 5, 5},
+		{"workflow runs in two spellings", []read{{0, runs("acme/web", headSHA), 0, 0}, {5 * time.Second, runs("AcMe/WeB", headSHA), 0, 0}}, 5, 5},
+		{"check runs of a SHA in two cases", []read{{0, checks("acme/web", headSHA), 0, 0}, {5 * time.Second, checks("acme/web", upperSHA), 0, 0}}, 4, 4},
+		{"workflow runs of a head_sha in two cases", []read{{0, runs("acme/web", headSHA), 0, 0}, {5 * time.Second, runs("acme/web", upperSHA), 0, 0}}, 4, 4},
+		{"check runs stale the workflow runs of their spelling", []read{{0, runs("acme/web", headSHA), 0, 0}, {time.Second, checks("acme/web", headSHA), 0, 0}, {2 * time.Second, runs("acme/web", headSHA), 0, 0}}, 5, 4},
+		{"check runs keep the workflow runs of the other spelling", []read{{0, runs("acme/web", headSHA), 0, 0}, {time.Second, checks("AcMe/WeB", headSHA), 0, 0}, {2 * time.Second, runs("acme/web", headSHA), 0, 0}}, 5, 5},
+		{"a repository the App is not installed on, in two spellings", []read{{0, pull("acme/gone"), 0, 404}, {5 * time.Second, pull("AcMe/GoNe"), 0, 404}}, 2, 2},
+		{"a refusal in one spelling, then a read in the other", []read{{0, pull("acme/web"), 0, 0}, {20 * time.Second, pull("AcMe/WeB"), 404, 404}, {21 * time.Second, pull("acme/web"), 0, 0}}, 6, 6},
+		{"a refusal, then a read in the same spelling", []read{{0, pull("acme/web"), 0, 0}, {20 * time.Second, pull("acme/web"), 404, 404}, {21 * time.Second, pull("acme/web"), 0, 0}}, 5, 5},
+		{"a refusal in one spelling, then a GitHub 5xx in the other", []read{{0, pull("acme/web"), 0, 0}, {20 * time.Second, pull("AcMe/WeB"), 404, 404}, {21 * time.Second, pull("acme/web"), 502, 502}}, 6, 6},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			client, fake := newProxyRig(t)
+			for _, name := range []string{"AcMe/WeB", "ACME/WEB", "acme/api"} {
+				fake.installations[name] = 11
+			}
+			var answer, notModified atomic.Int64
+			fake.read = func(w http.ResponseWriter, r *http.Request) {
+				if status := int(answer.Load()); status != 0 {
+					w.WriteHeader(status)
+					fmt.Fprint(w, `{"message":"refused"}`)
+					return
+				}
+				// "", "repos", owner, repo, the rest: GitHub's answer is one for each spelling.
+				parts := strings.SplitN(r.URL.RequestURI(), "/", 5)
+				etag := `"` + strings.ToLower(parts[2]+"/"+parts[3]) + "/" + parts[4] + `"`
+				if r.Header.Get("If-None-Match") == etag {
+					notModified.Add(1)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", etag)
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/check-runs"):
+					fmt.Fprint(w, `{"check_runs":[]}`)
+				case strings.HasSuffix(r.URL.Path, "/actions/runs"):
+					fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
+				default:
+					fmt.Fprint(w, `{"state":"open","title":"Ship it"}`)
+				}
+			}
+			start := time.Now()
+			now := start
+			cache := clockedCache(&now)
+			asked := map[string]bool{}
+			for _, read := range row.reads {
+				now = start.Add(read.at)
+				answer.Store(int64(read.github))
+				asked["/"+read.path] = true
+				want := read.status
+				if want == 0 {
+					want = http.StatusOK
+				}
+				if got := cacheRequest(client, cache, read.path); got.Code != want || got.Body.Len() == 0 {
+					t.Errorf("%s at %s: status %d body %q, want %d", read.path, read.at, got.Code, got.Body.String(), want)
+				}
+			}
+			seen := fake.seen()
+			for _, call := range seen {
+				if fields := strings.Fields(call); !asked[fields[1]] {
+					t.Errorf("GitHub saw %s, which is no path a reader asked for in its own spelling", fields[1])
+				}
+			}
+			total := len(seen) + fake.lookedUp() + fake.minted()
+			charged := total - int(notModified.Load())
+			t.Logf("GitHub saw %d requests and charged %d: %d reads (%d not modified), %d installation lookups, %d token mints",
+				total, charged, len(seen), notModified.Load(), fake.lookedUp(), fake.minted())
+			if total != row.total || charged != row.charged {
+				t.Errorf("GitHub saw %d requests and charged %d, want %d and %d", total, charged, row.total, row.charged)
+			}
+		})
 	}
 }

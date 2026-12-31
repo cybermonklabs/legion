@@ -1,0 +1,23 @@
+package core
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+)
+
+func parseIssueDueDate(raw json.RawMessage) (day *string, provided bool, err error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return nil, Errorf(apicode.DueDateInput, `due_date must be a calendar day "YYYY-MM-DD" or null`)
+		}
+		parsed, err := time.Parse(time.DateOnly, value)
+		if err != nil || parsed.Year() < 1 || parsed.Format(time.DateOnly) != value {
+			return nil, Errorf(apicode.DueDateInput, `due_date must be a calendar day "YYYY-MM-DD" from 0001-01-01 to 9999-12-31 (got %q)`, value)
+		}
+		return &value, nil
+	})
+}

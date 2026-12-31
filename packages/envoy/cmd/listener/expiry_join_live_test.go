@@ -37,6 +37,7 @@ type expiryJoinRig struct {
 	uri             string
 	seed            string
 	machine         string
+	times           *randomTime
 	conn            *natsgo.Conn
 	js              natsgo.JetStreamContext
 	known           *session.KnownSessions
@@ -61,14 +62,16 @@ func newExpiryJoinRig(t *testing.T, standby, leaseFree bool) *expiryJoinRig {
 		}
 	}
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
-	plain, err := url.Parse(server.AdminURL)
+	admin := timedURL(t, server.AdminURL)
+	times, _ := serverTimes.Load(admin)
+	plain, err := url.Parse(admin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	plain.User = nil
 	r := &expiryJoinRig{
 		uri: plain.String(), seed: seed, machine: "box-" + strings.ToLower(t.Name()),
-		conn: testnats.Connect(t, server.AdminURL), binary: moveListenerBinary(t),
+		times: times.(*randomTime), conn: testnats.Connect(t, admin), binary: moveListenerBinary(t),
 		http: newListenerTestHTTPClient(t),
 	}
 	r.js, err = r.conn.JetStream()
@@ -213,6 +216,15 @@ func (r *expiryJoinRig) publishSubject(t *testing.T, subject string) uint64 {
 	return ack.Sequence
 }
 
+func (r *expiryJoinRig) storedAt(t *testing.T, sequence uint64) time.Time {
+	t.Helper()
+	stored, err := r.js.GetMsg(bus.Stream, sequence, natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read when the message at %d was stored: %v", sequence, err)
+	}
+	return stored.Time
+}
+
 func (pod *expiryJoinPod) cycleFinished(t *testing.T, at time.Time) bool {
 	t.Helper()
 	next := pod.firstTick
@@ -222,9 +234,15 @@ func (pod *expiryJoinPod) cycleFinished(t *testing.T, at time.Time) bool {
 	return slices.ContainsFunc(pod.Control.Clock(t).Armed, next.Equal)
 }
 
+func (r *expiryJoinRig) setClock(t *testing.T, pod *expiryJoinPod, at time.Time) {
+	t.Helper()
+	r.times.reach(at)
+	pod.Control.SetClock(t, at)
+}
+
 func (r *expiryJoinRig) cycleAt(t *testing.T, pod *expiryJoinPod, at time.Time) {
 	t.Helper()
-	pod.Control.SetClock(t, at)
+	r.setClock(t, pod, at)
 	testwait.Eventually(t, "the presence cycle to finish and arm its next tick", func() bool {
 		return pod.cycleFinished(t, at)
 	})
@@ -276,6 +294,10 @@ func (r *expiryJoinRig) place(t *testing.T) session.ExpiryWalk {
 		t.Fatalf("read the shared walk place: found %t, %v", found, err)
 	}
 	return place
+}
+
+func expiryWalkLeaseEnd(place session.ExpiryWalk) time.Time {
+	return time.UnixMilli(place.StoredAt).Add(expiryWalkLease)
 }
 
 func (r *expiryJoinRig) expire(t *testing.T, through uint64) {
@@ -385,25 +407,31 @@ func TestExpiryJoinDeadWalkerIsReplacedAtItsExistingLease(t *testing.T) {
 	r.registration(t, r.standby, two, nil)
 	first := r.publish(t, one)
 	joinFrameAt(t, firstHost, first)
-	at := r.active.Control.Clock(t).Now.Add(walkedAge)
-	r.cycleAt(t, r.active, at)
-	r.requireOwed(t, one, first)
+	r.times.pass(presenceInterval)
 	second := r.publish(t, two)
 	joinFrameAt(t, secondHost, second)
+	at := r.storedAt(t, second).Add(48*time.Hour - time.Second)
+	r.cycleAt(t, r.active, at)
+	r.requireOwed(t, one, first)
+	held := r.place(t)
+	if held.Through != first || held.StoredAt < at.UnixMilli() || held.StoredAt > r.times.now().UnixMilli() {
+		t.Fatalf("the walker's cycle at %s left the place at %+v, want it at the first message at %d and stored at the server's time of that cycle", at, held, first)
+	}
+	leaseEnd := expiryWalkLeaseEnd(held)
 	r.active.Signal(t, syscall.SIGKILL)
 	r.active.WaitExit(t, "SIGKILL")
 	awaitRelaying(t, r.standby.Listener, []bool{true})
-	r.cycleAt(t, r.standby, at.Add(expiryWalkLease-presenceInterval-time.Millisecond))
-	if place := r.place(t); place.Through != first || place.StoredAt != at.UnixMilli() {
-		t.Fatalf("the replacement changed the place under the dead walker's existing lease: %+v", place)
+	r.cycleAt(t, r.standby, leaseEnd.Add(-presenceInterval-time.Millisecond))
+	if place := r.place(t); place != held {
+		t.Fatalf("by %s the replacement changed the place under the dead walker's existing lease, which ends at %s: before %+v, after %+v", r.times.now(), leaseEnd, held, place)
 	}
-	r.cycleAt(t, r.standby, at.Add(expiryWalkLease))
+	r.cycleAt(t, r.standby, leaseEnd)
 	r.requireOwed(t, two, second)
 	if place := r.place(t); place.Through < second {
 		t.Fatalf("the replacement did not pass the second message at the existing lease's end: %+v", place)
 	}
 	r.expire(t, second)
-	r.cycleAt(t, r.standby, at.Add(expiryWalkLease+presenceInterval))
+	r.cycleAt(t, r.standby, leaseEnd.Add(presenceInterval))
 	r.requireLost(t, two, second)
 	key := r.notice(t, r.standby, two)
 	r.requireReport(t, two, key, second)
@@ -421,7 +449,7 @@ func TestExpiryJoinStandbyAsksNoPositionDuringTheActiveFirstPull(t *testing.T) {
 	t.Cleanup(query.Release)
 	before := r.place(t)
 	at := r.standby.Control.Clock(t).Now.Add(walkedAge)
-	r.standby.Control.SetClock(t, at)
+	r.setClock(t, r.standby, at)
 	testwait.Eventually(t, "the standby to finish its cycle without asking for a consumer position", func() bool {
 		if query.Requests() != 0 {
 			t.Fatalf("the standby asked for a consumer position while the active relay waited for its first pull: %d queries", query.Requests())
@@ -479,7 +507,7 @@ func TestExpiryJoinReceiveTermLostBetweenWindowsStopsPositionQueries(t *testing.
 	}
 	r.expire(t, lost)
 	cycleAt := at.Add(presenceInterval)
-	r.active.Control.SetClock(t, cycleAt)
+	r.setClock(t, r.active, cycleAt)
 	testwait.Eventually(t, "the first full window of position reads to wait at the wire", func() bool {
 		return len(slices.DeleteFunc(slices.Clone(queries), func(query *testnats.Withheld) bool { return query.Requests() == 0 })) == expiryPositionReadsAtOnce
 	})
@@ -540,7 +568,7 @@ func expiryJoinWalkTermLoss(t *testing.T, regain bool) {
 		queries[i] = walker.requests.Withhold(causeInfoSubject(fixedConsumerName(t, sessionID)), "")
 		t.Cleanup(queries[i].Release)
 	}
-	walker.Control.SetClock(t, at)
+	r.setClock(t, walker, at)
 	testwait.Eventually(t, "the first recipient window to wait at the wire", func() bool {
 		return len(slices.DeleteFunc(slices.Clone(queries), func(query *testnats.Withheld) bool { return query.Requests() == 0 })) == expiryWalkReadAhead
 	})
@@ -563,15 +591,17 @@ func expiryJoinWalkTermLoss(t *testing.T, regain bool) {
 		}
 	}
 	r.awaitCycleWithoutQuery(t, walker, at, queries[unasked])
-	if place := r.place(t); place.Through >= lost {
+	place := r.place(t)
+	if place.Through >= lost {
 		t.Fatalf("the interrupted walker passed a message before all its recipients were recorded: %+v, message %d", place, lost)
 	}
-	r.cycleAt(t, r.active, at.Add(expiryWalkLease))
+	leaseEnd := expiryWalkLeaseEnd(place)
+	r.cycleAt(t, r.active, leaseEnd)
 	for _, sessionID := range sessions {
 		r.requireOwed(t, sessionID, lost)
 	}
 	r.expire(t, lost)
-	r.cycleAt(t, r.active, at.Add(expiryWalkLease+presenceInterval))
+	r.cycleAt(t, r.active, leaseEnd.Add(presenceInterval))
 	r.requireLost(t, sessions[unasked], lost)
 	key := r.notice(t, r.active, sessions[unasked])
 	r.requireReport(t, sessions[unasked], key, lost)
@@ -631,7 +661,7 @@ func TestExpiryJoinLosingTermStopsReadsThroughDeletedNumbers(t *testing.T) {
 	t.Cleanup(first.Release)
 	t.Cleanup(next.Release)
 	at := r.active.Control.Clock(t).Now.Add(walkedAge)
-	r.active.Control.SetClock(t, at)
+	r.setClock(t, r.active, at)
 	testwait.Receive(t, "the read through the first deleted number to wait", first.Held())
 	after := r.active.Control.Seq(t)
 	cutMoveLease(t, r.active.lease, r.active.instance)

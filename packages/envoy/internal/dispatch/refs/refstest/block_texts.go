@@ -161,7 +161,7 @@ func writeSeededVersions(t testing.TB, database *store.Store, documents []Seeded
 		t.Fatalf("seed the history's indexed versions: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, text)
+		insert into document_block_text_store (artifact_id, block_id, version, kept_text)
 		select * from unnest($1::uuid[], $2::text[], $3::int[], $4::text[])
 	`, ids, blocks, numbers, texts); err != nil {
 		t.Fatalf("seed the history's texts: %v", err)

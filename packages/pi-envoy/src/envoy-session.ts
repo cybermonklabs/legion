@@ -2,9 +2,22 @@ import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
+import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
 import type { SubscribeResult } from "@legion/envoy-client/transport";
+import {
+  ChildRefusedError,
+  type ChildRefusal,
+  childRefusalOf,
+  isChildRefusal,
+} from "./ended-subagent-mail";
+import type { FollowSaves } from "./follow-saves";
 
 type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | "streamSeq">;
+
+type SubagentDirectRender = RenderInboundResult & {
+  readonly subagentIdentity?: HandledIdentity;
+  readonly mayBeRepeat?: boolean;
+};
 
 export interface SubagentTopicTarget {
   readonly topics: Map<string, number>;
@@ -12,25 +25,35 @@ export interface SubagentTopicTarget {
   /** `writtenLate` is called when the message is written after the returned promise rejected. */
   readonly deliver: (
     frame: SubagentTopicFrame,
-    direct?: RenderInboundResult,
-    writtenLate?: () => void
+    direct?: SubagentDirectRender,
+    writtenLate?: () => Promise<void>
   ) => void | Promise<void>;
+  readonly notice?: (text: string) => void;
 }
 
 export interface SubagentTopicRelay {
   subscribe(
     target: SubagentTopicTarget,
-    topics: readonly string[]
+    topics: readonly string[],
+    saves?: FollowSaves
   ): Promise<{
     readonly answer: SubscribeResult;
     readonly added: string[];
     readonly already: string[];
     readonly refused: string[];
   }>;
-  directAddress(target: SubagentTopicTarget, childID: string): Promise<string | undefined>;
+  directAddress(
+    target: SubagentTopicTarget,
+    childID: string,
+    saves?: FollowSaves
+  ): Promise<string | undefined>;
   attachDirect(target: SubagentTopicTarget, childID: string): void;
   detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
-  unsubscribe(target: SubagentTopicTarget, topics: readonly string[]): Promise<string[]>;
+  unsubscribe(
+    target: SubagentTopicTarget,
+    topics: readonly string[],
+    saves?: FollowSaves
+  ): Promise<string[]>;
 }
 
 interface EnvoySessionRecord {
@@ -160,12 +183,15 @@ interface MainWorkerDirectLink {
 
 type WorkerDirectLinks = Map<string, MainWorkerDirectLink | null>;
 
-type DirectResult = { readonly value: string } | { readonly error: string };
+type DirectResult =
+  | { readonly value: string }
+  | { readonly error: string; readonly childRefusal?: ChildRefusal | undefined };
 type DirectWaiters = Map<number, PromiseWithResolvers<string>>;
 
 const WORKER_ADDRESS_MS = 10_000;
 const WORKER_DELIVERY_MS = 5_000;
 const WORKER_CLOSE_MS = 1_000;
+const LINK_CLOSED = "the worker reply link closed";
 
 function isRequestID(id: unknown): id is number {
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
@@ -221,12 +247,14 @@ function acceptDirectResult(data: unknown, kind: string, waiters: DirectWaiters)
   const waiter = waiters.get(requestID);
   if (waiter === undefined) return;
   waiters.delete(requestID);
-  if (typeof error === "string") waiter.reject(new Error(error));
-  else if (typeof value === "string") waiter.resolve(value);
+  const refusal = "childRefusal" in data ? data.childRefusal : undefined;
+  if (typeof error === "string") {
+    waiter.reject(isChildRefusal(refusal) ? new ChildRefusedError(refusal) : new Error(error));
+  } else if (typeof value === "string") waiter.resolve(value);
 }
 
-function rejectDirectWaiters(waiters: DirectWaiters): void {
-  for (const waiter of waiters.values()) waiter.reject(new Error("the worker reply link closed"));
+function rejectDirectWaiters(waiters: DirectWaiters, error: Error): void {
+  for (const waiter of waiters.values()) waiter.reject(error);
   waiters.clear();
 }
 
@@ -235,14 +263,14 @@ async function waitForDirectResult(
   requestID: number,
   send: () => void,
   timeoutMs: number,
-  timeoutMessage: string,
+  timedOut: () => Error,
   late?: PromiseWithResolvers<string>
 ): Promise<string> {
   const waiter = Promise.withResolvers<string>();
   waiters.set(requestID, waiter);
   const timer = setTimeout(() => {
     if (late !== undefined) waiters.set(requestID, late);
-    waiter.reject(new Error(timeoutMessage));
+    waiter.reject(timedOut());
   }, timeoutMs);
   try {
     send();
@@ -254,7 +282,10 @@ async function waitForDirectResult(
 }
 
 function directError(error: unknown): DirectResult {
-  return { error: error instanceof Error ? error.message : String(error) };
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    childRefusal: childRefusalOf(error),
+  };
 }
 
 function isDirectFrame(frame: unknown): frame is SubagentTopicFrame {
@@ -272,7 +303,7 @@ function isDirectFrame(frame: unknown): frame is SubagentTopicFrame {
   );
 }
 
-function isDirectRender(render: unknown): render is RenderInboundResult {
+function isDirectRender(render: unknown): render is SubagentDirectRender {
   return (
     typeof render === "object" &&
     render !== null &&
@@ -281,6 +312,9 @@ function isDirectRender(render: unknown): render is RenderInboundResult {
     "content" in render &&
     typeof render.content === "string" &&
     !("delivery" in render && render.delivery !== undefined) &&
+    (!("subagentIdentity" in render) ||
+      HandledIdentitySchema.safeParse(render.subagentIdentity).success) &&
+    (!("mayBeRepeat" in render) || typeof render.mayBeRepeat === "boolean") &&
     "envelope" in render &&
     typeof render.envelope === "object" &&
     render.envelope !== null &&
@@ -313,7 +347,8 @@ function openMainWorkerDirectLink(
       }
       const requestID = ++nextDelivery;
       const late = Promise.withResolvers<string>();
-      late.promise.then(writtenLate, () => undefined);
+      const end = late.promise.then(writtenLate);
+      end.catch(() => undefined);
       await waitForDirectResult(
         pending,
         requestID,
@@ -325,14 +360,14 @@ function openMainWorkerDirectLink(
             render,
           }),
         WORKER_DELIVERY_MS,
-        "the worker did not write its direct Envoy message in time",
+        () => new ChildRefusedError("at-work", end),
         late
       );
     },
   };
   const stop = () => {
     open = false;
-    rejectDirectWaiters(pending);
+    rejectDirectWaiters(pending, new ChildRefusedError("stopped-unanswered"));
   };
   const link: MainWorkerDirectLink = {
     owner,
@@ -470,7 +505,7 @@ export function createWorkerDirectReplyLink(
       message.requestID,
       () => discovery.postMessage(message),
       timeoutMs,
-      `the main thread did not answer the worker's ${kind} request in time`
+      () => new Error(`the main thread did not answer the worker's ${kind} request in time`)
     );
   };
   try {
@@ -484,10 +519,10 @@ export function createWorkerDirectReplyLink(
     address: () =>
       closing === undefined
         ? ask("direct-address", WORKER_ADDRESS_MS)
-        : Promise.reject(new Error("the worker reply link closed")),
+        : Promise.reject(new Error(LINK_CLOSED)),
     close: () =>
       (closing ??= (async () => {
-        rejectDirectWaiters(pending);
+        rejectDirectWaiters(pending, new Error(LINK_CLOSED));
         // The parent stops listening at the close, so each answer goes out before it.
         await Promise.allSettled(answering);
         try {

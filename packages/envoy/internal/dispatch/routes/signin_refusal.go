@@ -5,15 +5,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
 func writeSignInRefusal(w http.ResponseWriter, req *http.Request, err error) {
 	if !accesslog.ClosedByClient(w, err) {
 		if code, _ := identity.Refusal(err); code.V1Status() >= http.StatusInternalServerError {
-			slog.Warn("dispatch: caller lookup failed", "route", accesslog.RouteOf(req.Context()), "code", code.V1Name(), "error", docs.LoggedFault(err))
+			slog.Warn("dispatch: caller lookup failed", append([]any{"route", accesslog.RouteOf(req.Context()), "code", code.V1Name()}, apirefusal.LogFields(err)...)...)
 		}
 	}
-	identity.WriteError(w, err)
+	identity.WriteError(w, req, routeRefusalForm(req), err)
 }

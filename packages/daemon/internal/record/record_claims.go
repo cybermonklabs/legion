@@ -60,15 +60,22 @@ type WaitingStart struct {
 }
 
 type RoleRunKey struct {
-	token  claim.Token
-	issue  string
-	role   claim.Role
-	starts uint64
-	others uint64
+	token     claim.Token
+	issue     string
+	role      claim.Role
+	starts    uint64
+	others    uint64
+	allStarts bool
 }
 
 func RunKey(token claim.Token, issue Issue, role claim.Role) RoleRunKey {
 	return RoleRunKey{token: token, issue: issue.Key, role: role, starts: issue.GenerationOf("start", role), others: issue.Generation}
+}
+
+// AllStartGenerations includes starts the outbox can convert into release recovery.
+func (k RoleRunKey) AllStartGenerations() RoleRunKey {
+	k.allStarts = true
+	return k
 }
 
 func (k RoleRunKey) Token() claim.Token { return k.token }

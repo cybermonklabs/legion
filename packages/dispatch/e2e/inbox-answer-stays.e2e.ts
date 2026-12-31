@@ -1,4 +1,6 @@
 /** @stack real a session's reply arrives while the reader is about to answer. */
+import type { Locator } from "@playwright/test";
+
 import {
   createAsk,
   createComment,
@@ -21,6 +23,7 @@ import { setModelRules } from "./fake-model-helpers";
 import { frameAndTask } from "./focus";
 import { inboxPane, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
+import { inboxRead } from "./pick-writes";
 import { expect, test } from "./test";
 
 for (const width of [390]) {
@@ -252,12 +255,18 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   await hand.grab();
   await page.keyboard.press("r");
   await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+  await expect(hand.question).toHaveAttribute("data-ask-wording", "saved");
   await expect(hand.question).toContainText(longer);
   await expect(hand.question.getByRole("img", { name: "Flip rate" })).toHaveJSProperty(
     "naturalWidth",
     1
   );
   await frameAndTask(page);
+  await expect
+    .poll(() => cardAtRest(hand.card), {
+      message: "the question and options boxes reach the height of their rewritten words",
+    })
+    .toBe("at rest");
   const pane = inboxPane(page);
   const answer = pane.locator(`[data-ask-card="${seeded.askId}"] [data-ask-action]`);
   await expect(answer).toBeInViewport();
@@ -269,6 +278,38 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
   expect(Math.abs(after - before), "the later reply leaves Answer in place").toBeLessThanOrEqual(1);
 });
+
+function cardAtRest(card: Locator): Promise<string> {
+  return card.evaluate((root) => {
+    const easing = root
+      .getAnimations({ subtree: true })
+      .some((ease) => ease instanceof CSSTransition && ease.transitionProperty === "height");
+    if (easing) return "a height eases in the card";
+    const boxes = [
+      ["question", root.querySelector("[data-ask-question]")],
+      ["options", root.querySelector("[data-ask-option]")?.closest("fieldset")?.parentElement],
+    ] as const;
+    for (const [name, box] of boxes) {
+      const words = box?.firstElementChild;
+      if (box == null || words == null) return `the card draws no ${name} box`;
+      const inside = window.getComputedStyle(words);
+      const around = window.getComputedStyle(box);
+      const edges = [
+        inside.marginTop,
+        inside.marginBottom,
+        around.paddingTop,
+        around.paddingBottom,
+        around.borderTopWidth,
+        around.borderBottomWidth,
+      ].reduce((sum, edge) => sum + (Number.parseFloat(edge) || 0), 0);
+      const natural = words.getBoundingClientRect().height + edges;
+      if (Math.abs(box.getBoundingClientRect().height - natural) > 0.5) {
+        return `the ${name} box is not at the height of its words`;
+      }
+    }
+    return "at rest";
+  });
+}
 
 // SLOW(>=2s): hold stale reads while the asker changes the question, then receive a reply.
 // If this test fails because it is brittle, delete it.
@@ -289,12 +330,12 @@ test("a reply preserves Answer after the question-changed warning appears", asyn
   await card.getByRole("radio", { name: "Ship" }).check();
   let holding = true;
   const held: (() => void)[] = [];
-  await page.route("**/api/v1/**", async (route) => {
+  await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     if (
       holding &&
       route.request().method() === "GET" &&
-      (url.pathname.startsWith("/api/v1/inbox") || url.pathname.includes(ask.id))
+      (inboxRead(url) || url.pathname.includes(ask.id))
     ) {
       const release = Promise.withResolvers<void>();
       held.push(release.resolve);
@@ -340,9 +381,9 @@ test("a reply preserves Answer after the question-changed warning appears", asyn
 const LONG_REPLY = "The mirror holds every ledger row, and the audit reads each one. ".repeat(8);
 
 for (const width of [1280]) {
-  // SLOW(>=2s): seed two read replies, then wait for the third, which folds the first.
+  // SLOW(>=2s): seed four read replies, two of them folded, then wait for the fifth to land.
   // If this test fails because it is brittle, delete it.
-  test(`a reply that folds a longer one keeps Answer still at the column's top at ${width}px`, async ({
+  test(`a landing reply folds a longer one away no more and keeps Answer still at the column's top at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 1500 });
@@ -353,13 +394,15 @@ for (const width of [1280]) {
       { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
       asSession()
     );
-    await createComment(issue.key, { ask_id: ask.id, body: LONG_REPLY }, asSession());
-    const second = await createComment(
+    for (const body of ["First note.", "Second note.", LONG_REPLY]) {
+      await createComment(issue.key, { ask_id: ask.id, body }, asSession());
+    }
+    const newest = await createComment(
       issue.key,
       { ask_id: ask.id, body: "The mirror is ready." },
       asSession()
     );
-    await markThreadRead(ask.id, second.created_at);
+    await markThreadRead(ask.id, newest.created_at);
     await page.goto(`/?item=${encodeURIComponent(ask.id)}&assignee=everyone`);
     const pane = inboxPane(page);
     const card = pane.locator(`[data-ask-card="${ask.id}"]`);
@@ -367,19 +410,32 @@ for (const width of [1280]) {
     await card.getByRole("radio", { name: "Ship" }).check();
     await expect.poll(() => paneScroller(page).evaluate((element) => element.scrollTop)).toBe(0);
     const answer = card.getByRole("button", { name: "Answer", exact: true });
+    const fold = card.getByRole("button", { name: /earlier repl/ });
+    const longReply = card.getByText("The mirror holds every ledger row").first();
+    const readReply = card.getByText("The mirror is ready.", { exact: true });
+    await expect(fold).toHaveText("Show 2 earlier replies");
     await expect(answer).toBeInViewport();
-    const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
+    await expect(longReply).toBeVisible();
+    await expect(readReply).toBeVisible();
+    const top = (element: Element) => element.getBoundingClientRect().top;
+    const answerBefore = await answer.evaluate(top);
+    const readBefore = await readReply.evaluate(top);
     await createComment(
       issue.key,
       { ask_id: ask.id, body: "The ledger is ready too." },
       asSession()
     );
-    await expect(card.getByRole("button", { name: "Show 1 earlier reply" })).toBeVisible();
+    await expect(card.getByText("The ledger is ready too.", { exact: true })).toBeVisible();
+    await expect(fold).toHaveText("Show 2 earlier replies");
+    await expect(longReply).toBeVisible();
     await frameAndTask(page);
-    const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
     expect(
-      Math.abs(after - before),
-      "the folding reply leaves Answer in place"
+      Math.abs((await readReply.evaluate(top)) - readBefore),
+      "the landing reply leaves the replies above it in place"
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs((await answer.evaluate(top)) - answerBefore),
+      "the landing reply leaves Answer in place"
     ).toBeLessThanOrEqual(1);
   });
 }

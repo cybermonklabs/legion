@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -29,11 +30,7 @@ func expectedCovers(source []pgmigrate.Migration, through int) []pgmigrate.Cover
 	return covers
 }
 
-// checkCoverage holds baseline's manifest to the pinned input prefix: expectedCovers of source, the
-// set of the commit it was cut from with the applied texts its pinned driver reports, through the
-// manifest's highest version. The manifest names each of those once, as expectedCovers pins it,
-// and nothing else; and the baseline's version is above every version of source.
-func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) []finding {
+func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration, declared []guard) []finding {
 	covers := baseline.Baseline.Covers
 	if len(covers) == 0 {
 		return []finding{{"coverage", fmt.Sprintf("the baseline %s names no file", baseline.Name)}}
@@ -44,6 +41,7 @@ func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) [
 			findings = append(findings, finding{"coverage", fmt.Sprintf("version %d of the source commit's set (%s) is not below the baseline's version %d", m.Version, m.Name, baseline.Version)})
 		}
 	}
+	held := pgmigrate.Statements(baseline.SQL)
 	named := map[int]pgmigrate.Covered{}
 	for _, c := range covers {
 		named[c.Version] = c
@@ -57,6 +55,15 @@ func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) [
 			findings = append(findings, finding{"coverage", fmt.Sprintf("the manifest names no version %d, a file of the source commit's set through the cut; want %s", pinned.Version, pinned.Line())})
 		case got != pinned:
 			findings = append(findings, finding{"coverage", fmt.Sprintf("the manifest pins %s; the source commit's runner records %s", got.Line(), pinned.Line())})
+		}
+	}
+	repeated, err := guardStatements(source, covers[len(covers)-1].Version, declared)
+	if err != nil {
+		findings = append(findings, finding{"coverage", err.Error()})
+	}
+	for _, statement := range repeated {
+		if !slices.Contains(held, statement) {
+			findings = append(findings, finding{"coverage", fmt.Sprintf("the baseline does not repeat a statement whose work no dump carries: %s", statement)})
 		}
 	}
 	for _, c := range covers {

@@ -38,7 +38,7 @@ type Verdict struct {
 func (g *Gate) Decide(ctx context.Context, person string) Verdict {
 	until, err := g.checkUntil(ctx, person)
 	kind, words := decode(err)
-	return Verdict{Kind: kind, Person: person, Until: until, Err: err, words: words, requireDeadline: g != nil && g.requireDeadline}
+	return Verdict{Kind: kind, Person: person, Until: until, Err: err, words: words, requireDeadline: g != nil && g.access.RequireDeadline}
 }
 
 func decode(err error) (Kind, string) {

@@ -13,10 +13,11 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
-import { controlBar } from "../../__tests__/chips-line";
+import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
   answerPriorityPatches,
   PRIORITY_DESCRIPTION_CHANGED,
@@ -680,6 +681,28 @@ test("the first priority added from the empty page leaves the keyboard focus on 
   expect(document.activeElement).toBe(tableNewPriority());
 });
 
+test("the first priority added from the empty page leaves the keyboard focus on More where the table's bar is narrower than 640 px", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const restore = layOutBar({ width: 342 });
+  try {
+    const view = page(EMPTY);
+    await screen.findByText(EMPTY_SAID);
+    const held = Promise.withResolvers<Priority>();
+    view.create.mockImplementation(() => held.promise);
+    await addFromEmptyPage(user, "First");
+    await landFirst(view, held);
+    const bar = controlBar(
+      "the priorities table",
+      screen.getByRole("region", { name: "Priorities" })
+    );
+    await waitFor(() => expect(within(bar).getByRole("button", { name: "More" })).toHaveFocus());
+  } finally {
+    restore();
+    sizes.restore();
+  }
+});
+
 test("a first priority whose Add the reader stopped, read made after it, leaves the keyboard focus on the table's New priority", async () => {
   await onFakeClock(async () => {
     const user = userOnFakeClock();
@@ -1083,9 +1106,10 @@ test("a blank title keeps the New priority form open and the focus in its title 
   const submits = mock();
   form.addEventListener("submit", submits);
   await user.tab();
+  expect(within(form).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await user.click(add);
   expect(add).toHaveFocus();
   await user.keyboard("{Enter}");
-  await user.click(add);
   expect(submits).not.toHaveBeenCalled();
   expect(screen.getByRole("form", { name: "New priority" })).toBe(form);
   expect(create).not.toHaveBeenCalled();
@@ -1094,6 +1118,8 @@ test("a blank title keeps the New priority form open and the focus in its title 
   expect(add).not.toHaveAttribute("aria-disabled");
   expect(add).toHaveAccessibleDescription("");
   expect(add).not.toHaveAttribute("title");
+  await user.tab();
+  expect(add).toHaveFocus();
   await user.click(add);
   expect(submits).toHaveBeenCalledTimes(1);
 });

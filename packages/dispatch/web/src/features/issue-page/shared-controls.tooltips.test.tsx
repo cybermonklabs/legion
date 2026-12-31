@@ -268,6 +268,7 @@ function answerDefaults(stalledSeen?: number): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   const stalled = listed(STALLED_SESSION, "Reviewer", "unresponsive");
   const registry = [
     listed(LIVE_SESSION, "Implementer"),
@@ -588,7 +589,7 @@ const MOUNTS: readonly Mount[] = [
     outside: documentEditor,
     settle: async (view) => {
       await within(view.container).findByRole("button", {
-        name: "Rebuild from the latest version",
+        name: "Rebuild this document",
       });
     },
   },

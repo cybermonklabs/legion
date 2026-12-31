@@ -1,15 +1,16 @@
 kind: Changed
 body: |-
-    The listener's durable consumer now allows 200 deliveries of a message, up from 20. The server
-    counts the deliveries it sends to a connection that died without closing. At the durable's new
-    ack wait of 6 s, 20 of them would take two minutes, and the server would then drop the message
-    with no line in a log. The listener itself still stops at 20 deliveries, once its receive term
-    is five minutes old: it acknowledges the message and logs a WARN, which is
-    `listener ended a message whose last try failed` for a failed hand-off to Legion or a failed
-    delivery to a live session. In a younger term, such as that of a pod that took over from a lost
-    node, a message with 20 deliveries or more that has to go back waits 30 s and is tried again. A
-    roll back to an older build sets the limit to 20 again, and the server then drops each waiting
-    message that already has 20 deliveries or more.
+    The listener's durable consumer no longer has a limit at the server on the deliveries of a
+    message, where it was 20. The server counts the deliveries it sends to a connection that
+    died without closing. At the durable's new ack wait of 6 s, 20 of them would take two
+    minutes, and the server would then drop the message with no line in a log. The listener
+    itself still stops at 20 deliveries, once its receive term is five minutes old: it
+    acknowledges the message and logs a WARN, which is `listener ended a message whose last try
+    failed` for a failed hand-off to Legion or a failed delivery to a live session. In a younger
+    term, such as that of a pod that took over from a lost node, a message with 20 deliveries or
+    more that has to go back waits 30 s and is tried again. A roll back to an older build sets a
+    limit at the server again, 200, or 20 where that build has no delivery lease, and the server
+    then drops each waiting message that already has that many deliveries.
 time: 2026-12-27T17:20:00.000000000Z
 custom:
     Issue: pr2404

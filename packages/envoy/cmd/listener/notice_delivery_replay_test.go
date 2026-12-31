@@ -396,6 +396,7 @@ func replayNoticeTakeover(t *testing.T, rig *copiesRig, eventID string, keep tim
 
 func replayNoticeAtKeepEnd(t *testing.T, rig *copiesRig, eventID string, keep time.Duration) uint64 {
 	t.Helper()
+	awaitKeptHandoversIdle(t, rig.deps.delivery, noticeReplayRole)
 	rig.sweepPass()
 	lane := keptLane{role: noticeReplayRole, keepFor: keep}
 	head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, lane)

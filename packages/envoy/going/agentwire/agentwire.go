@@ -187,34 +187,6 @@ type Answer struct {
 	Body  json.RawMessage `json:"body,omitempty"`
 }
 
-const (
-	CodeUnauthorized       = "UNAUTHORIZED"
-	CodeVersion            = "VERSION_UNSUPPORTED"
-	CodeBadRequest         = "BAD_REQUEST"
-	CodeTooLarge           = "TOO_LARGE"
-	CodeStaleLease         = "STALE_LEASE"
-	CodeUnknownTool        = "UNKNOWN_TOOL"
-	CodeWriteNotApproved   = "WRITE_NOT_APPROVED"
-	CodeRowWaits           = "ROW_WAITS"
-	CodeRowSkipped         = "ROW_SKIPPED"
-	CodeCallRefused        = "CALL_REFUSED"
-	CodeCallChanged        = "CALL_CHANGED"
-	CodeCallUnknown        = "CALL_UNKNOWN"
-	CodeCallPanicked       = "CALL_PANICKED"
-	CodeCallFailed         = "CALL_FAILED"
-	CodeCallBudget         = "CALL_BUDGET"
-	CodeTimeBudget         = "TIME_BUDGET"
-	CodeBlockRefused       = "BLOCK_REFUSED"
-	CodeGrantEnded         = "GRANT_ENDED"
-	CodeSignInUnavailable  = "SIGN_IN_UNAVAILABLE"
-	CodeRepositoryUnmapped = "GITHUB_REPOSITORY_UNMAPPED"
-	CodeGitHubUnavailable  = "GITHUB_UNAVAILABLE"
-	CodeAddressUnseen      = "WEB_ADDRESS_UNSEEN"
-	CodeAddressRefused     = "WEB_ADDRESS_REFUSED"
-	CodeWebFailed          = "WEB_READ_FAILED"
-	CodeInternal           = "INTERNAL"
-)
-
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -272,10 +244,6 @@ type ClaimedRun struct {
 }
 
 const EarlierTurns = 8
-
-const RunNewIssue = "new_issue"
-
-var RunKinds = []string{RunNewIssue}
 
 type Turn struct {
 	Run   string   `json:"run"`

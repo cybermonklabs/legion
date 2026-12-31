@@ -704,7 +704,7 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 	}
 	var sees []string
 	var restricted, private, listed bool
-	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil)).Scan(&sees, &restricted, &private, &listed); err != nil {
+	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil), false).Scan(&sees, &restricted, &private, &listed); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(sees, []string{corpus.LargestProject}) {
@@ -761,21 +761,44 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	const issues = 2*derivedBatch + derivedBatch/2
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Scale(issues), issues)
+}
+
+// AccessTree's seed fills the same three tables the same way, for trees that cross from a public
+// project into a private one, where Scale's hold one project.
+func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree, 939)
+}
+
+// Production's seed fills the same three tables the same way. Tenth is its shape at a tenth of its
+// size, with 25 projects and parents in other projects.
+func TestATenthSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Tenth, tenthIssues)
+}
+
+func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issues int) {
+	t.Helper()
 	type written struct {
 		resolved, members, titles, triggers, counts []string
 	}
-	write := func(inBatches bool) written {
-		l := scaleLayout(issues)
+	write := func(t *testing.T, inBatches bool) written {
+		t.Helper()
+		l, err := layoutOf(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !l.derivedInBatches {
-			t.Fatal("Scale's layout does not fill its derived tables in batches")
+			t.Fatalf("the layout of %s does not fill its derived tables in batches", profile)
 		}
 		l.derivedInBatches = inBatches
 		database := storetest.Open(t)
 		started := time.Now()
-		if _, err := seed(t.Context(), database.Pool, Scale(issues), l); err != nil {
+		if _, err := seed(t.Context(), database.Pool, profile, l); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("seeded %s, in batches %t, in %s", Scale(issues), inBatches, time.Since(started).Round(time.Millisecond))
+		t.Logf("seeded %s, in batches %t, in %s", profile, inBatches, time.Since(started).Round(time.Millisecond))
 		lines := func(query string) []string {
 			rows, err := database.Pool.Query(t.Context(), query)
 			if err != nil {
@@ -797,7 +820,20 @@ func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 			counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
 		}
 	}
-	batched, triggered := write(true), write(false)
+	var batched, triggered written
+	t.Run("seeds", func(t *testing.T) {
+		t.Run("in batches", func(t *testing.T) {
+			t.Parallel()
+			batched = write(t, true)
+		})
+		t.Run("through the triggers", func(t *testing.T) {
+			t.Parallel()
+			triggered = write(t, false)
+		})
+	})
+	if t.Failed() {
+		return
+	}
 	if len(triggered.resolved) != issues || len(triggered.members) == 0 || len(triggered.titles) == 0 {
 		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and some",
 			len(triggered.resolved), len(triggered.members), len(triggered.titles), issues)

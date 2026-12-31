@@ -59,11 +59,13 @@ func newRoleClaimRetryRig(t *testing.T, url string, clk clock.Clock, sessionIDs 
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	for _, sessionID := range sessionIDs {
 		if err := sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
@@ -74,6 +76,7 @@ func newRoleClaimRetryRig(t *testing.T, url string, clk clock.Clock, sessionIDs 
 	if err != nil {
 		t.Fatalf("open the registry the interloping claim is made through: %v", err)
 	}
+	t.Cleanup(outside.StopWatch)
 	waitForRegistry(t, outside)
 	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
 	if clk == nil {
@@ -270,7 +273,7 @@ func TestARoleClaimTheGuardDidNotWriteCanBeRetriedWithoutAHolderCondition(t *tes
 					if fault.err == bus.ErrUnreadableSubject {
 						url, _ = testnats.StartRefusingAtZero(t, "$KV."+bus.RoleClaimBucket+"."+role)
 					}
-					proxy := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.RoleClaimBucket)
+					proxy := testnats.StartUnansweredSubjectInfoRelayOn(t, url, "KV_"+bus.RoleClaimBucket, "$KV."+bus.RoleClaimBucket+"."+role)
 					rig := newRoleClaimRetryRig(t, proxy.URL(), nil, claimant)
 					if fault.err == bus.ErrNoLeaderAnswer {
 						conn := testnats.Connect(t, url)
@@ -342,7 +345,7 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 					t.Parallel()
 					url := testnats.URL(t)
 					infoSubject := "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket
-					guardProxy := testnats.StartUnansweredRelayOn(t, url, infoSubject)
+					guardProxy := testnats.StartUnansweredSubjectInfoRelayOn(t, url, "KV_"+bus.RoleClaimBucket, "$KV."+bus.RoleClaimBucket+"."+role)
 					writeProxy := testnats.StartUnansweredRelayOn(t, guardProxy.URL(), "$KV."+bus.RoleClaimBucket+"."+role)
 					rig := newRoleClaimRetryRig(t, writeProxy.URL(), nil, claimant, other)
 					for _, sessionID := range []string{claimant, other} {

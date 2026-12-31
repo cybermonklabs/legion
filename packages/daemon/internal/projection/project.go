@@ -25,12 +25,10 @@ type Inputs struct {
 	Store        record.Store
 	Project      string
 	Paused       bool
-	Issue        string
 	Cap          int
 	Steps        []record.DesignStep
 	Experiments  []config.Experiment
 	Claims       []supervise.Claim
-	ClaimsOf     func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
 	Reports      map[claim.Token]capabilities.Report
 	Wakes        []api.WakeWaiting
 	Now          time.Time
@@ -49,55 +47,7 @@ type ObservedInputs struct {
 }
 
 func Project(ctx context.Context, in Inputs) (api.State, error) {
-	issues, err := in.Store.Issues(ctx, in.Tx)
-	if err != nil {
-		return api.State{}, err
-	}
-	showIssue := func(key string) bool { return in.Issue == "" || key == in.Issue }
-	knownIssues := make(map[string]struct{}, len(issues))
-	keys := make([]string, 0, len(issues))
-	lingering := make(map[string]bool)
-	for _, issue := range issues {
-		knownIssues[issue.Key] = struct{}{}
-		keys = append(keys, issue.Key)
-		if issue.Lingers() {
-			lingering[issue.Key] = true
-		}
-	}
-	assignments, err := in.Store.Assignments(ctx, in.Tx, in.Project)
-	if err != nil {
-		return api.State{}, err
-	}
-	var goals map[string]record.GoalCheck
-	if !in.Paused {
-		goals, err = in.Store.GoalChecks(ctx, in.Tx, in.Project)
-		if err != nil {
-			return api.State{}, err
-		}
-	}
-	planTasks, err := in.Store.PlanTasksOf(ctx, in.Tx, in.Project)
-	if err != nil {
-		return api.State{}, err
-	}
-	tasksOf := make(map[string][]record.PlanTask)
-	for start := 0; start < len(planTasks); {
-		key := planTasks[start].Issue
-		end := start + 1
-		for end < len(planTasks) && planTasks[end].Issue == key {
-			end++
-		}
-		tasksOf[key] = planTasks[start:end]
-		start = end
-	}
-	var acts map[string]map[string]record.RunningStep
-	if len(planTasks) != 0 {
-		acts, err = in.Store.TaskActsOf(ctx, in.Tx, in.Project)
-		if err != nil {
-			return api.State{}, err
-		}
-	}
-	place := declaredPlaces(in.Experiments)
-	slots, err := in.Store.Slots(ctx, in.Tx)
+	rows, err := projectRows(ctx, in)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -109,58 +59,71 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	waitingForPod, err := in.Store.StartsWaitingForPodSince(ctx, in.Tx, in.Project)
-	if err != nil {
-		return api.State{}, err
-	}
 	giveUps, err := in.Store.OpenIntakeGiveUps(ctx, in.Tx, in.Project, stateNewestGiveUps)
 	if err != nil {
 		return api.State{}, err
 	}
-	openChecks, err := in.Store.OpenProductionChecks(ctx, in.Tx)
+	projected, err := render(ctx, in, rows, func(string) bool { return true })
 	if err != nil {
 		return api.State{}, err
 	}
-	checks := make(map[string][]api.CheckView, len(openChecks))
-	for _, check := range openChecks {
+	projected.WakesWaiting = api.PacedWakes(in.Wakes)
+	known := make(map[string]struct{}, len(rows.issues))
+	for _, issue := range rows.issues {
+		known[issue.Key] = struct{}{}
+	}
+	projected.PendingStatusWrites = make([]api.PendingStatusWrite, 0, len(pending))
+	for _, row := range pending {
+		if _, recorded := known[row.Issue]; !recorded {
+			continue
+		}
+		projected.PendingStatusWrites = append(projected.PendingStatusWrites, api.PendingStatusWrite{
+			Issue:     row.Issue,
+			Payload:   row.Payload,
+			Attempts:  row.Attempts,
+			NextAt:    row.NextAt,
+			LastError: row.LastError,
+		})
+	}
+	projected.HeldOutboxRows = make([]api.HeldOutboxRow, len(held))
+	for i, row := range held {
+		projected.HeldOutboxRows[i] = api.HeldOutboxRow{
+			ID:            row.ID,
+			Kind:          string(row.Kind),
+			Issue:         row.Issue,
+			WaitedSeconds: max(0, int64(in.Now.Sub(row.NextAt).Seconds())),
+			WaitsOn:       row.WaitsOn,
+		}
+	}
+	projected.IntakeGiveUps = intakeGiveUpsView(giveUps)
+	return projected, nil
+}
+
+// ProjectIssue projects what Project projects of one issue and nothing of the project, from the rows of the issue, of its tree, of the workers of its runs and of the admission.
+func ProjectIssue(ctx context.Context, in Inputs, issue string, claimsOf IssueClaims) (api.State, error) {
+	rows, err := issueRows(ctx, in, issue, claimsOf)
+	if err != nil {
+		return api.State{}, err
+	}
+	projected, err := render(ctx, in, rows, func(key string) bool { return key == issue })
+	return api.State{Issues: projected.Issues}, err
+}
+
+func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(string) bool) (api.State, error) {
+	issues, slots, judged, claims := rows.issues, rows.slots, rows.judged, rows.claims
+	lingering := make(map[string]bool)
+	for _, issue := range issues {
+		if issue.Lingers() {
+			lingering[issue.Key] = true
+		}
+	}
+	place := declaredPlaces(in.Experiments)
+	checks := make(map[string][]api.CheckView, len(rows.checks))
+	for _, check := range rows.checks {
 		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
-	phases, err := in.Store.AllPhases(ctx, in.Tx, in.Project)
-	if err != nil {
-		return api.State{}, err
-	}
-	shownKeys := keys
-	if in.Issue != "" {
-		shownKeys = nil
-		if _, recorded := knownIssues[in.Issue]; recorded {
-			shownKeys = []string{in.Issue}
-		}
-	}
-	runs, err := in.Store.OpenRuns(ctx, in.Tx, shownKeys)
-	if err != nil {
-		return api.State{}, err
-	}
-	runsByIssue := byIssue(runs, func(run record.Run) string { return run.Ref.Issue() })
-	entryRuns, err := in.Store.ProjectionEntryRuns(ctx, in.Tx, keys)
-	if err != nil {
-		return api.State{}, err
-	}
-	entriesByIssue := byIssue(entryRuns, func(run record.ProjectedRun) string { return run.Ref.Issue() })
-	gatesOf, err := in.Store.Gates(ctx, in.Tx, keys)
-	if err != nil {
-		return api.State{}, err
-	}
-
-	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
-	if err != nil {
-		return api.State{}, err
-	}
-	claims := in.Claims
-	if in.ClaimsOf != nil {
-		if claims, err = in.ClaimsOf(issues, judged.Live); err != nil {
-			return api.State{}, err
-		}
-	}
+	runsByIssue := byIssue(rows.runs, func(run record.Run) string { return run.Ref.Issue() })
+	entriesByIssue := byIssue(rows.entryRuns, func(run record.ProjectedRun) string { return run.Ref.Issue() })
 	claimWakes := api.ClaimWakes(in.Wakes)
 	claimsByToken := make(map[claim.Token]supervise.Claim, len(claims))
 	for _, current := range claims {
@@ -186,13 +149,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		claimViews[current.Token] = view
 	}
 
-	listed, unrecorded := listIssues(issues, phases, entriesByIssue, slots, claims, projectToken, claimViews, showIssue)
+	listed, unrecorded := listIssues(issues, rows.phases, entriesByIssue, slots, claims, projectToken, claimViews, showIssue)
 
-	issueCount := len(issues) + len(unrecorded)
-	if in.Issue != "" {
-		issueCount = 1
-	}
-	projected := api.State{Issues: make(map[string]api.Issue, issueCount), WakesWaiting: api.PacedWakes(in.Wakes)}
+	projected := api.State{Issues: make(map[string]api.Issue, len(issues)+len(unrecorded))}
 	for _, issue := range issues {
 		if !showIssue(issue.Key) {
 			continue
@@ -210,7 +169,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Priority:      &priority,
 			Workers:       map[claim.Role]api.PhaseView{},
 		}
-		for _, start := range waitingForPod[issue.Key] {
+		for _, start := range rows.waitingForPod[issue.Key] {
 			view.StartWaitsForPod = append(view.StartWaitsForPod, api.StartWaitView{Role: start.Role, Token: start.Token})
 		}
 		if issue.Resolved.Known {
@@ -226,7 +185,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		view.ClaimLeft = api.ClaimLeftViewOf(issue.ClaimLeft)
 		entry.putListed(&view, claimViews)
-		tasks := tasksOf[issue.Key]
+		tasks := rows.tasks[issue.Key]
 		if shown, live := entry.workers[claim.RoleImplementer]; live && shown.row != nil {
 			if planned := countedTask(issue.Key, issue.Generation, tasks, shown); planned != nil {
 				worker := view.Workers[claim.RoleImplementer]
@@ -234,7 +193,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				view.Workers[claim.RoleImplementer] = worker
 			}
 		}
-		view.Assignments = assignmentViews(assignments, issue.Key, issue.Tree, place)
+		view.Assignments = assignmentViews(rows.assignments, issue.Key, issue.Tree, place)
 		view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt = memoryOf(view.Assignments)
 		if issue.Hold != nil {
 			view.HeldFrom = string(issue.Hold.From)
@@ -242,11 +201,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				view.HoldReason = string(issue.Hold.Reason)
 			}
 		}
-		if goal, found := goals[issue.Key]; found && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if goal, found := rows.goals[issue.Key]; found && claim.IsTreeRoot(issue.Key, issue.Tree) {
 			view.Goal = &api.GoalView{OpenedAt: goal.OpenedAt, NextCheckAt: goal.DueAt}
 		}
 
-		rows := phases[issue.Key]
+		phases := rows.phases[issue.Key]
 		issueRuns := runsByIssue[issue.Key]
 		for _, run := range issueRuns {
 			if run.Wait == nil || run.Wait.EndedAt != nil {
@@ -279,7 +238,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return entryOf(held, role)
 		}
 		if role == claim.RoleArchitect {
-			view.PhaseEntry, view.GivenEntry = record.ArchitectRow(rows).Entry, workerEntry(role).given
+			view.PhaseEntry, view.GivenEntry = record.ArchitectRow(phases).Entry, workerEntry(role).given
 		} else if role != "" && stepOpen {
 			view.PhaseEntry, view.GivenEntry = stepRun.Entry.Entry, workerEntry(role).given
 		} else if role != "" {
@@ -302,10 +261,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
-				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], entriesByIssue[issue.Key], issueRuns, projectToken)
+				view.Tasks[i] = taskView(&issue, task, rows.acts[issue.Key][task.Task], entriesByIssue[issue.Key], issueRuns, projectToken)
 				if task.State == record.TaskRunning {
 					shown := &view.Tasks[i]
-					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
+					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, phases, issueRuns, claimsByToken, projectToken)
 				}
 				if view.Tasks[i].Wait == string(record.StepWaitVerifying) {
 					if !verifyingRead {
@@ -319,7 +278,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			}
 		}
 
-		gates := gatesOf[issue.Key]
+		gates := rows.gates[issue.Key]
 		gate := record.SpecGate(gates)
 		if gate != nil {
 			view.DesignGate = &api.GateView{
@@ -359,15 +318,19 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 	}
 	projected.Admission = api.AdmissionOf(judged.Block)
-	rows, facts, line, trees := judged.Rows, judged.Facts, judged.Line, judged.Live
+	facts, line, trees := judged.Facts, judged.Line, judged.Live
 	type bandPart struct {
 		band string
 		part record.LinePart
 	}
 	parts := make(map[bandPart]int)
+	returnsAhead := make(map[string]int)
 	for _, entry := range line {
 		if entry.Band != "" {
 			parts[bandPart{entry.Band, entry.Part}]++
+			if entry.Part == record.PartReturned && parts[bandPart{entry.Band, record.PartStarting}] == 0 {
+				returnsAhead[entry.Band]++
+			}
 		}
 	}
 	for i, entry := range line {
@@ -400,20 +363,21 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			since := entry.Since
 			view.WaitingLine.Since = &since
 		}
-		returned := bandPart{entry.Band, record.PartReturned}
 		switch {
 		case facts.RankFallback:
 			view.WaitingLine.Reason = fallbackLineReason(entry)
 		case entry.Band == "" && facts.RankRanked > 0:
 			view.WaitingLine.Reason = unrankedLineReason(facts.RankRanked)
+		case entry.ReadyTaskWork && entry.Band != "":
+			view.WaitingLine.Reason = readyTaskLineReason(view.WaitingLine.Place, view.WaitingLine.Length)
 		default:
-			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
+			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, returnsAhead[entry.Band])
 		}
 		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
 		projected.Issues[key] = view
 	}
 	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
-		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
+		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: judged.Rows, Facts: facts, Line: line,
 		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims,
 	})
 	projected.Admission.Slots = &reading
@@ -443,7 +407,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		projected.Issues[issue.Key] = view
 	}
 	running := record.RunningRoots(own, facts)
-	whyStates(&projected, own, running, rows, facts)
+	whyStates(&projected, own, running, judged.Rows, facts)
 	for _, issue := range own {
 		view, shown := projected.Issues[issue.Key]
 		if !shown {
@@ -470,30 +434,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		view.TreeMovedAt, view.QuietHours = &movedAt, &hours
 		projected.Issues[issue.Key] = view
 	}
-	projected.PendingStatusWrites = make([]api.PendingStatusWrite, 0, len(pending))
-	for _, row := range pending {
-		if _, known := knownIssues[row.Issue]; !known {
-			continue
-		}
-		projected.PendingStatusWrites = append(projected.PendingStatusWrites, api.PendingStatusWrite{
-			Issue:     row.Issue,
-			Payload:   row.Payload,
-			Attempts:  row.Attempts,
-			NextAt:    row.NextAt,
-			LastError: row.LastError,
-		})
-	}
-	projected.HeldOutboxRows = make([]api.HeldOutboxRow, len(held))
-	for i, row := range held {
-		projected.HeldOutboxRows[i] = api.HeldOutboxRow{
-			ID:            row.ID,
-			Kind:          string(row.Kind),
-			Issue:         row.Issue,
-			WaitedSeconds: max(0, int64(in.Now.Sub(row.NextAt).Seconds())),
-			WaitsOn:       row.WaitsOn,
-		}
-	}
-	projected.IntakeGiveUps = intakeGiveUpsView(giveUps)
 	return projected, nil
 }
 
@@ -563,58 +503,32 @@ func byIssue[R any](runs []R, issue func(R) string) map[string][]R {
 	return grouped
 }
 
+func tasksByIssue(tasks []record.PlanTask) map[string][]record.PlanTask {
+	split := make(map[string][]record.PlanTask)
+	for start := 0; start < len(tasks); {
+		key, end := tasks[start].Issue, start+1
+		for end < len(tasks) && tasks[end].Issue == key {
+			end++
+		}
+		group := tasks[start:end:end]
+		if earlier := split[key]; earlier != nil {
+			group = append(earlier, group...)
+		}
+		split[key] = group
+		start = end
+	}
+	return split
+}
+
 func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.ProjectedRun, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
-	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
+	claimsByIssue := make(map[string][]*supervise.Claim)
 	for i := range claims {
-		byToken[claims[i].Token] = &claims[i]
+		claimsByIssue[claims[i].Issue] = append(claimsByIssue[claims[i].Issue], &claims[i])
 	}
 	listed := make(map[string]listedIssue, len(issues))
 	for _, issue := range issues {
-		entry := listedIssue{observed: record.ObservationOf(issue), boardRank: issue.Rank}
-		rows := phases[issue.Key]
-		runs := entryRuns[issue.Key]
-		for _, role := range record.IssueRoles(rows) {
-			var now record.PhaseRow
-			var chose record.ProjectedRun
-			var ran bool
-			if role == claim.RoleArchitect {
-				now = record.ArchitectRow(rows)
-			} else {
-				now, chose, ran = record.RoleRowNowRun(rows, runs, issue.Key, role)
-			}
-			at := slices.IndexFunc(rows, func(row record.PhaseRow) bool {
-				return row.Role == role && row.StepTask == now.StepTask && row.StepPlace == now.StepPlace
-			})
-			if at < 0 {
-				continue
-			}
-			row := &rows[at]
-			token := row.Claim
-			if role != claim.RoleArchitect {
-				run := chose
-				if !ran {
-					run, _ = record.RoleEntryRun(runs, issue.Key, role)
-				}
-				worker, ofProject := run.ClaimOf(projectToken)
-				if !ofProject {
-					own, err := claim.NewToken(projectToken, issue.Key, role)
-					if err != nil {
-						continue
-					}
-					worker = own
-				}
-				token = worker
-			}
-			shown, live := byToken[token]
-			if !live {
-				continue
-			}
-			if role == claim.RoleArchitect {
-				entry.architect = shown
-				continue
-			}
-			entry.showWorker(role, shownWorker{claim: shown, row: row, task: chose.Ref.Task(), ran: ran})
-		}
+		entry := selectIssueClaims(issue.Key, phases[issue.Key], entryRuns[issue.Key], claimsByIssue[issue.Key], projectToken)
+		entry.observed, entry.boardRank = record.ObservationOf(issue), issue.Rank
 		listed[issue.Key] = entry
 	}
 	for i := range slots {
@@ -634,20 +548,14 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 		entry, known := listed[current.Issue]
 		if !known {
 			unrecorded = append(unrecorded, current.Issue)
-			entry = listedIssue{observed: record.IssueObservation{Phase: api.Unrecorded}}
+			entry = selectIssueClaims(current.Issue, nil, nil, claimsByIssue[current.Issue], projectToken)
+			entry.observed = record.IssueObservation{Phase: api.Unrecorded}
 		}
 		if fullClaimViews != nil && showIssue(current.Issue) {
 			if entry.claims == nil {
 				entry.claims = make(map[claim.Token]api.IssueClaimView)
 			}
 			entry.claims[current.Token] = api.IssueClaimView{Role: current.Role, Claim: fullClaimViews[current.Token]}
-		}
-		if current.Role == claim.RoleArchitect {
-			if entry.architect == nil {
-				entry.architect = current
-			}
-		} else if _, shown := entry.workers[current.Role]; !shown {
-			entry.showWorker(current.Role, shownWorker{claim: current})
 		}
 		listed[current.Issue] = entry
 	}

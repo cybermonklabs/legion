@@ -3,12 +3,12 @@
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -622,7 +622,7 @@
- 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
- 		}
- 		if cfg.NATS.HoldRead {
--			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
-+			holdPool, err := login.OpenPool("the hold read", 2, natshold.Store{Schema: login.Schema}.PrepareRead)
- 			fatal(err)
- 			defer holdPool.Close()
- 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+@@ -269,7 +269,7 @@
+ 		defer pathPool.Close()
+ 	}
+ 	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
+-		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
++		holdPool, err = login.OpenPool("the hold read", 2, natshold.Store{Schema: login.Schema}.PrepareRead)
+ 		fatal(err)
+ 		defer holdPool.Close()
+ 	}

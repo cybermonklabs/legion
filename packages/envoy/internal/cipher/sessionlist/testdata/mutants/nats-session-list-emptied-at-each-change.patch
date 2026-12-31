@@ -1,0 +1,15 @@
+# nats-session-list-emptied-at-each-change: a change of the path deletes the session's list, so after a move there and back another list is in beside the first one.
+# package: ./cmd/cipherd/
+# must fail: TestASessionsListOutlivesItsLoginsAndItsMoves/a_move_there_and_back
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -111,6 +111,9 @@
+ 	if err != nil {
+ 		return verdict{}, err
+ 	}
++	if _, err := tx.Exec(ctx, `delete from `+s.table("session_lists")+` where session = $1`, r.Session); err != nil {
++		return verdict{}, err
++	}
+ 	newest, err := s.newestChange(ctx, tx, r.Session)
+ 	if err != nil {
+ 		return verdict{}, err
