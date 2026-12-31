@@ -307,15 +307,11 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
-	if err == nil {
-		err = core.RefuseNoProjectDocument(core.RequestAPIVersion(r), artifact)
-	}
+	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.Deps.Store.Pool, r, core.ReadsDeleted)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	owner := core.DocumentOwner(artifact.ID)
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {

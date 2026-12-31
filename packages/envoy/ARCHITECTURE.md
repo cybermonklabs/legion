@@ -291,8 +291,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch keeps the listener's answer, the list of agent sessions that judges each route, in one stored row that all its processes share.
   The reads of asks, `GET /api/v1/inbox`, `GET /api/v2/me/inbox`, the read of one issue and every issue list but a stream without `route_status` take the answer as it arrives; the server's background work stores it for every process.
-  `GET /api/v1/agents`, `/api/v1/agents/states`, `/api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
-  `GET /api/v2/agents` waits for it too, but pages the stored rows in SQL, so after a failed store it refuses with `503 DATABASE_UNAVAILABLE` rather than answer an older list.
+  Both agents lists, `GET /api/v1/agents/states`, `GET /api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
   An issue-list stream without `route_status` also waits for storage before it opens its cursor, so a one-connection pool can store the answer without waiting for the stream's connection.
   A process stores one answer at a time and keeps only the newest answer waiting behind it; readers of a superseded answer wait for its successor's storage.
   A storage reader takes the answer it waited for if that answer was valid at its first query, and otherwise reads the stored answer again and waits for one that was fetched after that query.
@@ -678,19 +677,6 @@ The three share one module, which pins their dependency versions, and one image;
   So one migration revokes public execution on a fixed list of trigger functions from Dispatch's earlier migrations, and only after its commit a second one refuses a role's named right to execute one and existing bindings on another owner's tables, and gives a function its owner's rights.
   A trigger in a transaction that has not committed is in no catalog the migration can read, so the second one waits, through the runner's retries, for each open or prepared transaction that holds the lock of `CREATE TRIGGER` on a table that is not the owner's own, or whose owner nobody can read yet.
   A trigger function added after that list was derived should revoke public execution itself; one that runs as its owner must.
-
-- The triggers that keep agent activity, the stored roster and unread counts enter with their source tables' owner's rights, so a writer's row security cannot reduce a whole-source value.
-  Their helpers inherit that identity; only the trigger entry points have `SECURITY DEFINER`.
-  Every PL/pgSQL function in the family has a fixed `pg_catalog, public, pg_temp` search path, and no function in the family grants execution to `PUBLIC`.
-  Each function gets these rights in the migration that makes it, so no binding from before can keep the owner's rights.
-  With the writer's rights, PostgreSQL would refuse `dispatch_app` each such write: the settlement calls functions that only the owner may execute, and the temporary tables may be the owner's, since one connection of a request pool serves both roles (`store.AsOwner`).
-  The four connection-local debt tables must belong to that effective owner before a helper touches them, even when a caller sets the transaction flags, because a caller-owned temporary table can run its own trigger.
-  A deferred settlement with no owed value returns without inspecting the temporary tables.
-  Release and boot fills use the migration login, which owns the source tables.
-
-- An agent list answers the kept open-ask count and last activity only to a reader who sees every row (`access.SeesEveryRow`).
-  For each other reader the request counts them from `asks` and `events`, because no policy can take a hidden issue out of a kept total.
-  One private project makes that every reader.
 
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).
   Every event of a member issue writes the three on each of its rows.
