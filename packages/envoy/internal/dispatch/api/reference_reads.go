@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -142,7 +143,7 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 		!strings.HasPrefix(target.Path, "/api/v1/") || path.Clean(target.Path) != target.Path {
 		return nil, "", referenceReadRefusal(read)
 	}
-	sub := r.Clone(ctx)
+	sub := r.Clone(apirefusal.WithRoutePolicy(ctx, nil))
 	sub.Method = http.MethodGet
 	sub.URL = &url.URL{Path: target.Path, RawPath: target.RawPath, RawQuery: target.RawQuery}
 	sub.RequestURI = read

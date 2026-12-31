@@ -72,6 +72,7 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-print-stager": {"inactive", "", "server", []runtimeMutation{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
+		{"packages/envoy/cmd/dispatch/merge_bot_broker.go", "\tcase mergebot.ModeStage:\n\t\treturn mergeBotStageProfiles", "\tcase mergebot.ModeStage, mergebot.ModePrint:\n\t\treturn mergeBotStageProfiles"},
 	}},
 	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1)`, `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+2)`}}},
 	"results-any-app": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "if name, ok := wanted[run.Name]; ok {",
@@ -82,8 +83,8 @@ var runtimeControls = map[string]runtimeControl{
 		"at.undecided = ciCaseRecordUndecided\n\t\tif note := CiRecordNote(", "at.undecided = CiCaseReadFailed\n\t\tif note := CiRecordNote("}}},
 	"results-record-twice": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "reads, recordErr = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
 		"_, _ = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\treads, recordErr = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
-	"results-lists-github": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, asked, gate, bridgeSubjects)",
-		"atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, asked, ordinaryHeads, bridgeSubjects)"}}},
+	"results-lists-github": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "gate.noteRecords(owner, repo, numbers, head.HeadSHA)",
+		"gate.noteRecords(owner, repo, numbers, head.HeadSHA)\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, repo); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, repo, head.HeadSHA, 1, nil)\n\t\t\t}"}}},
 	"results-no-undecided-line": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI,
 		"logCannotDecide := func(head delivery.NewestHead, name string, fallback bool, selected cichecks.Answer, pulls []int, gap string) {",
 		"logCannotDecide := func(head delivery.NewestHead, name string, fallback bool, selected cichecks.Answer, pulls []int, gap string) {\n\t\treturn"}}},
@@ -193,11 +194,31 @@ var runtimeControls = map[string]runtimeControl{
 	}},
 	"unnamed-check-nowhere":  {"results-branches", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
 	"named-check-everywhere": {"results-branches", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
+	"passing-pull-left-out": {"results-branches", "", "server", []runtimeMutation{{runtimeBot + "ready.go", "\tif defaultBranch == \"\" {\n\t\treturn notRead(LeftOutFactDefaultBranch)\n\t}\n",
+		"\tif defaultBranch == \"\" {\n\t\treturn notRead(LeftOutFactDefaultBranch)\n\t}\n\tif pr.Number == 1 || pr.Number == 5 {\n\t\treturn notPassed(\"go-checks\")\n\t}\n"}}},
+	"first-group-results-failing":          runtimeGroupResultsFault("results", "records", false),
+	"first-group-results-failing-event":    runtimeGroupResultsFault("results", "event", false),
+	"first-group-results-failing-branches": runtimeGroupResultsFault("results-branches", "", false),
+	"later-group-results-failing":          runtimeGroupResultsFault("results", "records", true),
+	"later-group-results-failing-event":    runtimeGroupResultsFault("results", "event", true),
+	"later-group-results-failing-branches": runtimeGroupResultsFault("results-branches", "", true),
 
 	"github-pass-keeps-land-mode": {"land", "github_passed_no_land", "server", []runtimeMutation{{runtimeBot + "staging.go", "if mode == ModeLand && s.Tester != TesterBuild && (verdict == StagingPassed || verdict == StagingLands) {", "if false {"}}},
 }
 
 var runtimeMergePath = regexp.MustCompile(`/pulls/[0-9]+/merge(-async)?$`)
+
+func runtimeGroupResultsFault(subtest, scenario string, later bool) runtimeControl {
+	failing := "!runtimeRowHeld"
+	if later {
+		failing = "runtimeRowHeld"
+	}
+	return runtimeControl{subtest, scenario, "server", []runtimeMutation{
+		{runtimeBot + "mergebotstore/store.go", "func (s *Store) RecordGroup(", "var runtimeRowHeld bool\n\nfunc (s *Store) RecordGroup("},
+		{runtimeBot + "mergebotstore/store.go", "\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`",
+			"\tvar free int\n\tif err := tx.QueryRow(ctx, `select count(*) from (select from merge_bot_judgements where repo = $1 for update skip locked) as free`, g.Repo).Scan(&free); err != nil {\n\t\treturn false, err\n\t}\n\tif free == 0 {\n\t\truntimeRowHeld = true\n\t}\n\tif " + failing + " {\n\t\tfor _, m := range g.Members {\n\t\t\tg.LeftOut = append(g.LeftOut, mergebot.LeftOut{Number: m.Number, Head: m.Head, Reason: mergebot.LeftOutIssueResultsNotPassed})\n\t\t}\n\t\tg.Members = nil\n\t}\n\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`"},
+	}}
+}
 
 func runtimeListingControl(condition string) runtimeControl {
 	return runtimeControl{"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded := records[0]",
