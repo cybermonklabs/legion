@@ -707,7 +707,7 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	requireReach(t, handler, key, "unknown", "", "refilling")
 	testwait.Returns(t, "the storage of the listener's refill to end", served.ReadWorkers.Wait)
 	requireReach(t, other, key, "unknown", "", "refilling")
-	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), "/api/v1/agents", apitest.DispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice"), "7")
+	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), "/api/v2/agents", apitest.DispatchRequest(t, other, http.MethodGet, "/api/v2/agents", nil, "alice"), "7")
 }
 
 // A listener answer is stored only over an older one, by when its call was sent: a fetch that was
