@@ -5,6 +5,7 @@ package docs
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -145,12 +146,13 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 	for _, row := range []struct {
 		name    string
 		guard   func(*testing.T, *Service, string) model.EditPrecondition
+		covers  int
 		arrives func(*pmdoc.Node) *pmdoc.Node
 		refused string
 		want    string
 	}{
 		{
-			name: "newer text of another paragraph is kept", guard: guardOfItsBlocks,
+			name: "newer text of another paragraph is kept", guard: guardOfItsBlocks, covers: 2,
 			arrives: func(tree *pmdoc.Node) *pmdoc.Node {
 				tree.Children[2].Children[0].Text = "Bravo grew longer."
 				return tree
@@ -158,14 +160,19 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 			want: "Delta.\n\n| Key | Value |\n| --- | --- |\n| retain | row |\n\nBravo grew longer.\n",
 		},
 		{
-			name: "an anchor on the row refuses the batch", guard: guardOfItsBlocks,
+			name: "an anchor on the row refuses a batch whose guard leaves the table out", guard: guardOfItsBlocks, covers: 1,
 			arrives: func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) },
 			refused: "operation 1: table anchors changed during validation; retry",
 		},
 		{
-			name: "an anchor on the row refuses the batch, though the document's token stands", guard: guardOfTheDocument,
+			name: "an anchor on the row changes the token of a guarded table", guard: guardOfItsBlocks, covers: 2,
 			arrives: func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) },
-			refused: "operation 1: table anchors changed during validation; retry",
+			refused: "document edit precondition failed: block \"TABLE\" changed",
+		},
+		{
+			name: "an anchor on the row changes the document's token", guard: guardOfTheDocument,
+			arrives: func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) },
+			refused: "document edit precondition failed: document changed",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -174,7 +181,7 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 			service, artifactID := newResidentReadService(t, text)
 			tree := liveTree(t, service, artifactID)
 			guard := row.guard(t, service, artifactID)
-			guard.Blocks = guardOnly(guard.Blocks, tree.Children[0].ID(), tree.Children[1].ID())
+			guard.Blocks = guardOnly(guard.Blocks, tree.Children[:row.covers]...)
 			peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
 			var arrived atomic.Bool
 			service.whileComputing = func() {
@@ -187,9 +194,9 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 				t.Fatal("the edit was checked before the browser changed the document")
 			}
 			if row.refused != "" {
-				var invalid *ErrInvalidOp
-				if !errors.As(err, &invalid) || !strings.HasSuffix(err.Error(), row.refused) || strings.Contains(err.Error(), "prevalidate") {
-					t.Fatalf("the edit = %v, want the write itself to refuse %q", err, row.refused)
+				refused := "apply live document operations: " + strings.Replace(row.refused, "TABLE", tree.Children[1].ID(), 1)
+				if err == nil || err.Error() != refused {
+					t.Fatalf("the edit = %v, want the write itself to refuse it: %s", err, refused)
 				}
 				if stored := roomMarkdown(t, service, artifactID); stored != text {
 					t.Fatalf("the refused edit left %q, want %q", stored, text)
@@ -206,16 +213,10 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 	}
 }
 
-func guardOnly(blocks []model.EditBlockPrecondition, ids ...string) []model.EditBlockPrecondition {
-	var kept []model.EditBlockPrecondition
-	for _, block := range blocks {
-		for _, id := range ids {
-			if block.ID == id {
-				kept = append(kept, block)
-			}
-		}
-	}
-	return kept
+func guardOnly(blocks []model.EditBlockPrecondition, named ...*pmdoc.Node) []model.EditBlockPrecondition {
+	return slices.DeleteFunc(blocks, func(block model.EditBlockPrecondition) bool {
+		return !slices.ContainsFunc(named, func(node *pmdoc.Node) bool { return node.ID() == block.ID })
+	})
 }
 
 func TestARowDeletionRefusesItsOperationsBeforeItsPrecondition(t *testing.T) {
@@ -227,7 +228,7 @@ func TestARowDeletionRefusesItsOperationsBeforeItsPrecondition(t *testing.T) {
 	}
 	tableAlone := func(t *testing.T, service *Service, artifactID string) model.EditPrecondition {
 		guard := guardOfItsBlocks(t, service, artifactID)
-		guard.Blocks = guardOnly(guard.Blocks, liveTree(t, service, artifactID).Children[1].ID())
+		guard.Blocks = guardOnly(guard.Blocks, liveTree(t, service, artifactID).Children[1])
 		return guard
 	}
 	operation := func(err error) bool { return errors.Is(err, pmdoc.ErrTargetNotFound) }

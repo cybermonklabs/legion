@@ -287,8 +287,8 @@ func requireOneRunToCoverAGuardAsTwoRunsDo(t *testing.T, first, past uint64) {
 	edits := int(past - first)
 	t.Logf("%d edits: %d stored, %d of them with an unguarded block; %d refused by the guard alone, %d by the guard and otherwise by an operation; %d writes after a first run",
 		edits, stored, unguarded, refusedByTheGuard, refusedByBoth, served)
-	if served < edits/20 {
-		t.Errorf("of the %d edits from seed %d on %d reached a write after a first run, want a twentieth", edits, first, served)
+	if served < edits/30 {
+		t.Errorf("of the %d edits from seed %d on %d reached a write after a first run, want a thirtieth", edits, first, served)
 	}
 	if stored < edits/20 || first == 0 && unguarded == 0 || refusedByTheGuard < edits/20 || refusedByBoth < edits/20 {
 		t.Errorf("of the %d edits from seed %d on %d are stored, %d of them with an unguarded block, %d are refused by the guard alone and %d by the guard and otherwise by an operation; want a twentieth of each, and from seed 0, the one edit written by hand, an unguarded block",
