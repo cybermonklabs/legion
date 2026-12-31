@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # agent-view.sh --program <claude|codex|omp> --case <case>: a live proof of what an agent sees and does,
-# with a real agent program behind its real ACP adapter and a real model, through the launcher's runner.
+# with a real agent program behind its real ACP adapter, through the launcher's runner. The model is a real
+# one, or for role-text a stand-in that keeps what the program asks.
 # This is the part without Dispatch: no daemon and no Dispatch take part.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-cases='own-turns'
+cases='own-turns role-text'
 
 usage() {
   echo "usage: scripts/e2e/agent-view.sh --program <claude|codex|omp> --case <case>" >&2
@@ -53,12 +54,24 @@ own-turns)
     ;;
   esac
   ;;
+role-text)
+  test=TestAChangedRoleTextReachesARunningConversation
+  case $program in
+  claude) part=Claude_Code needs=(LEGION_TEST_CLAUDE_ACP) ;;
+  codex) part=Codex needs=(LEGION_TEST_CODEX_ACP) ;;
+  *)
+    echo "agent-view.sh: the case role-text has no test for $program" >&2
+    exit 2
+    ;;
+  esac
+  ;;
 *)
   echo "agent-view.sh: $proof is no case" >&2
   usage
   ;;
 esac
 
+part=${part:-}
 missing=()
 for name in "${needs[@]}"; do
   [[ -n ${!name:-} ]] || missing+=("$name")
@@ -69,10 +82,11 @@ done
 }
 
 echo "agent-view.sh: the case $proof on $program, the part without Dispatch: the launcher's runner, the program and the model"
+test=$test${part:+/$part}
 log=$(mktemp)
 trap 'rm -f -- "$log"' EXIT
 status=0
-(cd "$root/packages/daemon" && go test -count=1 -v -timeout 40m -run "^${test}\$" ./internal/agentrun/) 2>&1 | tee "$log" || status=$?
+(cd "$root/packages/daemon" && go test -count=1 -v -timeout 40m -run "^${test/\//\$/^}\$" ./internal/agentrun/) 2>&1 | tee "$log" || status=$?
 if grep -q -- "--- SKIP: $test" "$log"; then
   echo "agent-view.sh: FAIL: $test skipped" >&2
   exit 1

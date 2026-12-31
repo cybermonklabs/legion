@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 )
 
@@ -33,11 +34,13 @@ import (
 //
 //	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp
 //	LEGION_TEST_CODEX              the program of Codex, the one of that install when it is empty
+//	LEGION_TEST_CLAUDE_ACP         the directory of an install of @agentclientprotocol/claude-agent-acp
+//	LEGION_TEST_CLAUDE             the program of Claude Code, the one of that install when it is empty
 //	LEGION_TEST_MODEL_URL          the model gateway, which speaks OpenAI's responses API under /v1
 //	LEGION_TEST_MODEL_TOKEN_FILE   the file of the gateway's bearer token
 //	LEGION_TEST_MODEL_ROUTE        what the gateway puts before the name of a model, openai when it is empty
 //
-// scripts/e2e/agent-view.sh --case own-turns runs them.
+// scripts/e2e/agent-view.sh runs them.
 
 // TestOwnTurnsOnCodex shows that the end of a background job of Codex reaches the agent once, and starts at
 // most one turn: the end of a command and of a subagent, while the agent is idle and in a later turn, of a
@@ -310,58 +313,30 @@ func eventually(t *testing.T, wait time.Duration, not string, holds func() bool)
 	}
 }
 
-// liveRun is a runner with a real Codex, which can die and start again.
+// liveRun is a runner with a real agent program, which can die and start again.
 type liveRun struct {
 	*rig
-	codex codex.Settings
-	seen  *recorder
-	host  *liveHost
+	prepare func() (agentrun.Program, error)
+	seen    *recorder
+	host    *liveHost
 }
 
-func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
+func newLiveRun(t *testing.T, directories ...string) *liveRun {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "own-turns-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	program := cmp.Or(os.Getenv("LEGION_TEST_CODEX"), filepath.Join(install, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"))
-	version, err := exec.Command(program, "--version").Output()
-	if err != nil {
-		t.Fatalf("ask %s for its version: %v", program, err)
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("the run's directory: %s, and the program: %s", dir, strings.TrimSpace(string(version)))
-	for _, name := range []string{"work", "home", "codex"} {
+	for _, name := range append(directories, "work", "home") {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	config := strings.Join([]string{
-		`model_provider = "gateway"`,
-		`model_reasoning_effort = "low"`,
-		`check_for_update_on_startup = false`,
-		`[model_providers.gateway]`,
-		`name = "gateway"`,
-		`base_url = "` + strings.TrimSuffix(gateway, "/") + `/v1"`,
-		`wire_api = "responses"`,
-		`env_key = "LEGION_TEST_MODEL_KEY"`,
-	}, "\n")
-	files := map[string]string{"role.md": "You are the implementer.", "codex/config.toml": config}
-	for name, text := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	environment := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + filepath.Join(dir, "home"),
-		"LEGION_TEST_MODEL_KEY=" + token}
 	r := &liveRun{rig: &rig{t: t, dir: dir, daemon: &daemon{}, settings: agentrun.Settings{
 		Agent:          agentrun.Agent{Issue: "LEG-7", Role: "leg-7-implementer"},
 		Run:            "live",
 		Directory:      filepath.Join(dir, "work"),
-		Environment:    environment,
+		Environment:    []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + filepath.Join(dir, "home")},
 		SkillInstaller: "/bin/true",
 		RoleType:       "implementer",
 		NewTries:       1,
@@ -371,30 +346,95 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 		Saved:          filepath.Join(dir, "saved"),
 		Log:            slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelInfo})),
 	}}}
-	r.codex = codex.Settings{
-		Adapter:     []string{node, filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
-		Codex:       program,
-		Environment: environment,
-		Directory:   r.settings.Directory,
-		Home:        filepath.Join(dir, "codex"),
-		Socket:      r.settings.Socket,
-		RoleText:    filepath.Join(dir, "role.md"),
-		Model:       model,
+	r.writes(t, "role.md", "You are the implementer.")
+	return r
+}
+
+func (r *liveRun) writes(t *testing.T, name, text string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(r.dir, name), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
 	}
+}
+
+func (r *liveRun) program(t *testing.T, adapter, program string) (command []string) {
+	t.Helper()
+	version, err := exec.Command(program, "--version").Output()
+	if err != nil {
+		t.Fatalf("ask %s for its version: %v", program, err)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the run's directory: %s, and the program: %s", r.dir, strings.TrimSpace(string(version)))
+	return []string{node, adapter}
+}
+
+func (r *liveRun) starts(t *testing.T, prepare func() (agentrun.Program, error)) *liveRun {
+	t.Helper()
+	r.prepare = prepare
 	r.open(t)
 	t.Cleanup(func() {
 		r.close(t)
-		if err := clearRun(dir); err != nil {
-			t.Errorf("the run's directory %s is not cleared: %v", dir, err)
+		if err := clearRun(r.dir); err != nil {
+			t.Errorf("the run's directory %s is not cleared: %v", r.dir, err)
 		}
 	})
 	return r
 }
 
+func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
+	t.Helper()
+	r := newLiveRun(t, "codex")
+	r.writes(t, "codex/config.toml", strings.Join([]string{
+		`model_provider = "gateway"`,
+		`model_reasoning_effort = "low"`,
+		`check_for_update_on_startup = false`,
+		`[model_providers.gateway]`,
+		`name = "gateway"`,
+		`base_url = "` + strings.TrimSuffix(gateway, "/") + `/v1"`,
+		`wire_api = "responses"`,
+		`env_key = "LEGION_TEST_MODEL_KEY"`,
+	}, "\n"))
+	r.settings.Environment = append(r.settings.Environment, "LEGION_TEST_MODEL_KEY="+token)
+	program := cmp.Or(os.Getenv("LEGION_TEST_CODEX"), filepath.Join(install, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"))
+	settings := codex.Settings{
+		Adapter:     r.program(t, filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js"), program),
+		Codex:       program,
+		Environment: r.settings.Environment,
+		Directory:   r.settings.Directory,
+		Home:        filepath.Join(r.dir, "codex"),
+		Socket:      r.settings.Socket,
+		RoleText:    filepath.Join(r.dir, "role.md"),
+		Model:       model,
+	}
+	return r.starts(t, func() (agentrun.Program, error) { return codex.Prepare(settings) })
+}
+
+func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
+	t.Helper()
+	r := newLiveRun(t, "claude", "tmp")
+	r.settings.Environment = append(r.settings.Environment, "ANTHROPIC_BASE_URL="+gateway, "ANTHROPIC_AUTH_TOKEN="+token, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+	program := cmp.Or(os.Getenv("LEGION_TEST_CLAUDE"), filepath.Join(install, "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude"))
+	settings := claudecode.Settings{
+		Adapter:     r.program(t, filepath.Join(install, "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"), program),
+		Claude:      program,
+		Environment: r.settings.Environment,
+		Directory:   r.settings.Directory,
+		ConfigDir:   filepath.Join(r.dir, "claude"),
+		Temporary:   filepath.Join(r.dir, "tmp"),
+		Socket:      r.settings.Socket,
+		RoleText:    filepath.Join(r.dir, "role.md"),
+		Model:       model,
+	}
+	return r.starts(t, func() (agentrun.Program, error) { return claudecode.Prepare(settings) })
+}
+
 // open starts the runner, in the conversation of the run before.
 func (r *liveRun) open(t *testing.T) {
 	t.Helper()
-	program, err := codex.Prepare(r.codex)
+	program, err := r.prepare()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +486,7 @@ func (r *liveRun) dies(t *testing.T) {
 // clearRun leaves what a reader needs of a run: the updates, the conversations, the journal and the role's
 // text. Codex adds 140 MB to them in each run.
 func clearRun(dir string) error {
-	stays := []string{"codex", "codex/sessions", "journal", "role.md", "updates.jsonl"}
+	stays := []string{"claude", "codex", "codex/sessions", "journal", "role.md", "updates.jsonl"}
 	var failed []error
 	for _, pattern := range []string{"*", "codex/*"} {
 		found, _ := filepath.Glob(filepath.Join(dir, pattern))
