@@ -44,8 +44,8 @@ export const TOPIC_CONTROLS: readonly Control[] = [
     edits: [
       [
         "follows.ts",
-        "    saved: new Map([...state.saved].filter(([topic, { notice }]) => isOwed(topic, notice))),\n",
-        "    saved: new Map([\n      ...[...state.saved].filter(([topic, { notice }]) => isOwed(topic, notice)),\n      ...removals.map(({ topic }) => [topic, { notice: removal.notice, isMove: false }] as const),\n    ]),\n",
+        "    saved: new Map([...state.saved].filter(([topic, notice]) => isOwed(topic, notice))),\n",
+        "    saved: new Map([\n      ...[...state.saved].filter(([topic, notice]) => isOwed(topic, notice)),\n      ...removals.map(({ topic }) => [topic, removal.notice] as const),\n    ]),\n",
       ],
     ],
     expects: /^removals: a list calls a topic saved/,
@@ -55,7 +55,7 @@ export const TOPIC_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-save.ts",
-        "  for (const topic of removedBy(entry.news))\n    if (state.told.get(topic)?.notice === id) saved.set(topic, { notice: id, isMove: false });\n",
+        "  for (const topic of removedBy(entry.news))\n    if (state.told.get(topic)?.notice === id) saved.set(topic, id);\n",
         "",
       ],
     ],
@@ -123,9 +123,14 @@ export const TOPIC_CONTROLS: readonly Control[] = [
     name: "81 the list is compared with the one from before the follows were gone",
     edits: [
       [
+        "list-answer.ts",
+        "  if (lostList?.isGone) return lostList.cameBy === stay ? [] : undefined;\n",
+        "",
+      ],
+      [
         "session-news.ts",
-        "    return saved?.at === undefined ? { topics: [] } : withTopics(saved, () => false);",
-        "    return saved;",
+        "(topic) => !news.followsGone && !removed.has(topic)",
+        "(topic) => !removed.has(topic)",
       ],
     ],
     expects: /^follows: a topic is taken off that the saved list did not have/,
@@ -157,8 +162,8 @@ export const TOPIC_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "      !before.has(topic) &&\n      (moved.has(topic) ||\n",
-        "      (moved.has(topic) ||\n",
+        "      !before.has(topic) &&\n      (moved.has(topic)\n",
+        "      (moved.has(topic)\n",
       ],
     ],
     expects: /^follows: a topic is taken on that the saved list had already/,
@@ -168,8 +173,8 @@ export const TOPIC_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "  return refused.filter((refusal) => own.has(refusal.topic) || !isToldAlready(refusal));",
-        '  return refused\n    .map((refusal) => ({ ...refusal, reason: "gone" }))\n    .filter((refusal) => own.has(refusal.topic) || !isToldAlready(refusal));',
+        "  return refused.filter(({ topic, reason, instead }) => {\n",
+        '  const others = refused.map((refusal) => ({ ...refusal, reason: "gone" }));\n  return others.filter(({ topic, reason, instead }) => {\n',
       ],
     ],
     expects: /^follows: the host hears a refusal that the service did not say/,
@@ -202,8 +207,8 @@ export const TOPIC_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "own.has(refusal.topic) || !isToldAlready(refusal)",
-        "own.has(refusal.topic) || (!call.whole && !isToldAlready(refusal))",
+        "own.has(topic) || told?.reason !== reason || told.instead !== instead",
+        "own.has(topic) || (!call.whole && (told?.reason !== reason || told.instead !== instead))",
       ],
       ["list-answer.ts", "    ...(stored?.answer.refused.map(({ topic }) => topic) ?? []),\n", ""],
     ],
