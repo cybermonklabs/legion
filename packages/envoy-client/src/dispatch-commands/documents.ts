@@ -25,12 +25,13 @@ import { ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { leftOutAt, leftOutWords } from "./as-of";
 import {
-  askOnceWithinDryRun,
+  askOnceWithin,
   asObject,
   type CommandContext,
   type DispatchToolResult,
   type DryRunContext,
   type DryRunVerdict,
+  defined,
   numberArg,
   optionalBoolean,
   optionalNumber,
@@ -55,6 +56,7 @@ import {
   versionApprovalLine,
 } from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
+import { comparedByMeaning } from "./meaning-check";
 import { attributeValueText } from "./one-line-json";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
@@ -224,7 +226,33 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       .find((text) => text !== undefined) ??
     resolved.issue?.title ??
     "";
-  const checkLines = decisionBlockLines(edited.advice, {
+  const appliedLine = `${applied}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`;
+  const checked = edited.advice?.decision_block_checks;
+  const blockChecks = Array.isArray(checked) ? checked : [];
+  const suggestions = await comparedByMeaning(
+    context,
+    appliedLine,
+    {
+      project: resolved.artifact.project,
+      issue: resolved.artifact.issue_key,
+      document: resolved.artifact.id,
+    },
+    blockChecks.map((check) => ({
+      suggestions: check.suggestions,
+      text: { ...defined("text", check.question) },
+    }))
+  );
+  const advice =
+    edited.advice === undefined || blockChecks.length === 0
+      ? edited.advice
+      : {
+          ...edited.advice,
+          decision_block_checks: blockChecks.map((check, index) => ({
+            ...check,
+            ...defined("suggestions", suggestions[index]),
+          })),
+        };
+  const checkLines = decisionBlockLines(advice, {
     project: resolved.artifact.project,
     text: editAskText,
     linkBase,
@@ -251,7 +279,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   return withWriteRecipients(
     {
       text: [
-        `${applied}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
+        appliedLine,
         ...checkLines,
         ...declinedLines,
         ...unguardedLines,
@@ -266,7 +294,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
         ...(lostOps === undefined ? {} : { lost_ops: lostOps }),
         ...(unguarded.length === 0 ? {} : { unguarded_blocks: unguarded }),
         ...(edited.token === undefined ? {} : { token: edited.token }),
-        ...(edited.advice === undefined ? {} : { advice: edited.advice }),
+        ...(advice === undefined ? {} : { advice }),
       }),
     },
     edited
@@ -721,7 +749,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     bytes: documentBytes,
     force,
     textClient: () => client,
-    fileClient: () => newClient(askOnceWithinDryRun()),
+    fileClient: () => newClient(askOnceWithin()),
   });
   const stored = await check?.();
   if (stored?.kind === "refused") throw stored.refusal;
