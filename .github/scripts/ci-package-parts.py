@@ -190,7 +190,7 @@ def receipt(name, labels):
 
 
 def check(parts, directory):
-    expected = {f"bazel-bep-part-{os.environ['GITHUB_RUN_ATTEMPT']}-{name}": name for name in parts}
+    expected = {f"ci-report-part-{os.environ['GITHUB_RUN_ATTEMPT']}-{name}": name for name in parts}
     if {path.name for path in directory.iterdir()} != expected.keys():
         sys.exit(f'Expected exactly these test artifacts: {sorted(expected)}')
     for folder, name in expected.items():

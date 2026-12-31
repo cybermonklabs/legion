@@ -503,7 +503,7 @@ class PackagePartsCommandTest(unittest.TestCase):
     def take_parts(self, groups):
         selected = ''.join(label + '\n' for label in selection(groups))
         for name, labels in groups.items():
-            folder = self.results / f'bazel-bep-part-2-{name}'
+            folder = self.results / f'ci-report-part-2-{name}'
             self.selected.write_text(selected)
             self.command('take', LEGION_PACKAGE_PART=name, BEP_DIR=str(folder))
             self.assertEqual(self.selected.read_text().splitlines(), labels)
@@ -554,19 +554,19 @@ class PackagePartsCommandTest(unittest.TestCase):
         groups = {'controls': controls, 'other': rest}
         self.selection = ''.join(label + '\n' for label in selection(groups))
         self.take_parts(groups)
-        self.assertEqual(self.command('check').splitlines(), ['bazel-bep-part-2-controls', 'bazel-bep-part-2-other'])
+        self.assertEqual(self.command('check').splitlines(), ['ci-report-part-2-controls', 'ci-report-part-2-other'])
 
     def test_check_recovers_exact_nonempty_lists(self):
         self.take_parts(self.groups)
         folders = self.command('check').splitlines()
-        expected = {f'bazel-bep-part-2-{name}': labels for name, labels in self.groups.items() if labels}
+        expected = {f'ci-report-part-2-{name}': labels for name, labels in self.groups.items() if labels}
         self.assertCountEqual(folders, expected.keys())
         for folder in folders:
             self.assertEqual((self.root / f'{folder}.txt').read_text().splitlines(), expected[folder])
 
     def test_wrong_stale_or_duplicate_manifest(self):
         self.take_parts(self.groups)
-        path = self.results / 'bazel-bep-part-2-web/part.json'
+        path = self.results / 'ci-report-part-2-web/part.json'
         valid = json.loads(path.read_text())
         for change in [{'labels': []}, {'labels': [WRITER]}, {'labels': [WEB, WEB]}, {'part': 'writer'},
                        {'head': self.base}, {'base': self.merge}, {'run': '122'}, {'attempt': '1'}]:
@@ -580,7 +580,7 @@ class PackagePartsCommandTest(unittest.TestCase):
 
     def test_missing_or_extra_artifact_even_for_empty_part(self):
         self.take_parts(self.groups)
-        empty = self.results / 'bazel-bep-part-2-other'
+        empty = self.results / 'ci-report-part-2-other'
         shutil.copytree(empty, self.results / 'duplicate')
         self.command('check', fails=True)
         shutil.rmtree(self.results / 'duplicate')
@@ -589,8 +589,14 @@ class PackagePartsCommandTest(unittest.TestCase):
         empty.rmdir()
         self.command('check', fails=True)
 
+    def test_check_reads_the_reports_not_the_full_records(self):
+        self.take_parts(self.groups)
+        for folder in list(self.results.iterdir()):
+            folder.rename(self.results / folder.name.replace('ci-report-', 'bazel-bep-'))
+        self.assertIn("Expected exactly these test artifacts: ['ci-report-part-2-", self.command('check', fails=True))
+
     def test_cannot_narrow_the_plan(self):
-        folder = self.results / 'bazel-bep-part-2-other'
+        folder = self.results / 'ci-report-part-2-other'
         self.env['LEGION_PACKAGE_PARTS'] = '["other"]'
         self.command('take', fails=True, LEGION_PACKAGE_PART='other', BEP_DIR=str(folder))
         self.assertEqual(self.selected.read_text(), self.selection)

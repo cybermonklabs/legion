@@ -715,7 +715,7 @@ jobs:
         if: github.job == 'ci' && env.LEGION_PACKAGE_PARTS != '' && env.LEGION_PART_RESULT == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: bazel-bep-part-${{ github.run_attempt }}-*
+          pattern: ci-report-part-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/package-results
 
       - name: Build and test
@@ -866,7 +866,7 @@ jobs:
             if [[ -n $collect_parts ]]; then
               test -s "$RUNNER_TEMP/checked-parts"
               while read -r folder; do
-                check_results "$RUNNER_TEMP/$folder.txt" "$RUNNER_TEMP/package-results/$folder/bep.json" "${folder#bazel-bep-part-"$GITHUB_RUN_ATTEMPT"-}"
+                check_results "$RUNNER_TEMP/$folder.txt" "$RUNNER_TEMP/package-results/$folder/bep.json" "${folder#ci-report-part-"$GITHUB_RUN_ATTEMPT"-}"
               done < "$RUNNER_TEMP/checked-parts"
             else
               check_results "$selected" "$BEP_DIR/bep.json" "${LEGION_PACKAGE_PART:-}"
@@ -1045,6 +1045,17 @@ jobs:
             echo '::error::The runner recorded more out-of-memory kills, or its recorded counts could not be read.'
             exit 1
           fi
+
+      - name: Write the package report
+        if: github.job == 'package-part'
+        run: python3 -I .github/scripts/ci-package-results.py report "$BEP_DIR" "$RUNNER_TEMP/ci-report"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.package-check.outcome != 'failure' && github.job == 'package-part'
+        with:
+          name: ci-report${{ env.LEGION_REPORT_SUFFIX }}
+          path: ${{ runner.temp }}/ci-report/
+          retention-days: 14
 
       - name: Record failed targets and how Bazel ended
         if: always() && steps.package-check.outcome != 'failure'

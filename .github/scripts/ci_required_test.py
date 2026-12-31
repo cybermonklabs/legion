@@ -1643,7 +1643,7 @@ sh_test rule //pkg/new:moved
         self.assertEqual('${{ needs.prepare-packages.result }}', ci['env']['LEGION_PLAN_RESULT'])
         self.assertEqual('${{ needs.package-part.result }}', ci['env']['LEGION_PART_RESULT'])
         fetch, = [step for step in ci['steps'] if step.get('name') == 'Fetch the completed package tests']
-        self.assertEqual('bazel-bep-part-${{ github.run_attempt }}-*', fetch['with']['pattern'])
+        self.assertEqual('ci-report-part-${{ github.run_attempt }}-*', fetch['with']['pattern'])
         self.assertEqual('${{ runner.temp }}/package-results', fetch['with']['path'])
 
     def test_planning_step_reads_the_merge_parent_not_the_proposed_helpers(self):
