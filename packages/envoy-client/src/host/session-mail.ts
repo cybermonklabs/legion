@@ -1,8 +1,8 @@
 import type { EnvoyPresence, SessionMessageCopy } from "@legion/contracts/envoy-native";
 import type { SessionMailOptions as LibraryOptions } from "../native/follows";
 import type { HostWord, MailHost, MailStatus, RoleGiven } from "../native/host";
-import type { SignedIn } from "../native/role-links";
-import type { RoleMail } from "../native/role-mail";
+import type { SignedIn } from "../native/mail-connection";
+import type { RoleMail } from "../native/mail-open";
 import type {
   SessionNews as LibraryNews,
   SessionWord as LibraryWord,
@@ -79,7 +79,7 @@ export interface SessionMailOpening {
   readonly start: SessionMailOptions;
 }
 
-export type TakeOrder = (order: Uint8Array, reply?: (answer: Uint8Array) => boolean) => void;
+export type TakeOrder = (order: Uint8Array, reply?: (answer: Uint8Array) => boolean) => void | Promise<void>;
 
 export interface Ended {
   readonly handled: readonly string[];

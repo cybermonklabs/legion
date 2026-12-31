@@ -6,7 +6,7 @@ import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats"
 import { NATIVE_CAPABLE, pathToken } from "../../test/native/path-token";
 import { messageFor } from "../errors";
 import type { RoleName } from "../native/host";
-import type { RoleHolder } from "../native/role-mail";
+import type { RoleHolder } from "../native/mail-options";
 import type { TopicChange } from "../native/session-news";
 import type { NatsToken } from "../nats-credential";
 import type { RecordRuntime } from "./record-runtime";

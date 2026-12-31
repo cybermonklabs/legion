@@ -14,6 +14,7 @@ import { until } from "@legion/test-fixtures/wait";
 import {
   bootRecordedHost,
   ConfirmedJournal,
+  earlierRow,
   NO_HOLDER,
   personMail,
   RECORDED_AGENT,
@@ -22,7 +23,13 @@ import {
   type RecordedHostOptions,
   sessionMail,
 } from "../test/confirmed-host";
-import { onPassClock, rowProbe, settle, settleUntil } from "../test/extension-harness";
+import {
+  onPassClock,
+  rowProbe,
+  settle,
+  settleUntil,
+  withPacedReads,
+} from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import { NEXT_SESSION, start, startAgain, useNativeRows } from "../test/native-rows";
 import { issueComment, type RecordedTestHost, settlement } from "../test/recorded-rows";
@@ -103,6 +110,43 @@ describe("which paths the session names", () => {
       const envoy = new StandInEnvoy("legacy", false);
       await start("no-removals", envoy);
       expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
+    })
+  );
+});
+
+describe("a start whose records take long to read", () => {
+  test(
+    "opens the session's mail only after the read, as a new session's, and a tool called meanwhile waits for it",
+    inRow(async () => {
+      const held = Promise.withResolvers<void>();
+      const journal = new ConfirmedJournal([
+        earlierRow("custom", { customType: "another-plugin", data: {} }),
+      ]);
+      const envoy = new StandInEnvoy();
+      const read = async (): Promise<void> => {
+        const host = await bootRecordedHost("native-paced-read", journal, { native: envoy });
+        journal.append("message", { message: { role: "user", content: "the first words" } });
+        let isFollowed = false;
+        const follow = host.follow(TOPIC).finally(() => {
+          isFollowed = true;
+        });
+        await settle();
+        expect(isFollowed).toBe(false);
+        expect(envoy.requests).toEqual([]);
+        expect(envoy.libraries).toEqual([]);
+        held.resolve();
+        await follow;
+        expect(envoy.library.options.start.isNew).toBe(true);
+        expect(envoy.library.changes.map(({ topic, kind }) => ({ topic, kind }))).toEqual([
+          { topic: TOPIC, kind: "follow" },
+        ]);
+        expect(host.registrations).toEqual([]);
+      };
+      try {
+        await withPacedReads(() => held.promise, read);
+      } finally {
+        held.resolve();
+      }
     })
   );
 });
@@ -911,7 +955,8 @@ describe("task subagents on the native path", () => {
         "the next session to open its mail",
         rowProbe(() => envoy.libraries.length === 2)
       );
-      await settle();
+      const own = sessionMail("for the earlier session");
+      expect(await envoy.library.give("m-0", own, { from: RECORDED_SESSION })).toBe("handled");
       const raw = sessionMail("for the earlier child", { topic });
       const word = await onPassClock((clock) =>
         clock.stepping(

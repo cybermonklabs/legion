@@ -1,5 +1,5 @@
 import type { MailHost } from "../../src/native/host";
-import { RoleMail } from "../../src/native/role-mail";
+import { NativeMail } from "../../src/native/native-mail";
 import { rightsTo } from "./role-bench";
 import type { Timeline } from "./role-mail-runs/timeline";
 import type { Caller, CaseService } from "./role-service";
@@ -21,10 +21,10 @@ export function openRoleSeat(
     readonly clock: Timeline;
     readonly capabilities: () => readonly string[];
   }
-): RoleMail {
+): NativeMail {
   let isOpen = true;
   const caller = roleCaller(seat.session, seat.process, () => isOpen);
-  const mail = new RoleMail({
+  const mail = new NativeMail({
     ...seat,
     random: () => 0,
     log: () => undefined,

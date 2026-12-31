@@ -82,13 +82,17 @@ func TestTheBinaryRefusesAWorkflowRunOfAnotherRef(t *testing.T) {
 
 func mintWorkflowRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, gitRef string) string {
 	t.Helper()
+	return github.Mint(t, key, workflowRunClaims(github, gitRef))
+}
+
+func workflowRunClaims(github *oidctest.Issuer, gitRef string) map[string]any {
 	run := workflowRepository + "/" + workflowPath + "@" + gitRef
 	claims := github.Claims("repo:"+workflowRepository+":ref:"+gitRef, workflowAudience)
 	claims["jti"] = "run-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	claims["exp"] = time.Now().Add(10 * time.Minute).Unix()
 	claims["repository"], claims["workflow_ref"], claims["job_workflow_ref"], claims["ref"] = workflowRepository, run, run, gitRef
-	return github.Mint(t, key, claims)
+	return claims
 }
 
 func workflowForm(runToken string) url.Values {

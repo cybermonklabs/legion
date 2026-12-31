@@ -135,6 +135,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   const { binding, place, store } = journal;
   const lifetime = new AbortController();
   const { signal } = lifetime;
+  let openingNow: Promise<void> | undefined;
   let outage: { readonly reason: string; readonly at: number } | undefined;
 
   const untilClosed = <T>(work: Promise<T>): Promise<T> => {
@@ -177,7 +178,10 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   });
   const settled = <Answer extends { readonly kind: string }>(
     ask: () => Promise<Answer | Unavailable>
-  ): Promise<Answer> => hold.ask(ask, (work) => untilClosed(work));
+  ): Promise<Answer> =>
+    openingNow === undefined
+      ? hold.ask(ask, (work) => untilClosed(work))
+      : openingNow.then(() => hold.ask(ask, (work) => untilClosed(work)));
 
   const view = async (): Promise<RecordView> => {
     const read = await settled(() => store.read(binding));
@@ -271,6 +275,8 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     hold,
     tellsSaves: journal.tellsSaves,
     async open() {
+      const done = Promise.withResolvers<void>();
+      openingNow = done.promise;
       try {
         const opened = await opening.ask(
           () => journal.open(),
@@ -280,6 +286,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         return opened;
       } catch (error) {
         return { kind: "unavailable", reason: messageFor(error) };
+      } finally {
+        openingNow = undefined;
+        done.resolve();
       }
     },
     waits: options.outage.waits,

@@ -33,6 +33,7 @@ import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
+import { RecordLoopSlice } from "../src/host-records";
 import { contextTimeout } from "./context-timer";
 import {
   advanceRowGeneration,
@@ -337,8 +338,32 @@ export function useExtensionHarness(): void {
     "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   ]);
   afterAll(() => resetNatsConnectForTests());
+  beforeEach(() => {
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => false });
+  });
   beforeEach(setUpRow);
   afterEach(tearDownRow);
+  afterEach(() => {
+    Reflect.deleteProperty(RecordLoopSlice.prototype, "spent");
+  });
+}
+
+export async function withPacedReads(
+  next: (() => Promise<void>) | undefined,
+  run: () => Promise<void>
+): Promise<void> {
+  const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
+  if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
+  Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => true });
+  if (next !== undefined) {
+    Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
+  }
+  try {
+    await run();
+  } finally {
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", spent);
+    Reflect.deleteProperty(RecordLoopSlice.prototype, "next");
+  }
 }
 
 export type PiFixture = ReturnType<typeof createPi>;

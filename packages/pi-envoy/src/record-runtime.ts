@@ -4,11 +4,19 @@ import {
   type RecordRuntime,
   type RecordRuntimeOptions,
 } from "@legion/envoy-client/host/record-runtime";
+import type { HostRead, RecordView } from "@legion/envoy-client/host/records";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import { createEntryRecords, type RecordHost } from "./host-records";
+import {
+  createEntryRecords,
+  type RecordHost,
+  RecordLoopSlice,
+  type RecordSlice,
+} from "./host-records";
 import type { HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
+
+const PART_RECORDS = 200;
 
 export const noticeDetails = (sessionId: string, { id, content, once }: HeldReplayNotice) =>
   once
@@ -18,14 +26,28 @@ export const noticeDetails = (sessionId: string, { id, content, once }: HeldRepl
 export interface EntryRuntimeOptions extends Omit<RecordRuntimeOptions, "journal"> {
   readonly host: RecordHost;
   readonly manager: SessionContext["sessionManager"];
+  readonly slice?: () => RecordSlice;
+  readonly partRecords?: number;
+}
+
+export interface EntryRuntime extends RecordRuntime {
+  open(released?: () => void): Promise<HostRead<RecordView>>;
 }
 
 export function createEntryRuntime({
   host,
   manager,
+  slice = () => new RecordLoopSlice(),
+  partRecords = PART_RECORDS,
   ...options
-}: EntryRuntimeOptions): RecordRuntime {
-  const records = createEntryRecords(host, manager);
+}: EntryRuntimeOptions): EntryRuntime {
+  let release: (() => void) | undefined;
+  let isClosed = false;
+  const records = createEntryRecords(host, manager, {
+    slice,
+    yielded: () => release?.(),
+    stopped: () => isClosed,
+  });
   let isEmptyTopicTold = false;
   const emptyTopicLeftOut = (): void => {
     if (isEmptyTopicTold) return;
@@ -34,13 +56,28 @@ export function createEntryRuntime({
       sessionID: records.binding.sessionId,
     });
   };
-  return createRecordRuntime({
+  const runtime = createRecordRuntime({
     ...options,
     journal: {
       ...records,
       place: "Oh My Pi's session journal",
-      open: () => takeOverRecords(records, Date.now(), emptyTopicLeftOut),
+      open: () => takeOverRecords(records, Date.now(), emptyTopicLeftOut, partRecords),
       writeEntry: (customType, data) => host.appendEntry(customType, data),
     },
   });
+  return {
+    ...runtime,
+    async open(released) {
+      release = released;
+      try {
+        return await runtime.open();
+      } finally {
+        release = undefined;
+      }
+    },
+    close() {
+      isClosed = true;
+      runtime.close();
+    },
+  };
 }
