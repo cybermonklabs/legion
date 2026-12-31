@@ -1343,11 +1343,11 @@ fn would_collect(
 }
 
 /// The limit of [`collect`] and [`would_collect`] ([`store::Since`]), and how the second number of each promise in `keeps`
-/// reads: an age in seconds where `age_s` is given, a moment in nanoseconds since 1970 where `oldest_ns` is.
-fn limits(
-    age_s: Option<u64>,
-    oldest_ns: Option<u64>,
-) -> PyResult<(store::Since, fn(u64) -> store::Since)> {
+/// reads.
+type Limits = (store::Since, fn(u64) -> store::Since);
+
+/// The [`Limits`]: an age in seconds where `age_s` is given, a moment in nanoseconds since 1970 where `oldest_ns` is.
+fn limits(age_s: Option<u64>, oldest_ns: Option<u64>) -> PyResult<Limits> {
     let age: fn(u64) -> store::Since = |seconds| store::Since::Age(Duration::from_secs(seconds));
     let at: fn(u64) -> store::Since =
         |nanos| store::Since::At(std::time::SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos));
