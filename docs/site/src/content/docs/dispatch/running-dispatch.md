@@ -1170,7 +1170,7 @@ A log read in the report's hour without a complete scan counts in `job_log_scans
 It makes the hour's `observed_result` UNKNOWN, unless a refusal was observed, and makes the hour an exception.
 Each structured record of a log read in the report's hour counts in `job_log_scan_refusals`, makes `observed_result` OBSERVED and makes the hour an exception, also where no line matched the refusal wording.
 An hour with no failed job to read has `identifiable_job_log_coverage_percent` UNKNOWN, so its `observed_result` and each repository's are UNKNOWN, not NO_OBSERVED.
-After a notice, the collector sends another for that hour only when its refusal lines, structured records or unavailable scans rise above the highest count already sent.
+After a notice, the collector sends another for that hour only when its refusal lines, structured records or unavailable scans rise above the highest count already sent, or when under 90% of its logs are read after a notice that did not report a shortfall, as when a later pass loses the evidence that a job ran no step; `actions-notified.json` records that the shortfall was told, so it is told once.
 A reused log counts in its original hour only, so a log read before the replacement adds to no later hour.
 The ledger keeps that result, so the collector does not download the log again.
 A complete scan describes the downloaded log after the collector blanks fixture lines for the scanner, and does not establish coverage for an entire repository hour.
@@ -1184,6 +1184,13 @@ SIGTERM stops the collector with exit status 143 after its running downloads fin
 The ledger keeps the outcome of each download that finished, so the next run reuses it and sends no second request; a log request that the stop interrupted keeps `request began but recorded no log outcome`, as after a kill.
 A single line over 16 MiB, not counting its LF or CRLF, leaves the log UNKNOWN, and so do over 16 MiB of rate-limit lines in all.
 The Go scanner judges a line of 64 KiB or more by its first 64 KiB, so such a line in what the collector gives the scanner, counted in bytes up to its LF with any CR, makes the scan incomplete, and `job_log_scans` gives the reason.
+A failed job whose log request GitHub answers with API `404`, and whose completed rows in `events.ci_jobs_public` all agree and show the same repository, no runner, an empty step list from the projection that reads steps (`steps_read = 1`) of a delivery that held a step array (`steps_present = 1`), and equal start and completion times, goes under `no_log_jobs` with that evidence, not under `unknown_logs`.
+Such jobs leave the coverage alert and the denominator `jobs_with_log` of `identifiable_job_log_coverage_percent`, which is `UNKNOWN` when no failed job has a log.
+A delivery that omitted the step array (`steps_present = 0`) also reads as an empty step list, and a row written before the store kept `steps_present` holds null there: both stay UNKNOWN, so jobs from before that column stay UNKNOWN.
+Until the store has the column, the check's read fails, and every API `404` stays UNKNOWN with `no_log_check_error` naming the failed read.
+A signed-storage `404`, a job with steps, rows that disagree, or a failed or malformed store read stays UNKNOWN, and `no_log_check_error`, the console line and the exception notice name a failed read.
+A row field not of its column's type (a job ID that is no positive integer, a step count or `steps_read` that is no integer or is negative, a `steps_present` that is not 0, 1 or null, a repository or runner that is no text, a start or end that is neither non-empty text nor null) makes the whole store answer malformed, so every API `404` of the pass stays UNKNOWN.
+The check reads the jobs of all API `404`s of a pass in one `tq` call; `tq` then reads the store's `loads` table for its freshness warning, so a pass with API `404`s makes two more ClickHouse reads.
 Jobs outside the two intake sources use their producer's in-job records.
 
 ### Native cost receipts

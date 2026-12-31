@@ -118,9 +118,36 @@ def record(line):
 if name == 'tq':
     assert args[:3] == ['--format', 'JSONEachRow', 'sql']
     sql = args[-1]
-    if 'FROM events.ci_jobs_public' in sql:
+    if 'steps_read' in sql:
+        with (root / 'step-queries').open('a') as queries:
+            queries.write('read\\n')
+        asked = '11, 12' if case == 'missing-two' else '11'
+        assert "SELECT job_id, repository, runner_name, length(steps) AS steps, steps_read, steps_present," in sql
+        assert "WHERE job_id IN (" + asked + ") AND action = 'completed' AND status = 'completed'" in sql
+        # The event store's record of job 11: in 'missing', 'missing-two' and 'signed-missing' its delivery held an
+        # empty step array; in 'missing-omitted' the delivery omitted the array (steps_present 0) and in
+        # 'missing-legacy' the row predates that column (null), each with no step and no runner; in 'missing-ran' it ran
+        # 48; in 'missing-other' only job 12, which was not asked for, ran none; in 'missing-none' the store holds no
+        # row; in 'missing-null' its answer is no row at all. In 'missing-two' job 12 ran 48 steps.
+        if case == 'missing-unread':
+            sys.exit(1)
+        if case == 'missing-null':
+            print('null')
+        ran = case == 'missing-ran'
+        present = 0 if case == 'missing-omitted' else None if case == 'missing-legacy' else 1
+        if case in ('missing', 'missing-ran', 'missing-other', 'signed-missing', 'missing-two', 'missing-omitted',
+                    'missing-legacy'):
+            print(json.dumps(dict(job_id=12 if case == 'missing-other' else 11, repository='example/widgets',
+                steps_read=1, steps_present=present, runner_name='GitHub Actions 1000338018' if ran else '',
+                steps=48 if ran else 0, started_at='2026-12-30 00:59:00.000',
+                completed_at='2026-12-30 01:20:00.000' if ran else '2026-12-30 00:59:00.000')))
+        if case == 'missing-two':
+            print(json.dumps(dict(job_id=12, repository='example/widgets', steps_read=1, steps_present=1,
+                runner_name='GitHub Actions 1000338019', steps=48, started_at='2026-12-30 00:58:00.000',
+                completed_at='2026-12-30 01:20:00.000')))
+    elif 'FROM events.ci_jobs_public' in sql:
         assert sql.count("conclusion = 'failure'") == 2
-        warm = ('warm', 'terminated-after-scan')
+        warm = ('warm', 'terminated-after-scan', 'missing-two')
         jobs = [11, 12] if case in warm else [] if case in ('unaffected', 'check-only', 'none-failed') else [11]
         print(json.dumps(dict(repository='example/widgets', settled=len(jobs) + 2,
             failed_jobs=[[91, job] for job in jobs], failure_times=[[job, 1000 + job] for job in jobs],
@@ -173,8 +200,8 @@ elif name == 'curl':
                     held = 'held'
             (root / 'lock-after-stop').write_text(held)
         status, filler, long_line, line = '200', 0, 0, b'2026-12-30T00:59:50Z ' + b'x' * 106 + b'\\n'
-        if case == 'storage-failure':
-            status, body = '503', ''
+        if case in ('storage-failure', 'signed-missing'):
+            status, body = '503' if case == 'storage-failure' else '404', ''
         elif case == 'marked':
             body = ('2026-12-30T00:59:50Z ##[group]Run cat "$RUNNER_TEMP/github-rate-refusals"\\n'
                     '2026-12-30T00:59:50Z shell: /usr/bin/bash\\n'
@@ -243,7 +270,7 @@ elif name == 'curl':
             time.sleep(0.2)
             os.kill(os.getppid(), signal.SIGTERM)
             time.sleep(10)
-        status = '403' if case == 'refused' else '404' if case == 'missing' else '302'
+        status = '403' if case == 'refused' else '404' if case.startswith('missing') else '302'
         location = 'https://fixture.actions.githubusercontent.com/log?job=' + job if status == '302' else ''
         body = 'API rate limit exceeded' if status == '403' else ''
         print('\\n'.join([body, status, 'core', '500', '15000', '14500', str(reset), '', location]))
@@ -933,10 +960,182 @@ class CollectorTest(unittest.TestCase):
             complete.append(outcome['dispatch_scan_complete'])
         self.assertEqual(complete, [whole for _, whole in logs])
 
-    def test_missing_api_log_never_calls_signed_storage(self):
-        report, calls = self.run_case('missing')
+    def test_missing_api_log_of_a_job_with_steps_or_an_unread_store_stays_unknown(self):
+        for case, error in (('missing-ran', None), ('missing-unread', 'event-store query exited 1'),
+                            ('missing-none', None), ('missing-other', None),
+                            ('missing-null', 'event store returned a malformed job row')):
+            with self.subTest(case=case):
+                self.fresh_state()
+                report, calls = self.run_case(case, scanner=str(self.root / 'clean-scanner'))
+                self.assertEqual(calls, ['api 11', 'broker'])
+                self.assertEqual(report['unknown_by_reason'], {'GitHub API HTTP 404': 1})
+                self.assertEqual((report['no_log_jobs'], report['repositories'][REPO]['no_log_jobs']), (0, []))
+                self.assertEqual(report.get('no_log_check_error'), error)
+
+    def test_a_signed_storage_404_of_a_job_that_ran_no_step_stays_unknown(self):
+        report, calls = self.run_case('signed-missing', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(calls, ['api 11', 'broker', 'signed 11'])
+        self.assertEqual(report['unknown_by_reason'], {'signed job log HTTP 404': 1})
+        self.assertEqual((report['no_log_jobs'], report.get('no_log_check_error')), (0, None))
+
+    def test_a_job_that_ran_no_step_and_answers_api_404_has_no_log(self):
+        report, calls = self.run_case('missing', scanner=str(self.root / 'clean-scanner'))
         self.assertEqual(calls, ['api 11', 'broker'])
-        self.assertEqual(report['unknown_by_reason'], {'GitHub API HTTP 404': 1})
+        self.assertEqual(report['unknown_by_reason'], {})
+        self.assertEqual((report['failed_jobs_seen'], report['no_log_jobs'], report['jobs_with_log']), (1, 1, 0))
+        self.assertEqual(report['identifiable_job_log_coverage_percent'], 'UNKNOWN')
+        self.assertEqual(report['repositories'][REPO]['no_log_jobs'], [dict(
+            job_url='https://github.com/example/widgets/actions/runs/91/job/11', status='NO_LOG',
+            reason='GitHub API HTTP 404', evidence=dict(
+                repository='example/widgets', event_rows=1, runner_name='', steps=0, steps_read=1, steps_present=1,
+                started_at='2026-12-30 00:59:00.000', completed_at='2026-12-30 00:59:00.000'))])
+
+    def test_an_api_404_of_a_job_whose_delivery_omitted_its_steps_or_predates_the_steps_column_stays_unknown(self):
+        # 'missing-omitted': the delivery held no step array (steps_present 0). 'missing-legacy': the row was written
+        # before the store kept steps_present (null). Both read as no step and no runner, yet show no step list.
+        for case in ('missing-omitted', 'missing-legacy'):
+            with self.subTest(case=case):
+                self.fresh_state()
+                report, calls = self.run_case(case, scanner=str(self.root / 'clean-scanner'))
+                self.assertEqual(calls, ['api 11', 'broker'])
+                self.assertEqual(report.get('no_log_check_error'), None)
+                self.assertEqual((report['no_log_jobs'], report['repositories'][REPO]['no_log_jobs']), (0, []))
+                self.assertEqual(report['unknown_by_reason'], {'GitHub API HTTP 404': 1})
+
+    def test_two_api_404s_of_one_pass_are_checked_in_one_store_read(self):
+        report, calls = self.run_case('missing-two', scanner=str(self.root / 'clean-scanner'))
+        self.assertEqual(calls, ['api 11', 'api 12', 'broker'])
+        # One read asks for both jobs: the stub fails a read whose IN list is not (11, 12).
+        self.assertEqual((self.root / 'step-queries').read_text().splitlines(), ['read'])
+        self.assertEqual(report.get('no_log_check_error'), None)
+        self.assertEqual((report['failed_jobs_seen'], report['no_log_jobs'], report['jobs_with_log']), (2, 1, 1))
+        # Job 11 ran no step and has no log; job 12 ran 48 steps, so its API 404 stays an unread log.
+        self.assertEqual([log['job_url'][-2:] for log in report['repositories'][REPO]['no_log_jobs']], ['11'])
+        self.assertEqual(report['repositories'][REPO]['unknown_logs'], [dict(
+            job_url='https://github.com/example/widgets/actions/runs/91/job/12', status='UNKNOWN',
+            reason='GitHub API HTTP 404')])
+
+    def test_each_no_log_condition_alone_keeps_the_job_unknown(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        fact = dict(repository='example/widgets', event_rows=1, runner_name='', steps=0, steps_read=1, steps_present=1,
+                    started_at='2026-12-30 00:59:00.000', completed_at='2026-12-30 00:59:00.000')
+        self.assertTrue(collector.ran_no_step(fact, 'Example/Widgets'))
+        for change in (dict(repository='example/other'), dict(runner_name='GitHub Actions 1000338018'),
+                       dict(steps=48), dict(steps_read=0), dict(steps_present=0), dict(steps_present=None),
+                       dict(started_at=None, completed_at=None), dict(completed_at='2026-12-30 01:20:00.000')):
+            with self.subTest(change=change):
+                self.assertFalse(collector.ran_no_step(fact | change, REPO))
+        row = dict(job_id=11, repository='Example/Widgets', runner_name='', steps=0, steps_read=1, steps_present=1,
+                   started_at='2026-12-30 00:59:00.000', completed_at='2026-12-30 00:59:00.000')
+        with mock.patch.object(collector.base, 'event_rows', lambda sql: [row, row]):
+            self.assertEqual(collector.job_step_facts({11: REPO}), {11: fact | dict(event_rows=2)})
+        # Completed rows of one job that disagree give no fact, so the job stays unknown.
+        with mock.patch.object(collector.base, 'event_rows', lambda sql: [row, row | dict(steps=48)]):
+            self.assertEqual(collector.job_step_facts({11: REPO}), {})
+        with mock.patch.object(collector.base, 'event_rows', lambda sql: [row, row | dict(steps_present=None)]):
+            self.assertEqual(collector.job_step_facts({11: REPO}), {})
+        # A steps_present of 0 or null is the store's value.
+        for present in (0, None):
+            with mock.patch.object(collector.base, 'event_rows', lambda sql, present=present: [
+                    row | dict(steps_present=present)]):
+                self.assertEqual(collector.job_step_facts({11: REPO}), {11: fact | dict(steps_present=present)})
+        # A start and end that are null are the store's values.
+        with mock.patch.object(collector.base, 'event_rows', lambda sql: [row | dict(started_at=None, completed_at=None)]):
+            self.assertEqual(collector.job_step_facts({11: REPO}),
+                             {11: fact | dict(started_at=None, completed_at=None)})
+        # A field not of its column's type makes the whole answer malformed, so each asked job stays unknown.
+        for change in (dict(job_id=True), dict(job_id=0), dict(job_id='11'), dict(job_id=1e309), dict(steps=0.0),
+                       dict(steps=False), dict(steps=-1), dict(steps_read=None), dict(steps_read='1'),
+                       dict(steps_present=True), dict(steps_present=2), dict(steps_present='1'),
+                       dict(repository=None), dict(runner_name=0), dict(started_at=''), dict(completed_at=1)):
+            with self.subTest(change=change), \
+                    mock.patch.object(collector.base, 'event_rows', lambda sql, change=change: [row, row | change]):
+                with self.assertRaisesRegex(RuntimeError, '^event store returned a malformed job row$'):
+                    collector.job_step_facts({11: REPO})
+        # Each asked job is read in one query.
+        queries = []
+
+        def two_jobs(sql):
+            queries.append(sql)
+            return [row, row | dict(job_id=12, steps=3)]
+
+        with mock.patch.object(collector.base, 'event_rows', two_jobs):
+            self.assertEqual(collector.job_step_facts({12: REPO, 11: REPO}), {11: fact, 12: fact | dict(steps=3)})
+        self.assertEqual(len(queries), 1)
+        self.assertIn('WHERE job_id IN (11, 12) AND', queries[0])
+
+    def test_jobs_with_no_log_leave_the_coverage_alert_and_the_notice_count(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        healthy = dict(failed_jobs_seen=10, logs_read=8, refusals_found=0, no_log_jobs=2)
+        self.assertFalse(collector.is_exception(healthy))
+        self.assertTrue(collector.is_exception(healthy | dict(no_log_jobs=0)))
+        self.assertTrue(collector.is_exception(healthy | dict(no_log_jobs=1)))
+        sent = []
+
+        def run(args, **options):
+            sent.append(options.get('input'))
+            return subprocess.CompletedProcess(args, 0, '{"payload": "sent"}', '')
+
+        report = dict(hour_end_utc=self.end.isoformat().replace('+00:00', 'Z'), phase='final', actions_job_tokens=dict(
+            failed_jobs_seen=10, no_log_jobs=2, logs_read=7, identifiable_job_log_coverage_percent=87.5,
+            charged_requests=8, observed_result='UNKNOWN', refusals_found=0, job_log_scan_refusals=0,
+            job_log_scans_unavailable=0))
+        collector.write_json(self.slot / 'actions-report.json', report)
+        with mock.patch.object(subprocess, 'run', run):
+            collector.notify_exception(self.slot, 'agent://recipient', 'gs://evidence/prefix')
+        self.assertIn('Read 7 of 8 identifiable failed-job logs (87.5%). 2 failed jobs ran no step and have no log. ',
+                      sent[-1])
+        self.assertNotIn('no-log check', sent[-1])
+
+    def test_a_coverage_shortfall_after_a_notice_is_told_once_and_the_stamp_stays(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        sent, uploads = [], []
+
+        def run(args, **options):
+            if args[0] == 'gcloud':
+                uploads.append(args[-1])
+                return subprocess.CompletedProcess(args, 0, '', '')
+            sent.append(options['input'])
+            return subprocess.CompletedProcess(args, 0, '{"payload": "sent"}', '')
+
+        tokens = dict(failed_jobs_seen=10, no_log_jobs=2, logs_read=8, identifiable_job_log_coverage_percent=100.0,
+                      charged_requests=10, observed_result='OBSERVED', refusals_found=1, job_log_scan_refusals=0,
+                      job_log_scans_unavailable=0)
+        report = dict(hour_end_utc=self.end.isoformat().replace('+00:00', 'Z'), phase='final',
+                      actions_job_tokens=tokens)
+        stamp = self.slot / 'actions-notified.json'
+
+        def notify(**change):
+            tokens.update(change)
+            collector.write_json(self.slot / 'actions-report.json', report)
+            with mock.patch.object(subprocess, 'run', run):
+                collector.notify_exception(self.slot, 'agent://recipient', 'gs://evidence/prefix')
+
+        # The first pass reads 8 of the 8 logs; two API 404s ran no step. The notice tells the refusal line.
+        notify()
+        self.assertEqual(len(sent), 1)
+        first_stamp = json.loads(stamp.read_text())
+        # A later pass of the hour loses the evidence of the two API 404s: 8 of 10 logs, and the same refusal line.
+        notify(no_log_jobs=0, identifiable_job_log_coverage_percent=80.0, observed_result='OBSERVED',
+               no_log_check_error='event-store query exited 1')
+        self.assertEqual(len(sent), 2)
+        self.assertIn('Read 8 of 10 identifiable failed-job logs (80.0%). The no-log check failed (event-store query '
+                      'exited 1), so its API 404s stay unread. 1 refusal lines. ', sent[-1])
+        self.assertTrue(uploads[-1].endswith('-actions-report-1-refusal-lines-0-records-0-unscanned-low-coverage.json'))
+        self.assertEqual((first_stamp['low_coverage'], json.loads(stamp.read_text())['low_coverage']), (False, True))
+        # The shortfall is told once: another pass with the same counts and coverage sends nothing.
+        notify()
+        self.assertEqual(len(sent), 2)
+        # A stamp from before the stamp recorded low coverage does not say it was told, so it is told once more.
+        legacy = json.loads(stamp.read_text())
+        del legacy['low_coverage']
+        collector.write_json(stamp, legacy)
+        notify()
+        self.assertEqual(len(sent), 3)
+        self.assertIs(json.loads(stamp.read_text())['low_coverage'], True)
 
     def test_storage_failure_does_not_retry(self):
         report, calls = self.run_case('storage-failure')

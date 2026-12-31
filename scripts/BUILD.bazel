@@ -176,7 +176,8 @@ tool_harness_test(
 harness_test(
     name = "actions_refusal_collector_test",
     size = "small",
-    timeout = "short",
+    # The suite takes about 40 s on an idle machine and more than 60 s on a loaded CI runner.
+    timeout = "moderate",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/actions-refusal-reader",
