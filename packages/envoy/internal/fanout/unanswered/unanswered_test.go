@@ -18,6 +18,7 @@ func TestOnlyAMissingAnswerIsWaitedOut(t *testing.T) {
 		ErrLimit, nats.ErrNoResponders, jetstream.ErrNoStreamResponse, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded,
 		&jetstream.APIError{Code: 503, ErrorCode: 10008}, &jetstream.APIError{Code: 500, ErrorCode: 10009},
 		&nats.APIError{Code: 503, ErrorCode: 10008}, &nats.APIError{Code: 500, ErrorCode: 10009},
+		&jetstream.APIError{Code: 503, ErrorCode: 10023, Description: "insufficient resources"}, &nats.APIError{Code: 503, ErrorCode: 10077, Description: "raft: no leader"},
 	} {
 		if !Is(fmt.Errorf("wrapped: %w", err)) {
 			t.Errorf("%v is not taken for a missing answer", err)
@@ -25,7 +26,9 @@ func TestOnlyAMissingAnswerIsWaitedOut(t *testing.T) {
 	}
 	for _, err := range []error{
 		nil, context.DeadlineExceeded, context.Canceled, nats.ErrConnectionClosed, nats.ErrMsgNotFound, nats.ErrPermissionViolation, jetstream.ErrStreamNotFound,
-		&jetstream.APIError{Code: 400, ErrorCode: 10071}, &nats.APIError{Code: 400, ErrorCode: 10071}, &jetstream.APIError{Code: 503, ErrorCode: 10023},
+		&jetstream.APIError{Code: 400, ErrorCode: 10071}, &nats.APIError{Code: 400, ErrorCode: 10071},
+		&jetstream.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}, &nats.APIError{Code: 503, ErrorCode: 10077, Description: "maximum messages exceeded"},
+		&jetstream.APIError{Code: 503, ErrorCode: 10077, Description: "maximum messages per subject exceeded"}, &jetstream.APIError{Code: 503, ErrorCode: 10077, Description: "message too large"},
 	} {
 		if Is(err) {
 			t.Errorf("%v is taken for a missing answer", err)

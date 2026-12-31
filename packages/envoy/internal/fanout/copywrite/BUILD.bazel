@@ -27,6 +27,7 @@ go_test(
         "gap_floor_live_test.go",
         "recovery_live_test.go",
         "refusal_live_test.go",
+        "standing_live_test.go",
         "unanswered_live_test.go",
     ],
     deadline = 60,  # keep
@@ -54,6 +55,7 @@ go_test(
         "gap_floor_live_test.go",
         "recovery_live_test.go",
         "refusal_live_test.go",
+        "standing_live_test.go",
         "unanswered_live_test.go",
     ],
     deadline = 60,
@@ -90,6 +92,13 @@ _CONTROLS = [
     ("gap-floor-ignored", "TestRefusalGapFloorCoversWaitingCopies", "gap floor did not cover source 40 with the standing gap:"),
     ("copy-with-message-id", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
     ("same-source-from-earlier-stay", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
+    ("word-taken-for-another-projects", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 2 entries with each project's word once"),
+    ("known-words-not-read", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 2 entries with each project's word once"),
+    ("words-behind-a-gap-not-read", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 3 entries with each project's word once"),
+    ("nothing-kept-without-an-answer", "TestWhatStandsIsKeptWithoutAnAnswerToo", "after 2 writes, want 10 and 11 once each after one"),
+    ("written-behind-a-later-stay", "TestACopyIsNotWrittenBehindALaterStay", "want nothing of the earlier stay behind the later one"),
+    ("gap-told-twice", "TestAGapStandsOnceForTwoOwners", "want each copy and each gap once"),
+    ("definite-refusal-tried-again", "TestADefiniteRefusalEndsTheCopyAndHoldsItsSession", "want its refusal"),
 ]
 
 # keep
