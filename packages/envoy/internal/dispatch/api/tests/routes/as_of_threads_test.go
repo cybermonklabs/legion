@@ -892,8 +892,20 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
 	exec := func(statement string, args ...any) {
 		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
+		ctx := t.Context()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin fixture transaction: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan`); err != nil {
+			t.Fatalf("set fixture plan mode: %v", err)
+		}
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
 			t.Fatalf("%s: %v", statement, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit fixture transaction: %v", err)
 		}
 	}
 	now := apitest.DatabaseClock(t, database)
