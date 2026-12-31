@@ -56,7 +56,7 @@ func raiseAsAnotherProgram(t *testing.T, ctx context.Context, js nats.JetStreamC
 	if err != nil {
 		t.Fatalf("another program's read of %s: %v", bucket, err)
 	}
-	if _, err := raiseStream(ctx, slog.Default(), js, info, 3); err != nil {
+	if _, err := raiseStream(ctx, slog.Default(), plainCalls{js}, info, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
 }
@@ -253,7 +253,7 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	cluster, js := startClusterJetStream(t)
 	wait := rowWait(t)
 	startOnCluster(t, cluster, WithReplicas(1)).Close()
-	if _, err := raiseStream(wait, slog.Default(), js, rowRead(t, wait, js, Stream), 3); err != nil {
+	if _, err := raiseStream(wait, slog.Default(), plainCalls{js}, rowRead(t, wait, js, Stream), 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
 	client := startOnCluster(t, cluster, WithReplicas(3))
@@ -339,7 +339,7 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 	t.Parallel()
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	script := &scriptedCreate{}
-	if _, err := ensureStreamWithConfig(rowWait(t), slog.Default(), script, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(rowWait(t), slog.Default(), plainCalls{script}, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create was answered with no leader: %v", err)
 	}
 	script.mu.Lock()

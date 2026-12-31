@@ -1700,7 +1700,8 @@ Shared listeners alone create and reconcile `ENVOY_NOTIFICATIONS` in a deploymen
 One with `ENVOY_STREAMS_OPERATOR_MADE=1` does neither and runs no keeper.
 Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` alike on every shared listener.
 A start never writes fewer copies or a smaller limit than it found.
-But JetStream's stream update has no compare-and-swap: a concurrent start can write back old subjects, copies, limit, retention or metadata it read before another start's update.
+A start, a keeper pass and the switch to interest retention each read the stream again right before they write it.
+But JetStream's stream update has no compare-and-swap: a start can still write back old subjects, copies, limit, retention or metadata when another start's update comes between that read and its write.
 
 Any other shared listener runs a keeper that reads the stream every 30 seconds and puts back copies below its `ENVOY_NATS_REPLICAS`, a limit below its
 `ENVOY_STREAM_MAX_BYTES` or none (when set), a consumer cap below the 24000 its binary carries, a
@@ -1760,10 +1761,12 @@ subject arrives before a durable covers it.
 Dispatch and edge listeners do not reconcile the notification stream.
 
 The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
-the stream holds it, and keeps atomic batches (`allow_atomic`) off. A start, a keeper pass and the
-switch to interest retention set no value of their own, and a listener of a lower stream
-generation, whose writes would drop it, leaves the stream as it is. A server that knows no fast
-batch reports no such setting, and the listener's writes carry none.
+it reads it right before each write, and keeps atomic batches (`allow_atomic`) off. A start, a
+keeper pass and the switch to interest retention set no value of their own, so a setting that is
+turned on while a start waits for the stream's leader stays on; one that changes between that read
+and the write can still be undone. A listener of a lower stream generation, whose writes would drop
+the setting, leaves the stream as it is. A server that knows no fast batch reports no such setting,
+and the listener's writes carry none.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap

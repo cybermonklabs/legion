@@ -1269,13 +1269,13 @@ const (
 	atReconnect
 )
 
-func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
+func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJetStream, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
-	streamInfo := func() (servedStream, error) { return readServedStream(js, Stream) }
+	streamInfo := func() (servedStream, error) { return js.streamInfoServed(Stream) }
 	readStream := func() (servedStream, error) {
 		served, err := readAgain(ctx, logger, read, limits, streamInfo)
 		eventline.APIError("ensureStreamWithConfig", "STREAM.INFO", err)
@@ -1371,7 +1371,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
 		return reconciled, true
 	}
-	update, err := updateStream(ctx, logger, js, info, served.settings, reconcile, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, reconcile, func(again *nats.StreamInfo) bool {
 		reconciled, write := reconcile(again)
 		return write && reflect.DeepEqual(reconciled, again.Config)
 	})
@@ -1668,25 +1668,36 @@ type streamUpdate struct {
 	declined bool
 }
 
-// updateStream keeps the settings the legacy configuration drops (servedSettings) only on Stream:
-// a bucket's stream holds none of them, so its update and read stay nats.go's calls.
-func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, settings servedSettings, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
+func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
+	request, limit := name+" STREAM.INFO", readLimitOf(ctx)
 	keeps := name == Stream
+	var settings servedSettings
 	send := func(update *nats.StreamConfig) (*nats.StreamInfo, error) {
 		if keeps {
-			return updateServedStream(js, update, settings)
+			return js.updateStreamServed(update, settings)
 		}
 		return js.UpdateStream(update)
 	}
 	read := func() (servedStream, error) {
-		if keeps {
-			return readServedStream(js, name)
-		}
-		again, err := js.StreamInfo(name)
-		return servedStream{info: again}, err
+		served, err := readAgain(ctx, logger, request, limit, func() (servedStream, error) {
+			if keeps {
+				return js.streamInfoServed(name)
+			}
+			again, err := js.StreamInfo(name)
+			return servedStream{info: again}, err
+		})
+		eventline.APIError("updateStream", "STREAM.INFO", err)
+		return served, err
 	}
-	result := streamUpdate{from: info}
+	result := streamUpdate{from: info, sent: info.Config}
+	if keeps {
+		served, err := read()
+		if err != nil {
+			return result, namedRequest(request, err)
+		}
+		result.from, settings = served.info, served.settings
+	}
 	for overlaps := 0; ; {
 		update, write := change(result.from)
 		if !write {
@@ -1704,10 +1715,8 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		case !unanswered(err):
 			return result, err
 		}
-		limit := readLimitOf(ctx)
 		awaitReconnect(ctx, limit.clock, nil, err)
-		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, read)
-		eventline.APIError("updateStream", "STREAM.INFO", readErr)
+		again, readErr := read()
 		switch {
 		case readErr == nil && holds(again.info):
 			return result, nil

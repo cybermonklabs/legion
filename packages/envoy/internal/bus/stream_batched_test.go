@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,10 +74,21 @@ func ownServer(t *testing.T) (string, *nats.Conn, nats.JetStreamContext) {
 	return url, conn, js
 }
 
+type plainCalls struct{ nats.JetStreamContext }
+
+func (j plainCalls) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
+	info, err := j.StreamInfo(stream, opts...)
+	return servedStream{info: info}, err
+}
+
+func (j plainCalls) updateStreamServed(cfg *nats.StreamConfig, _ servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return j.UpdateStream(cfg, opts...)
+}
+
 func createThisGenerationsStream(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	own := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), plainCalls{js}, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("create the stream at this generation: %v", err)
 	}
 }
@@ -257,6 +269,153 @@ func TestTheSwitchOfRetentionKeepsAllowBatched(t *testing.T) {
 	requireAllowsBatches(t, conn, "the switch of retention", true)
 }
 
+type heldAfterFirstRead struct {
+	servedJetStream
+	leaderless sync.Once
+	reach      func()
+	reached    <-chan struct{}
+	resume     chan struct{}
+}
+
+func holdAfterFirstRead(t *testing.T, js servedJetStream) (*heldAfterFirstRead, func()) {
+	t.Helper()
+	reached, resume := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	return &heldAfterFirstRead{
+		servedJetStream: js,
+		reach:           sync.OnceFunc(func() { reached <- struct{}{} }),
+		reached:         reached,
+		resume:          resume,
+	}, release
+}
+
+func (j *heldAfterFirstRead) hold() {
+	j.reach()
+	<-j.resume
+}
+
+func (j *heldAfterFirstRead) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
+	served, err := j.servedJetStream.streamInfoServed(stream, opts...)
+	if err != nil {
+		return served, err
+	}
+	j.leaderless.Do(func() {
+		info := *served.info
+		info.Cluster = nil
+		served.info = &info
+	})
+	return served, nil
+}
+
+func (j *heldAfterFirstRead) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	j.hold()
+	return j.servedJetStream.StreamInfo(stream, opts...)
+}
+
+func (j *heldAfterFirstRead) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+	j.hold()
+	return j.servedJetStream.ConsumerInfo(stream, consumer, opts...)
+}
+
+func (j *heldAfterFirstRead) await(t *testing.T, call string, ended <-chan error) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "the wait that follows its first read of the stream", call, ended, func() (int, bool) {
+		reached := len(j.reached)
+		return reached, reached > 0
+	})
+}
+
+func startBeforeItsSwitch(t *testing.T, options ...ConnectOption) (*Client, *nats.Conn) {
+	t.Helper()
+	url, conn, _ := ownServer(t)
+	client := startOwning(t, url, append(options, WithInterestRetention(true))...)
+	client.retention.enabled.Store(true)
+	if err := client.createRetentionDurableFirst(answeredStart(t), client.servedJS()); err != nil {
+		t.Fatalf("create the retention durable: %v", err)
+	}
+	return client, conn
+}
+
+func TestAnUpdateKeepsAllowBatchedSetAfterTheCallersRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		start func(t *testing.T, held ConnectOption) (*Client, *nats.Conn)
+		run   func(ctx context.Context, client *Client, js servedJetStream) error
+		wrote func(jetstream.StreamConfig) bool
+	}{
+		{
+			name: "a start that waits for the leader",
+			start: func(t *testing.T, held ConnectOption) (*Client, *nats.Conn) {
+				cluster, js := startClusterJetStream(t)
+				client := startOnCluster(t, cluster, answered(t, held, WithReplicas(3))...)
+				testnats.AwaitSettledStream(t, js, Stream)
+				return client, clusterConn(t, cluster)
+			},
+			run: func(ctx context.Context, client *Client, js servedJetStream) error {
+				limited := *client.streamConfig
+				limited.MaxBytes = keeperByteLimit
+				_, err := ensureStreamWithConfig(ctx, slog.Default(), js, consumerNamesOn(client, client.Connection()), &limited, capsAnUnsetStream, atStart)
+				return err
+			},
+			wrote: func(config jetstream.StreamConfig) bool { return config.MaxBytes == keeperByteLimit },
+		},
+		{
+			name: "a switch of retention that reads its durable",
+			start: func(t *testing.T, held ConnectOption) (*Client, *nats.Conn) {
+				return startBeforeItsSwitch(t, held)
+			},
+			run: func(ctx context.Context, client *Client, js servedJetStream) error {
+				return client.switchRetention(ctx, js, false)
+			},
+			wrote: func(config jetstream.StreamConfig) bool { return config.Retention == jetstream.InterestPolicy },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, held := heldKeeper()
+			client, conn := row.start(t, held)
+			requireAllowsBatches(t, conn, "the start that created the stream", false)
+			js, release := holdAfterFirstRead(t, client.servedJS())
+			ended := make(chan error, 1)
+			go func() { ended <- row.run(countedReads(answeredStart(t)), client, js) }()
+			js.await(t, row.name, ended)
+
+			setStreamAllowsBatches(t, conn, true)
+			release()
+
+			if err := testwait.Receive(t, row.name+" to end", ended); err != nil {
+				t.Fatalf("%s: %v", row.name, err)
+			}
+			if served := requireAllowsBatches(t, conn, row.name, true); !row.wrote(served) {
+				t.Fatalf("after %s the stream is %+v, want its update on it", row.name, served)
+			}
+		})
+	}
+}
+
+func TestASwitchOfRetentionMadeSinceItsReadIsNotLoggedAsItsOwn(t *testing.T) {
+	t.Parallel()
+	_, held := heldKeeper()
+	logs := captureLogs()
+	client, conn := startBeforeItsSwitch(t, held, WithLogger(logs.logger))
+	js, release := holdAfterFirstRead(t, client.servedJS())
+	ended := make(chan error, 1)
+	go func() { ended <- client.switchRetention(countedReads(answeredStart(t)), js, false) }()
+	js.await(t, "the switch", ended)
+
+	changeServedStream(t, conn, func(config *jetstream.StreamConfig) { config.Retention = jetstream.InterestPolicy })
+	release()
+
+	if err := testwait.Receive(t, "the switch to end", ended); err != nil {
+		t.Fatalf("a switch that finds the stream on interest retention: %v", err)
+	}
+	if switched := logs.recordsWithMsg(t, "envoy nats stream retention switched; the retention durable keeps the notifications to the stream's age"); len(switched) != 0 {
+		t.Fatalf("a switch that another client made since its read is logged as its own: %v", switched)
+	}
+}
+
 func TestAKeeperOfALowerGenerationLeavesTheStreamAlone(t *testing.T) {
 	t.Parallel()
 	url, conn, js := ownServer(t)
@@ -369,10 +528,10 @@ func TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTh
 	defer end(nil)
 	started := make(chan error, 1)
 	go func() {
-		_, err := ensureStreamWithConfig(ctx, slog.Default(), client.JS(), consumerNamesOn(client, client.Connection()), &own, capsAnUnsetStream, atStart)
+		_, err := ensureStreamWithConfig(ctx, slog.Default(), client.servedJS(), consumerNamesOn(client, client.Connection()), &own, capsAnUnsetStream, atStart)
 		started <- err
 	}()
-	testwait.Until(t, "the update carrying allow_batched sent again after its first went unanswered", func() (int, bool) {
+	testwait.UntilBeforeAnswer(t, "the update carrying allow_batched sent again after its first went unanswered", "the start", started, func() (int, bool) {
 		sent := held.Count()
 		return sent, sent >= 2
 	})
@@ -416,6 +575,7 @@ func TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait(t *testing.T
 		started <- result{client: client, err: err}
 	}()
 	testwait.Receive(t, "the owning start's first stream read", reads)
+	testwait.Receive(t, "the read that the owning start's update makes before it is sent", reads)
 	testwait.Receive(t, "the owning start's update carrying allow_batched", held.Held())
 	select {
 	case <-reads:

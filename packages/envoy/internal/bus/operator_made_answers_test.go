@@ -78,7 +78,7 @@ func TestAnOperatorMadeOpenTakesOnlyNotFoundAsMissing(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			js := lookupAnswers{JetStreamContext: client.JS(), answer: row.answer}
-			streamErr := client.ensureStream(t.Context(), client.readsOwnRefusals(client.Conn, js), heldNoConsumer, capsAnUnsetStream, atStart)
+			streamErr := client.ensureStream(t.Context(), client.readsOwnRefusals(client.Conn, plainCalls{js}), heldNoConsumer, capsAnUnsetStream, atStart)
 			_, bucketErr := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage})
 			for _, open := range []struct {
 				what string
@@ -293,7 +293,7 @@ func TestTheCIStreamReadNamesAMissingTableStoresMaker(t *testing.T) {
 	}
 }
 
-// With StreamsOperatorMadeEnvVar set, the read that the retention steps decide on (readServedStream)
+// With StreamsOperatorMadeEnvVar set, the read that the retention steps decide on (streamInfoServed)
 // names a stream deleted while the client runs and the step that makes it, as the client's StreamInfo
 // does.
 func TestAnOperatorMadeServedReadNamesAMissingStreamsMaker(t *testing.T) {
@@ -319,14 +319,14 @@ func TestAnOperatorMadeServedReadNamesAMissingStreamsMaker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads := client.readsOwnRefusals(client.Connection(), clientJS)
-	if _, err := readServedStream(reads, Stream); err != nil {
+	reads := client.readsOwnRefusals(client.Connection(), namedJetStream(client.Connection(), clientJS))
+	if _, err := reads.streamInfoServed(Stream); err != nil {
 		t.Fatalf("read the stream while the hub holds it: %v", err)
 	}
 	if err := adminJS.DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
-	_, err = readServedStream(reads, Stream)
+	_, err = reads.streamInfoServed(Stream)
 	var missing *StoreNotMadeError
 	if !errors.As(err, &missing) || missing.Stream != Stream || !missing.ProcessMakesIt || !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("the read of a deleted stream = %v, want %s named as missing with its maker, over the server's answer", err, Stream)
