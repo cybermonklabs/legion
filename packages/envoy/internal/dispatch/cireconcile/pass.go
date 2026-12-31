@@ -47,10 +47,6 @@ type unreadHead struct {
 	// scopedKey, on a head taken up for one scoped read (takeUpHead), is that read's key, the
 	// repository its wait is keyed by (waitKey).
 	scopedKey string
-	// ownWaitRead, on a head read by dueHeads, is the repository the row's own read keys its wait
-	// by (ownWaitRepo): the row's own repository on a row read through read_via, else the
-	// repository the own read lists, recordRepo.
-	ownWaitRead string
 }
 
 // scopedRead is one unanswered scoped whole read of a row: its key (the lowercased repository),
@@ -1042,7 +1038,7 @@ func deadlineText(at pgtype.Timestamptz) string {
 
 const dueHeadsQuery = `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
-		` + delivery.CIOrdinaryRecordRepo + `, ` + ownWaitRepo + `
+		` + delivery.CIOrdinaryRecordRepo + `
 	from pull_request_heads h
 	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
@@ -1060,7 +1056,7 @@ func (r *Reconciler) dueHeads(ctx context.Context, limit int) ([]unreadHead, err
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.recordRepo, &head.ownWaitRead); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.recordRepo); err != nil {
 			return nil, err
 		}
 		heads = append(heads, head)
@@ -1157,13 +1153,11 @@ func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadH
 		return unreadHead{}, false
 	}
 	// Main dropped the wait of the row whose record expired, which held the row's own read: here
-	// the wait the own read keys now (ownWaitRead), the one wait of a row read through read_via. A
-	// wait of the row's other repository, such as the fork's after the CI repair stopped naming the
-	// fork alone, is kept, as main kept the wait of the fork's own row.
+	// the wait the own read keys (waitKey; ownWaitRepo in the pass's queries), the one wait of a row
+	// read through read_via, whose own wait is keyed by the row's own repository, which is also its
+	// ordinary CI record repository. A wait of the row's other repository, such as the fork's after
+	// the CI repair stopped naming the fork alone, is kept, as main kept the wait of the fork's own row.
 	key := head.waitKey()
-	if head.ownWaitRead != "" {
-		key.read = head.ownWaitRead
-	}
 	if wait := r.headWaits[key]; wait.failures == 0 && wait.workflowFailures == 0 {
 		delete(r.headWaits, key)
 	}
