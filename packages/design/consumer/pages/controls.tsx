@@ -97,6 +97,16 @@ export function Page() {
           </Button>
         </div>
       </Section>
+      <Section heading="Compact">
+        <div className={CONTROL_ROW} data-row="compact">
+          <Button onClick={press} size="compact" variant="primary">
+            Approve v3
+          </Button>
+          <Button onClick={press} size="compact">
+            Request changes
+          </Button>
+        </div>
+      </Section>
       <Section heading="Held">
         <div className="flex flex-col gap-4">
           <div className={CONTROL_ROW} data-row="held">
@@ -240,6 +250,12 @@ export function Page() {
             Past changes
           </DisclosureButton>
           {pastOpen ? <p>Two changes came before this one.</p> : null}
+          <h3 className="flex text-sm font-semibold text-text">
+            <DisclosureButton dense onClick={() => setPastOpen((open) => !open)} open={pastOpen}>
+              Todo
+              <span className="font-normal text-text-muted">2 issues</span>
+            </DisclosureButton>
+          </h3>
         </div>
       </Section>
       <Section heading="Icons">

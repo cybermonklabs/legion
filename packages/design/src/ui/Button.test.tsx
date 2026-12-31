@@ -25,6 +25,22 @@ test("a compact secondary button keeps the narrow-screen target and the shared f
   expect(button.hasAttribute("data-design-focus")).toBe(true);
 });
 
+test("a compact button has smaller words and sides, and the height and press area of every button", () => {
+  const { rerender } = render(<Button variant="primary">Approve</Button>);
+  const button = screen.getByRole("button", { name: "Approve" });
+  const words = () => new Set(button.classList);
+  const usual = words();
+  rerender(
+    <Button size="compact" variant="primary">
+      Approve
+    </Button>
+  );
+  const compact = words();
+  expect([...usual].filter((word) => !compact.has(word)).sort()).toEqual(["px-3", "text-sm"]);
+  expect([...compact].filter((word) => !usual.has(word)).sort()).toEqual(["px-2", "text-xs"]);
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
+});
+
 test("a small secondary button takes the shared target and focus ring, and keeps its label on one line", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
@@ -33,9 +49,12 @@ test("a small secondary button takes the shared target and focus ring, and keeps
   expect(button.className).toContain("whitespace-nowrap");
 });
 
-test.each(["success", "danger"] as const)(
+test.each([
+  ["success", ["not-aria-disabled:hover:text-success-hover"]],
+  ["danger", []],
+] as const)(
   "a %s-outline button has a line and words in its colour, no fill, and the size of the other buttons",
-  (role) => {
+  (role, underThePointer) => {
     render(
       <>
         <Button variant={`${role}-outline`}>Decide</Button>
@@ -47,6 +66,7 @@ test.each(["success", "danger"] as const)(
     expect(words.filter((word) => !other.includes(word))).toEqual([
       `border-callout-${role}-line`,
       `text-${role}`,
+      ...underThePointer,
     ]);
     expect(other.filter((word) => !words.includes(word))).toEqual([
       "border-transparent",

@@ -1067,11 +1067,12 @@ test("on a phone the open composer keeps its height budget at forty recipients, 
     const sideways = () => chips.evaluate((element) => element.scrollWidth > element.clientWidth);
     expect(await sideways()).toBe(false);
     const more = chips.getByRole("button", { name: "+39, show all 40 agents" });
-    const [moreBox, firstBox] = [
-      await more.boundingBox(),
-      await chips.getByRole("button", { name: /^Planner 01/ }).boundingBox(),
-    ];
-    expect(Math.abs((moreBox?.y ?? Infinity) - (firstBox?.y ?? 0))).toBeLessThan(1);
+    const middleOf = async (control: Locator) => {
+      const box = await control.boundingBox();
+      return box === null ? Number.NaN : box.y + box.height / 2;
+    };
+    const first = chips.getByRole("button", { name: /^Planner 01/ });
+    expect(Math.abs((await middleOf(more)) - (await middleOf(first)))).toBeLessThan(1);
     await more.click();
     const last = chips.getByRole("button", { name: /^Planner 40/ });
     await last.scrollIntoViewIfNeeded();
@@ -1085,6 +1086,57 @@ test("on a phone the open composer keeps its height budget at forty recipients, 
     await alice.close();
   }
 });
+
+for (const hasTouch of [false, true]) {
+  test(`on a phone the conversation link of a long first recipient stands clear of +39 ${hasTouch ? "by touch" : "with a mouse"}`, async ({
+    browser,
+  }) => {
+    const [first, ...others] = planners(40, 40);
+    if (first === undefined) throw new Error("no sessions to list");
+    const title = "Planner 01 of the nightly release pipeline on the shared build cluster";
+    await setLiveSessions([{ ...first, title }, ...others]);
+    const alice = await asUser(browser, "alice", {
+      hasTouch,
+      viewport: { height: 664, width: 390 },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto("/agents");
+      await page.getByRole("checkbox", { name: "Select all matching agents" }).click();
+      const chosen = page
+        .getByRole("region", { name: "Broadcast" })
+        .getByRole("list", { name: "Selected agents" });
+      const more = chosen.getByRole("button", { name: "+39, show all 40 agents" });
+      const link = chosen.getByRole("link", { name: `Open live conversation with ${title}` });
+      const chip = chosen.getByRole("button", { exact: true, name: title });
+      const [chipBox, linkBox, moreBox] = await Promise.all([
+        chip.boundingBox(),
+        link.boundingBox(),
+        more.boundingBox(),
+      ]);
+      if (chipBox === null || linkBox === null || moreBox === null) {
+        throw new Error("the recipient, its link or +39 is not drawn");
+      }
+      expect.soft(chipBox.width, "the recipient's chip").toBeLessThanOrEqual(160);
+      expect.soft(chipBox.x + chipBox.width).toBeLessThanOrEqual(linkBox.x);
+      expect.soft(linkBox.x + linkBox.width).toBeLessThanOrEqual(moreBox.x);
+      const pressed = await link.evaluate((anchor) => {
+        const { height, left, top, width } = anchor.getBoundingClientRect();
+        const hits = [1, width / 2, width - 1].map((x) =>
+          document.elementFromPoint(left + x, top + height / 2)
+        );
+        return hits.map((hit) => anchor.contains(hit));
+      });
+      expect(pressed, "presses on the link's left end, middle and right end").toEqual([
+        true,
+        true,
+        true,
+      ]);
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 const NOTICE = /^(At most \d+ recipients|Excluded:)/;
 const NOTICE_SIZES = [

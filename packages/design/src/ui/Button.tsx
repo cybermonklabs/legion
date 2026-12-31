@@ -8,6 +8,7 @@ import {
 import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
+import type { MarkedValue } from "./marked-value";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
@@ -64,11 +65,12 @@ function pressLook(
   variant: SharedLook | OwnLookVariant | TextVariant,
   square: boolean,
   fill: boolean,
-  wrap: boolean | "over-a-note"
+  wrap: boolean | "over-a-note",
+  size?: "compact"
 ): string {
   if (hasSharedLook(variant)) {
     const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
-    return `${buttonLook(variant, square, fill)}${wrap ? ` ${wraps}` : ""}`;
+    return `${buttonLook(variant, square, fill, size)}${wrap ? ` ${wraps}` : ""}`;
   }
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
   if (variant === "secondary-small") {
@@ -104,6 +106,7 @@ export type SquareLook =
 type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNode } & (
     | ({
         readonly square: true;
+        readonly size?: never;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: never;
@@ -114,6 +117,7 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly square: false;
         readonly variant?: SharedLook | OwnLookVariant;
         readonly fill?: never;
+        readonly size?: "compact";
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: boolean | "over-a-note";
@@ -124,6 +128,7 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly square: false;
         readonly variant: TextVariant;
         readonly fill?: never;
+        readonly size?: never;
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: never;
@@ -135,6 +140,7 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly type?: "button";
         readonly variant: "inline";
         readonly fill?: never;
+        readonly size?: never;
         readonly wrap?: never;
         readonly corner?: never;
       } & InlinePresentation)
@@ -155,7 +161,8 @@ function pressButtonLook(all: PressButtonProps): string {
     all.variant ?? "secondary",
     all.square,
     all.fill ?? false,
-    all.wrap ?? false
+    all.wrap ?? false,
+    all.size
   );
   return all.corner === undefined ? look : `${look} ${CORNER[all.corner]}`;
 }
@@ -164,6 +171,7 @@ export function PressButton(all: PressButtonProps) {
   const look = pressButtonLook(all);
   const {
     variant,
+    size,
     presentation,
     surface,
     fill,
@@ -222,14 +230,9 @@ export function PressButton(all: PressButtonProps) {
   );
 }
 
-interface CountFace {
-  readonly value: string;
-  readonly marks?: Readonly<Record<`data-${string}`, string>>;
-}
-
 type ButtonCount =
-  | (CountFace & { readonly place?: "after"; readonly unit: string })
-  | (CountFace & { readonly place: "before" });
+  | (MarkedValue & { readonly place?: "after"; readonly unit: string })
+  | (MarkedValue & { readonly place: "before" });
 
 function CountWords({ count, label }: { readonly count: ButtonCount; readonly label: string }) {
   const value = <span {...count.marks}>{count.value}</span>;
@@ -253,7 +256,16 @@ export type ButtonProps = PressProps &
     | {
         readonly children: string;
         readonly count?: ButtonCount;
-        readonly variant?: SharedLook;
+        readonly variant?: StandardButtonVariant;
+        readonly size?: "compact";
+        readonly icon?: IconName;
+        readonly wrap?: boolean;
+      }
+    | {
+        readonly children: string;
+        readonly count?: ButtonCount;
+        readonly variant: "plain";
+        readonly size?: never;
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
@@ -261,12 +273,14 @@ export type ButtonProps = PressProps &
         readonly children: string;
         readonly count?: ButtonCount;
         readonly variant: "secondary-compact";
+        readonly size?: never;
         readonly icon?: never;
       }
     | {
         readonly children: string;
         readonly count?: ButtonCount;
         readonly variant: LinkVariant | "secondary-small";
+        readonly size?: never;
         readonly icon?: never;
         readonly wrap?: boolean;
       }
@@ -275,6 +289,7 @@ export type ButtonProps = PressProps &
         readonly children?: never;
         readonly count?: never;
         readonly variant: OwnLookVariant;
+        readonly size?: never;
         readonly icon: IconName;
       }
   );
@@ -283,6 +298,7 @@ export type InlineButtonProps = Omit<PressProps, "type"> &
   InlinePresentation & {
     readonly children: ReactNode;
     readonly icon?: never;
+    readonly size?: never;
     readonly type?: "button";
     readonly variant: "inline";
   };

@@ -1,5 +1,12 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, Checkbox, CopyWordsButton, TextButton } from "@legion/design/ui";
+import {
+  Button,
+  Checkbox,
+  Chip,
+  CLEARANCE_FOR_32,
+  CopyWordsButton,
+  TextButton,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -38,7 +45,7 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
-import { armHeldClick } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { KeptSelection } from "../../components/KeptSelection";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -62,7 +69,7 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  pressClearanceCompact,
+  pressClearanceAroundMore,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -683,7 +690,7 @@ function AgentRow({
     >
       <div
         // biome-ignore lint/plugin/literal-style: the row keeps the 6 px over and under its line that it has with a mouse; the added class only sets its lines apart by touch.
-        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${pressClearanceCompact}`}
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${CLEARANCE_FOR_32}`}
       >
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
           <span className="flex shrink-0 items-center max-md:any-pointer-coarse:me-2 max-md:any-pointer-coarse:h-[min(44px,2.75rem)]">
@@ -764,7 +771,7 @@ function AgentRow({
         </span>
         {(agent.roles ?? []).length === 0 ? null : (
           <CappedGroup
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full"
+            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full ${pressClearanceAroundMore}`}
             label="roles"
             name="roles"
             onOpenChange={onRolesOpen}
@@ -797,24 +804,19 @@ function AgentRow({
           {unreadReplies === 0 ? null : (
             // Opening the conversation is what reads it, so the badge opens it. It is held while
             // the row is open, where its press, which only opens the row, does nothing.
-            <span className="flex">
-              <TextButton
-                aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
-                corner="full"
-                onClick={(event) => {
-                  armHeldClick(event);
-                  onExpand(true);
-                }}
-                refused={expanded ? "This conversation is open." : undefined}
-                title={`Replies from ${label} you have not read`}
-                tone="inherit"
-                wrap
-              >
-                <span className="flex min-h-11 items-center md:min-h-8">
-                  <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
-                </span>
-              </TextButton>
-            </span>
+            <Chip
+              // The chip's own words first, so the name contains the visible text and a voice
+              // user can press what they read (WCAG 2.5.3, axe's
+              // `label-content-name-mismatch`); the session's name says whose replies they are.
+              aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
+              aria-description={
+                expanded ? "This conversation is open." : `Replies from ${label} you have not read`
+              }
+              {...heldPress(expanded, () => onExpand(true))}
+              label={unreadRepliesLabel(unreadReplies)}
+              size="page"
+              title={`Replies from ${label} you have not read`}
+            />
           )}
           {needsYou === 0 ? null : (
             <AskCountPill

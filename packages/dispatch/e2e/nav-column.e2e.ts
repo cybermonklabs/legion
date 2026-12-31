@@ -59,9 +59,9 @@ const INBOX_WITH_COLUMN_READS = [
   "/api/v1/issues/WEB-1/summary",
   "/api/v1/issues?pinned=true",
   "/api/v1/me/agents/state",
-  "/api/v1/priorities?summary=true",
   "/api/v1/projects",
   "/api/v2/me/inbox",
+  "/api/v2/priorities?limit=0",
 ];
 
 function eachRead(url: URL): string[] {

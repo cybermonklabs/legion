@@ -221,6 +221,8 @@ var addedReads = []addedRead{
 		why: "the daemon's report of the issues the computation holds, where main read every issue's (legion.ReadCurrent)"},
 	{read: "legionfacts' readSettingsMark", head: normalizedSQL(`select coalesce(array_agg(project order by project), '{}'), max(updated_at) from legion_settings`), times: 1,
 		why: "the first page of the pass, which carries the work no feed names"},
+	{read: "legionfacts' resetSinceRead", head: normalizedSQL(newestIDsQuery), times: 1,
+		why: "the page's write, which compares the log that stands with the one its horizon is of"},
 	{read: "delivery.ChangeMover.Move", head: "select case when not exists (select from delivery_changes_pending) then 0",
 		ends: "then delivery_changes_drain($1) end", times: 1,
 		why: "the move of the pass's changes into the change log, which waits for no other write's lock where main's waited"},

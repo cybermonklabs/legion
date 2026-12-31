@@ -8,13 +8,23 @@ import { PAGE_PALETTE, rolesSetBy } from "./page-palette-fixture";
 const DESIGN_SRC = join(import.meta.dir, "../../../../design/src");
 const THEME_CSS = readFileSync(join(DESIGN_SRC, "theme.css"), "utf8");
 
-const STAYS_THE_APPS = ["callout-danger-line", "callout-success-line", "focus"];
+const STAYS_THE_APPS = ["callout-danger-line", "callout-success-line", "focus", "success-hover"];
 const BY_SURFACE = ["link-hover", "page-ink", "page-muted"];
 const STAYS = [...STAYS_THE_APPS, ...BY_SURFACE].sort();
+const OF_A_CHIP_WHICH_NO_RAIL_DRAWS = [
+  "attention-text",
+  "attention-tint",
+  "badge-danger-ink",
+  "badge-danger-raised",
+  "ink-muted-strong",
+  "surface-muted-strong",
+  "warning-line",
+];
+const STAYS_ON_A_RAIL = [...STAYS, ...OF_A_CHIP_WHICH_NO_RAIL_DRAWS, "success"].sort();
 const PALETTES = [
   { palette: "page", stays: STAYS },
-  { palette: "rail", stays: [...STAYS, "success"] },
-  { palette: "icon-rail", stays: [...STAYS, "success"] },
+  { palette: "rail", stays: STAYS_ON_A_RAIL },
+  { palette: "icon-rail", stays: STAYS_ON_A_RAIL },
 ];
 
 function packageSources(): Map<string, string> {
