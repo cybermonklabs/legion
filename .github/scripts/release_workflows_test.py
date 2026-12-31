@@ -214,9 +214,9 @@ def read_values(node, context):
         return []
     if node[0] in ("context", "property") or node[:2] in (("call", "fromjson"), ("call", "tojson")):
         try:
-            return [evaluate(node, context, True, False)]
+            return [["value", evaluate(node, context, True, False)]]
         except TemplateError as error:
-            return [{"template error": str(error)}]
+            return [["template error", str(error)]]
         except (TypeError, ValueError):
             return [None]
     children = node[2] if node[0] == "call" else node[1:]
@@ -963,7 +963,7 @@ class WorkflowRun:
     def run_steps(self, scoped, job_id, job, ctx, kind):
         safe = scoped.replace("/", "__")
         job_text = json.dumps(job)
-        readers = {"FIXTURE_PLANS": ("release-plan",), "FIXTURE_ANSWERS": ("--reserve",),
+        readers = {"FIXTURE_PLANS": ("release-plan", "release-rollback-target"), "FIXTURE_ANSWERS": ("--reserve",),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",),
                    "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image")}
@@ -1179,6 +1179,8 @@ class WorkflowRun:
         return True, {}
 
     def assert_published(self, *groups):
+        if self.ledger("template-error"):
+            raise AssertionError(f"{self.name}: template error: {self.ledger('template-error')}")
         if self.ledger("unanswered"):
             raise AssertionError(f"{self.name}: a release asks GitHub for more than tags and releases: {self.ledger('unanswered')}")
         wanted = Counter(effect for group in groups for effect in expected_effects(self.sha)[group])
@@ -1187,8 +1189,6 @@ class WorkflowRun:
             raise AssertionError(f"{self.name}: missing={wanted - seen} unexpected={seen - wanted} failures={self.ledger('failure')}")
         if self.ledger("exposed"):
             raise AssertionError(f"{self.name}: credential exposed: {self.ledger('exposed')}")
-        if self.ledger("template-error"):
-            raise AssertionError(f"{self.name}: template error: {self.ledger('template-error')}")
         for _, package, version, manifest in self.ledger("npm"):
             actual = json.loads(manifest)
             if actual != {"name": package, "version": version}:

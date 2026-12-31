@@ -87,21 +87,30 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                          dict.fromkeys(("worker_image_test", "dist_build"), "skipped"))
         run.assert_published()
 
-    def test_a_cached_success_does_not_hide_a_template_error_in_a_later_run_of_the_same_job(self):
+    def read_json_workflow(self):
         workflow = self.work / "read-json.yaml"
         workflow.write_text(json.dumps({"on": {"workflow_dispatch": {}}, "permissions": {}, "jobs": {"read": {
             "runs-on": "ubuntu-latest",
             "steps": [{"name": "Read the input", "env": {"VALUE": "${{ fromJSON(inputs.rollback_target) }}"}, "run": "true"}],
         }}}))
-        world = self.world("read-json")
-        run = WorkflowRun("json-null", world, str(workflow), event="workflow_dispatch", rollback_target="null")
-        self.assertEqual(run.job_results["read"]["result"], "success")
-        self.assertEqual(run.ledger("template-error"), [])
-        run = WorkflowRun("json-unreadable", world, str(workflow), event="workflow_dispatch", rollback_target="")
-        self.assertEqual(run.job_results["read"]["result"], "failure")
-        self.assertEqual(run.ledger("template-error"), [
-            ("template-error", "read", "Read the input", "VALUE: fromJSON(''): Expecting value: line 1 column 1 (char 0)"),
-        ])
+        return str(workflow)
+
+    def test_a_cached_success_does_not_hide_a_template_error_in_a_later_run_of_the_same_job(self):
+        workflow, world = self.read_json_workflow(), self.world("read-json")
+        unreadable = "fromJSON(''): Expecting value: line 1 column 1 (char 0)"
+        for index, readable in enumerate(("null", json.dumps({"template error": unreadable}))):
+            with self.subTest(readable=readable):
+                run = WorkflowRun(f"readable-{index}", world, workflow, event="workflow_dispatch", rollback_target=readable)
+                self.assertEqual((run.job_results["read"]["result"], run.ledger("template-error")), ("success", []))
+                run = WorkflowRun(f"unreadable-{index}", world, workflow, event="workflow_dispatch", rollback_target="")
+                self.assertEqual((run.job_results["read"]["result"], run.ledger("template-error")), (
+                    "failure", [("template-error", "read", "Read the input", f"VALUE: {unreadable}")]))
+
+    def test_a_template_error_is_named_before_a_missing_publication(self):
+        run = WorkflowRun("unreadable", self.world("read-json"), self.read_json_workflow(), event="workflow_dispatch",
+                          rollback_target="")
+        with self.assertRaisesRegex(AssertionError, r"\Aunreadable: template error: \[\('template-error', 'read', "):
+            run.assert_published("pi_envoy")
 
     def test_rollback_check_failure_withholds_daemon_release_and_distribution_image(self):
         name = "incompatible-migration"
