@@ -803,13 +803,14 @@ flags_name_dir() {
 }
 # loadgen copy's answer where FAKE_COPY_PROJECTS names the projects that the copy's database holds.
 public_projects_fake() {
-  local closed
+  local closed listed=/dev/null
   [ -n "${FAKE_COPY_PROJECTS:-}" ] || return 0
   if [[ $1 != *" -public-projects /work/public-projects.json"* ]]; then
     echo "loadgen copy: -public-projects FILE is required on production's data" >&2
     return 1
   fi
-  closed=$(jq --arg held "$FAKE_COPY_PROJECTS" '($held | split(",")) - .public_projects | length' "$FAKE_DIR/runner/work/public-projects.json") || return 1
+  [[ $1 != *" -accept-private-projects /work/accept-private-projects "* ]] || listed=$FAKE_DIR/runner/work/accept-private-projects
+  closed=$(jq --arg held "$FAKE_COPY_PROJECTS" --rawfile listed "$listed" '($held | split(",")) - .public_projects - ($listed | split("\n")) | length' "$FAKE_DIR/runner/work/public-projects.json") || return 1
   [ "$closed" = 0 ] || {
     echo "loadgen copy: projects of this copy that are not public in production, as read at 2026-12-19T03:00:00Z: $closed; delete this copy and take a newer recovery point" >&2
     return 1
@@ -7225,6 +7226,10 @@ public_projects_at() {
 public_projects_at "$(date +%s)" ACME BETA LATER >"$public_projects"
 readonly clock_public_projects=$tmp/clock-public-projects.json
 public_projects_at "$clock_start" ACME BETA LATER >"$clock_public_projects"
+readonly accepted_projects=$tmp/accepted-projects
+printf 'ZULU\nACME\n' >"$accepted_projects"
+readonly accept_args=(--accept-private-projects "$accepted_projects" --accept-private-reason "a test's own projects & \$HOME")
+readonly accept_flags=" -accept-private-projects /work/accept-private-projects -accept-private-reason 'a test'\\''s own projects & \$HOME'"
 
 readonly copy_recovery=2026-12-01T04:00:00Z copy_build_start=2026-12-01T05:00:00Z
 copy_args=(--multiple 10 --private-projects none --public-projects "$public_projects" --recovery-point "$copy_recovery" --build-start "$copy_build_start")
@@ -7271,6 +7276,7 @@ for accept in '*' 'comments.*' comments 'comments.body,' 'comments.body; true' a
 done
 identity_refused "copy with no list of the public projects" 'copy: --public-projects FILE is required' copy --namespace "$ns" --multiple 10 --private-projects none \
   --recovery-point "$copy_recovery" --build-start "$copy_build_start"
+accept_refused copy copy --namespace "$ns" "${copy_args[@]}"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
 
 rm -f "$fake/applied.yaml"
@@ -7279,6 +7285,11 @@ FAKE_COPY_PROJECTS=ACME,ZULU run_cluster copy --namespace "$ns" "${copy_args[@]}
   fail "copy of a database with a project that turned private exited $RC, did not name the command that deletes it, or names a project: $(cat "$tmp/out")"
 { [ -z "$(doc_of Deployment dispatch-rank)" ] && ! grep -qE 'scale deployment dispatch(-rank)? --replicas [1-9]' "$fake/kubectl.log"; } ||
   fail "copy started a server on a database with a project that turned private: $(grep 'scale deployment' "$fake/kubectl.log")"
+FAKE_COPY_PROJECTS=ACME,YANK,ZULU run_cluster copy --namespace "$ns" "${copy_args[@]}" "${accept_args[@]}"
+{ ((RC == 1)) && grep -qF 'loadgen copy -make-rank-copy ended with 1' "$tmp/out" && grep -rqF '2026-12-19T03:00:00Z: 1; delete this copy' "$fake/graph-jobs"; } ||
+  fail "copy of a database with two private projects, one of them listed, exited $RC or did not refuse the other alone: $(cat "$tmp/out")"
+grep -qF -- "$accept_flags" "$fake/runner-starts" || fail "the ranking copy's call does not carry the list and the reason whole: $(grep -- /work/loadgen "$fake/runner-starts")"
+! grep -qE 'ACME|YANK|ZULU' "$tmp/out" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/runner-starts" || fail "copy with a list of accepted projects names one in its output or a call"
 rm -f "$fake/applied.yaml" "$fake/guard-runs" "$fake/runner-starts" "$fake/kubectl.log"
 FAKE_COPY_PROJECTS=ACME,BETA run_cluster copy --namespace "$ns" "${copy_args[@]}" --title-check-accept comments.body,loadtest_restore.source.record
 ((RC == 0)) || fail "copy exited $RC: $(cat "$tmp/out")"
@@ -7418,6 +7429,7 @@ run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-pre
 { ((RC != 0)) && grep -qF -- "--dump-prefix 'dumps/a,uid=0/' is not a path of the bucket" "$tmp/out"; } || fail "restore took a prefix with a comma: $(cat "$tmp/out")"
 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --run-start "$restore_start"
 { ((RC != 0)) && grep -qF -- "restore takes no --run-start" "$tmp/out"; } || fail "restore took a --run-start: $(cat "$tmp/out")"
+accept_refused restore restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix"
 CLUSTER_TEST_JQ_FAULT='"NAMESPACE=' run_cluster_override "$jq_fault" restore --namespace "$ns" --dump-bucket "$restore_bucket" \
   --dump-prefix "$restore_prefix"
 { ((RC != 0)) && grep -qF "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed" "$tmp/out"; } ||
@@ -7425,7 +7437,7 @@ CLUSTER_TEST_JQ_FAULT='"NAMESPACE=' run_cluster_override "$jq_fault" restore --n
 writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delete|exec) " || true)
 [ -z "$writes" ] || fail "a refused restore changed the copy: $writes"
 
-run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --jobs 8
+run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --jobs 8 "${accept_args[@]}"
 ((RC == 1)) || fail "restore into a claim too small for the restored database exited $RC, not 1: $(cat "$tmp/out")"
 stop=$(grep -n 'scale deployment dispatch --replicas 0' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 dropped=$(grep -n 'drop database if exists dispatch with (force)' "$fake/kubectl.log" | cut -d: -f1)
@@ -7446,9 +7458,11 @@ grep -qF "mountOptions: \"implicit-dirs,only-dir=${restore_prefix%/}\"" "$fake/c
 run_line=$(cat "$fake/restore-runs")
 # shellcheck disable=SC2016 # the restore pod's sh variables, as the recorded script holds them
 for want in '/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"' \
-  " sh /dump $restore_prefix 8"; do
+  "$accept_flags sh /dump $restore_prefix 8"; do
   [[ $run_line == *"$want"* ]] || fail "loadgen restore's call lacks '$want': $run_line"
 done
+cmp -s "$accepted_projects" "$fake/restore/work/accept-private-projects" || fail "restore did not copy the list of accepted projects into the restore's pod"
+! grep -qE 'ACME|ZULU' "$tmp/out" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/restore-runs" "$run_dir/state.json" || fail "restore names an accepted project in its output, a call or state.json"
 grep -qxF "host=postgres.$ns.svc port=5432 user=dispatch password='$pg_pw' dbname=dispatch sslmode=disable" "$fake/restore-stdin" ||
   fail "loadgen restore did not get the copy's DSN on its standard input: $(cat "$fake/restore-stdin")"
 ! grep -rqF -- "$pg_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/restore-runs" ||
@@ -7468,6 +7482,7 @@ FAKE_RESTORE=refuse run_cluster restore --namespace "$ns" --dump-bucket "$restor
 { grep -qF 'loadgen restore ended with 1' "$tmp/out" && grep -qF 'masked-post-data.sql' "$tmp/out"; } ||
   fail "restore's refusal does not carry loadgen's message naming the part: $(cat "$tmp/out")"
 grep -qF 'masked-post-data.sql' "$run_dir/logs/restore.log" || fail "restore.log does not hold loadgen's refusal"
+! grep -qF -- '-accept-private' "$fake/restore-runs" || fail "a restore with no list of accepted projects carries one: $(cat "$fake/restore-runs")"
 [ "$(awk '$1 == "delete"' "$fake/restore-job.log" | wc -l)" = 1 ] || fail "the restore Job of a refused dump was not deleted"
 [ "$(jq -r '.restore | has("started_at") and (has("snapshot") | not)' "$run_dir/state.json")" = true ] ||
   fail "state.json does not mark the restore unfinished: $(jq -c .restore "$run_dir/state.json")"
@@ -8743,6 +8758,22 @@ closed|that are not public in production: 1; delete this copy
 KINDS
 }
 
+accept_refused() {
+  local what=$1 bad=$tmp/bad-accepted-projects
+  shift
+  printf 'ZULU\nacme\n' >"$bad"
+  identity_refused "$what with a list and no reason" '--accept-private-projects FILE and --accept-private-reason TEXT are given together or not at all' "$@" --accept-private-projects "$accepted_projects"
+  identity_refused "$what with a listed key in the reason" '--accept-private-reason holds a key of --accept-private-projects' "$@" --accept-private-projects "$accepted_projects" --accept-private-reason 'for ZULU'
+  identity_refused "$what with a line that is no key" '--accept-private-projects holds a line that is no project key' "$@" --accept-private-projects "$bad" --accept-private-reason why
+  identity_refused "$what with a key in the file's place" '--accept-private-projects names no file' "$@" --accept-private-projects ZULU --accept-private-reason why
+}
+
+copy_record_of() {
+  local record=$1
+  shift
+  jq '. + {private_projects: ["QZXV"], project_spans: [($ARGS.positional + ["QZXV", "PROBEA"])[] | {project: .}]}' "$record" --args "$@"
+}
+
 part_scrub_identity_start() {
 
 local start
@@ -8758,7 +8789,15 @@ rm -f -- "$fake/kubectl.log"
 public_projects_refused "start --reuse-copy" "$reuse_file" "${start[@]}"
 [ ! -e "$fake/guard-runs" ] || fail "start --reuse-copy went on to the copy before it read its flags: $(cat "$fake/guard-runs")"
 identity_controls "start --reuse-copy" "$cloudsql_instance" "${start[@]}"
-run_cluster "${start[@]}"
+accept_refused "start --reuse-copy" "${start[@]}"
+copy_record_of "$reuse_file" ACME YANK ZULU >"$reuse_file.unlisted"
+identity_refused "start --reuse-copy with two private projects, one of them listed," 'that are not public in production: 1; delete this copy' "${start[@]/#$reuse_file/$reuse_file.unlisted}" "${accept_args[@]}"
+copy_record_of "$reuse_file" ACME ZULU >"$reuse_file.listed"
+FAKE_COPY_PROJECTS=ACME,BETA,ZULU run_cluster_override 'github_fake_start() { note "the copy passed"; exit 0; }' "${start[@]/#$reuse_file/$reuse_file.listed}" "${accept_args[@]}"
+{ ((RC == 0)) && grep -qF 'the copy passed' "$tmp/out"; } || fail "start --reuse-copy with its private project listed exited $RC: $(tail -n 4 "$tmp/out")"
+{ grep -qF -- "$accept_flags" "$fake/reuse-checks" && cmp -s "$accepted_projects" "$fake/runner/work/accept-private-projects"; } ||
+  fail "the copy's check does not get the list and the reason whole: $(cat "$fake/reuse-checks")"
+! grep -qE 'ACME|YANK|ZULU' "$tmp/out" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/reuse-checks" "$run_dir/state.json" || fail "start --reuse-copy names an accepted project in its output, a call or state.json"
 ((RC == 0)) || fail "start --reuse-copy with every project of the copy public exited $RC: $(tail -n 4 "$tmp/out")"
 pass "start --reuse-copy is refused with a project's key, with no list of the public projects or one that does not hold, with a project that turned private or with other rules, each before it scales a server, and goes on once every project of the copy is public"
 }
@@ -8796,6 +8835,12 @@ public_projects_refused "shape" "$reuse" "${shape[@]}"
 identity_controls "shape" "$prep" "${shape[@]}"
 run_cluster_override 'shape_drop_neighbours() { note "the copy is up"; exit 0; }' "${shape[@]}"
 { ((RC == 0)) && grep -qF 'the copy is up' "$tmp/out"; } || fail "shape with every project of the copy public exited $RC or started no copy: $(tail -n 4 "$tmp/out")"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-scrub-identity-shape-listed
+copy_record_of "$reuse" ACME ZULU >"$reuse.listed"
+FAKE_COPY_PROJECTS=ACME,BETA,ZULU run_cluster_override 'shape_drop_neighbours() { note "the copy is up"; exit 0; }' "${shape[@]/#$reuse/$reuse.listed}" "${accept_args[@]}"
+{ ((RC == 0)) && grep -qF 'the copy is up' "$tmp/out" && grep -qF -- "$accept_flags" "$fake/reuse-checks"; } ||
+  fail "shape with the copy's private project listed exited $RC, started no copy or did not hand the list to its check: $(tail -n 4 "$tmp/out")"
 pass "shape is refused before it makes a clone by a list of the public projects that does not hold or lacks a project of the copy's record, and before it scales a server by the copy's own projects or other rules, naming the prepared copy to delete, and starts the clone once every project of the copy is public"
 }
 
@@ -9031,6 +9076,17 @@ jq -e --slurpfile file "$public_projects" '([.items[] | select(.kind == "Job")][
   fail "run-job's Job does not carry the list of the public projects: $(cat "$tmp/out")"
 jq -e '.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args | index("--private-projects") as $i | .[$i + 1] == "none"' "$tmp/out" >/dev/null ||
   fail "run-job's Job does not carry --private-projects none: $(cat "$tmp/out")"
+flags=("${job[@]}" --private-projects none --public-projects "$public_projects" --multiple 1)
+accept_refused run-job "${flags[@]}"
+identity_refused "run-job with a list of accepted projects and no --create" 'run-job: --accept-private-projects needs --create' "${flags[@]}" "${accept_args[@]}"
+{ ! grep -q '"kind"' "$tmp/out" && [ ! -s "$fake/kubectl.log" ]; } || fail "run-job printed a manifest or called kubectl before it refused a list of accepted projects"
+run_cluster "${job[@]:0:${#job[@]}-4}" --create "${flags[@]:${#job[@]}-4}" "${accept_args[@]}"
+{ ((RC == 0)) && ! grep -qE 'ACME|ZULU' "$tmp/out"; } || fail "run-job --create with a list of accepted projects exited $RC or names one: $(cat "$tmp/out")"
+sed '/^---$/d' "$fake/created.yaml" | jq -e --rawfile list "$accepted_projects" --arg reason "${accept_args[3]}" '
+  ([.items[] | select(.kind == "Job")][0].spec.template.spec.containers[0].args
+    | .[index("--accept-private-projects") + 1] == "/etc/loadtest-run-job/accept-private-projects/accepted-projects" and .[index("--accept-private-reason") + 1] == $reason)
+  and [.items[] | select(.kind == "ConfigMap")][0].data["accept-private-projects"] == $list' >/dev/null ||
+  fail "run-job's Job does not carry the list of accepted projects and the reason: $(cat "$fake/created.yaml")"
 pass "run-job refuses a project's key, a list of the public projects that does not hold and a copy whose record holds a project that the list lacks before it prints a manifest and names none, and carries --private-projects none and the list"
 }
 
@@ -10165,6 +10221,7 @@ for bad in "--seed --dump-bucket $restore_bucket --dump-prefix $restore_prefix|a
   "--seed --private-projects ACME|it takes no --multiple" \
   "--seed --build-start $copy_build_start|it takes no --multiple" \
   "--seed --title-check-accept comments.body|it takes no --multiple" \
+  "--seed --accept-private-projects $accepted_projects --accept-private-reason why|it takes no --multiple" \
   "--seed --seed-image ghcr.io/cybermonklabs/legion/envoy:old|is not registry/repository@sha256:<digest>" \
   "--seed --seed-multiple 0|--seed-multiple '0' is not a whole number >= 1" \
   "--seed --background-multiple 2 --phase-duration 5m --embed-pending 1500|give a --seed-multiple of at least 2" \
@@ -11337,8 +11394,11 @@ local verbs clone_at m1_delete_at run_dir m1 m10 steps prep_json settle at i ct
 prepare_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA,ZULU FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" "${accept_args[@]}"
 ((RC == 0)) || fail "prepare exited $RC: $(cat "$tmp/out")"
+grep -qF -- "-accept-private-reason ${accept_args[3]}" "$fake/loadgen.log" || fail "the restore in prepare did not read the reason whole: $(grep '^restore' "$fake/loadgen.log")"
+grep -qF -- "$accept_flags" "$fake/runner-starts" || fail "prepare's multiply does not carry the list and the reason whole: $(grep -- '/work/loadgen copy' "$fake/runner-starts")"
+! grep -qF ZULU "$tmp/out" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/runner-starts" "$fake/restore-runs" "$fake/loadgen.log" || fail "prepare names an accepted project in its output or a call"
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "dispatch-migrate.yaml 4500
 migrate-probe.yaml 3600
 restore.yaml 172800
@@ -13730,8 +13790,9 @@ public_projects_refused "derive" "" derive "${up_args[@]}" --dispatch-commit "$c
 no_create || fail "a refused derive created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused derive ran the tool: $(cat "$fake/scratch-sql-calls")"
 
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA,ZULU run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json" "${accept_args[@]}"
 ((RC == 0)) || fail "derive exited $RC: $(cat "$tmp/out")"
+grep -qF -- "$accept_flags" "$fake/reuse-checks" || fail "derive's check of the clone does not carry the list and the reason whole: $(cat "$fake/reuse-checks")"
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800

@@ -46,7 +46,8 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 	up := []string{"--storage-class", "example-rwo", "--pg-major", "18", "--listener-image", "example.invalid/listener" + testDigest, "--runner-compute-class", "example-class",
 		"--github-fake", "0", "--github-fake-image", "example.invalid/loadtest" + testDigest, "--github-fake-graphql-costs", testGraphQLCosts(t),
 		"--legion-sample", file("legion-sample.json", 0o600, map[string]any{"day": "2026-11-30", "from": "2026-11-30T04:00:00Z", "to": "2026-12-01T04:00:00Z", "source": "a test", "lines": []string{
-			`time=2026-11-30T06:48:10.282Z msg="legion intake: whole read" project=LGA stateSeq=1 stateId=bb4cda9d-d956-4711-ad84-e7f7067fd033 bytes=930500 duration=1.29s ok=true`}})}
+			`time=2026-11-30T06:48:10.282Z msg="legion intake: whole read" project=LGA stateSeq=1 stateId=bb4cda9d-d956-4711-ad84-e7f7067fd033 bytes=930500 duration=1.29s ok=true`}}),
+		"--accept-private-projects", file("accepted-projects", 0o600, testCopyProjects[0]+"\n"), "--accept-private-reason", "a test keeps it"}
 	for _, name := range []string{"chat", "gateway", "broker", "merge-window", "identity", "file-store"} {
 		up = append(up, "--"+name+"-no-record", "the test's day has no record")
 	}

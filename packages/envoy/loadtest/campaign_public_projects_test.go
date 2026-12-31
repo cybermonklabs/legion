@@ -152,3 +152,102 @@ func testCampaignClosesACopy(t *testing.T, tc *testCampaign) {
 		}
 	}
 }
+
+func (tc *testCampaign) accept(reason string, keys ...string) {
+	tc.t.Helper()
+	tc.start = withCampaignArgs(tc.t, tc.start, "-up-args", "--accept-private-projects", credentialFileAt(tc.t, "accepted", strings.Join(keys, "\n")+"\n"), "--accept-private-reason", reason)
+}
+
+// TestCampaignGoesOnWithACopyWhoseClosedProjectIsListed closes one of the copy's projects in production
+// once the copy is made, with that project and one that is public still listed in -up-args. The campaign
+// makes the copy's runs and its move, hands each Job the list and the reason, and names no project.
+func TestCampaignGoesOnWithACopyWhoseClosedProjectIsListed(t *testing.T) {
+	t.Parallel()
+	const reason = "a test keeps them"
+	tc := newTestPublicCampaign(t, 4)
+	tc.accept(reason, testCopyProjects...)
+	tc.public = func() []string {
+		if tc.made(campaignRolePrepare) == 0 {
+			return testCopyProjects
+		}
+		return []string{testCopyProjects[0], "LATER"}
+	}
+	if err := tc.run(tc.start...); !testInputTaken(err) || tc.made(campaignRoleShape) == 0 || tc.made(campaignRoleDerive) == 0 {
+		t.Fatalf("the campaign ended with %v after %d runs and %d moves, want some of each; it printed:\n%s", err, tc.made(campaignRoleShape), tc.made(campaignRoleDerive), &tc.out)
+	}
+	for _, d := range tc.stateNow().Dumps {
+		for _, cp := range d.Copies {
+			if cp.Closed {
+				t.Errorf("the copy %s is closed for %q, with its private project listed", cp.Key, cp.Dead)
+			}
+		}
+	}
+	for _, name := range tc.cluster.creates {
+		j := tc.cluster.jobs[name]
+		if j.role != campaignRolePrepare && j.role != campaignRoleDerive && j.role != campaignRoleShape {
+			continue
+		}
+		want := filepath.Join(tc.state, "inputs", "up-args", acceptPrivateFlag, "accepted")
+		if file, why := argAfter(j.args, "--"+acceptPrivateFlag), argAfter(j.args, "--"+acceptPrivateReasonFlag); file != want || why != reason {
+			t.Errorf("the %s Job %s takes the list %q for %q, want %q for %q", j.role, name, file, why, want, reason)
+		}
+	}
+	state, err := os.ReadFile(filepath.Join(tc.state, campaignStateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range testCopyProjects {
+		if strings.Contains(tc.out.String(), key) || strings.Contains(string(state), key) {
+			t.Errorf("the campaign's output or %s names the listed project %s", campaignStateFile, key)
+		}
+	}
+}
+
+// TestCampaignClosesACopyWhoseClosedProjectIsNotListed lists the project that is public still, and not
+// the one that turned private.
+func TestCampaignClosesACopyWhoseClosedProjectIsNotListed(t *testing.T) {
+	t.Parallel()
+	tc := newTestPublicCampaign(t, 3)
+	tc.accept("a test keeps it", testCopyProjects[0])
+	testCampaignClosesACopy(t, tc)
+}
+
+// TestCampaignClosesNoCopyForABadList gives a list with a key that no copy holds, which is found once
+// the copy is made, and a list whose reason names a project, which is found before.
+func TestCampaignClosesNoCopyForABadList(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		reason, says string
+		keys         []string
+		copies       int
+	}{
+		"a key that the copy lacks": {"a test keeps it", "does not hold under their own keys: 1", []string{testCopyProjects[0], "SEED9"}, 1},
+		"a reason with a key":       {"for " + testCopyProjects[0], "holds a key", testCopyProjects, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestPublicCampaign(t, 3)
+			tc.accept(tt.reason, tt.keys...)
+			tc.public = func() []string { return testCopyProjects }
+			err := tc.run(tc.start...)
+			if err == nil || !strings.Contains(err.Error(), "-up-args: ") || !strings.Contains(err.Error(), tt.says) {
+				t.Fatalf("the campaign ended with %v, want a refusal of -up-args that says %q; it printed:\n%s", err, tt.says, &tc.out)
+			}
+			if prepares, runs := tc.made(campaignRolePrepare), tc.made(campaignRoleShape); prepares != tt.copies || runs != 0 {
+				t.Errorf("the campaign made %d copies and %d runs, want %d and none", prepares, runs, tt.copies)
+			}
+			for _, d := range tc.stateNow().Dumps {
+				for _, cp := range d.Copies {
+					if cp.Closed || cp.Dead != "" {
+						t.Errorf("the copy %s is gone for %q, want it kept: the list is what is wrong", cp.Key, cp.Dead)
+					}
+				}
+			}
+			for _, key := range tt.keys {
+				if strings.Contains(err.Error(), key) || strings.Contains(tc.out.String(), key) {
+					t.Errorf("the campaign prints the listed project %s: %v", key, err)
+				}
+			}
+		})
+	}
+}

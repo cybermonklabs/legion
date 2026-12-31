@@ -56,8 +56,9 @@ func (c *campaign) lastWindowEnd(shape tableShape, r campaignPlannedRun, args []
 }
 
 // publicProjectsLet tells whether a Job on dump d's copies may be made. The campaign waits for a newer
-// reading where the one it has ends before until. A copy with a project that production has closed can
-// serve no more, and neither can the dump's other copies, which hold the same projects.
+// reading where the one it has ends before until. A copy with a project that production has closed, and
+// that -up-args does not list as accepted, can serve no more, and neither can the dump's other copies,
+// which hold the same projects.
 func (c *campaign) publicProjectsLet(d *campaignDump, what string, until time.Time) (bool, error) {
 	if d.SeedManifest != "" {
 		return true, nil
@@ -69,6 +70,13 @@ func (c *campaign) publicProjectsLet(d *campaignDump, what string, until time.Ti
 	if err != nil {
 		return false, fmt.Errorf("%w: %s is not made: %v: a new reading of the public projects, -resume -public-projects FILE", errCampaignWaits, what, err)
 	}
+	var accepted *acceptedPrivateProjects
+	file, reason := argAfterFlag(c.st.Config.UpArgs, "--"+acceptPrivateFlag), argAfterFlag(c.st.Config.UpArgs, "--"+acceptPrivateReasonFlag)
+	if file != "" || reason != "" {
+		if accepted, err = readAcceptedPrivate(file, reason); err != nil {
+			return false, fmt.Errorf("-up-args: %w", err)
+		}
+	}
 	for _, cp := range d.Copies {
 		rec, found, err := readStepFile[copyRecord](c.path("dumps", strconv.Itoa(d.Index), "copies", cp.Key, copyRecordFile), "copy", "a copy's copy.json", true)
 		if err != nil {
@@ -77,7 +85,11 @@ func (c *campaign) publicProjectsLet(d *campaignDump, what string, until time.Ti
 		if !found {
 			continue
 		}
-		if closed := r.requireAll(rec.productionProjects()); closed != nil {
+		_, left, err := accepted.takeFrom(rec.productionProjects(), r)
+		if err != nil {
+			return false, fmt.Errorf("-up-args: %w", err)
+		}
+		if closed := r.requireAll(left); closed != nil {
 			return false, c.closeCopies(d, closed)
 		}
 	}

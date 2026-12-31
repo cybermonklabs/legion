@@ -407,6 +407,8 @@ type restoreOptions struct {
 	Jobs       int
 	OutputDir  string
 	Accept     *acceptedDump
+
+	AcceptPrivate *acceptedPrivateProjects
 }
 
 func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.Logger) (copySource, error) {
@@ -515,6 +517,15 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	}
 	if err := writeRestoreSource(ctx, conn, src); err != nil {
 		return copySource{}, err
+	}
+	if opts.AcceptPrivate != nil {
+		if err := opts.AcceptPrivate.requireHeld(ctx, conn); err != nil {
+			return copySource{}, err
+		}
+		src.AcceptedPrivateProjects = opts.AcceptPrivate
+		if err := writeRestoreSource(ctx, conn, src); err != nil {
+			return copySource{}, err
+		}
 	}
 	return src, nil
 }
@@ -666,7 +677,7 @@ func readRestoreSource(ctx context.Context, q interface {
 }
 
 func runRestore(args []string) error {
-	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
+	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] [-accept-private-projects <file> -accept-private-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
 build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
@@ -684,6 +695,11 @@ manifest's load order: pg_restore --section for a custom-format part, psql -v ON
 .sql part, and COPY ... FROM STDIN for a .copy part. What pg_restore or psql prints can quote a row,
 so it goes into a file beside -dsn-file that only its owner may read; the log names the file, the
 number of its lines and what failed.
+
+With -accept-private-projects it refuses a bad file or reason before it loads anything and, once the
+dump is loaded, a key that the database does not hold, and records in the source how many projects
+the file lists and the reason. It lets no project through: loadgen copy takes the same list and lets
+its projects pass.
 
 With -seed-manifest it restores a replay manifest's seed in place of a dump: the custom-format
 dump the manifest names by seed.dump_sha256, whose parts are file artifacts of -seed-issue, which
@@ -705,12 +721,13 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	dsnFile := flags.String("dsn-file", "", "file holding the target database's DSN; the database must hold no table in public (required)")
 	jobs := flags.Int("jobs", 4, "pg_restore's parallel jobs for each custom-format section")
 	acceptDumpFlags(flags)
+	acceptPrivateFlags(flags)
 	if err := parseCommandFlags(flags, args); err != nil {
 		return err
 	}
 	switch {
 	case flags.NArg() > 0:
-		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+		return fmt.Errorf("unexpected arguments, which are not printed: %d", flags.NArg())
 	case (*dir == "") == (*seedManifestPath == ""):
 		return errors.New("-dump (a masked dump's directory) or -seed-manifest (a replay manifest's seed) is required, never both")
 	case *dir != "" && *prefix == "":
@@ -735,6 +752,13 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	case accept != nil && *dir == "":
 		return errors.New("-accept-dump goes with -dump: a seed is taken at any age")
 	}
+	acceptPrivate, err := acceptedPrivateOf(flags)
+	switch {
+	case err != nil:
+		return err
+	case acceptPrivate != nil && *dir == "":
+		return fmt.Errorf("-%s goes with -dump: a seed's projects are made up", acceptPrivateFlag)
+	}
 	start := time.Now().UTC()
 	raw, err := os.ReadFile(*dsnFile)
 	if err != nil {
@@ -752,7 +776,7 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 			Poll: 10 * time.Second, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile)}, logger); err != nil {
 			return err
 		}
-	} else if src, err = restoreDump(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile), Accept: accept}, logger); err != nil {
+	} else if src, err = restoreDump(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile), Accept: accept, AcceptPrivate: acceptPrivate}, logger); err != nil {
 		return err
 	}
 	record, err := json.Marshal(src)

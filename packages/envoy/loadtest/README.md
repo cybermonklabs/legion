@@ -356,6 +356,8 @@ psql "$PRODUCTION_READ_DSN" -XAtq -v ON_ERROR_STOP=1 -f packages/envoy/loadtest/
 
 It holds the time of the reading and the keys of the public projects, never that of a private one or of one whose switch to private stands, and is good for 24 hours; an older, future, empty or unreadable file is refused.
 A project that production made since the recovery point stops nothing, and a made-up seed needs no file.
+`--accept-private-projects FILE`, one project key a line, and `--accept-private-reason TEXT` keep the listed projects in the copy, unscrubbed, though production has closed them or closes them later; every other project is refused as before.
+Give each command on the copy the same list and text: *copy.json* records how many projects are listed, how many of them are not public, and the text, which may hold none of the keys.
 The refusal gives the number of closed projects, no key, and the command that deletes the copy: delete it and take a newer recovery point, whose dump marks them private. Nothing deletes a copy by itself.
 A project made by hand on the copy, as for `--create-project`, counts as closed unless its key is public in production.
 `derive` takes the file, since it keeps one more copy; `recall` takes none, since it starts no server, keeps no copy and reads an instance that a checked command made.
@@ -546,6 +548,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    `run-job` prints `tenfold`'s manifest.
    Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
+   With `--accept-private-projects`, whose file names private projects, `run-job` prints no manifest and takes `--create`, which makes the Job itself.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects none` and `--public-projects`); `--seed` swaps in synthetic data.
    `--private-projects` takes `none` alone: the copy refuses a restored database with a project that is not public (*dump-counts.sql*), and `--public-projects` ([the copy](#ten-times-run)) stops a copy with one that was closed since.
    `<up's flags>` here stand for up's flags and the stub embedder's:

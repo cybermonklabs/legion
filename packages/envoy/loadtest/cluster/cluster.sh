@@ -323,6 +323,7 @@
 #       checker for SHA (Prebuilt binaries, below).
 #   cluster.sh restore --namespace NS --dump-bucket BUCKET --dump-prefix dumps/<snapshot>/
 #                      [--restore-service-account dispatch-copy-restore] [--jobs 4]
+#                      [--accept-private-projects FILE --accept-private-reason TEXT]
 #       Loads a dump of production's dispatch database (agent-infra's dump Job writes one prefix of
 #       the bucket per snapshot) into the run's database. For the copy's Postgres pod it stops
 #       Dispatch and both listeners, makes database dispatch empty, creates the restore Job
@@ -351,11 +352,13 @@
 #       (--source-size-gib, --claim-multiple) cannot hold at that multiple with 30% free. Its log is
 #       <run>/logs/restore.log. A restore that fails leaves state.json's restore unfinished, which
 #       copy refuses; one that succeeds leaves the dump's snapshot, which copy reads in place of
-#       --recovery-point.
+#       --recovery-point. --accept-private-projects FILE and --accept-private-reason TEXT are copy's
+#       (below): restore refuses a bad one before it changes anything and, once the dump is loaded, a
+#       key that the database does not hold, and records how many projects FILE lists and TEXT.
 #   cluster.sh copy --namespace NS --private-projects none --public-projects FILE
 #                   [--multiple M | --baseline-documents N --baseline-comments N --baseline-asks N]
 #                   [--recovery-point RFC3339-UTC [--build-start RFC3339-UTC]] [--resume] [--mix FILE]
-#                   [--title-check-accept LIST]
+#                   [--title-check-accept LIST] [--accept-private-projects FILE --accept-private-reason TEXT]
 #       Makes production's data at a multiple on the run's database -- the copy's Postgres pod,
 #       which restore loaded, or the database outside the pod that up named -- and ranks both the
 #       source and the copy, in five steps, every loadgen step run in the runner pod, which
@@ -410,7 +413,17 @@
 #       text stands in the copy unscrubbed. The refusal gives the number of such projects, no key, and the
 #       command that deletes the copy; nothing deletes it by itself. A project that only production has
 #       stops nothing. On production's data (a restored dump, or a database outside the pod that no
-#       restore loaded) a call without FILE is refused; a made-up seed needs none. The runner leaves copy.json,
+#       restore loaded) a call without FILE is refused; a made-up seed needs none.
+#       --accept-private-projects FILE lists projects, one key a line, that the copy keeps, unscrubbed,
+#       though production has closed them since the recovery point or closes them before the copy ends;
+#       --accept-private-reason TEXT says why, and holds no key of FILE. The two are given together or not at
+#       all. Every other project that is not public is refused as before. A key that is no project key,
+#       stands twice or is not in the database is refused, one that is public still passes, and no
+#       message, log or argument holds a key: copy.json records how many projects FILE lists, how many of
+#       them are not public, and TEXT. Every command that takes --public-projects takes the two flags
+#       too, and each command on a copy needs the list and TEXT that the copy was made with; only a copy
+#       that loadgen copy -scrub-only ended with none takes its first list from the run that multiplies it.
+#       The runner leaves copy.json,
 #       census-<snapshot>.md and the two rankings in its step directory /work/copy; the Job has
 #       no Dispatch credential, so replay-mix writes them to the Job's log rather than uploading
 #       them. --resume skips the source's ranking when it is already in /work/copy and runs the
@@ -909,7 +922,7 @@
 #       (up's help, the final metrics line), so an older build that does not define the setting
 #       makes the seed without it.
 #       --seed refuses the dump's flags, --database cloudsql, --reuse-copy, and copy's --multiple,
-#       --baseline-*, --private-projects, --recovery-point and --build-start, by name, a
+#       --baseline-*, --private-projects, --accept-private-projects, --recovery-point and --build-start, by name, a
 #       --background-multiple above --seed-multiple (the phase writes each item to that many
 #       replicas), and a run with no --github-fake or no --merges-per-day, whose copy would hold no
 #       GitHub App or no delivery settings for the attribution pass its replay stages (replay-mix's
@@ -1734,7 +1747,8 @@
 #       --file-store-sample), --github-fake-graphql-costs,
 #       --webhook-rates, --background-base, --hot-set-relations, --graph-kinds, --embed-query-delays,
 #       --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
-#       --prepare-record, --production-flags, --public-projects, --mark-sql, --guard-sql and --before-multiply-sql
+#       --prepare-record, --production-flags, --public-projects, --accept-private-projects, --mark-sql,
+#       --guard-sql and --before-multiply-sql
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
@@ -1747,6 +1761,7 @@
 #       The args take --private-projects none alone, and a project's key is refused before a manifest
 #       is printed. A command that starts from production's data takes --public-projects FILE, checked
 #       here as in the Job (copy): its age, and the projects that --reuse-copy's copy.json records.
+#       --accept-private-projects FILE needs --create, since the printed manifest would hold its keys.
 #       Carrying a sample needs loadgen sample-filter on PATH or the prebuilt
 #       LOADTEST_CLUSTER_LOADGEN; in-cluster it uses the baked loadgen. Raw inputs stay unchanged;
 #       only filtered timing/window fields enter the ConfigMap, and its cap applies after filtering.
@@ -2833,6 +2848,7 @@ POS=()
 parse() {
   local vflags=" $1 " bflags=" $2 " flag
   shift 2
+  [[ $vflags != *" public-projects "* ]] || vflags+="accept-private-projects accept-private-reason "
   OPT=() POS=()
   while [ $# -gt 0 ]; do
     case $1 in
@@ -2862,11 +2878,12 @@ parse() {
   for flag in mix phase-mix; do
     [[ ${OPT[$flag]:-} != *.gz ]] || OPT[$flag]=$(load_file_unpack "$flag" "${OPT[$flag]}") || exit 1
   done
+  accept_private_check "$CMD"
 }
 
 positional() {
   local words=${POS[*]:-none}
-  [ -z "${OPT[private-projects]+set}" ] || words="not printed"
+  [ -z "${OPT[private-projects]+set}${OPT[accept-private-projects]+set}" ] || words="not printed"
   [ ${#POS[@]} -eq "$1" ] || die "$CMD takes $2 (got ${#POS[@]} arguments: $words)"
 }
 
@@ -5217,8 +5234,8 @@ RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi
 RESTORE_READ_SCRIPT=$RESTORE_PSQL$'\n'"pq -d dispatch -c 'select record::text from loadtest_restore.source' && pq -d dispatch -c \"select pg_database_size('dispatch')\""
 
 restore_run() {
-  local bucket=$1 prefix=$2 sa=$3 jobs=$4 values=() text job pod log rc=0 record size gib need claim volume cloudsql=false
-  log=$RUN_DIR/logs/restore.log
+  local bucket=$1 prefix=$2 sa=$3 jobs=$4 values=() text job pod log rc=0 record size gib need claim volume cloudsql=false accept
+  log=$RUN_DIR/logs/restore.log accept=$(accept_private_flags)
   [ "$(state '.database // "incluster"')" != cloudsql ] || cloudsql=true
   text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
   mapfile -t values <<<"$text"
@@ -5247,14 +5264,14 @@ restore_run() {
     die "restore: the restore Job's pod did not run (above)"
   }
   note "restore: the restore Job runs pod $pod as $sa, with gs://$bucket/$prefix at $RESTORE_DUMP_MOUNT"
-  if ! copy_is_ours "the restore's pod $pod" || ! kube cp "$LOADGEN" "$pod:/work/loadgen" -c restore >/dev/null; then
+  if ! copy_is_ours "the restore's pod $pod" || ! kube cp "$LOADGEN" "$pod:/work/loadgen" -c restore >/dev/null || ! accept_private_restore_put "$pod"; then
     restore_delete
-    die "restore: copying loadgen into the restore's pod $pod failed"
+    die "restore: copying loadgen${accept:+ and the file of --accept-private-projects} into the restore's pod $pod failed"
   fi
 
   if "$cloudsql"; then
     note "restore: in the restore's pod, the target guard on database postgres of instance $(state .cloudsql.instance) (loadgen copy -check-target -restore-create), create database dispatch, the guard on dispatch, loadgen restore of gs://$bucket/$prefix (-jobs $jobs) and pg_stat_statements; log $log"
-    restore_cloudsql_load "$pod" "$RESTORE_DUMP_LOAD" "$RESTORE_DUMP_MOUNT" "$prefix" "$jobs"
+    restore_cloudsql_load "$pod" "$RESTORE_DUMP_LOAD$accept" "$RESTORE_DUMP_MOUNT" "$prefix" "$jobs"
     record=$RESTORE_RECORD size=$RESTORE_SIZE
   else
     note "restore: loadgen restore of gs://$bucket/$prefix into database dispatch (-jobs $jobs); log $log"
@@ -5263,7 +5280,7 @@ restore_run() {
 f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
 trap '\''rm -f "$f"'\'' EXIT
 cat >"$f" || exit 1
-/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"' sh \
+/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"'"$accept" sh \
       "$RESTORE_DUMP_MOUNT" "$prefix" "$jobs" >"$log" 2>&1 \
       <<<"host=postgres.$NS.svc port=5432 user=dispatch password='$(state .secrets.pg_password)' dbname=dispatch sslmode=disable" ||
       rc=$?
@@ -8705,7 +8722,7 @@ private_projects_check() {
 # loadgen copy asks the copy's own database again. No message quotes the file: one made with another query could
 # hold a private project's key.
 public_projects_check() {
-  local cmd=$1 file=$2 copy=${3:-} instance=${4:-} kept='[]' found
+  local cmd=$1 file=$2 copy=${3:-} instance=${4:-} listed=${OPT[accept-private-projects]:-/dev/null} kept='[]' found
   if [ -n "$copy" ]; then
     ! jq -e '.source.kind == "seed"' "$copy" >/dev/null 2>&1 || return 0
     kept=$(jq -ec '[.project_spans[]?.project] - (.private_projects // []) - ["PROBEA", "PROBEB"]' "$copy" 2>/dev/null) || kept='[]'
@@ -8713,12 +8730,12 @@ public_projects_check() {
   [ -n "$file" ] || die "$cmd: --public-projects FILE is required on production's data: the projects that are public in production, read with public-projects.sql in the last 24 hours, since production can have closed one of the copy's since its recovery point"
   [ -f "$file" ] || die "$cmd: --public-projects '$file' is not a file"
   # shellcheck disable=SC2016 # jq's variables
-  found=$(jq -rn --argjson now "$(now)" --argjson kept "$kept" --slurpfile file "$file" '
+  found=$(jq -rn --argjson now "$(now)" --argjson kept "$kept" --slurpfile file "$file" --rawfile listed "$listed" '
     ($file | if length == 1 then .[0] else error("not one value") end) as $r
     | ($now - ($r.read_at | fromdateiso8601)) as $age
     | if ($r.public_projects | length) == 0 then error("no project")
       elif $age < 0 or $age > 86400 then "old"
-      else $kept - $r.public_projects | length end' 2>/dev/null) ||
+      else $kept - $r.public_projects - ($listed | split("\n")) | length end' 2>/dev/null) ||
     die "$cmd: --public-projects '$file' is not what public-projects.sql prints, or names no project; make it again"
   [ "$found" != old ] || die "$cmd: --public-projects '$file' was not read within the last 24 hours; make it again with public-projects.sql"
   [ "$found" = 0 ] ||
@@ -8742,14 +8759,50 @@ copy_delete_words() {
   printf 'where the message asks for the copy to be deleted, that is: %s' "$(copy_delete_command "$instance")"
 }
 
-PUBLIC_PROJECTS_RUNNER=/work/public-projects.json PUBLIC_PROJECTS_FLAG=""
+PUBLIC_PROJECTS_RUNNER=/work/public-projects.json PUBLIC_PROJECTS_FLAG="" ACCEPT_PRIVATE_POD=/work/accept-private-projects
 
-# Puts the file into the runner at each check, so that a newer one at the same path counts.
+accept_private_check() {
+  local cmd=$1 file=${OPT[accept-private-projects]:-} reason=${OPT[accept-private-reason]:-} amiss
+  [ -n "${OPT[accept-private-projects]+set}${OPT[accept-private-reason]+set}" ] || return 0
+  { [ -n "$file" ] && [[ $reason == *[![:space:]]* ]]; } || die "$cmd: --accept-private-projects FILE and --accept-private-reason TEXT are given together or not at all"
+  [ -f "$file" ] || die "$cmd: --accept-private-projects names no file, and what it was given is not printed"
+  # shellcheck disable=SC2016 # jq's variables
+  amiss=$(jq -rn --rawfile list "$file" --arg reason "$reason" '
+    ($list | rtrimstr("\n") | split("\n")) as $keys
+    | [$reason | ascii_upcase | scan("[A-Z0-9]+")] as $words
+    | if ($list | test("[^ \t\r\n]") | not) then "--accept-private-projects is an empty file: it holds a project key on each line"
+      elif any($keys[]; test("^[A-Z][A-Z0-9]{1,9}$") | not) then "--accept-private-projects holds a line that is no project key, and it is not printed"
+      elif ($keys | unique | length) < ($keys | length) then "--accept-private-projects holds a project key twice"
+      elif ($reason | test("[\r\n]")) then "--accept-private-reason is one line of text that says why"
+      elif any($keys[]; . as $key | ($reason | contains($key)) or any($words[]; . == $key)) then
+        "--accept-private-reason holds a key of --accept-private-projects, which the log would then print: say why without it"
+      else "" end' 2>/dev/null) || die "$cmd: --accept-private-projects could not be read"
+  [ -z "$amiss" ] || die "$cmd: $amiss"
+}
+
+accept_private_flags() {
+  local quote="'\\''"
+  [ -z "${OPT[accept-private-projects]:-}" ] ||
+    printf " -accept-private-projects %s -accept-private-reason '%s'" "$ACCEPT_PRIVATE_POD" "${OPT[accept-private-reason]//\'/$quote}"
+}
+
+accept_private_restore_put() {
+  local src
+  [ -n "${OPT[accept-private-projects]:-}" ] || return 0
+  src=$(cp_source "${OPT[accept-private-projects]}") && kube cp "$src" "$1:$ACCEPT_PRIVATE_POD" -c restore >/dev/null
+}
+
+# Puts the files into the runner at each check, so that a newer one at the same path counts.
 public_projects_put() {
   PUBLIC_PROJECTS_FLAG=""
-  [ -n "${OPT[public-projects]:-}" ] || return 0
-  runner_put "${OPT[public-projects]}" "$PUBLIC_PROJECTS_RUNNER"
-  PUBLIC_PROJECTS_FLAG="-public-projects $PUBLIC_PROJECTS_RUNNER "
+  [ -z "${OPT[public-projects]:-}" ] || {
+    runner_put "${OPT[public-projects]}" "$PUBLIC_PROJECTS_RUNNER"
+    PUBLIC_PROJECTS_FLAG="-public-projects $PUBLIC_PROJECTS_RUNNER "
+  }
+  [ -z "${OPT[accept-private-projects]:-}" ] || {
+    runner_put "${OPT[accept-private-projects]}" "$ACCEPT_PRIVATE_POD"
+    PUBLIC_PROJECTS_FLAG="${PUBLIC_PROJECTS_FLAG% }$(accept_private_flags) "
+  }
 }
 
 copy_check_opts() {
@@ -8824,7 +8877,7 @@ copy_build_start() {
 }
 
 cmd_restore() {
-  parse "namespace run dump-bucket dump-prefix restore-service-account jobs" "" "$@"
+  parse "namespace run dump-bucket dump-prefix restore-service-account jobs accept-private-projects accept-private-reason" "" "$@"
   positional 0 "no positional arguments"
   dump_check_opts restore
   use_run
@@ -10216,10 +10269,15 @@ run_job_private_check() {
     word=${!i}
     if [ "$word" = --private-projects ]; then
       { [ "${*:i + 1:1}" = none ] && [[ ${*:i + 2:1} == '' || ${*:i + 2:1} == --* ]]; } || die "$words"
-    elif [[ $word =~ (^|[[:space:]])--?private-projects([=[:space:]]|$) ]]; then
+    elif [ "$word" = --accept-private-projects ] || [ "$word" = --accept-private-reason ]; then
+      OPT[${word#--}]=${*:i + 1:1}
+    elif [[ $word =~ (^|[[:space:]])--?(accept-)?private-projects([=[:space:]]|$) ]]; then
       die "$words"
     fi
   done
+  accept_private_check run-job
+  [ -z "${OPT[accept-private-projects]:-}" ] || [ -n "${OPT[create]:-}" ] ||
+    die "run-job: --accept-private-projects needs --create: without it run-job prints the manifest, whose ConfigMap holds the file"
 }
 
 run_job_public_check() {
@@ -10297,7 +10355,7 @@ cmd_run_job() {
         ;;
       --mix | --schedule | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
-        --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --ci-backfill-check)
+        --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]} factor=""
@@ -10526,8 +10584,8 @@ cmd_tenfold() {
     [ -z "$bucket${OPT[dump-prefix]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ] ||
       die "tenfold: --seed and --dump-bucket, --dump-prefix, --restore-service-account and --jobs are two sources of the copy's data; give one"
     [ -z "$reuse" ] || die "tenfold: --seed makes a new copy, and --reuse-copy reuses a finished one; give one"
-    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build${OPT[title-check-accept]:-}" ] ||
-      die "tenfold: --seed copies the seed at --seed-multiple (default 1), with no private project, from the seed's own snapshot time; it takes no --multiple, --baseline-*, --private-projects, --recovery-point, --build-start or --title-check-accept"
+    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build${OPT[title-check-accept]:-}${OPT[accept-private-projects]:-}" ] ||
+      die "tenfold: --seed copies the seed at --seed-multiple (default 1), with no private project, from the seed's own snapshot time; it takes no --multiple, --baseline-*, --private-projects, --recovery-point, --build-start, --title-check-accept or --accept-private-projects"
     seed_multiple=${seed_multiple:-1}
     [[ $seed_multiple =~ ^[1-9][0-9]*$ ]] || die "tenfold: --seed-multiple '$seed_multiple' is not a whole number >= 1"
     [[ ! ${OPT[background-multiple]:-} =~ ^[0-9]+$ ]] || ((OPT[background-multiple] <= seed_multiple)) ||
