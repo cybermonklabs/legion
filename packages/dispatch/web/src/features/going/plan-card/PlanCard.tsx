@@ -795,13 +795,39 @@ function DiffRow({ line }: { readonly line: DiffLine }): ReactNode {
   }
 }
 
-function SpecPart({ spec }: { readonly spec: string }): ReactNode {
+function SpecPart({
+  editor,
+  spec,
+}: {
+  readonly editor?: {
+    readonly label: string;
+    readonly onEdit: (words: string) => void;
+    readonly readOnly: boolean;
+  };
+  readonly spec: string;
+}): ReactNode {
+  const lines = spec.split("\n").length + Math.floor(spec.length / 72);
   return (
     <details className="min-w-0 text-sm" data-plan-spec="">
       <summary className={`cursor-pointer text-xs underline ${textMutedOnSurface}`}>Spec</summary>
-      <p className={`mt-1 whitespace-pre-wrap break-words leading-prose ${textSecondaryOnSurface}`}>
-        {spec}
-      </p>
+      {editor === undefined ? (
+        <p
+          className={`mt-1 whitespace-pre-wrap break-words leading-prose ${textSecondaryOnSurface}`}
+        >
+          {spec}
+        </p>
+      ) : (
+        <div className="mt-1">
+          <Field label={editor.label} labelHidden>
+            <Textarea
+              onChange={(event) => editor.onEdit(event.target.value)}
+              readOnly={editor.readOnly}
+              rows={Math.min(8, Math.max(2, lines))}
+              value={spec}
+            />
+          </Field>
+        </div>
+      )}
     </details>
   );
 }
@@ -1064,7 +1090,20 @@ function PlanRowItem({
             ))}
           </span>
         )}
-        {view.spec === undefined ? null : <SpecPart spec={view.spec} />}
+        {view.spec === undefined ? null : (
+          <SpecPart
+            editor={
+              reviewing && view.newIssue !== undefined && row.editable?.includes("spec") === true
+                ? {
+                    label: `Spec of the new issue in row ${row.row + 1}`,
+                    onEdit: (words) => model.edit(row.row, "spec", words),
+                    readOnly: model.busy === "approve",
+                  }
+                : undefined
+            }
+            spec={view.spec}
+          />
+        )}
         {row.source === undefined ? null : <SourceMark source={row.source} />}
         <RowEditors editing={editing} model={model} row={row.row} />
         {view.quote === undefined ? null : (
