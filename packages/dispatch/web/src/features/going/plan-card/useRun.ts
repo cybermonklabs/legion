@@ -294,6 +294,14 @@ function isOnline(): boolean {
   return onlineManager.isOnline();
 }
 
+function subscribeNothing(): () => void {
+  return () => undefined;
+}
+
+function onlineUnasked(): boolean {
+  return true;
+}
+
 export interface RunRead {
   readonly fresh: boolean;
   readonly gone: boolean;
@@ -317,7 +325,10 @@ export function useRunRead(id: string | undefined): RunRead {
     retry: (_count, error) => !runGone(error),
     retryDelay: reopenDelay,
   });
-  const online = useSyncExternalStore(subscribeOnline, isOnline);
+  const online = useSyncExternalStore(
+    id === undefined ? subscribeNothing : subscribeOnline,
+    id === undefined ? onlineUnasked : isOnline
+  );
   const gone = id !== undefined && read.isError && runGone(read.error);
   return {
     fresh: read.isFetchedAfterMount,
