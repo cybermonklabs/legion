@@ -272,10 +272,10 @@ func IdOf(t *testing.T, what string, response *httptest.ResponseRecorder) string
 
 func (w *DriveWorld) SeedReportReads(t *testing.T) {
 	t.Helper()
-	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.DriveProject, "title": "The drive reads an accepted step report", "force": true,
 	}, http.StatusCreated))
-	w.reportRead = seedStepReportForWorker(t, w.Rig, issue.Key, `{"summary":"The step report belongs to the machine login."}`, apitest.DriveSession,
+	w.reportRead = seedStepReportForWorker(t, w.Rig, issue.Key, `{"summary":"The step report belongs to the **machine** login."}`, apitest.DriveSession,
 		TourCaller{Token: w.Writer, Broker: w.Caller})
 	w.Values["reportIssue"], w.Values["reportRun"], w.Values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
 }
@@ -312,7 +312,7 @@ func SeedTaskReportRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) re
 
 func (w *DriveWorld) SeedWorkflowReads(t *testing.T) {
 	t.Helper()
-	created := w.As(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+	created := w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.DriveProject, "title": "The drive reads a task workflow", "force": true,
 	}, http.StatusCreated)
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
@@ -324,7 +324,7 @@ func (w *DriveWorld) SeedWorkflowReads(t *testing.T) {
 	w.taskReportRead = SeedTaskReportRead(t, rig, worker)
 	w.Values["workflowIssue"], w.Values["workflowRun"], w.Values["workflowReceipt"] = issue.Key, w.taskReportRead.Run, w.taskReportRead.ID
 
-	live := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+	live := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.DriveProject, "title": "The drive reads an eligible task launch", "force": true,
 	}, http.StatusCreated))
 	liveRig := TaskWorkflowRig{RouteTour: rig.RouteTour, Issue: live, Daemon: rig.Daemon}
@@ -391,18 +391,18 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	testcleanup.Add(t, daemon.Close)
 	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/legion/daemon", map[string]any{"state_url": daemon.URL}, http.StatusOK)
 
-	issue := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "The drive reads every row", "spec": strings.Replace(apitest.DriveSpec, "#r1}", "#r1"+suffix+"}", 1),
 	}, http.StatusCreated))
 	w.Values["issue"] = issue.Key
 	w.Values["issueRef"] = url.QueryEscape("dispatch://" + issue.Key)
 	w.Values["spec"] = issue.PrimaryArtifactID
 	w.Values["specRef"] = url.QueryEscape("dispatch://" + issue.Key + "/spec")
-	w.As(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "session:" + session, "assignee": ada}, http.StatusOK)
-	w.As(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
+	w.As(t, alice, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"route": "session:" + session, "assignee": ada}, http.StatusOK)
+	w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "A child the drive issue holds", "parent": issue.Key,
 	}, http.StatusCreated)
-	finished := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
+	finished := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "Finished work with a plan",
 	}, http.StatusCreated)).Key
 	daemonActor := apitest.DaemonSessionOf(project)
@@ -521,7 +521,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.Values["priority"] = apitest.CreateTestPriority(t, w.Rig.Handler, map[string]any{
 		"id": "drive-every-row" + suffix, "title": "Drive every row", "description": "Every read row is driven.", "owner": alice,
 	}, alice).ID
-	w.As(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"advances": []string{w.Values["priority"]}}, http.StatusOK)
+	w.As(t, alice, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"advances": []string{w.Values["priority"]}}, http.StatusOK)
 
 	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/spec-sources/"+apitest.DriveSpecRepo, map[string]any{"branch": "main"}, http.StatusOK)
 

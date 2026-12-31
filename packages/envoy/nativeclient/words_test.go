@@ -3,6 +3,7 @@ package nativeclient_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -58,7 +59,7 @@ type wordsPlay struct {
 	pause  time.Duration
 }
 
-func playWords(t *testing.T, sequences [][]string, calls int, pauses ...time.Duration) {
+func playWords(t *testing.T, search *nativeclient.Search, sequences [][]string, calls int, pauses ...time.Duration) {
 	var plays []wordsPlay
 	for _, holder := range []string{"nobody", "another session", "this session"} {
 		for _, pause := range pauses {
@@ -76,17 +77,19 @@ func playWords(t *testing.T, sequences [][]string, calls int, pauses ...time.Dur
 	for _, p := range plays {
 		t.Run(fmt.Sprintf("%s holds it, %s at call %d, %s apart", p.holder, p.fault, p.at, p.pause), func(t *testing.T) {
 			t.Parallel()
-			reached := 0
+			reached, ends := 0, search.Part()
 			for _, sequence := range sequences {
 				synctest.Test(t, func(t *testing.T) {
-					if p.play(t, sequence) >= p.at {
+					if p.play(search.Listens(t, fmt.Sprintf("%q", sequence)), sequence) >= p.at {
 						reached++
 					}
 				})
 			}
+			search.Plays.Add(int64(len(sequences)))
 			if reached == 0 {
 				t.Errorf("none of %d sequences makes %d calls, so none meets the fault", len(sequences), p.at)
 			}
+			ends()
 		})
 	}
 }
@@ -97,23 +100,28 @@ func TestEverySequenceOfTheHostsWords(t *testing.T) {
 	if *everyCall {
 		most, calls = 4, 4
 	}
+	search := nativeclient.NewSearch(t, "sequences of up to %d words, without a fault and with each one up to call %d", most, calls)
 	var sequences [][]string
 	for words := range most {
 		sequences = append(sequences, wordsSequences(words+1, 0)...)
 	}
-	playWords(t, sequences, calls, 0, time.Second, 5*time.Second)
+	playWords(t, search, sequences, calls, 0, time.Second, 5*time.Second)
 }
 
 func TestEverySequenceOfTheHostsWordsAndEvents(t *testing.T) {
 	t.Parallel()
-	sequences, calls := wordsSequences(1, 1), 1
+	lengths, calls := [][2]int{{1, 1}}, 1
 	if *everyCall {
-		calls = 3
-		for _, n := range [][2]int{{2, 1}, {3, 1}, {1, 2}, {2, 2}} {
-			sequences = append(sequences, wordsSequences(n[0], n[1])...)
-		}
+		lengths, calls = append(lengths, [][2]int{{2, 1}, {3, 1}, {1, 2}, {2, 2}}...), 3
 	}
-	playWords(t, sequences, calls, time.Second)
+	var sequences [][]string
+	var names []string
+	for _, n := range lengths {
+		sequences = append(sequences, wordsSequences(n[0], n[1])...)
+		names = append(names, fmt.Sprintf("%d+%d", n[0], n[1]))
+	}
+	search := nativeclient.NewSearch(t, "sequences of %s words and events, without a fault and with each one up to call %d", strings.Join(names, ", "), calls)
+	playWords(t, search, sequences, calls, time.Second)
 }
 
 type wordsState struct {
@@ -122,7 +130,7 @@ type wordsState struct {
 	authority      string
 }
 
-func (p wordsPlay) play(t *testing.T, sequence []string) (calls int) {
+func (p wordsPlay) play(t testing.TB, sequence []string) (calls int) {
 	r := newRig(t)
 	switch p.holder {
 	case "another session":
@@ -244,7 +252,7 @@ func (p wordsPlay) play(t *testing.T, sequence []string) (calls int) {
 	return calls
 }
 
-func (p wordsPlay) spins(t *testing.T, r *rig, sequence []string, states []wordsState) {
+func (p wordsPlay) spins(t testing.TB, r *rig, sequence []string, states []wordsState) {
 	const pause = time.Second
 	r.svc.with(func() {
 		last, quick, claims := map[string]time.Time{}, map[string]int{}, 0
