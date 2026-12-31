@@ -251,6 +251,31 @@ func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_COMMENT"`) || !strings.Contains(invalid.Body.String(), "reopen the thread root") {
 		t.Fatalf("reopen reply: status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
+
+	ask := apitest.CreateIssueAsk(t, handler, issue.Key, "Which word?")
+	underAsk := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the first", "ask_id": ask}, "alice")
+	resolve(t)
+	contract, state := testserver.NewTourContract(t), testserver.TableRoute(t, "PUT /api/v2/comments/{id}/state")
+	reopens := len(apitest.EventWriters(t, handler, issue.Key, "comment.reopened"))
+	for _, below := range []struct{ name, id string }{
+		{"a reply of a resolved root", reply.ID}, {"a comment under an ask", underAsk.ID},
+	} {
+		refused := apitest.DispatchRequest(t, handler, state.Method, strings.Replace(state.Pattern, "{id}", below.id, 1), map[string]any{"state": "open"}, "bob")
+		contract.HoldStatusOrDefault(t, state, refused)
+		if code, words := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_COMMENT" || words != "reopen the thread root" {
+			t.Errorf("open on %s: status=%d body=%s, want 400 INVALID_COMMENT", below.name, refused.Code, refused.Body.String())
+		}
+	}
+	if stored := testserver.ReadThreadComment(t, handler, root.ID); !stored.Resolved {
+		t.Errorf("the root after the refused reopens = %#v, want it resolved still", stored)
+	}
+	if after := len(apitest.EventWriters(t, handler, issue.Key, "comment.reopened")); after != reopens {
+		t.Errorf("the refused reopens appended %d comment.reopened events, want none", after-reopens)
+	}
+
+	apitest.CloseIssue(t, handler, issue.Key)
+	apitest.AssertRefusedOnClosedIssue(t, "a reply's reopen", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+reply.ID+"/reopen", nil, "bob"))
+	apitest.AssertRefusedOnClosedIssue(t, "a reply's state open", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/comments/"+reply.ID+"/state", map[string]any{"state": "open"}, "bob"))
 }
 
 func TestReplyToResolvedRootReopensIt(t *testing.T) {
