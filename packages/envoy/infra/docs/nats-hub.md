@@ -2061,10 +2061,13 @@ all of them. `create --break-glass` cannot replace `check` or a restore credenti
    than its own, stops the run with exit 1, a `differs:` line naming each difference, and nothing
    is created, the missing buckets included: run it again with a `--bucket` for each bucket the
    restore did not bring, which leaves the restored ones as they are.
-6. Start them.
+6. If the restore brought `envoy_roles`, run `envoy-listener raise-holder-epochs` against the same
+   hub while every listener is still at zero
+   ([Raise the role claims' epochs](buckets.md#raise-the-role-claims-epochs-after-a-restore)).
+7. Start them.
 
 Nothing holds the state `check` found through the restores: a writer that starts between steps 2
-and 6 gets past it, the "unheld restore" the command warns of on every `check` run, until
+and 7 gets past it, the "unheld restore" the command warns of on every `check` run, until
 the coming server-side hold lands, which leaves no writer but the operator a connection.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
