@@ -14,23 +14,24 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
+func (s *server) goingCandidateRead(ctx context.Context, doer core.GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
 	var visibility []byte
 	visible := func(keys []string) (map[string]bool, error) {
 		if visibility == nil {
-			viewer, err := s.viewerOf(ctx, caller)
+			viewer, err := s.ViewerOf(ctx, caller)
 			if err != nil {
 				return nil, err
 			}
 			visibility = access.VisibilityArgument(viewer)
 		}
-		rows, err := s.deps.Store.Pool.Query(ctx, `
+		rows, err := s.Deps.Store.Pool.Query(ctx, `
 			select candidate.key from unnest($1::text[]) as candidate(key)
 			where `+access.IssueProjectClause("candidate.key", "$2"), keys, visibility)
 		if err != nil {
@@ -50,19 +51,19 @@ func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller 
 	return s.goingReadCandidates(ctx, doer, name, raw, visible)
 }
 
-func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+func (s *server) goingReadCandidates(ctx context.Context, doer core.GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	tool, ok := goingtools.Lookup(name)
 	if !ok {
-		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
+		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
 	}
 	refuse := func(reason string) (agentwire.CallAnswer, error) {
-		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: reason}
+		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: reason}
 	}
-	var args map[string]any
-	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
+	args, err := goingtools.DecodeArguments(raw)
+	if err != nil || !goingtools.NumbersFitFloat64(raw) {
 		return refuse("arguments must be an object")
 	}
-	if reason := checkGoingArguments(tool.Spec.Arguments, args); reason != "" {
+	if reason := core.CheckGoingArguments(tool.Spec.Arguments, args); reason != "" {
 		return refuse(reason)
 	}
 	get := func(pattern string, path map[string]string, query url.Values) (agentwire.CallAnswer, error) {
@@ -73,10 +74,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 		}
 		return refuse("no installed candidate read for those arguments")
 	}
-	issue, _ := args["issue"].(string)
-	project, _ := args["project"].(string)
-	artifact, _ := args["artifact"].(string)
-	ref, _ := args["ref"].(string)
+	issue, project, artifact, ref := args.Text("issue"), args.Text("project"), args.Text("artifact"), args.Text("ref")
 	if _, atCut := args["as_of"]; atCut {
 		return refuse("candidate reads use the current records, not as_of")
 	}
@@ -89,7 +87,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 
 	switch name {
 	case "dispatch_search":
-		query := url.Values{"q": {args["query"].(string)}}
+		query := url.Values{"q": {args.Text("query")}}
 		if project != "" {
 			query.Set("project", project)
 		}
@@ -97,7 +95,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 			if field.Name != "limit" && field.Name != "offset" {
 				continue
 			}
-			if value, named := args[field.Name].(float64); named {
+			if value, named := args.Number(field.Name); named {
 				number := strconv.FormatFloat(value, 'f', -1, 64)
 				if _, err := strconv.Atoi(number); err != nil || field.Min != nil && value < *field.Min || field.Max != nil && value > *field.Max {
 					return refuse(field.Name + " must be a whole number within its bounds")
@@ -105,12 +103,11 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 				query.Set(field.Name, number)
 			}
 		}
-		if kinds, ok := args["kind"].([]any); ok {
+		if kinds, ok := goingtools.ArgumentList[string](args["kind"]); ok {
 			if len(kinds) == 0 || len(kinds) > 2 {
 				return refuse("name one or both candidate kinds: issue and document")
 			}
-			for _, item := range kinds {
-				kind := item.(string)
+			for _, kind := range kinds {
 				if kind != "issue" && kind != "document" {
 					return refuse("candidate search takes only issue and document kinds")
 				}
@@ -128,7 +125,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 	var children bool
 	var pinned int
 	if ref != "" {
-		named, ok := text.ParseRef(ref, s.deps.Origins)
+		named, ok := text.ParseRef(ref, s.Deps.Origins)
 		if !ok || name == "dispatch_read" && named.Kind != "issue" || name == "dispatch_doc_read" && named.Kind != "artifact" || named.Session != "" {
 			return refuse("reference does not name a candidate of this tool")
 		}
@@ -167,7 +164,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 		}
 	}
 	if name == "dispatch_read" {
-		if issue == "" || project != "" || artifact != "" || args["message"] != nil || args["events"] != nil || args["all_events"] == true || args["history"] == true || args["view"] != nil {
+		if issue == "" || project != "" || artifact != "" || args.Given("message") || args.Given("events") || args.Picks("all_events", goingtools.GuardTrue{}) || args.Picks("history", goingtools.GuardTrue{}) || args.Given("view") {
 			return refuse("candidate issue reads name one issue or its children")
 		}
 		query := url.Values{"exclude": {"artifacts"}}
@@ -182,7 +179,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 	}
 
 	version := ""
-	if number, present := args["version"].(float64); present {
+	if number, present := args.Number("version"); present {
 		version = strconv.FormatFloat(number, 'f', -1, 64)
 		if n, err := strconv.Atoi(version); err != nil || n < 1 || pinned != 0 && n != pinned {
 			return refuse("name one positive document version")
@@ -190,7 +187,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 	} else if pinned != 0 {
 		version = strconv.Itoa(pinned)
 	}
-	blocks := args["blocks"] == true
+	blocks := args.Picks("blocks", goingtools.GuardTrue{})
 	if version != "" && blocks {
 		return refuse("blocks lists the live document's blocks")
 	}
@@ -199,7 +196,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 		if artifact == "" && issue != "" {
 			artifact = "spec"
 		}
-		if artifact == "" || artifact == "." || artifact == ".." || strings.ContainsAny(artifact, `/\`) || project != "" && !projectKeyPattern.MatchString(project) {
+		if artifact == "" || artifact == "." || artifact == ".." || strings.ContainsAny(artifact, `/\`) || project != "" && !core.ProjectKeyPattern.MatchString(project) {
 			return refuse("name a document slug within its issue or project")
 		}
 		owner, pattern := issue, goingtools.IssueDocument
@@ -289,7 +286,7 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	return answer, err
 }
 
-func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
+func (*server) goingPeopleCandidates(ctx context.Context, doer core.GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" || limit < 1 || limit > 50 {
 		return agentwire.CallAnswer{}, errors.New("people candidates need a query and a limit from 1 to 50")
@@ -325,7 +322,7 @@ func goingCandidatePath(pattern string, values map[string]string) string {
 	return pattern
 }
 
-func goingGetCandidate(ctx context.Context, doer GoingDoer, path string, query url.Values) (agentwire.CallAnswer, error) {
+func goingGetCandidate(ctx context.Context, doer core.GoingDoer, path string, query url.Values) (agentwire.CallAnswer, error) {
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
 	}

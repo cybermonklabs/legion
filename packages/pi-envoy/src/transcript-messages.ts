@@ -1,6 +1,7 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import {
   type AgentStreamBackgroundJob,
+  type AgentStreamEventKind,
   readAgentStreamBackgroundJob,
 } from "@legion/contracts/agent-stream";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
@@ -38,7 +39,7 @@ export function fields(value: unknown): Record<string, unknown> | undefined {
 
 type ConversationPart =
   | { readonly type: "text"; readonly text: string }
-  | { readonly type: "image" };
+  | { readonly type: "image"; readonly data?: string; readonly mimeType?: string };
 type ConversationContent = string | ConversationPart[] | undefined;
 
 function text(value: unknown): string | undefined {
@@ -50,11 +51,32 @@ function addText(parts: ConversationPart[], value: unknown): void {
   if (words !== undefined) parts.push({ type: "text", text: words });
 }
 
+function imagePart(value: unknown): ConversationPart | undefined {
+  const part = fields(value);
+  if (part?.type !== "image") return undefined;
+  const { data } = part;
+  return typeof data === "string" && data !== ""
+    ? (part as unknown as ConversationPart)
+    : { type: "image" };
+}
+
 function addImages(parts: ConversationPart[], value: unknown): void {
   if (!Array.isArray(value)) return;
-  for (const part of value) {
-    if (fields(part)?.type === "image") parts.push({ type: "image" });
+  for (const raw of value) {
+    const part = imagePart(raw);
+    if (part !== undefined) parts.push(part);
   }
+}
+
+const typedSkillParts = new WeakMap<object, { command: string; parts: ConversationPart[] }>();
+
+function typedSkillContent(content: readonly unknown[], command: string): ConversationPart[] {
+  const kept = typedSkillParts.get(content);
+  if (kept?.command === command) return kept.parts;
+  const parts: ConversationPart[] = [{ type: "text", text: command }];
+  addImages(parts, content);
+  typedSkillParts.set(content, { command, parts });
+  return parts;
 }
 
 function conversationContent(content: unknown): ConversationContent {
@@ -63,7 +85,7 @@ function conversationContent(content: unknown): ConversationContent {
   for (const raw of content) {
     const part = fields(raw);
     if (part?.type === "text") addText(parts, part.text);
-    else if (part?.type === "image") parts.push({ type: "image" });
+    else if (part?.type === "image") parts.push(imagePart(part) ?? { type: "image" });
   }
   return parts;
 }
@@ -86,7 +108,8 @@ function fileMentionContent(files: unknown): ConversationPart[] {
       const path = text(file.path);
       if (path !== undefined) addText(parts, `@${path}`);
       addText(parts, file.content);
-      if (fields(file.image)?.type === "image") parts.push({ type: "image" });
+      const image = imagePart(file.image);
+      if (image !== undefined) parts.push(image);
     }
   }
   if (parts.length === 0) addText(parts, "[file]");
@@ -496,6 +519,8 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
       return "Oh My Pi workflowz keyword";
     case "xdev-mount-notice":
       return "Oh My Pi xdev mount notice";
+    case "tool-command-mount-notice":
+      return "Oh My Pi tool command mount notice";
     case "legion-phase-reminder":
       return "Legion phase reminder";
     case "legion-cyber-policy-retry":
@@ -580,10 +605,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
     ...(tag !== undefined && { tag }),
     get content(): ConversationContent {
       const content = message.content;
-      if (!Array.isArray(content)) return command;
-      const parts: ConversationPart[] = [{ type: "text", text: command }];
-      addImages(parts, content);
-      return parts;
+      return Array.isArray(content) ? typedSkillContent(content, command) : command;
     },
   };
 }
@@ -607,12 +629,21 @@ const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] =>
   });
 });
 
+const CARD_CUSTOM_TYPES = new Set([
+  "advisor",
+  "async-result",
+  "collab-prompt",
+  "irc:incoming",
+  "live-delegation",
+]);
+
 function transcriptEvent(
   entry: Record<string, unknown>,
   message: Record<string, unknown> | undefined
 ): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
+  let eventKind: AgentStreamEventKind | undefined = "notice";
   switch (entry.type) {
     case "message": {
       if (message === undefined) return undefined;
@@ -630,11 +661,13 @@ function transcriptEvent(
           if (source === undefined) return undefined;
           origin = source;
           readContent = () => customMessageContent(message);
+          if (CARD_CUSTOM_TYPES.has(String(message.customType))) eventKind = undefined;
           break;
         }
         case "user":
           origin = "Oh My Pi generated input";
           readContent = () => conversationContent(message.content);
+          eventKind = undefined;
           break;
         case "bashExecution":
         case "pythonExecution":
@@ -644,6 +677,7 @@ function transcriptEvent(
               ? "Oh My Pi shell execution"
               : "Oh My Pi Python execution";
           readContent = () => executionContent(message);
+          eventKind = undefined;
           break;
         case "fileMention":
           origin = "Oh My Pi file mention";
@@ -659,6 +693,7 @@ function transcriptEvent(
       if (source === undefined) return undefined;
       origin = source;
       readContent = () => customMessageContent(entry);
+      if (CARD_CUSTOM_TYPES.has(String(entry.customType))) eventKind = undefined;
       break;
     }
     case "branch_summary":
@@ -669,6 +704,7 @@ function transcriptEvent(
     case "compaction":
       origin = "Oh My Pi compaction summary";
       readContent = () => text(entry.summary);
+      eventKind = "compaction";
       break;
     case "custom":
       switch (entry.customType) {
@@ -716,6 +752,7 @@ function transcriptEvent(
     origin,
     role: "event",
     timestamp,
+    ...(eventKind !== undefined && { eventKind }),
   } as const;
   const custom =
     entry.type === "custom_message" ? entry : message?.role === "custom" ? message : undefined;

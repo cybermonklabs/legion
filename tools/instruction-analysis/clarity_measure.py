@@ -147,7 +147,7 @@ def _cli_message(command, recorded_files):
         field = 'body'
         fields = {'--body': 'body', '-b': 'body', '--body-file': 'body_file', '-F': 'body_file'}
     else:
-        return None
+        return _mounted_message(app, args, recorded_files, stdin)
     observed = {}
     args = iter(args)
     for arg in args:
@@ -167,6 +167,22 @@ def _cli_message(command, recorded_files):
                 return None
             observed[fields[flag]] = value
     return _outbound_text(observed, field, recorded_files, stdin)
+
+
+def _mounted_message(name, args, recorded_files, stdin):
+    """Read a tool that Oh My Pi runs as a shell command, called with `-j` and JSON or with a flag for each field."""
+    if len(args) == 2 and args[0] in ('-j', '--json'):
+        arguments = _json_object(stdin if args[1] == '-' else args[1])
+        return _tool_message(name, arguments, recorded_files) if arguments is not None else None
+    arguments = {}
+    args = iter(args)
+    for arg in args:
+        flag, equals, value = arg.partition('=')
+        value = value if equals else next(args, None)
+        if not flag.startswith('--') or value is None or value.startswith('--'):
+            return None
+        arguments[flag[2:].replace('-', '_')] = value
+    return None if 'options' in arguments else _tool_message(name, arguments, recorded_files)
 
 
 def _tool_message(name, arguments, recorded_files):
@@ -227,7 +243,7 @@ def message_text(action: str, *, action_kind: str, recorded_files: Mapping[str, 
             call = call['function']
         args = _json_object(call.get('arguments', call.get('input', call.get('args'))))
         return _tool_message(call.get('name', call.get('tool')), args, recorded_files) if args is not None else None
-    if re.match(r'(?:dispatch|gh)[ \t]', text):
+    if re.match(r'(?:dispatch|gh)[ \t]|[\w.-]+[ \t]+-', text):
         return _cli_message(text, recorded_files)
     frame = _BRACKET_FRAME.fullmatch(text) or _CALL_FRAME.fullmatch(text)
     if frame is None:

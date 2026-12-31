@@ -2,12 +2,13 @@ kind: Fixed
 body: |-
   The walk that fills the search word counts (`Store.FillSearchWordCounts`) no longer slows
   down as it goes through a kind of search item. The read that ends each batch passed over
-  every row of the kind that the walk had already counted, so on a large table each batch ran
-  past its time limit and the walk went on at one row a batch. The read now starts at the
+  every row of the kind that the walk had already counted, so on a large table each batch held
+  the search items lock past the 150 ms that it aims at, and the walk, which sizes a batch by the
+  one before it, went on at one row a batch. The read now starts at the
   walk's cursor, and the batches keep their size to the end of the table. The read that counts a
   batch names the kind the same way, so its plan no longer depends on the planner's estimate of a
-  row comparison. The sweep of stored spec vectors that runs after a release had the same read
-  (`sweepFromQuery`), and now also starts at its cursor.
+  row comparison. The sweep of stored spec vectors, which runs each time a process takes
+  over the keyword fill, had the same read (`sweepFromQuery`), and now also starts at its cursor.
 time: 2026-12-28T18:03:00Z
 custom:
   Issue: INFRA-7302

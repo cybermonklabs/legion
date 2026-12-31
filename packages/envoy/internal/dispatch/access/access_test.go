@@ -52,6 +52,23 @@ func seedAccess(t *testing.T) *store.Store {
 	return database
 }
 
+func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := write(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	return nil
+}
+
 type seededCaller struct {
 	name  string
 	actor model.Actor
@@ -71,6 +88,7 @@ func seededCallers() []seededCaller {
 		{"alice", cookie(alice), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
 		{"bob", cookie(bob), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true}},
 		{"carol", cookie(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
+		{"carol's command bar run at her sign-in", commandBarRun(func(a *model.Actor) { a.ID = carol }), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
 		{"dave", cookie(dave), model.Viewer{Person: dave, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
 		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
@@ -102,6 +120,16 @@ func TestTheRuleOverTheSeededCallers(t *testing.T) {
 		var same bool
 		if err := database.Pool.QueryRow(context.Background(), inline, credential, VisibilityArgument(caller.want)).Scan(&same); err != nil || !same {
 			t.Errorf("%s: inline visibility matches the expected viewer: %t (error %v)", caller.name, same, err)
+		}
+	}
+}
+
+func TestAVisibilityArgumentReadsBackAsItsViewer(t *testing.T) {
+	t.Parallel()
+	for _, caller := range append(seededCallers(), seededCaller{name: "server", want: *model.ServerViewer}) {
+		got, err := ArgumentViewer(VisibilityArgument(caller.want))
+		if err != nil || !viewersEqual(got, caller.want) {
+			t.Errorf("%s: read the visibility argument: %+v, %v, want %+v", caller.name, got, err, caller.want)
 		}
 	}
 }
@@ -152,12 +180,12 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Resolve: %v", caller.name, err)
 		}
-		credential := Credential{Browser: caller.actor.Kind == "user" && caller.actor.Act == nil}
+		credential := callerCredential{browser: !readsAsAgent(caller.actor)}
 		if caller.actor.Credential != nil {
 			credential.Listed = caller.actor.Credential.Projects
 		}
 		if viewer.Person != "" {
-			credential.Person = true
+			credential.person = true
 			person, err := Resolve(ctx, database.Pool, cookie(viewer.Person))
 			if err != nil {
 				t.Fatalf("%s: Resolve its person: %v", caller.name, err)
@@ -165,7 +193,7 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 			if caller.actor.Credential != nil && caller.actor.Credential.Session != "" {
 				person = viewer
 			}
-			credential.PersonSees = person.Sees
+			credential.personSees = person.Sees
 			credential.Restricted = person.Restricted
 		}
 		for project, isPrivate := range private {
@@ -216,14 +244,12 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"ProjectClause":              ProjectClause("p.key", "$1"),
 		"EveryProjectClause":         EveryProjectClause("$1"),
 		"OpenClause":                 OpenClause("$1"),
-		"ListsClause":                ListsClause("p.key", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
 		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"ItemClause":                 ItemClause("c", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
-		"BroadcastClause":            BroadcastClause("b.id", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
 		"SessionContentClause":       SessionContentClause("s.id", "$1"),

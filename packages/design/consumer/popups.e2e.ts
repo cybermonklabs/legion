@@ -58,6 +58,29 @@ async function expectTooltipLink(trigger: Locator, tooltip: Locator) {
   );
 }
 
+for (const key of ["Space", "Enter"]) {
+  test(`${key} held down on a menu item acts once and leaves the menu shut`, async ({ page }) => {
+    await open(page, 1440);
+    const trigger = button(page, "Actions");
+    const menu = page.getByRole("menu", { name: "Actions" });
+    await activate(trigger);
+    await expect(menu.getByRole("menuitem", { name: "Assign" })).toBeFocused();
+    await page.keyboard.down(key);
+    await expect(page.getByLabel("Last action")).toHaveText("Assign");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.down(key);
+    await page.keyboard.down("Shift");
+    await page.keyboard.down(key);
+    await page.keyboard.up("Shift");
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    await nextFrames(page);
+    await expect(menu).toBeHidden();
+    await page.keyboard.press(key);
+    await expect(menu, "a new press opens it").toBeVisible();
+  });
+}
+
 for (const width of [1440, 390]) {
   test.describe(`${width} px`, () => {
     test("menu keys", async ({ page }) => {
@@ -120,8 +143,8 @@ for (const width of [1440, 390]) {
       });
     }
 
-    for (const surface of ["Menu", "Select", "Combobox"]) {
-      test(`a letter typed in an open menu runs no page shortcut: ${surface}`, async ({ page }) => {
+    for (const surface of ["Menu", "Select", "Combobox", "AlertDialog"]) {
+      test(`a letter in an open popup runs no page shortcut: ${surface}`, async ({ page }) => {
         await open(page, width);
         const presses = page.getByTestId("page-shortcuts");
         await button(page, "Page target").focus();
@@ -135,11 +158,16 @@ for (const width of [1440, 390]) {
           await activate(page.getByRole("combobox", { name: "Priority" }));
           await nextFrames(page);
           await expect(page.getByRole("option", { name: "Normal" })).toBeFocused();
-        } else {
+        } else if (surface === "Combobox") {
           const input = page.getByRole("combobox", { name: "Search labels" });
           await input.press("ArrowDown");
           await expect(page.getByRole("listbox")).toBeVisible();
           await expect(input).toBeFocused();
+        } else {
+          await activate(button(page, "Remove project"));
+          const alert = page.getByRole("alertdialog", { name: "Remove project?" });
+          await nextFrames(page);
+          await expect(button(alert, "Cancel")).toBeFocused();
         }
         await page.keyboard.press("j");
         await expect(presses, `${surface} leaked j to the document shortcut`).toHaveText("1");
@@ -348,7 +376,7 @@ for (const width of [1440, 390]) {
       await expect(button(page, "Remove Red")).toBeHidden();
     });
 
-    test("Select matches the first typed key; tabs link to the caller's panel ids", async ({
+    test("Select matches the first typed key; an arrow moves the focus between tabs, a press selects, and tabs link to the caller's panel ids", async ({
       page,
     }) => {
       await open(page, width);
@@ -364,12 +392,51 @@ for (const width of [1440, 390]) {
       );
       await overview.press("ArrowRight");
       await expect(notes).toBeFocused();
+      await expect(notes).toHaveAttribute("aria-selected", "false");
+      await expect(overview).toHaveAttribute("aria-selected", "true");
+      await notes.press("Enter");
       await expect(notes).toHaveAttribute("aria-selected", "true");
       await expect(notes).toHaveAttribute("aria-controls", "example-notes");
       await expect(page.getByRole("tabpanel", { name: "Notes" })).toHaveAttribute(
         "id",
         "example-notes"
       );
+      await overview.evaluate((tab) => {
+        tab.addEventListener("click", () => {
+          tab.setAttribute("data-presses", `${tab.getAttribute("data-presses") ?? ""}|`);
+        });
+      });
+      await notes.press("ArrowLeft");
+      await expect(overview).toBeFocused();
+      await page.keyboard.down("Space");
+      await expect(overview, "Space selects as it goes down").toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      await page.keyboard.down("Space");
+      await page.keyboard.up("Space");
+      await expect(overview, "a held Space is one press").toHaveAttribute("data-presses", "|");
+
+      const stays = async (refused: string) => {
+        for (const [how, press] of [
+          ["a press", () => notes.click({ force: true })],
+          ["Enter", () => notes.press("Enter")],
+          ["Space", () => notes.press("Space")],
+        ] as const) {
+          await overview.click();
+          await press();
+          await expect
+            .soft(overview, `${how} on a tab ${refused}`)
+            .toHaveAttribute("aria-selected", "true");
+        }
+      };
+      await notes.evaluate((button) => button.setAttribute("aria-disabled", "true"));
+      await stays("with aria-disabled");
+      await notes.evaluate((button) => {
+        button.removeAttribute("aria-disabled");
+        button.addEventListener("click", (event) => event.preventDefault());
+      });
+      await stays("whose press is prevented");
     });
 
     test("an open typeable combobox leaves outside controls exposed and tabbable", async ({

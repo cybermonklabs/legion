@@ -513,7 +513,7 @@ describe("a shared owner's standby startup failures", () => {
       generation,
       session_id: thread,
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     }
     await writeSharedCodexRecord(threadFile, record)
     const hub = new FakeNatsServer({ host: loopbackHost() })
@@ -1159,7 +1159,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       generation,
       session_id: thread,
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     })
     const instance = "d".repeat(32)
     await recordSharedCodexRegistration(threadFile, generation, instance)
@@ -1448,7 +1448,7 @@ describe("cleanup of ended shared registrations", () => {
       generation: "g1",
       session_id: thread,
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     }
     await writeSharedCodexRecord(threadFile, record)
     await markSharedCodexThreadEnded(threadFile, record.generation)

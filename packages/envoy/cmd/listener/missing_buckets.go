@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -27,7 +28,7 @@ const optionalBucketMissingLine = "listener KV bucket is missing; the listener s
 
 const missingBucketLine = "listener KV bucket is missing"
 
-const missingBucketRepair = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
+const missingBucketRepair = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover"
 
 const (
 	bucketWaitInterval       = 2 * time.Second
@@ -180,6 +181,7 @@ func readBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string
 			_, errs[i] = bus.ProbeCopiedBucket(readCtx, js, bucket, func() (*nats.StreamInfo, error) {
 				return js.StreamInfo("KV_"+bucket, nats.Context(readCtx))
 			})
+			eventline.APIError("readBuckets", "STREAM.INFO", errs[i])
 		})
 	}
 	wg.Wait()

@@ -110,7 +110,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				hold: holdDocsTableWrites(r, "events"), at: docsEventStatement,
 				takes: []docsTableLock{
 					{"events", docsRowExclusiveMode}, {"issues", docsRowExclusiveMode},
-					{"issues_never_appended", docsRowExclusiveMode},
+					{"issue_list_times", docsRowExclusiveMode}, {"issues_never_appended", docsRowExclusiveMode},
 				},
 			},
 			fenced(caused(docsStep{
@@ -271,7 +271,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 	}
 }
 
-const excerptRecordStatement = "with e(kind, id, block_id, text) as (select * from unnest("
+const excerptRecordStatement = "with e(kind, id, block_id, text) as ( select s.kind, s.id, case when not s.cleared then s.block_id end,"
 
 func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, project, slug, name string, primary bool, role string, author model.Actor, markdown string) string {
 	t.Helper()

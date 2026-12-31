@@ -86,13 +86,16 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			client := githubStream(t)
-			handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithRepositoryCache(true))
 			first := withInstallation(t, row.body, 1001)
 			second := withInstallation(t, row.body, 2002)
 			if bytes.Equal(first, second) {
 				t.Fatal("the two Apps' bodies are the same bytes; the row needs them to differ in installation")
 			}
 			want := githubTopics(t, row.event, first)
+			if row.event == "push" {
+				want = append(want, "notifications.github.repository_cache")
+			}
 			if row.silent != (len(want) == 0) {
 				t.Fatalf("the listener publishes this %s body on %v; the row says silent=%v", row.event, want, row.silent)
 			}
@@ -115,13 +118,21 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 	t.Run("one body under two GUIDs", func(t *testing.T) {
 		t.Parallel()
 		client := githubStream(t)
-		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithRepositoryCache(true))
 		body := withInstallation(t, githubFixture(t, "push"), 1001)
 		postDelivery(t, handler, "push", sharedDelivery, body, appDelivery("5341240"))
 		postDelivery(t, handler, "push", "9a0c5d8e-cc78-11e3-8c2f-1c5a2b7d3e41", body, appDelivery("5341240"))
 		held := githubStreamEnvelopes(t, client)
-		if len(held) != 2 || held[0].DedupeKey != "github."+sharedDelivery || held[1].DedupeKey != "github.9a0c5d8e-cc78-11e3-8c2f-1c5a2b7d3e41" {
-			t.Fatalf("the stream holds %d messages on %v, want one of each GUID", len(held), envelopeTopics(held))
+		want := []string{
+			"github." + sharedDelivery, "github." + sharedDelivery,
+			"github.9a0c5d8e-cc78-11e3-8c2f-1c5a2b7d3e41", "github.9a0c5d8e-cc78-11e3-8c2f-1c5a2b7d3e41",
+		}
+		got := make([]string, 0, len(held))
+		for _, item := range held {
+			got = append(got, item.DedupeKey)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("stored keys = %v on %v, want two subjects for each GUID", got, envelopeTopics(held))
 		}
 	})
 }

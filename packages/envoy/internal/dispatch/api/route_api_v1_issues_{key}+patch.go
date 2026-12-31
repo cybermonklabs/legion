@@ -2,18 +2,21 @@ package api
 
 import (
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-var routePatchV1IssuesKey = declareRoute(routeDecl{
+var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/issues/{key}",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: fmt.Sprintf("Update title (over %d characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, rank, assignee (the email of a person who has signed in, or null), repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue), advances, or components ({mode: inherit|explicit|none, ids, reason}; allowed on a closed issue). "+
-		limitedAssigneeDescription+
+		core.LimitedAssigneeDescription+
 		issueFoldDescription+
 		"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait on itself is 409 DEPENDENCY_CYCLE; a removed key is not checked. A closed issue refuses both (409 ISSUE_CLOSED). A write of either alone that changes no link appends no event. The answer to a write that carries either holds needs_change {added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when the write changed nothing. The answer to any other write has no needs_change. "+
 		"A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before every refusal that reads the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. "+
@@ -37,10 +40,10 @@ var routePatchV1IssuesKey = declareRoute(routeDecl{
 		"check compares the issue’s resolved priority before and after the write. After the write, the issue "+
 		"uses its own priority or, if it has none, the new parent’s resolved priority. Descendants that "+
 		"inherit through the issue use the same result. An insufficient P0 credential returns 403 "+
-		"OAUTH_SCOPE_REQUIRED with WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"p0\". A priority or parent PATCH takes "+
-		"the deployment dependency lock before any owner lock. Creation under a parent and each status-change "+
-		"unlink take the same lock. It keeps priority and parent links stable until commit, including the "+
-		"inputs to each descendant’s issue.updated event. "+childReopenRuleText+
+		"OAUTH_SCOPE_REQUIRED with WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"p0\". A priority or parent PATCH locks "+
+		"the issues under the issue’s top parent together before any owner lock. Creation under a parent and each "+
+		"status-change unlink take the same lock. It keeps priority and parent links stable until commit, including the "+
+		"inputs to each descendant’s issue.updated event. "+dependencyConflictText+childReopenRuleText+
 		acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
 		"This route ignores the cascade and dry-run options of POST /api/v1/issues/{key}/status-change. "+
 		"The Legion daemon sends refuse_open_foreign_children on sign_off and close_root. The "+
@@ -67,19 +70,23 @@ var routePatchV1IssuesKey = declareRoute(routeDecl{
 		"whose blocks returned. It applies wording edits made while the issue was closed. If the latest "+
 		"document version includes all stored edits, reopening moves its open approval request to that "+
 		"version and carries forward any applicable approval. If stored edits are not yet versioned, the next "+
-		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+issueCloseChecksText,
+		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+core.IssueCloseChecksText,
 		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
 	),
-	Handler:    (*server).patchIssue,
-	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
-	WriteClass: scopeProject,
-	Replay:     issueAdmissionReplay,
-	Shape: routeShape{
-		Status: http.StatusOK, Response: issuePatchAnswer{}, Request: updateIssueInput{}, Advice: writeAdvice{},
-		Refusals: []routeAnswer{
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).patchIssue(arg0, arg1)
+	},
+	Successor:  core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
+	WriteClass: core.ScopeProjectForAPI,
+	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
+		return issueAdmissionReplay(&server{Server: apiMoveServer})
+	},
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: displaymodel.WriteAdvice{},
+		Refusals: []core.RouteAnswer{
 			// over an open child of another project (refuseOpenForeignChildren).
-			{Status: http.StatusConflict, Body: foreignChildOpenError{}},
-			{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
+			{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
+			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 		},
 	},
 })

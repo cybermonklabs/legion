@@ -48,4 +48,5 @@ go_coverage_test_binary(
         "slices",
         "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
     ],
+    gotags = ["testhooks"],
 )
