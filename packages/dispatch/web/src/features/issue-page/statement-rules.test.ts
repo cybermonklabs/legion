@@ -130,7 +130,7 @@ function headsRead(answer: Answer, oldestFirst: string): CheckBlock {
       verdict: verdict === "pass" ? "pass" : "fail",
     });
   });
-  return twoHeads({
+  return check({
     block_id: "c-heads",
     pass_stands: { answer },
     results: results.reverse(),
@@ -142,6 +142,7 @@ test("a check before the merge reads the result that decides over the open heads
     ["no", "A fail, B pass", "failed", "A fail"],
     ["unknown", "A pass, A fail, B pass", "failed", "A fail"],
     ["unknown", "A fail, B pass", "failed", "A fail"],
+    ["no", "A fail, B fail", "failed", "B fail"],
     ["no", "A fail, A pass", "passed", "A pass"],
     ["no", "A pass", "passed", "A pass"],
     ["no", "C fail, A pass", "passed", "A pass"],
@@ -150,11 +151,13 @@ test("a check before the merge reads the result that decides over the open heads
     ["no", "C pass", "passed", "C pass"],
     ["no", "D fail, C pass", "passed", "C pass"],
     ["yes", "A pass, C fail", "passed", "A pass"],
-    ["no", "A pass, C fail", "passed", "A pass"],
+    ["no", "A pass, C fail", "failed", "C fail"],
+    ["unknown", "A pass, C fail", "failed", "C fail"],
     ["yes", "D pass, C fail", "passed", "D pass"],
     ["yes", "A pass, C pass", "passed", "C pass"],
     ["no", "C pass, D fail", "failed", "D fail"],
     ["no", "C fail", "failed", "C fail"],
+    ["yes", "C fail", "failed", "C fail"],
   ];
   for (const [answer, oldestFirst, state, stands] of cases) {
     const standing = checkStanding(headsRead(answer, oldestFirst));
@@ -430,7 +433,7 @@ test("a code check after the merge with a pass and then a fail at its basis read
 
 test("a code check after the merge with a fail at an older commit of its branch reads Passed on its newest result", () => {
   const code = liveCheck({
-    pass_stands: { answer: "unknown", reason: "same_recorded_time" },
+    pass_stands: { answer: "yes" },
     results: [
       PASS_AT_BASIS,
       result({
