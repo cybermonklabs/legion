@@ -383,7 +383,9 @@ func TestTheStoredBatchMovesAMergedRowToItsBranchKeyWithNoHeadRead(t *testing.T)
 // request, whether or not a mention still names the stored issue; with no such branch or title, an
 // issue a mention names is kept and one no mention names is not. A private project's issue is not
 // kept on a repository whose public merge window check would hide it, where the verdict passes over
-// its key: the check would otherwise differ from the check of a key that names no issue.
+// its key: the check would otherwise differ from the check of a key that names no issue. That holds
+// once the project names the repository no more as well, where the project records the id no more
+// and the keep is the one for an issue whose project holds nothing there.
 func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *testing.T) {
 	t.Parallel()
 	public := false
@@ -392,10 +394,19 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *tes
 		number      int
 		title, body string
 		publicCheck bool
+		namesNoMore bool
 		want        func(issues declaredKeyIssues) string
 		rule        int
 	}
 	toMentioned := func(i declaredKeyIssues) string { return i.mentioned }
+	toGadgets := func(declaredKeyIssues) string { return "GDGT-1" }
+	// WORK names acme/gadgets through mentioned alone; GDGT, a public project, names it as its default.
+	namesNoMore := func(t *testing.T, ctx context.Context, pool *store.Pool, issues declaredKeyIssues) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update issues set repo = 'acme/tools' where key = $1`, issues.mentioned); err != nil {
+			t.Fatalf("move %s to acme/tools: %v", issues.mentioned, err)
+		}
+	}
 	for _, tc := range []keepCase{
 		{name: "the title moves to another issue", number: 630, title: "Do the work (WORK-302)",
 			want: toMentioned, rule: AttributionRuleVersion},
@@ -405,6 +416,8 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *tes
 			want: func(i declaredKeyIssues) string { return i.unidentified }, rule: attributionRuleUnidentified},
 		{name: "a private project's issue once a public merge window check shows the pull request", number: 635,
 			title: "Do the work (WORK-9)", body: "Keeps the WORK-302 scope, as before.", publicCheck: true, want: toMentioned, rule: AttributionRuleVersion},
+		{name: "a private project's issue once a public merge window check shows the pull request and the project names the repository no more", number: 636,
+			title: "Do the work (WORK-9)", body: "Keeps the GDGT-1 scope.", publicCheck: true, namesNoMore: true, want: toGadgets, rule: AttributionRuleVersion},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -414,6 +427,9 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *tes
 			if tc.publicCheck {
 				setWorkVisibility(t, ctx, pool, "private")
 				pull.body = "Keeps the " + issues.mentioned + " scope."
+			}
+			if tc.namesNoMore {
+				pull.body = "Keeps the " + seedGadgetsIssue(t, ctx, pool, 1) + " scope."
 			}
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, tc.number, &pull)
@@ -432,6 +448,9 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *tes
 			if tc.publicCheck {
 				seedWindowRepositoryRow(t, ctx, pool, gadgetsRepo, &public)
 			}
+			if tc.namesNoMore {
+				namesNoMore(t, ctx, pool, issues)
+			}
 			pull.title, pull.body = tc.title, tc.body
 			if head, want := refresh(), tc.want(issues); creditedTo(head.IssueKey) != want || head.attributionRule != tc.rule {
 				t.Errorf("after its edit #%d is credited to %q under rule %d, want %q under rule %d",
@@ -444,6 +463,7 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *tes
 		number      int
 		title, body string
 		publicCheck bool
+		namesNoMore bool
 		want        func(issues declaredKeyIssues) string
 	}{
 		{name: "the stored rows' batch: the title names another issue", number: 632, title: "Do the work (WORK-302)", want: toMentioned},
@@ -451,6 +471,8 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *tes
 			title: "Do the work (WORK-302)", body: "Follows WORK-9.", want: toMentioned},
 		{name: "the stored rows' batch: a private project's issue where a public check shows the pull request", number: 637,
 			title: "Do the work (WORK-9)", body: "Keeps the WORK-302 scope.", publicCheck: true, want: toMentioned},
+		{name: "the stored rows' batch: a private project's issue where a public check shows the pull request and the project names the repository no more",
+			number: 638, title: "Do the work (WORK-9)", body: "Keeps the GDGT-1 scope.", publicCheck: true, namesNoMore: true, want: toGadgets},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -459,6 +481,10 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *tes
 			if tc.publicCheck {
 				setWorkVisibility(t, ctx, pool, "private")
 				seedWindowRepositoryRow(t, ctx, pool, gadgetsRepo, &public)
+			}
+			if tc.namesNoMore {
+				seedGadgetsIssue(t, ctx, pool, 1)
+				namesNoMore(t, ctx, pool, issues)
 			}
 			pull := firstSourcePull{title: tc.title, body: tc.body, branch: "topic", commits: []string{"Do the work"}, merged: true}
 			storeMergedDeclaredHead(t, ctx, pool, tc.number, pull, issues.unidentified)
@@ -477,9 +503,12 @@ func TestAnIssueItsProjectHoldsIsKeptOnlyWhileNoBranchOrTitleNamesAnother(t *tes
 	}
 }
 
-// INFRA-6481's no-move check: once the replay is credited to the issue its branch and title name,
-// a second read and a second pass over the stored rows with the same inputs record no move, though
-// the body names two other issues of the project and a commit names one of them.
+// INFRA-6481's no-move check: once the replay, merged, is credited to the issue its branch and
+// title name, a pass over the stored rows, a second read and a second pass with the same inputs
+// record no move, though the body names two other issues of the project and a commit names one of
+// them. The pull request is merged because the stored rows' pass moves a merged row alone, and the
+// first pass runs before the second read, so a pass that would move the row is not covered by a
+// read that moves it back.
 func TestTheReplayIsCreditedOnceAndASecondJudgementMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -488,21 +517,10 @@ func TestTheReplayIsCreditedOnceAndASecondJudgementMovesNothing(t *testing.T) {
 	pull := declaredKeyReplay(issues)
 	pull.body += "\nIt also follows " + issues.unidentified + ".\n"
 	pull.commits = append(pull.commits, "Keep the "+issues.mentioned+" scope")
+	pull.merged = true
 	fake := newFakeGitHub(t)
 	serveFirstSourcePull(t, fake, number, &pull)
 	client, broker := fake.newTestClient(), events.NewBroker()
-	judge := func(round string) {
-		t.Helper()
-		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, gadgetsRepo, number, time.Now()); err != nil {
-			t.Fatalf("%s: refresh #%d: %v", round, number, err)
-		}
-		if _, err := NewAttributor().AttributePullRequests(ctx, pool, broker, AttributionResolveBatch); err != nil {
-			t.Fatalf("%s: attribute the stored rows: %v", round, err)
-		}
-		if head := readHead(t, ctx, pool, gadgetsRepo, number); creditedTo(head.IssueKey) != issues.declared {
-			t.Fatalf("%s: #%d is credited to %q, want %s", round, number, creditedTo(head.IssueKey), issues.declared)
-		}
-	}
 	moves := func() map[string]int {
 		counts := map[string]int{}
 		for _, issue := range []string{issues.declared, issues.mentioned, issues.unidentified, issues.foreign} {
@@ -510,16 +528,47 @@ func TestTheReplayIsCreditedOnceAndASecondJudgementMovesNothing(t *testing.T) {
 		}
 		return counts
 	}
-	judge("the first judgement")
+	var first map[string]int
+	want := func(step string) {
+		t.Helper()
+		if head := readHead(t, ctx, pool, gadgetsRepo, number); creditedTo(head.IssueKey) != issues.declared || head.State != "merged" {
+			t.Fatalf("after %s the head row of #%d is %s and credited to %q, want merged and %s", step, number, head.State, creditedTo(head.IssueKey), issues.declared)
+		}
+		if got := storedDeliveryIssue(t, ctx, pool, number); got != issues.declared {
+			t.Fatalf("after %s the stored pull request #%d is credited to %q, want %s", step, number, got, issues.declared)
+		}
+		if first == nil {
+			if first = moves(); first[issues.declared] != 1 || first[issues.mentioned]+first[issues.unidentified]+first[issues.foreign] != 0 {
+				t.Fatalf("after %s the issues carry %v attribution events, want one on %s alone", step, first, issues.declared)
+			}
+			return
+		}
+		if again := moves(); !sameCounts(again, first) {
+			t.Fatalf("after %s the issues carry %v attribution events, want %v: no move", step, again, first)
+		}
+	}
+	read := func(step string) {
+		t.Helper()
+		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, gadgetsRepo, number, time.Now()); err != nil {
+			t.Fatalf("%s: refresh #%d: %v", step, number, err)
+		}
+		want(step)
+	}
+	pass := func(step string) {
+		t.Helper()
+		if _, err := NewAttributor().AttributePullRequests(ctx, pool, broker, AttributionResolveBatch); err != nil {
+			t.Fatalf("%s: attribute the stored rows: %v", step, err)
+		}
+		want(step)
+	}
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, gadgetsRepo, number, time.Now()); err != nil {
+		t.Fatalf("the first read: refresh #%d: %v", number, err)
+	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.declared)
-	first := moves()
-	if first[issues.declared] != 1 || first[issues.mentioned]+first[issues.unidentified]+first[issues.foreign] != 0 {
-		t.Fatalf("after the first judgement the issues carry %v attribution events, want one on %s alone", first, issues.declared)
-	}
-	judge("the second judgement")
-	if again := moves(); !sameCounts(again, first) {
-		t.Errorf("a second judgement with the same inputs left %v attribution events, want %v: no move", again, first)
-	}
+	want("the first read")
+	pass("the first pass over the stored rows")
+	read("the second read")
+	pass("the second pass over the stored rows")
 }
 
 // GitHub shows a public merge window repository's check to anyone, and the check prints the same
@@ -616,4 +665,82 @@ func TestAProjectThatNamesTheRepositoryNoMoreHoldsNoKeyThere(t *testing.T) {
 	wantDeclaredKeyEachWay(t, ctx, pool, issues, named)
 	none := firstSourceCase{number: 662, pull: firstSourcePull{title: title("WORK-9999"), branch: "topic"}, from: sourceNone, readsCommits: true}
 	wantDeclaredKeyEachWay(t, ctx, pool, issues, none)
+}
+
+// A public repository's merge window check shows anyone the words it gives a pull request's issue,
+// and for an issue of a private project those of a key that names no issue (rule 16). A pull
+// request of acme/widgets whose title names PRIV-1, an issue of another repository of the private
+// project PRIV, is credited to it by PRIV's hold while no merge window read has recorded
+// acme/widgets, and its head does not change after. The window's first complete read records
+// acme/widgets as public and, in the same write, owes the pull request a read, so the check takes
+// its issue as not read, not as an issue of a private project, whose words would differ from those
+// the body's key gets. The read the window owes judges it again: PRIV's hold refuses the title's
+// key there, so the body's LINK-1 decides, as it does for a key that names no issue.
+func TestTheFirstPublicCheckShowsNoCreditJudgedBeforeTheWindowReadTheRepository(t *testing.T) {
+	t.Parallel()
+	const number = 20
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx, pool := t.Context(), r.pool
+	seedLinkIssues(t, ctx, pool, 1)
+	// PRIV names acme/widgets through PRIV-2 and records its id; PRIV-1 resolves to acme/tools.
+	seedProjectRepository(t, ctx, pool, "PRIV", "Private", "acme/tools")
+	seedProjectRepositoryID(t, ctx, pool, "PRIV", "acme/widgets", testRepositoryID("acme/widgets"))
+	for _, issue := range []struct {
+		key    string
+		number int
+		repo   *string
+	}{{"PRIV-1", 1, nil}, {"PRIV-2", 2, new("acme/widgets")}} {
+		if _, err := pool.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+			values ($1, 'PRIV', $2, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1, $3)`,
+			issue.key, issue.number, issue.repo); err != nil {
+			t.Fatalf("seed issue %s: %v", issue.key, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIV'`); err != nil {
+		t.Fatalf("make PRIV private: %v", err)
+	}
+	seedReadyPull(t, ctx, pool, number, "")
+	pull := linkTestPull(number, "the work (PRIV-1)")
+	pull["body"] = "Keeps the LINK-1 scope."
+	fake.mu.Lock()
+	fake.rest[number] = pull
+	fake.pulls = append(fake.pulls, windowTestPull(number, "main"))
+	fake.mu.Unlock()
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, r.github, nil, nil, "acme/widgets", number, time.Now()); err != nil {
+		t.Fatalf("read #%d before any merge window read: %v", number, err)
+	}
+	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", number)); got != "PRIV-1, read" {
+		t.Fatalf("setup: #%d before any merge window read = %s, want PRIV-1, read: PRIV holds its title's key", number, got)
+	}
+	if windowRepositoryRead(t, ctx, pool, "acme/widgets") || linkReadOwed(t, ctx, pool, "acme/widgets", number) {
+		t.Fatalf("setup: acme/widgets has a merge window read, or #%d owes a read, before the window's first pass", number)
+	}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the window's first complete pass: %v", err)
+	}
+	if !windowRepositoryRead(t, ctx, pool, "acme/widgets") {
+		t.Fatal("the window's first complete pass recorded no read of acme/widgets")
+	}
+	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", number)); got != "PRIV-1, read" {
+		t.Fatalf("after the first pass #%d = %s, want PRIV-1, read: its head did not change", number, got)
+	}
+	if !linkReadOwed(t, ctx, pool, "acme/widgets", number) {
+		t.Errorf("after the first pass #%d owes no read, want one: its credit was judged before the window recorded acme/widgets as public", number)
+	}
+	if got := windowRankBy(t, ctx, pool, windowAttributor(), number); got != "not read" {
+		t.Fatalf("the first public check ranks #%d by %s, want not read", number, got)
+	}
+	if err := r.Refresh(ctx); err != nil {
+		t.Fatalf("the refresh after the first pass: %v", err)
+	}
+	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", number)); got != "LINK-1, read" {
+		t.Fatalf("after the read the window owed #%d = %s, want LINK-1, read: PRIV's hold refuses its title's key where the check is public", number, got)
+	}
+	if linkReadOwed(t, ctx, pool, "acme/widgets", number) {
+		t.Errorf("after the read the window owed #%d still owes one", number)
+	}
+	if got := windowRankBy(t, ctx, pool, windowAttributor(), number); got != "LINK-1" {
+		t.Fatalf("after the read the check ranks #%d by %s, want LINK-1", number, got)
+	}
 }

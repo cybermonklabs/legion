@@ -879,6 +879,9 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
 			complete, queue.started, unknown, queue.private, forced).Scan(&changed)
+		if err == nil {
+			_, err = tx.Exec(writeCtx, hiddenCreditReadsOwed, full, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+		}
 		if err == nil && recovery != nil {
 			recoveredFiles, filesPending, recoveryCurrent, err = storeWindowFileRecovery(writeCtx, tx, full, recovery)
 		}
@@ -1933,6 +1936,38 @@ const windowClaimRetryOwed = `
 		returning repo
 	)
 	select pg_notify($9, '') from owed`
+
+// hiddenCreditReadsOwed owes the merge window a read of each open pull request of $1 whose stored
+// issue the repository's public check would hide (attributionPublicCheckHides) and whose own
+// repository does not hold it for the pull request (attributionHeld): only the project hold gives
+// such a credit, and that hold refuses it where the check is public, so the credit was judged
+// before the window recorded the repository as a public one (its first read, or a read after it
+// became public) or before the issue's project became private. The repository's read writes it in
+// the transaction that records the visibility, so no check reads that visibility beside such a
+// credit: while the read is owed the check takes the pull request's issue as not read
+// (WindowPullRequest.LinkReadOwed), as it does for a link a read has not answered, and does not
+// show the words it shows for an issue of a private project, which would differ from those of the
+// key that names no issue. The window's next read of linked heads judges the pull request again
+// (readLinkedHeads), and a judgement does not keep such an issue (storedIssueUnidentified). $2 and
+// $3 wake the window's refresh of the repository and the check's evaluator.
+var hiddenCreditReadsOwed = `
+	with recursive subjects as (
+		select distinct h.issue_key as key from pull_request_heads h
+		where lower(h.repo) = lower($1) and h.state = 'open' and h.issue_key is not null
+	), ` + refs.IssueRepoTerms + `, owed as (
+		select distinct lower(h.repo) as repo, h.number
+		from pull_request_heads h join issues i on i.key = h.issue_key ` + refs.IssueRepoJoin + `
+		where lower(h.repo) = lower($1) and h.state = 'open'
+			and ` + attributionPublicCheckHides("h.repo") + `
+			and not ` + attributionHeld("", "coalesce(h.held_repository_id, h.pull_repository_id, 0)") + `
+	), written as (
+		insert into pull_request_link_reads (repo, number, generation, due_at)
+		select repo, number, nextval('pull_request_link_read_generations'), clock_timestamp()
+		from owed order by repo, number
+		on conflict (repo, number) do nothing
+		returning repo
+	)
+	select pg_notify($2, notified.repo), pg_notify($3, '') from (select distinct repo from written) notified`
 
 func (r *WindowReconcile) answerState(ctx context.Context, repo windowRepo, number int) error {
 	_, err := duty.ExecFenced(ctx, r.pool, `
