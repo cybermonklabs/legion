@@ -143,7 +143,9 @@ func postGoogle(ctx context.Context, client *http.Client, endpoint, bearer strin
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
+	once := *client
+	once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := once.Do(req)
 	if err != nil {
 		return redact.Class(err)
 	}
