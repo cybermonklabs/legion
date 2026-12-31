@@ -124,7 +124,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		}
 	}
 	if !filterHeld {
-		err = writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true)
+		err = writeFollowedTopics(ctx, d, sessionID, storedTopics, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true)
 		if err != nil && !errors.Is(err, errInterestRowMissing) {
 			return unavailable("write the known-session record's topics", err)
 		}
@@ -249,17 +249,21 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 }
 
 func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
-	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
+	if len(cfg.EdgeProjects) != 0 {
+		return nil
+	}
+	static := bus.ConnectsAsStaticUser(lookup)
+	if static && cfg.NoSessionConsumerGrant {
 		return nil
 	}
 	private := newPrivateProjects(client.Connection, logger)
-	private.static = bus.ConnectsAsStaticUser(lookup)
+	private.static = static
 	return private
 }
 
 func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerConfig) error {
 	if cfg.NoSessionConsumerGrant && broker.configured() {
-		return fmt.Errorf("%s=true with %s set: the listener reads no list of private projects, so it may take no broker token",
+		return fmt.Errorf("%s=true with %s set: the listener holds no broker token to the private projects, so it may take none",
 			bus.NoSessionConsumerGrantEnvVar, EnvBrokerURL)
 	}
 	return nil
