@@ -28,11 +28,11 @@ const (
 )
 
 // stopText goes behind the role text. Claude Code keeps a request that a person stopped in the conversation, and starts a turn
-// itself when a background job ends later. Without this text a small model then carried the stopped request out: Claude
-// Haiku 5.5 in each measured round, with Claude Code 2.1.355.
+// itself when a background job ends later. Without this text Claude Haiku 5.5 then carried the stopped request out, in 20 of
+// 20 measured rounds with Claude Code 2.1.355, and in none with it.
 const stopText = `
 
-When a person stops your work, the conversation shows "[Request interrupted by user]". The request before that line is over. Do not go on with it, also not when a background job ends later and you hear of it. Say what the job gave, and wait for the next message.`
+When a person stops your work, the conversation shows "[Request interrupted by user]" or "[Request interrupted by user for tool use]". The request before that line is over. Do not go on with it, also not when a background job ends later and you hear of it. Say what the job gave, and wait for the next message.`
 
 // Settings are what a start of Claude Code needs. Each path is absolute, as the program sees it.
 //
