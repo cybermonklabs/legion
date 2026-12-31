@@ -291,7 +291,9 @@ test("a stop that withdraws an accepted delivery replaces its stored failure", a
     attempt({ ...failedFields, withdrawn_at: "2026-10-25T10:00:05Z" }),
   ]);
   hook.rerender({ thread: [{ message: withdrawn, replies: [] }] });
-  expect(hook.result.current.status).toEqual(words("A stop withdrew this message before it ran."));
+  expect(hook.result.current.status).toEqual(
+    words("This message was withdrawn. The agent does not have it.")
+  );
   expect(hook.result.current.pending).toBe(false);
 });
 
@@ -307,7 +309,9 @@ test("a send Dispatch answers with a withdrawn attempt says a stop withdrew it",
     }),
   ]);
   await pick(hook, MODEL_B, withdrawn);
-  expect(hook.result.current.status).toEqual(words("A stop withdrew this message before it ran."));
+  expect(hook.result.current.status).toEqual(
+    words("This message was withdrawn. The agent does not have it.")
+  );
   expect(hook.result.current.pending).toBe(false);
 });
 

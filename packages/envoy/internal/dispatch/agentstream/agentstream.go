@@ -32,7 +32,7 @@ type Source interface {
 	// TakeBack takes the message at this cursor, and all that came after it, out of the conversation, in the
 	// writer's name. The seq is the highest that the writer had. A session that does not do it answers a
 	// *Refused.
-	TakeBack(ctx context.Context, sessionID, cursor string, seq int64, writer string) error
+	TakeBack(ctx context.Context, sessionID, cursor string, seq int64, writer string) ([]string, error)
 	Watch(sessionID string) error
 	Disconnected() <-chan struct{}
 }
@@ -214,7 +214,9 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID, _ strin
 func (n *NATS) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
 
 // TakeBack answers ErrNoResponder: no plugin does it.
-func (n *NATS) TakeBack(context.Context, string, string, int64, string) error { return ErrNoResponder }
+func (n *NATS) TakeBack(context.Context, string, string, int64, string) ([]string, error) {
+	return nil, ErrNoResponder
+}
 
 func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
 	if err := send.Err(); err != nil {

@@ -57,7 +57,7 @@ test.each([
   [
     "withdrawn",
     { withdrawn_at: "2026-10-12T01:00:05Z" },
-    "A stop withdrew this message before it ran.",
+    "This message was withdrawn. The agent does not have it.",
   ],
 ] as const)(
   "a reply to an agent whose attempt is %s reads as its stored state",

@@ -830,7 +830,7 @@ describe("Stop", () => {
     openStopView({ replay: [RUNNING_TURN] });
     await userEvent.setup().click(stopButton());
     expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
-    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
   });
 
   test("10: stopped refetches and marks a stored message and a streamed turn once each", async () => {
@@ -845,7 +845,7 @@ describe("Stop", () => {
     view.frame(taggedTurn("streamed", `${command}\n\n\`\`\`\nThe streamed shell report.\n\`\`\``));
     view.frame(RUNNING_TURN);
     await screen.findByText("Stored message");
-    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
     const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
     const before = read.mock.calls.length;
     read.mockResolvedValue([
@@ -854,7 +854,7 @@ describe("Stop", () => {
     ]);
 
     await userEvent.setup().click(stopButton());
-    expect(await screen.findAllByText("Not run")).toHaveLength(2);
+    expect(await screen.findAllByText("Withdrawn")).toHaveLength(2);
     expect(read).toHaveBeenCalledTimes(before + 1);
     const turns = screen.getAllByTestId("agent-message-user");
     expect(turns).toHaveLength(2);
@@ -864,7 +864,7 @@ describe("Stop", () => {
     expect(screen.getByText("The streamed shell report.")).toBeInTheDocument();
   });
 
-  test("11: a new viewer sees Not run and Send again without pressing Stop", async () => {
+  test("11: a new viewer sees Withdrawn and Send again without pressing Stop", async () => {
     const fromOtherSession = withdrawnRead("m2", "Queued from another session");
     openStopView({
       messages: [
@@ -877,7 +877,7 @@ describe("Stop", () => {
     });
     for (const testId of ["agent-message-user", "agent-message-other"]) {
       const turn = within(await screen.findByTestId(testId));
-      expect(turn.getByText("Not run")).toBeInTheDocument();
+      expect(turn.getByText("Withdrawn")).toBeInTheDocument();
       expect(turn.getByRole("button", { name: "Send again" })).toBeInTheDocument();
     }
     expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
@@ -886,17 +886,17 @@ describe("Stop", () => {
   test("12: a withdrawal for another session does not mark this one", async () => {
     openStopView({ messages: [withdrawnRead("m1", "Sent to another session", OTHER)] });
     await screen.findByText("Sent to another session");
-    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });
 
-  test("a later attempt to the same session clears Not run from its streamed turn", async () => {
+  test("a later attempt to the same session clears Withdrawn from its streamed turn", async () => {
     const command = "!echo hello";
     const read = withdrawnRead("m1", command);
     const [first] = read.message.deliveries ?? [];
     if (first === undefined) throw new Error("Expected a withdrawn delivery attempt");
     const view = openStopView({ messages: [read] });
-    expect(await screen.findByText("Not run")).toBeInTheDocument();
+    expect(await screen.findByText("Withdrawn")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
 
     const { withdrawn_at: _withdrawnAt, ...prior } = first;
@@ -920,7 +920,7 @@ describe("Stop", () => {
 
     expect(await screen.findByText("The retried shell report.")).toBeInTheDocument();
     expect(screen.getAllByTestId("agent-message-user")).toHaveLength(1);
-    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });
 
@@ -930,7 +930,7 @@ describe("Stop", () => {
       messages: [{ message: message("m1", "Queued for the session"), replies: [] }],
     });
     await screen.findByText("Queued for the session");
-    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
     const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
     const before = read.mock.calls.length;
     read.mockResolvedValue([withdrawnRead("m1", "Queued for the session")]);
@@ -962,7 +962,7 @@ describe("Stop", () => {
         });
       });
       await jump(MIN_REFETCH_INTERVAL_MS);
-      expect(await screen.findByText("Not run")).toBeInTheDocument();
+      expect(await screen.findByText("Withdrawn")).toBeInTheDocument();
     });
     expect(read).toHaveBeenCalledTimes(before + 1);
     expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
@@ -1094,7 +1094,7 @@ describe("Stop", () => {
         ])
       );
       await afterFrameAndTasks();
-      expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+      expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
       expect(
         within(screen.getByTestId("agent-view-header")).getByRole("button", { name: "Pin Planner" })
@@ -1167,7 +1167,7 @@ describe("Stop", () => {
         )
       );
       await afterFrameAndTasks();
-      expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+      expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
     } finally {
       disarm();
@@ -1370,7 +1370,7 @@ describe("Stop", () => {
       messages: [withdrawnRead("m1", "Not taken from the queue")],
       replay: [taggedTurn("m1", "Not taken from the queue"), RUNNING_TURN],
     });
-    await screen.findByText("Not run");
+    await screen.findByText("Withdrawn");
     await userEvent.setup().click(stopButton());
     await screen.findByTestId("agent-stop-outcome");
     const first = sockets.latest();
@@ -1381,7 +1381,7 @@ describe("Stop", () => {
     answer(second, [IDLE_TURN, RUNNING_TURN]);
     noStopButton();
     expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
-    expect(screen.getAllByText("Not run")).toHaveLength(1);
+    expect(screen.getAllByText("Withdrawn")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
   });
 
@@ -3461,7 +3461,7 @@ test.each([
     (id: string, body: string) => answeredRead(id, body, MOVED_ACCEPTED_SEND_REPLY),
     MOVED_ACCEPTED_SEND_REPLY,
   ],
-  ["a Stop's withdrawal", (id: string, body: string) => withdrawnRead(id, body), "Not run"],
+  ["a Stop's withdrawal", (id: string, body: string) => withdrawnRead(id, body), "Withdrawn"],
 ] as const)("a bound Send whose read shows %s still waits for a take", async (_, read, shown) => {
   const body = "try the other branch";
   const { at, before, row, text, view } = await waitingSteerSend("ended-send", body);

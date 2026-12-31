@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  In the live view of an agent that Legion's launcher runs over the Agent Client Protocol, a person can take back a message, also one that the agent has read. The turn stops, and the message and everything after it leave the conversation. What the agent changed or sent stays. Dispatch asks the agent in that person's name with `POST /api/v2/agents/{session_id}/rewinds`, and the view says why when nothing was taken back.
+  In the live view of an agent that Legion's launcher runs over the Agent Client Protocol, a person can take back a message, also one that the agent has read. The turn stops, and the message and everything after it leave the conversation. What the agent changed or sent stays. Dispatch asks the agent in that person's name with `POST /api/v2/agents/{session_id}/rewinds`, and the view says why when nothing was taken back. Dispatch keeps the mark **Withdrawn** at each message that left the conversation; the same mark now stands at a message that a stop removed, in place of **Not run**. The view also shows a `!` command that the launcher runs, and how it ended.
 time: 2026-12-31T05:12:24Z
 custom:
   Issue: INFRA-8609

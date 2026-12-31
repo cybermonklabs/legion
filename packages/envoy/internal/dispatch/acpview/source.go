@@ -217,11 +217,17 @@ func refused(err error) error {
 }
 
 // TakeBack asks the agent to take a message out of the conversation, with all that came after it, in the
-// writer's name. Like Set, it asks no plugin.
-func (s *Source) TakeBack(ctx context.Context, sessionID, cursor string, seq int64, writer string) error {
-	c, err := s.join(ctx, sessionID, writer, func(line) {})
+// writer's name, and answers the messages that left it. Like Set, it asks no plugin.
+func (s *Source) TakeBack(ctx context.Context, sessionID, cursor string, seq int64, writer string) ([]string, error) {
+	var gone []string
+	c, err := s.join(ctx, sessionID, writer, func(l line) {
+		for _, id := range l.update.Meta.Gone {
+			message, _, _ := strings.Cut(id, "@")
+			gone = append(gone, message)
+		}
+	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = c.conn.Close() }()
 	raw, err := c.conn.Call(ctx, legionacp.MethodRewind, legionacp.RewindParams{
@@ -234,10 +240,15 @@ func (s *Source) TakeBack(ctx context.Context, sessionID, cursor string, seq int
 	if refusal := (*acp.RequestError)(nil); errors.As(err, &refusal) && refusal.Code == acp.NewInvalidParams(nil).Code {
 		err = nil
 	}
-	if err := refused(err); err != nil || answer.Rewound {
-		return err
+	if err := refused(err); err != nil {
+		return nil, err
 	}
-	return &agentstream.Refused{Reason: cmp.Or(map[string]string{
+	if answer.Rewound {
+		_ = c.conn.Close()
+		<-c.conn.Drained()
+		return gone, nil
+	}
+	return nil, &agentstream.Refused{Reason: cmp.Or(map[string]string{
 		legionacp.ReasonNewerMessage:   "Somebody else wrote to the agent after that. Read it, and then try again.",
 		legionacp.ReasonBackgroundWork: "A background job of the agent still runs. Try again when it has ended.",
 		"busy":                         "The agent did not end its turn in time. Try again.",

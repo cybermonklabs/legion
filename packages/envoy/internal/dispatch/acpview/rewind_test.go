@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -157,7 +158,7 @@ func TestAPersonTakesAMessageBack(t *testing.T) {
 			l := startLauncher(t)
 			firstTurn(l)
 			l.rewound, l.refusal = row.answer, row.refusal
-			err := newSource(t, l, agentstream.NewMemory()).TakeBack(t.Context(), dispatchSession, "before:1", 1_798_605_000_000_004, ana)
+			_, err := newSource(t, l, agentstream.NewMemory()).TakeBack(t.Context(), dispatchSession, "before:1", 1_798_605_000_000_004, ana)
 			var refused *agentstream.Refused
 			if row.want == "" && err != nil || row.want != "" && (!errors.As(err, &refused) || refused.Reason != row.want) {
 				t.Errorf("TakeBack = %v, want the refusal %q", err, row.want)
@@ -169,13 +170,24 @@ func TestAPersonTakesAMessageBack(t *testing.T) {
 	}
 }
 
+func TestTakingBackNamesTheMessagesThatWent(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.rewound = `{"rewound":true}`
+	l.rewinds = `{"sessionId":"root","update":{"sessionUpdate":"session_rewound","cursorId":"before:1","_meta":{"dev.theorem.legion/from":1,"dev.theorem.legion/deliveryIds":["m-1","m-2@2026-12-30T05:01:12.123456Z"]}},"_meta":{"dev.theorem.legion/line":1}}`
+	gone, err := newSource(t, l, agentstream.NewMemory()).TakeBack(t.Context(), dispatchSession, "before:1", 1_798_605_000_000_004, ana)
+	if want := []string{"m-1", "m-2"}; err != nil || !slices.Equal(gone, want) {
+		t.Errorf("TakeBack = %q, %v, want %q", gone, err, want)
+	}
+}
+
 func TestAMessageThatNobodyConfirmsAsTakenBack(t *testing.T) {
 	t.Parallel()
 	for name, answer := range map[string]string{"because the connection ended": "", "because the answer cannot be read": `[]`} {
 		t.Run(name, func(t *testing.T) {
 			l := startLauncher(t)
 			l.hangsUp, l.rewound = answer == "", answer
-			err := newSource(t, l, agentstream.NewMemory()).TakeBack(t.Context(), dispatchSession, "before:1", 1_798_605_000_000_004, ana)
+			_, err := newSource(t, l, agentstream.NewMemory()).TakeBack(t.Context(), dispatchSession, "before:1", 1_798_605_000_000_004, ana)
 			if !errors.Is(err, agentstream.ErrNoAnswer) {
 				t.Errorf("TakeBack = %v, want %v", err, agentstream.ErrNoAnswer)
 			}
@@ -183,7 +195,7 @@ func TestAMessageThatNobodyConfirmsAsTakenBack(t *testing.T) {
 	}
 	l := startLauncher(t)
 	l.gone = true
-	if err := newSource(t, l, agentstream.NewMemory()).TakeBack(t.Context(), dispatchSession, "before:1", 1, ana); !errors.Is(err, agentstream.ErrNoResponder) {
+	if _, err := newSource(t, l, agentstream.NewMemory()).TakeBack(t.Context(), dispatchSession, "before:1", 1, ana); !errors.Is(err, agentstream.ErrNoResponder) {
 		t.Errorf("of a session that nobody serves, TakeBack = %v, want %v", err, agentstream.ErrNoResponder)
 	}
 }

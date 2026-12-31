@@ -50,6 +50,8 @@ const (
 	// KeyFrom is on UpdateSessionRewound: the messages, the thoughts and the tool calls from the line with
 	// this number up to that update are no longer in the conversation.
 	KeyFrom = Namespace + "/from"
+	// KeyDeliveryIDs is on UpdateSessionRewound: the KeyDeliveryID of each message that left the conversation.
+	KeyDeliveryIDs = Namespace + "/deliveryIds"
 )
 
 // ActorLegion is KeyActingFor on a message of Legion itself. Each other value begins with "person:" or

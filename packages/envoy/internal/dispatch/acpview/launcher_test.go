@@ -51,6 +51,7 @@ type launcher struct {
 	sets      []string
 	refusal   string
 	rewound   string
+	rewinds   string
 	silent    bool
 	hangsUp   bool
 	dials     int
@@ -150,6 +151,9 @@ func (l *launcher) serve(conn net.Conn) {
 			case l.refusal != "":
 				l.refuse(conn, asked.ID, l.refusal)
 			default:
+				if l.rewinds != "" {
+					l.append(l.rewinds)
+				}
 				l.write(conn, asked.ID, json.RawMessage(l.rewound))
 			}
 		case "_session/history":

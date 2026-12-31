@@ -1,13 +1,17 @@
 package conversations
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const takeBackWait = 25 * time.Second
@@ -46,13 +50,22 @@ func (s *Server) createAgentRewind(w http.ResponseWriter, r *http.Request) {
 	ctx := core.OutlivingTheClient(r)
 	wait, cancel := clock.WithTimeout(ctx, takeBackWait)
 	defer cancel()
-	err := s.Deps.AgentStream.TakeBack(wait, sessionID, input.Cursor, input.Seq, agentWriter(actor))
+	press := s.readPressTime(ctx, started.Add(takeBackWait))
+	gone, err := s.Deps.AgentStream.TakeBack(wait, sessionID, input.Cursor, input.Seq, agentWriter(actor))
 	elapsed := clock.Now().Sub(started)
+	recorded, recordErr := s.recordTakenBack(ctx, actor, sessionID, gone, press)
 	outcome, cause := writeAgentAnswer(w, r, err, "taken_back", func(outcome, reason string) any {
 		return agentRewindResponse{Outcome: outcome, Reason: reason}
 	}, "the session did not answer in time. The message may still be taken back.")
 	logCtx := core.DetachedFrom(ctx)
 	s.Detached.Go(func() {
-		s.logAgentRequest(logCtx, "dispatch: agent message taken back", actor, sessionID, outcome, cause, elapsed, slog.Int64("seq", input.Seq))
+		s.logAgentRequest(logCtx, "dispatch: agent message taken back", actor, sessionID, outcome, cause, elapsed, slog.Int64("seq", input.Seq), slog.Int("messages_recorded", recorded), slog.Any("record_error", recordErr))
 	})
+}
+
+func (s *Server) recordTakenBack(ctx context.Context, actor model.Actor, sessionID string, gone []string, press *PressTime) (int, error) {
+	write, cancel := s.Clock().WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
+	defer cancel()
+	_, counts, err := s.recordWithdrawals(write, actor, sessionID, "", gone, press)
+	return counts.recorded, err
 }

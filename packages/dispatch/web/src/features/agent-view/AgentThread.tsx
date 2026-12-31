@@ -271,7 +271,7 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   const takeBack = useContext(TakeBackContext);
   const withdrawn =
     withdrawnBody === undefined ? null : (
-      <SendMark body={withdrawnBody} text="Not run" turn={turn} />
+      <SendMark body={withdrawnBody} text="Withdrawn" turn={turn} />
     );
   return (
     <div

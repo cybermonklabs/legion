@@ -55,20 +55,43 @@ func TestAPersonTakesAMessageOfAnAgentBack(t *testing.T) {
 
 type rewindSource struct {
 	agentstream.Source
-	takeBack func(context.Context) error
+	takeBack func(context.Context) ([]string, error)
 }
 
-func (s rewindSource) TakeBack(ctx context.Context, _, _ string, _ int64, _ string) error {
+func (s rewindSource) TakeBack(ctx context.Context, _, _ string, _ int64, _ string) ([]string, error) {
 	return s.takeBack(ctx)
+}
+
+func TestDispatchKeepsWhichMessagesWereTakenBack(t *testing.T) {
+	t.Parallel()
+	var gone []string
+	source := rewindSource{Source: agentstream.NewMemory(), takeBack: func(context.Context) ([]string, error) { return gone, nil }}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: withdrawalListenerURL(t)})
+	first := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+	second := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+	stays := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+	gone = []string{first.ID, second.ID, "an event of Envoy"}
+	response := takeBack(t, handler, map[string]any{"cursor": "before:1", "seq": 1})
+	if got := apitest.DecodeBody[conversations.AgentRewindResponseForTest](t, response); response.Code != http.StatusOK || got.Outcome != "taken_back" {
+		t.Fatalf("the request answered %d %s", response.Code, response.Body)
+	}
+	for id, want := range map[string]bool{first.ID: true, second.ID: true, stays.ID: false} {
+		if got := readWithdrawnMessage(t, handler, id).Deliveries[0].WithdrawnAt; (got != nil) != want {
+			t.Errorf("message %s is withdrawn at %v, want withdrawn %t", id, got, want)
+		}
+	}
+	if events := withdrawalEvents(t, database); len(events) != 2 || events[0].Actor.ID != "alice" || events[0].Payload.TurnID != "" {
+		t.Errorf("the events are %+v, want two of alice without a turn", events)
+	}
 }
 
 func TestAMessageThatNoAgentTakesBackInTime(t *testing.T) {
 	t.Parallel()
 	asked := make(chan struct{})
-	source := rewindSource{Source: agentstream.NewMemory(), takeBack: func(ctx context.Context) error {
+	source := rewindSource{Source: agentstream.NewMemory(), takeBack: func(ctx context.Context) ([]string, error) {
 		close(asked)
 		<-ctx.Done()
-		return ctx.Err()
+		return nil, ctx.Err()
 	}}
 	fake := clocktest.New(time.Now())
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake})
