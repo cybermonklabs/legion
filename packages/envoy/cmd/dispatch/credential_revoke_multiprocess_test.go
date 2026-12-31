@@ -442,7 +442,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			if !slices.Contains(how.scopes, model.ScopeRead) {
 				row.sockets["live socket"] = openLiveOn(t, b, bearer)
 			}
-			revokeCall(t, b, http.MethodGet, "/api/v1/whoami", "", bearer, http.StatusOK)
+			revokeCall(t, b, http.MethodGet, "/api/v2/me", "", bearer, http.StatusOK)
 			row.began = time.Now()
 			answer, err := revokeSend(a, http.MethodDelete, "/api/v2/agent-tokens/"+id, "", revoker)
 			row.revoked = time.Now()
@@ -450,7 +450,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 				t.Fatalf("the administrator's revoke on A: %v", err)
 			}
 			if answer.status != http.StatusNoContent {
-				still, err := revokeSend(b, http.MethodGet, "/api/v1/whoami", "", bearer)
+				still, err := revokeSend(b, http.MethodGet, "/api/v2/me", "", bearer)
 				t.Fatalf("the administrator's revoke on A: %s, want 204; the token's next request on B: %s (%v)", answer, still, err)
 			}
 			row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
@@ -494,7 +494,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 					t.Errorf("the revoke of a token that holds %v, from their %s: %s; of a missing one: %s; want one 404 AGENT_TOKEN_NOT_FOUND", scopes, how, held, absent)
 				}
 				for _, process := range []*dispatchProcess{a, b} {
-					revokeCall(t, process, http.MethodGet, "/api/v1/whoami", "", bearer, http.StatusOK)
+					revokeCall(t, process, http.MethodGet, "/api/v2/me", "", bearer, http.StatusOK)
 				}
 			}
 		}
