@@ -1,5 +1,13 @@
-import { existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createConnection, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 
 const launch = JSON.parse(process.env.HOST_RECORDS_LAUNCH_JSON ?? "null");
@@ -27,13 +35,43 @@ const version = Bun.spawnSync([claude, "--version"], { env: process.env });
 const printed = new TextDecoder().decode(version.stdout).trim();
 if (version.exitCode !== 0 || printed !== `${claudeVersion} (Claude Code)`)
   throw new Error(`The actual Claude executable is ${printed}, not ${claudeVersion}`);
+const memory = "/run/host-records";
+/** How many links the file system reports for a socket in the directory. Claude Code takes only one. */
+const socketLinks = async (directory: string): Promise<number> => {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const path = `${directory}/links.sock`;
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(path, resolve);
+  });
+  const { nlink } = lstatSync(path);
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  rmSync(path, { force: true });
+  return nlink;
+};
+const sockets: Record<string, number> = {};
+let runtimeDirectory = `${root}/runtime`;
+if (existsSync(memory)) {
+  for (const directory of [
+    runtimeDirectory,
+    `${memory}/session`,
+    "/tmp/host-records",
+    "/dev/shm/host-records",
+  ])
+    sockets[directory] = await socketLinks(directory);
+  const single = Object.keys(sockets).find((directory) => sockets[directory] === 1);
+  if (single === undefined)
+    throw new Error(`No directory of this pod gives a socket one link: ${JSON.stringify(sockets)}`);
+  runtimeDirectory = single;
+}
 for (const directory of [
   root,
   `${root}/cwd`,
   `${root}/home`,
   `${root}/config`,
   `${root}/tmp`,
-  `${root}/runtime`,
+  runtimeDirectory,
   `${root}/proof`,
 ])
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -99,6 +137,7 @@ const argv = [
   `${config}/mcp.json`,
   "--plugin-dir",
   plugin,
+  ...(existsSync(`${root}/second-plugin`) ? ["--plugin-dir", `${root}/second-plugin`] : []),
   ...(launch.forkFrom
     ? ["--resume", launch.forkFrom, "--fork-session", "--session-id", session]
     : [resume ? "--resume" : "--session-id", session]),
@@ -111,7 +150,7 @@ const env: NodeJS.ProcessEnv = {
   ...process.env,
   HOME: `${root}/home`,
   TMPDIR: `${root}/tmp`,
-  XDG_RUNTIME_DIR: `${root}/runtime`,
+  XDG_RUNTIME_DIR: runtimeDirectory,
   CLAUDE_CONFIG_DIR: config,
   CLAUDE_PROJECT_DIR: `${root}/cwd`,
   LEGION_HOST_RECORDS_PROOF_DIR: `${root}/proof`,
@@ -284,6 +323,12 @@ const server = Bun.serve({
         ? Response.json({ ended: true })
         : new Response(`Escape did not end the turn:\n${screen()}`, { status: 409 });
     }
+    if (request.method === "POST" && url.pathname === "/keys") {
+      const { keys } = await request.json();
+      return press(...keys)
+        ? Response.json({ pressed: true })
+        : new Response("The terminal took no key", { status: 409 });
+    }
     if (request.method === "POST" && url.pathname === "/close") {
       let presses = 0;
       for (const end = Date.now() + 20_000; Date.now() < end; await Bun.sleep(500)) {
@@ -372,7 +417,9 @@ const server = Bun.serve({
     return new Response("Unknown proof operation", { status: 404 });
   },
 });
-console.log(JSON.stringify({ ready: true, pid: child.pid, port: server.port, session }));
+console.log(
+  JSON.stringify({ ready: true, pid: child.pid, port: server.port, session, runtimeDirectory, sockets })
+);
 for (const signal of ["SIGTERM", "SIGINT"] as const)
   process.on(signal, () => {
     child.kill("SIGKILL");
