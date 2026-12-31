@@ -432,7 +432,7 @@ func tableRefs(t *testing.T, written []string, server string) []Ref {
 
 // inCodeRefs is the distinct references of located that a code context holds, in the order they
 // are first read. A reference written both inside code and outside it is not one of them: the
-// party set keeps a party named anywhere outside code (api.commentPartiesOf), so the row's
+// party set keeps a party named anywhere outside code (core.commentPartiesOf), so the row's
 // column names only what nothing outside code names.
 func inCodeRefs(located []Located) []Ref {
 	refs := []Ref{}
@@ -999,7 +999,7 @@ func TestParseRefReadsTheStoreAddresses(t *testing.T) {
 // A party names a reader of the record rather than a record: the three kinds a reference names
 // one by answer IsParty and no other kind does. It is what keeps the graph from keying a node
 // for a party (refs.TargetOf) and what a comment reads its delivering parties by
-// (api.commentPartiesOf), so a fourth party kind is one edit here.
+// (core.commentPartiesOf), so a fourth party kind is one edit here.
 func TestIsPartyNamesTheThreePartyKinds(t *testing.T) {
 	const server = "https://dispatch.example"
 	for reference, party := range map[string]bool{

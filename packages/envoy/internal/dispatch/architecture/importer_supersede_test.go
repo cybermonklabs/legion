@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reSaveSource runs the settings PUT's own upsert (api/architecture_source.go's
+// reSaveSource runs the settings PUT's own upsert (api/checks/architecture_source.go's
 // putArchitectureSource) for CORE's legion/arch source on its unchanged branch: the person saves
 // the same repository and branch again, which clears last_sync_at, last_commit, last_tree_sha and
 // last_error.

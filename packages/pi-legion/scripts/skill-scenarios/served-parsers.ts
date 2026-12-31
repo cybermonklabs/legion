@@ -22,9 +22,11 @@ import {
 } from "./dispatch-blocks-environment";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
-const READ_PACKAGES = ["api", "docs", "pmdoc", "model"].map((name) =>
-  path.join("internal", "dispatch", name)
-);
+const API = path.join("internal", "dispatch", "api");
+const READ_PACKAGES = [
+  API,
+  ...["docs", "pmdoc", "model"].map((name) => path.join("internal", "dispatch", name)),
+];
 
 const [out, ...served] = process.argv.slice(2);
 if (out === undefined || served.length === 0) {
@@ -72,6 +74,20 @@ function planAskOracle(module: string, program: string, form: AskOracleForm): vo
     ([at, text]) => ({ at, name: path.basename(at), text })
   );
   plan(program, sources, ASK_ORACLE_ARGS);
+}
+
+// A served build can hold the handlers in package api alone or in packages under it.
+function keepPackages(module: string, kept: string, relative: string): void {
+  mkdirSync(path.join(kept, relative), { recursive: true });
+  for (const entry of readdirSync(path.join(module, relative), { withFileTypes: true })) {
+    const at = path.join(relative, entry.name);
+    if (entry.isDirectory()) {
+      if (relative === API && entry.name !== "tests" && entry.name !== "apitest")
+        keepPackages(module, kept, at);
+    } else if (entry.name.endsWith(".go") && !entry.name.endsWith("_test.go")) {
+      copyFileSync(path.join(module, at), path.join(kept, at));
+    }
+  }
 }
 
 for (const pair of served) {
@@ -124,13 +140,5 @@ for (const pair of served) {
   const keptModule = path.join(builds.checkout, path.relative(sourceRoot, moduleFile));
   mkdirSync(path.dirname(keptModule), { recursive: true });
   copyFileSync(moduleFile, keptModule);
-  const core = path.join("internal", "dispatch", "api", "core");
-  const packages = existsSync(path.join(module, core)) ? [...READ_PACKAGES, core] : READ_PACKAGES;
-  for (const relative of packages) {
-    mkdirSync(path.join(kept, relative), { recursive: true });
-    for (const name of readdirSync(path.join(module, relative))) {
-      if (!name.endsWith(".go") || name.endsWith("_test.go")) continue;
-      copyFileSync(path.join(module, relative, name), path.join(kept, relative, name));
-    }
-  }
+  for (const relative of READ_PACKAGES) keepPackages(module, kept, relative);
 }

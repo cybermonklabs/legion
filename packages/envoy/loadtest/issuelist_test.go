@@ -1527,7 +1527,7 @@ func TestTheIssueListFormsCommandRendersEachFormAsTheLoadClientSendsIt(t *testin
 // as that one person in the identity header, with no bearer; each reads its body to the last byte,
 // as the bytes came over the wire, and keeps none of a 2xx listing; a body that ends early is
 // counted apart from a transport error and from a status, each of which the route's summary counts
-// on its own; the forms' client waits above the stream's bound (api.DefaultIssueStreamBound, read
+// on its own; the forms' client waits above the stream's bound (issues.DefaultIssueStreamBound, read
 // from its source), while every other route is sent as it always was: Go's own Accept-Encoding and
 // User-Agent, its answer decoded, under 30 s.
 func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {

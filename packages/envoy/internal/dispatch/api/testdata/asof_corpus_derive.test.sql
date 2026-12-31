@@ -126,7 +126,7 @@ update public.projects p
 
 -- The documents: each document that an artifact.created names, each issue's primary document,
 -- and each one an event refers to that none names, with what its events give. An issue's primary
--- document, its spec, is written with the issue (api/issue_create.go: slug spec, name spec.md), and
+-- document, its spec, is written with the issue (api/core/issue_create.go: slug spec, name spec.md), and
 -- the issue's events name it (primary_artifact_id); no artifact.created does, and no
 -- artifact.version holds its version 1, which the issue's create writes at its own time. A slug
 -- that two documents of one owner hold (a document removed and made again) takes the document's

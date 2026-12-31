@@ -287,9 +287,9 @@ type KnownCycle struct {
 var KnownCycles = []KnownCycle{{
 	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
 	Writes: []string{
-		"a create (api.createIssueFrom) takes owner-lock/project, then issue-rank",
-		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
-		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
+		"a create (core.CreateIssueFrom) takes owner-lock/project, then issue-rank",
+		"a board PATCH that moves an issue (core.WriteIssue) takes issue-rank, then owner-lock/issue",
+		"an /api/v1 read mark (inbox.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
 	},
 	KeysMeet:  "yes: one project and one issue of it meet all three writes",
 	Exempt:    []Edge{{IssueRank.Name, OwnerIssue.Name}},
@@ -472,16 +472,16 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
 // (goingrun). A run's reversal takes its reviewed writes' lock
-// (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its deploy,
+// (core.LockGoingWrites, through GoingRouteMutation.PrepareIssueWrite) before its deploy,
 // dependency, rank and owner locks; an approved call holds it in a separate guard transaction
-// around its canonical write route (api.callApprovedRow). A deploy write takes its program's
+// around its canonical write route (core.callApprovedRow). A deploy write takes its program's
 // lock first in its own transaction (delivery.RecordDeploy, delivery.RecordProductionDeploys);
 // a close takes it after a reversal's reviewed writes' lock. An issue's PATCH of a status or a
 // parent takes its project's proven-sessions lock, shared, after a reversal's reviewed writes'
 // lock, and a write of the setting takes it exclusive first in its transaction
-// (api.lockProvenSessions). An issue's create
+// (access.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
-// after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks). A write
+// after those and before their dependency, rank and owner locks (core.lockGitHubIssueLinks). A write
 // of the wait graph takes the deployment's dependency lock and then, before its rank and owner
 // locks, the locks of the issue trees that it reads and changes.
 // This package's README.md states it between its order markers

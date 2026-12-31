@@ -110,7 +110,7 @@ const GitHubCaller = "merge_bot"
 // nothing kept and nothing recorded.
 //
 // Results reads the issue's acceptance:owner steps and before_merge checks for pull request
-// number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
+// number at head in repo (delivery.GateReader.ResultsAt). base is the judged head of that pull
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
 // clean-base-merge-only proof. A failed read is not ready. OwnCI reads the fact on the pull
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such

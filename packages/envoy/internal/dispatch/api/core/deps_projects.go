@@ -10,7 +10,7 @@ type ProjectsDeps struct {
 	Admins []string
 	// AccessAccounts are the verified service-account tokens that read the project and person
 	// access answers the secrets broker reads, each a subject bound to its issuer (cmd/dispatch:
-	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
+	// DISPATCH_ACCESS_ACCOUNTS; project_repositories.go, servesServiceToken). Empty names none, and those
 	// routes admit no caller.
 	AccessAccounts []ServiceSubject
 	// PrivacyStores maps verified service-account pairs to the stores they represent.
