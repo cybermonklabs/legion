@@ -59,7 +59,8 @@ export const ROLE_SEND_OUTCOMES = [
   "ended",
 ] as const;
 /** `forbidden_caller`: the caller has no right to send. `topic_not_in_project`: it may send, but not to
- *  this project. `key_taken`: the publication id already holds another sender's message. */
+ *  this project. `key_taken`: the publication id already holds another message: another sender's, or
+ *  one of the same session or daemon with other words. */
 export const ROLE_SEND_REFUSALS = [
   "session_stopped",
   "unclaimed",
