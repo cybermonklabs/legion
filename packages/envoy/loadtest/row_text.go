@@ -109,7 +109,7 @@ func onOneLine(message string) string {
 		next := append(line, []rune(cause)...)
 		if len(next) > lastLineLimit {
 			if i > 0 {
-				return fmt.Sprintf("%s; and %d more", string(line), len(causes)-i)
+				return string(line)
 			}
 			return fmt.Sprintf("%s ... and %d more characters", string(next[:lastLineLimit]), len(next)-lastLineLimit)
 		}
