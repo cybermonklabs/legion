@@ -56,7 +56,7 @@ func TestAPrivateRecordHidesWhatItsPublicFormHides(t *testing.T) {
 			for _, message := range []bus.SessionMessage{{Subject: subject, Data: data}, forwardedFrom(subject, payloadSession, data)} {
 				rules.message(t, nil, []string{"PRIV"}, message)
 				edge := &sessionRelays{delivery: &sessionDelivery{}, repositories: &edgeRepositories{}}
-				edge.delivery.admissions.admit(payloadSession, []string{"PRIV"})
+				edge.delivery.admissions.admitUnstored(payloadSession, []string{"PRIV"})()
 				relayed := func(private *privateProjects) frameVerdict {
 					return (&sessionRelays{sessions: rules.sessions, private: private}).edgeWithholds(payloadSession, message)
 				}
