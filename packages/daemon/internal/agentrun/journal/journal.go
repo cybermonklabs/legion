@@ -544,7 +544,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string) (Turn, error) {
 }
 
 // Steer saves that the message of this actor goes into the turn that runs, before the program gets it. A
-// message that a stop holds stays held until Took.
+// message that a stop holds stays held until a turn completes.
 func (j *Journal) Steer(message, actor string) error {
 	return j.change(func(s *state, now time.Time) error {
 		m := s.Messages[message]
@@ -555,16 +555,6 @@ func (j *Journal) Steer(message, actor string) error {
 			return ErrNotOpen
 		}
 		s.Messages[message] = entry{Turn: s.Open.ID, Actor: cmp.Or(actor, m.Actor), Dropped: m.Dropped, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
-		return nil
-	})
-}
-
-// Took records that the program took the message of Steer. So a stop from before no longer holds it.
-func (j *Journal) Took(message string) error {
-	return j.change(func(s *state, _ time.Time) error {
-		m := s.Messages[message]
-		m.Dropped = false
-		s.Messages[message] = m
 		return nil
 	})
 }

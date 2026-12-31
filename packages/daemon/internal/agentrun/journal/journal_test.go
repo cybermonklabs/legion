@@ -951,8 +951,6 @@ func TestADroppedMessageStaysSoUntilATurnCompletes(t *testing.T) {
 			want("at the end", tc.last)
 			turn = r.begin("message-4")
 			r.must(r.Steer("message-1", ""))
-			r.must(r.Took("message-1"))
-			want("in a turn that took it", false)
 			r.must(r.Stop(turn))
 			want("in a turn that is stopped", true)
 			r.end(turn, launcherwire.EndReasonStopped)
