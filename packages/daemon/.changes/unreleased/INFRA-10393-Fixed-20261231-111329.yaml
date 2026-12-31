@@ -3,11 +3,12 @@ body: |-
   The import of an issue that the release before left mid-task now finds the commits that release
   did not keep on its step runs. A passed step before the running one that kept no end commit takes
   the head that its phase row handed off, if the row is the one that run wrote: after a send-back,
-  only the pass that wrote the row takes its head. A check that the release before left open,
-  counted or not, and that names no commit it started at takes as its attested input the latest pass
-  before it that had ended when the check started, and its launch starts at that pass's commit. A
-  continuation of the import gives the check the same input and revision. A check that names its
-  start commit keeps the strict match.
+  only the pass that wrote the row takes its head. A review or test that the release before left
+  open, counted or not, and that names no commit it started at starts at the head of the latest
+  earlier step of its task that did not fail and had ended when the check started, and attests the
+  pass that ended at that head. A check with a recorded attestation keeps it, and a check that names
+  its start commit keeps the strict match. A continuation of the import reads the release before's
+  records with the same rules.
 time: 2026-12-31T11:13:29Z
 custom:
   Issue: INFRA-10393

@@ -999,12 +999,12 @@ func (s LegacyTaskSource) handoffRow(run LegacyTaskRun) (LegacyTaskPhaseReport, 
 }
 
 // WithLeftRunStarts gives each run the earlier release left open at a running task's position, counted
-// or not, that names no commit it started at, the commit of the input it attests: the head the
-// earlier release gave the latest earlier step of its task that did not fail and that had started and
-// ended when the run started (EndedBy). The earlier release kept no start commit on a run
-// (step_starts took start_commit later), and the runs WithUncountedRuns opens name none. A review then
-// names the commit it reviews, and a step that attests the work before it finds that work as its
-// input.
+// or not, that names no commit it started at, the head the earlier release gave the latest earlier
+// step of its task, of any role, that did not fail and that had started and ended when the run started
+// (EndedBy). The earlier release kept no start commit on a run (step_starts took start_commit later),
+// and the runs WithUncountedRuns opens name none. A review then names the commit it reviews. That
+// commit is the input a check attests only when the pass of the attested task ended at it: the
+// import's attestation match is strict for a known start.
 func (s LegacyTaskSource) WithLeftRunStarts() LegacyTaskSource {
 	var runs []LegacyTaskRun
 	for i, run := range s.Runs {
