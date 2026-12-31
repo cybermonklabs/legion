@@ -640,7 +640,8 @@ func admittedParkHeldTask(role claim.Role) string {
 
 func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 	t.Helper()
-	architect, grant := p.openGate(t, p.idleWakeRig, tree.root)
+	architect, _ := p.openGate(t, p.idleWakeRig, tree.root)
+	grant := p.currentGrant(t, tree.root, tree.root)
 	markdown := ":::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + tree.child + "\"}\nDo the open child's work under its own issue.\n:::\n"
 	if tree.ownTask {
 		markdown += ":::plan_task{#own role=\"implementer\" merges=\"false\"}\nDo the root's own work in the root's pod.\n:::\n"
