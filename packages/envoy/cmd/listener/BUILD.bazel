@@ -391,7 +391,7 @@ _LISTENER_DEFS = {
     "held_interest_scan": _PROMPT_DEFS + [("main.interestScanIdleBuild", "1000h")],
     "short_grant": _PROMPT_DEFS + [("main.copiedBucketNoGrantBackoffBuild", "100ms")],
     "short_budget": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "350ms")],
-    "short_store_wait": [("main.storeRequestWaitBuild", "6s")],
+    "short_start_guard": [("main.startHangGuardBuild", "22s")],
     "held_windows": _PROMPT_DEFS + [
         ("main.laneForwardTimeoutBuild", "1000h"),
         ("main.claimReadTimeoutBuild", "1000h"),
@@ -557,9 +557,9 @@ listener_variant(
 
 # keep
 listener_variant(
-    name = "listener_test_short_store_wait",
+    name = "listener_test_short_start_guard",
     program = ":listener_test_plain",
-    x_defs = {key: value for key, value in _LISTENER_DEFS["short_store_wait"]},
+    x_defs = {key: value for key, value in _LISTENER_DEFS["short_start_guard"]},
 )
 
 # keep
@@ -824,7 +824,7 @@ _LISTENER_TEST_DATA = _LISTENER_FIXTURES + [
     ":listener_test_queue_gaps",
     ":listener_test_short_budget",
     ":listener_test_short_grant",
-    ":listener_test_short_store_wait",
+    ":listener_test_short_start_guard",
     ":listener_test_silent_cut",
     ":listener_test_store_wait",
     "//bazel/tools:duckdb",

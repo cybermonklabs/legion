@@ -757,24 +757,26 @@ func requireLiveAndStarting(t *testing.T, listener *listenerProcess, while strin
 // its leader changes) stays up past the start's hang guard, logs that the open failed and tries
 // it again (openSpentProofBucket), and answers /healthz 503 "starting" and /livez 204 throughout.
 // Once the relay passes the lookup, a later try opens the bucket and the listener is ready.
-// The test build shortens the store request wait so it can exercise the hang guard quickly.
+// The test build shortens the hang guard and keeps the lookup's normal read limits.
 func TestAListenerWhoseSpentProofBucketDoesNotAnswerWaitsForItThenServes(t *testing.T) {
 	t.Parallel()
+	const openGuard = "22s"
 	stream := "KV_" + bus.DPoPProofBucket
 	_, uri := testnats.Start(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.INFO."+stream)
 	relay.Arm(1 << 30)
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "envoy-listener",
-		Flags: []string{"-ldflags", "-X main.storeRequestWaitBuild=6s"},
+		Flags: []string{"-ldflags", "-X main.startHangGuardBuild=" + openGuard},
 	})
 	listener := startListenerProcess(t, binary, relay.URL(), "box-dpop-unanswered",
 		append(brokerProcessEnv(t, ciphertokentest.NewStubBroker(t)), "ENVOY_INSTANCE_ID=pod-dpop-unanswered")...)
 
 	const while = "its spent-proof bucket's open drew no answer"
 	failedOpen := func(record map[string]any) bool {
+		failure := fmt.Sprint(record["error"])
 		return record["level"] == "WARN" && record["bucket"] == bus.DPoPProofBucket && record["retry_in"] == startRetry.String() &&
-			strings.Contains(fmt.Sprint(record["error"]), stream+" STREAM.INFO")
+			strings.Contains(failure, stream+" STREAM.INFO") && strings.Contains(failure, "hang guard passed after "+openGuard)
 	}
 	const openWindow = 66 * time.Second
 	if !testwait.Holds(openWindow, 500*time.Millisecond, func() bool {
@@ -784,8 +786,8 @@ func TestAListenerWhoseSpentProofBucketDoesNotAnswerWaitsForItThenServes(t *test
 		requireLiveAndStarting(t, listener, while)
 		return false
 	}) {
-		t.Fatalf("the listener logged no failed open of %s naming its unanswered lookup within %s:\n%s",
-			bus.DPoPProofBucket, openWindow, listener.Output.String())
+		t.Fatalf("the listener logged no failed open of %s naming its unanswered lookup and %s guard within %s:\n%s",
+			stream, openGuard, openWindow, listener.Output.String())
 	}
 	requireLiveAndStarting(t, listener, while)
 	if dropped := relay.Sent(); dropped == 0 {

@@ -17,6 +17,8 @@ import (
 
 const listenerCredentialWait = 180 * time.Second
 
+var startHangGuardBuild string
+
 type natsStart struct {
 	wait    time.Duration
 	once    sync.Once
@@ -33,7 +35,13 @@ func newNATSStart(wait time.Duration) *natsStart {
 
 func (s *natsStart) options() []bus.ConnectOption {
 	wait := storeRequestWait()
-	return append([]bus.ConnectOption{bus.WithCredentialWait(s.waitLeft(), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
+	guard := listenerBuildDuration("startHangGuardBuild", startHangGuardBuild, wait)
+	return append([]bus.ConnectOption{
+		bus.WithCredentialWait(s.waitLeft(), s.refused, s.admitted),
+		bus.WithRequestWait(wait),
+		bus.WithStartHangGuard(guard),
+		bus.WithBucketReadTimeout(wait),
+	}, s.extra...)
 }
 
 func (s *natsStart) waitLeft() time.Duration {
