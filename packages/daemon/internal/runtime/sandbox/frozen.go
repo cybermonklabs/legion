@@ -246,7 +246,7 @@ func (r *Runtime) LauncherMissed(ctx context.Context, issue string, loc runtime.
 		return false
 	}
 	missed, row := r.launchers.Missed(loc.Sandbox.PodUID, r.now())
-	if missed && row >= launcherMissedDue {
+	if missed && row >= launcherMissedDue && !unanswered(pod) {
 		if release, free := r.tryLockPod(s.Name); free {
 			defer release()
 			r.endPodAfterFailedTries(ctx, issue, s, pod)
