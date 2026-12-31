@@ -1,14 +1,4 @@
-import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  ftruncateSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  writeSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { actorActText, type SessionAnswer } from "@legion/contracts";
 import { urlForText } from "@legion/contracts/log-text";
@@ -346,55 +336,30 @@ const state: SessionAnswersState = processGlobal[STATE_KEY] ?? {
 processGlobal[STATE_KEY] = state;
 
 const CACHE_FILE = "answers.json";
-const OMITTED_FILE = "answers.omitted";
 
 function readCacheFile(directory: string, url: string): SessionAnswersCache | undefined {
   try {
-    const filePath = join(directory, CACHE_FILE);
-    const fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      const value: unknown = JSON.parse(readFileSync(fd, "utf-8"));
-      if (
-        typeof value === "object" &&
-        value !== null &&
-        "dispatch_url" in value &&
-        typeof value.dispatch_url === "string" &&
-        value.dispatch_url === url &&
-        "read_at" in value &&
-        typeof value.read_at === "string" &&
-        "total" in value &&
-        typeof value.total === "number" &&
-        "items" in value &&
-        Array.isArray(value.items)
-      ) {
-        try {
-          const record: unknown = JSON.parse(readFileSync(join(directory, OMITTED_FILE), "utf-8"));
-          const { ino, size } = fstatSync(fd);
-          if (
-            typeof record === "object" &&
-            record !== null &&
-            "ino" in record &&
-            String(ino) === record.ino &&
-            "size" in record &&
-            size === record.size
-          ) {
-            const recordGen = "gen" in record ? record.gen : undefined;
-            const fileGen = "_gen" in value ? value._gen : undefined;
-            if (recordGen === fileGen) {
-              return undefined;
-            }
-          }
-        } catch {}
-        return {
-          dispatch_url: value.dispatch_url,
-          read_at: value.read_at,
-          total: value.total,
-          items: value.items as SessionAnswer[],
-          ...("as_of" in value && typeof value.as_of === "string" ? { as_of: value.as_of } : {}),
-        };
-      }
-    } finally {
-      closeSync(fd);
+    const value: unknown = JSON.parse(readFileSync(join(directory, CACHE_FILE), "utf-8"));
+    if (
+      typeof value === "object" &&
+      value !== null &&
+      "dispatch_url" in value &&
+      typeof value.dispatch_url === "string" &&
+      value.dispatch_url === url &&
+      "read_at" in value &&
+      typeof value.read_at === "string" &&
+      "total" in value &&
+      typeof value.total === "number" &&
+      "items" in value &&
+      Array.isArray(value.items)
+    ) {
+      return {
+        dispatch_url: value.dispatch_url,
+        read_at: value.read_at,
+        total: value.total,
+        items: value.items as SessionAnswer[],
+        ...("as_of" in value && typeof value.as_of === "string" ? { as_of: value.as_of } : {}),
+      };
     }
   } catch {}
   return undefined;
@@ -726,45 +691,12 @@ export async function readSessionAnswers(
             current.noRouteReported = false;
             current.omittedAtCut = true;
             if (directory !== undefined) {
-              const filePath = join(directory, CACHE_FILE);
-              let cleared = false;
               try {
-                const fd = openSync(filePath, constants.O_RDWR | constants.O_NOFOLLOW);
-                try {
-                  const parsed = JSON.parse(readFileSync(fd, "utf-8"));
-                  if (parsed?.dispatch_url === url) {
-                    const st = fstatSync(fd);
-                    if (st.isFile() && st.nlink === 1) {
-                      ftruncateSync(fd, 0);
-                      writeSync(fd, "{}", 0, "utf-8");
-                      cleared = true;
-                    }
-                  }
-                } finally {
-                  closeSync(fd);
+                const parsed = JSON.parse(readFileSync(join(directory, CACHE_FILE), "utf-8"));
+                if (parsed?.dispatch_url === url) {
+                  rmSync(join(directory, CACHE_FILE), { force: true });
                 }
               } catch {}
-              if (!cleared) {
-                try {
-                  const fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
-                  try {
-                    const parsed = JSON.parse(readFileSync(fd, "utf-8"));
-                    if (parsed?.dispatch_url === url) {
-                      const { ino, size } = fstatSync(fd);
-                      writeAtomically(
-                        join(directory, OMITTED_FILE),
-                        JSON.stringify({
-                          ino: String(ino),
-                          size,
-                          ...(typeof parsed._gen === "string" ? { gen: parsed._gen } : {}),
-                        })
-                      );
-                    }
-                  } finally {
-                    closeSync(fd);
-                  }
-                } catch {}
-              }
             }
             current.cache = undefined;
             return { omittedAt: asOf };
@@ -785,10 +717,7 @@ export async function readSessionAnswers(
           if (directory !== undefined) {
             try {
               mkdirSync(directory, { recursive: true, mode: 0o700 });
-              writeAtomically(
-                join(directory, CACHE_FILE),
-                JSON.stringify({ ...cache, _gen: randomUUID() })
-              );
+              writeAtomically(join(directory, CACHE_FILE), JSON.stringify(cache));
             } catch {}
           }
           return { cache };
