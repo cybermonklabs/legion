@@ -14,6 +14,7 @@ const session: ChannelSession = {
   follow: async () => ({ added: [], warnings: [] }),
   unfollow: async () => ({ removed: [] }),
   rememberRole: async () => undefined,
+  whileClaiming: (_role, claim) => claim(),
   stopping: () => false,
   onRoleRegained: () => undefined,
   capabilitiesChanged: () => undefined,
