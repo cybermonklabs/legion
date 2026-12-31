@@ -74,6 +74,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         };
         const moves = new Set<() => Promise<void>>();
         let routed = browserName !== "chromium";
+        let probePages = 0;
         if (!routed) {
           const contextRoute = context.route.bind(context);
           context.route = (async (...args: Parameters<BrowserContext["route"]>) => {
@@ -84,6 +85,8 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         }
         const replayOn = async (target: Page) => {
           await answerTheLiveSocket(target);
+          probePages += 1;
+          await target.setExtraHTTPHeaders({ "x-stub-probe": `${test.testId}:${probePages}` });
           let held = false;
           const holding = () => held;
           holdsInTheReplay(target, () => {

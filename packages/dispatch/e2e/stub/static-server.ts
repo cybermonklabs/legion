@@ -1,4 +1,4 @@
-import { existsSync, fstatSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, fstatSync, statSync } from "node:fs";
 import { basename, extname, join, normalize } from "node:path";
 
 import { webDistOf } from "../harness-processes";
@@ -51,6 +51,12 @@ const server = Bun.serve({
   port: 0,
   fetch(request) {
     const path = new URL(request.url).pathname;
+    const probe = request.headers.get("x-stub-probe");
+    const outputs = process.env.TEST_UNDECLARED_OUTPUTS_DIR;
+    if (probe !== null && outputs) {
+      const kind = path === "/" || takesTheDocument(path) ? "document" : "asset";
+      appendFileSync(join(outputs, "stub-asset-probe.log"), `${Date.now()} ${probe} ${kind} ${path}\n`);
+    }
     if (recordedRoutes.test(path)) {
       return new Response(
         `${path} is the server's to answer and this one answers no API route. A row's own ` +
