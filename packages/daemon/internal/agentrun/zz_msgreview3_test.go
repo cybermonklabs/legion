@@ -1,0 +1,109 @@
+package agentrun_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+)
+
+func TestMsgReview3FirstWriterSurvivesUnprovenRestart(t *testing.T) {
+	for _, first := range []string{ana, ""} {
+		t.Run(fmt.Sprintf("first=%q", first), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					select {
+					case <-turn.Steers():
+					case <-turn.Done():
+					}
+					return turn.Hold()
+				}
+				r.turn("seed", "Seed.").next()
+				pass(time.Second)
+				r.viewAs(first, "write").steer("unproven-id", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Second)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
+				r.dies()
+				pass(time.Minute)
+				v := r.viewAs(ben, "write")
+				v.steer("unproven-id", "Use main.", free)
+				v.ended(v.prompt("unproven-id", "Use main."), `{"stopReason":"end_turn"}`)
+				pass(time.Minute)
+				r.dies()
+				lines := strings.Join(r.view("watch").messages(), "\n")
+				t.Logf("first=%q replayed messages:\n%s", first, lines)
+				if !strings.Contains(lines, fmt.Sprintf("%q: Use main. by %q", "unproven-id", first)) {
+					t.Fatalf("the first writer was not retained")
+				}
+			})
+		})
+	}
+}
+
+func TestMsgReview3UnreadSavedMessageSurvivesRestart(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprint(restart), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				r.agent.Steering, r.agent.Unshown, s.silent = true, true, true
+				s.unseen.Store(true)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Seed." {
+						turn.ShowSteered(<-turn.Steers())
+						<-finish
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("seed", "Seed.").next()
+				v := r.viewAs(ana, "write")
+				v.steer("unread-id", "Read the log.", legionacp.OutcomeInjected)
+				pass(200 * time.Millisecond)
+				v.wantStates("unread-id", "saved")
+				close(finish)
+				synctest.Wait()
+				if restart {
+					r.dies()
+				}
+				pass(time.Minute)
+				r.viewAs(ana, "write").steer("unread-id", "Read the log.", legionacp.OutcomeInjected)
+				t.Logf("restart=%v prompts=%q", restart, r.prompts())
+				if got := r.prompts(); len(got) != 2 || !strings.Contains(got[1], "at the very end of your turn") {
+					t.Fatalf("a saved message with no later model request got no continuation turn")
+				}
+			})
+		})
+	}
+}
+
+func TestMsgReview3GoodEndSurvivesEightDaysBeforeClaim(t *testing.T) {
+	for _, delay := range []time.Duration{0, 8 * 24 * time.Hour} {
+		t.Run(delay.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }
+				v := r.viewAs(ana, "write")
+				v.ended(v.prompt("saved-id", "Keep this fact."), `{"stopReason":"end_turn"}`)
+				v.wantStates("saved-id", "saved")
+				r.dies()
+				pass(delay)
+				r.dies()
+				v = r.viewAs(ana, "write")
+				v.ended(v.prompt("saved-id", "Keep this fact."), `{"stopReason":"end_turn"}`)
+				pass(time.Minute)
+				t.Logf("delay=%s prompts=%q", delay, r.prompts())
+				if len(r.prompts()) != 1 {
+					t.Fatalf("a client message already reported saved was sent again")
+				}
+			})
+		})
+	}
+}
