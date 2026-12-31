@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The package `legionacp` has the names of the connection on which more programs join an agent of Legion's launcher.
+  `acpclient` gives a session its system prompt again when it loads or resumes it, because an agent program does not keep it.
+  When an agent sends updates faster than their reader takes them, `acpclient` makes the agent wait and no longer ends the connection.
+time: 2026-12-30T06:06:07Z
+custom:
+    Issue: INFRA-8609

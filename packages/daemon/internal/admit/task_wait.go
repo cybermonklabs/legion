@@ -20,11 +20,10 @@ type taskWaitFactsKey struct{}
 func (a *Admission) ReconcileTaskWait(ctx context.Context, tx pgx.Tx, facts TaskWaitFacts) error {
 	ctx = context.WithValue(ctx, taskWaitFactsKey{}, facts)
 	op := &operation{Admission: a, fact: factRun{name: "task wait", began: a.now()}}
-	_, released, err := op.promote(ctx, tx)
-	if err != nil {
+	if _, _, err := op.promote(ctx, tx); err != nil {
 		return err
 	}
-	if err := op.endPass(ctx, tx, released, false, true); err != nil {
+	if err := op.endPass(ctx, tx, false, true); err != nil {
 		return err
 	}
 	op.endFact(ctx)
