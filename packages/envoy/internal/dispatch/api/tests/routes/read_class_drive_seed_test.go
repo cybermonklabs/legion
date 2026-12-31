@@ -8,12 +8,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-func newDriveWorld(t *testing.T) *testserver.DriveWorld {
+func newDriveWorld(t *testing.T, inventory routeInventory) *testserver.DriveWorld {
 	t.Helper()
-	world := testserver.NewDriveRigServing(t, apptest.RegisterModules)
+	world := testserver.NewDriveRigServing(t, inventory.register)
 	world.Seed(t)
 	world.SeedReportReads(t)
 	world.SeedWorkflowReads(t)
