@@ -205,6 +205,11 @@ const (
 	LeftOutFactNotRead LeftOutReason = "fact_not_read"
 	// LeftOutLeftStaging is a head that left a staging for its own failure or a conflict.
 	LeftOutLeftStaging LeftOutReason = "left_staging"
+	// LeftOutCoolingDown is a ready pull request that waits out its retry deadline at its head after
+	// a staging that held it ended stalled or thrice cancelled. It takes no place in the group, each
+	// layer stacked on it is LeftOutWaitsForLayer, and the bot builds its group again when a wait
+	// begins or ends.
+	LeftOutCoolingDown LeftOutReason = "cooling_down"
 )
 
 // LeftOut.Fact names the unread pull request input, delivery rank or issue gate.

@@ -707,8 +707,16 @@ func (w *window) botLeavesOut(i int) bool {
 	}
 	p := w.prs[i]
 	take, answered := w.s.Bot.Takes[p.Number]
-	return BotRefuses(p) != "" || answered && !take.Take && !take.Running && take.Unread == "" ||
-		slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head})
+	return BotRefuses(p) != "" || answered && !take.Take && !take.Running && take.Unread == "" || w.botExcludes(i)
+}
+
+// botExcludes is whether the bot takes neither pull request i nor, in its stack, a layer below it:
+// a layer lands only with or after the layers below it.
+func (w *window) botExcludes(i int) bool {
+	excluded := func(k int) bool {
+		return slices.Contains(w.s.Bot.Excluded, HeadRef{Number: w.prs[k].Number, Head: w.prs[k].Head})
+	}
+	return excluded(i) || slices.ContainsFunc(w.chain[i], excluded)
 }
 
 func (w *window) holderUnread(q int) bool {

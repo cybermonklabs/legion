@@ -388,11 +388,21 @@ for the exact built heads.
 A split preserves stacked chains as units and chooses two ordered halves nearest the midpoint
 by member count. The bot considers earlier unconsumed halves first. It uses current recorded
 admission, exact heads, exclusions, unit holds and cooldowns before starting a half. A matching
-half emptied by eligibility can be consumed without an empty staging or throwaway CI run. A
-cooldown-blocked half stays pending, and another eligible half can proceed. Fresh head-read
-failures also leave the half pending while the latest group's ready members can be considered.
-A half whose heads are proven changed or closed is retired under version-fenced publication
-locks.
+half emptied by eligibility can be consumed without an empty staging or throwaway CI run. A half
+whose remaining members all wait out their cooldowns stays pending, and another eligible half can
+proceed; in a half that holds others, a waiting member leaves the half, as a member that is not
+ready does. A half that matches nothing in the latest group, such as one whose members the group
+leaves out as `waits_for_layer`, stays pending, and the bot goes on to the next half or the group.
+Fresh head-read failures also leave the half pending while the latest group's ready members can
+be considered. A half whose heads are proven changed or closed is retired under version-fenced
+publication locks.
+
+The latest staging that ended on a result stands for its members at its base, so the bot does
+not stage the same members at that base again. A pending half with the same members and heads as
+that result at its base is consumed without a staging, and the bot goes on to the next half or
+the group. A split stops being a result for its members once a later staging of one of them, at
+the same head, ends without a result, as a half does after three cancels: that member was never
+tested apart, so once its wait ends the group can be staged again at the same base.
 
 When the bot consumes a half, each member that the half's selection or a fresh read of its head
 left out leaves the split with a `not_ready` departure. The bot tells the member's issue. The
@@ -696,19 +706,26 @@ units proceed. A strict part of the held unit is not held. The whole-candidate h
 only the exact full sequence.
 
 `stalled` and `cancelled_three_times` use a separate infrastructure cooldown, not the unknown
-hold counter. Consecutive such endings of the same ordered number/head sequence use **30 minutes,
-1 hour, 2 hours and 4 hours**, capped at **4 hours**. The deadline is measured from that ending's
-database `ended_at`. A different latest terminal verdict resets the next level to one, and
-different heads have a different key. Expired cooldowns permit another attempt; changing a
+hold counter. Each member keeps its own cooldown at its head. Consecutive such endings of stagings
+that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4 hours**, capped at
+**4 hours**. The deadline is measured from the latest such ending's database `ended_at`. A later
+staging that held the member and ended with another verdict resets the member's next level to one,
+and so does a staging that held the member at another head: a head that comes back starts a new
+row. A different head has a different key. Expired cooldowns permit another attempt; changing a
 staging ID alone does not reset the level.
 
-One-unit cooldowns can omit their unit from a larger proposal. An exact whole-group cooldown
-defers that matching candidate without consuming its half ordinal. The next half read can select
-it after expiry. The issue notice includes the database-derived retry deadline; the current
-staging API schema does not expose that deadline.
+A waiting member takes no place in the group. The group leaves it out as `cooling_down`, and each
+layer stacked on it as `waits_for_layer` behind the layer below it, and gives its place to the
+next ready pull request. At each step the bot reads the waits of its last group's members and of
+the pull requests that group leaves out as `cooling_down` or `beyond_size`, and when a wait
+begins it builds the group again, without waiting for the window's next pass. The window takes a
+waiting pull request as one that the bot will not take, so it holds no other pull request. When
+the wait ends, the pull request returns with the window's next judgment. A start of a staging reads
+its members' waits again in its own transaction. Each member's issue notice includes its own
+database-derived retry deadline; the current staging API schema does not expose that deadline.
 
 See [StagingHold and StagingUnitHold](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go),
-[StagingCooldown and StagingUnitCooldown](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go),
+[StagingMemberCooldowns](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go),
 and [EndUnknownStaging and EndStalledStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go).
 If the latest group records a built member as held or draft, or still-current readiness fails
 at the end, the staging ends `not_ready` and writes no failure exclusion. The staging loop has no
@@ -1016,8 +1033,8 @@ the ordinary mergeability fields remain for rollback.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.
-Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
-derive infrastructure retry deadlines; the current staging API does not return those deadlines.
+Departure/comment records preserve their reporting outcome. Each member's stored endings derive its
+infrastructure retry deadline; the current staging API does not return those deadlines.
 `GET /api/v2/merge-bot/staging` returns GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
 For a build-service comparison, `build.result.base_runs` names each source by staging UUID and push number.
 An absent build-result list or an empty GitHub list means the verdict compared no base evidence.
