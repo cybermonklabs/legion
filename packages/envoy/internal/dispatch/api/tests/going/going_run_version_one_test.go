@@ -3,11 +3,11 @@
 package going_test
 
 import (
-	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -35,33 +35,24 @@ func TestTheToolRefusesAReadOfVersionOneAsACallAndAsASavedRead(t *testing.T) {
 				t.Errorf("a call of GET %s is refused: %t, want %t (%d %q %v): %s", tc.path, refused, tc.refused, read.Status, read.Unread, err, read.Body)
 			}
 			// A saved read: a run saves an answer of GET /api/v2/issues, and a server before saved it as
-			// a read of the path. A new agent that picks the run up again reads each saved read again.
-			saved := w.Claimed(t, w.Bob, "which issues are open now")
-			if read, err := saved.Get(t.Context(), "Read the issues", "/api/v2/issues"); err != nil || read.Status != http.StatusOK {
+			// a read of the path. A block drawn from the saved read reads it again.
+			saved := w.Claimed(t, w.Bob, "how many issues are open")
+			read, err = saved.Get(t.Context(), "Read the issues", "/api/v2/issues")
+			if err != nil || read.Status != http.StatusOK {
 				t.Fatalf("read /api/v2/issues to save it: %d %q %v", read.Status, read.Unread, err)
 			}
 			moved, err := w.Db.Pool.Exec(t.Context(), `update going_run_steps set body = replace(body::text, '/api/v2/issues', $2)::jsonb
-				where run_id = $1::uuid and kind = $3`, saved.RunField.ID, tc.path, agentwire.StepTool)
-			if err != nil || moved.RowsAffected() == 0 {
+				where run_id = $1::uuid and kind = $3 and step = $4`, saved.RunField.ID, tc.path, agentwire.StepTool, read.Step)
+			if err != nil || moved.RowsAffected() != 1 {
 				t.Fatalf("save the read as a read of %s: %d rows, %v", tc.path, moved.RowsAffected(), err)
 			}
-			w.ExpireLease(t, saved.RunField.ID)
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			_, listener := testserver.AgentOf(w.Server, ctx)
-			claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "the agent after a lost one"})
-			if refusal != nil {
-				t.Fatalf("claim the run again: %v", refusal)
+			drawn, refusal := core.AgentListenerCallForTest(saved.Listener, t.Context(), agentwire.CallRequest{Run: saved.RunField.ID, LeaseToken: saved.RunField.LeaseToken,
+				Kind: agentwire.KindBlock, Block: json.RawMessage(fmt.Sprintf(`{"kind":"metric","title":"Issues","steps":[{"step":%d,"call":1,"rows":"items"}],"chain":[{"op":"count"}],"field":"count"}`, read.Step))})
+			if refused := refusal != nil || drawn.Status != http.StatusOK; refused != tc.refused {
+				t.Errorf("a block drawn from a saved read of GET %s is refused: %t, want %t (%d %v): %s", tc.path, refused, tc.refused, drawn.Status, refusal, drawn.Body)
 			}
-			picked := claim.Run != nil && claim.Run.ID == saved.RunField.ID
-			if picked == tc.refused {
-				t.Errorf("a new agent picks up the run whose saved read is GET %s: %t, want %t", tc.path, picked, !tc.refused)
-			}
-			if !tc.refused {
-				return
-			}
-			if ends := barRunEnds(t, w.Bob, saved.RunField.ID); !strings.HasPrefix(ends, "failed") {
-				t.Errorf("the run whose saved read is GET %s ends %q, want failed", tc.path, ends)
+			if why := fmt.Sprint(refusal); tc.refused && !strings.Contains(why, "no currently supported read source") {
+				t.Errorf("a block drawn from a saved read of GET %s is refused for %q, want because the read is no source this server supports", tc.path, why)
 			}
 		})
 	}
