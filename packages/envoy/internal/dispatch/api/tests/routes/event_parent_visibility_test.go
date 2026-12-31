@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -97,9 +98,21 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			events = append(events, frame.Event)
 		}
 	}
+	assertSocket := func(t *testing.T, events []json.RawMessage, authorized bool) {
+		t.Helper()
+		if authorized {
+			assert(t, events, true)
+			return
+		}
+		for _, raw := range events {
+			if strings.Contains(string(raw), `"child.status"`) || strings.Contains(string(raw), parent) {
+				t.Errorf("the reader who does not see the parent got an event of it: %s", raw)
+			}
+		}
+	}
 	t.Run("live", func(t *testing.T) {
-		assert(t, readSocket(t, inside), true)
-		assert(t, readSocket(t, outside), false)
+		assertSocket(t, readSocket(t, inside), true)
+		assertSocket(t, readSocket(t, outside), false)
 	})
 	t.Run("replay", func(t *testing.T) {
 		for _, authorized := range []bool{true, false} {
@@ -107,7 +120,7 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			if start := testserver.SubscribeEventsStart(t, client, "events", &after); start.ReplayComplete != authorized {
 				t.Fatalf("a resume from before the parent was private began with %+v, want a complete replay only for the reader who still sees it, authorized=%t", start, authorized)
 			}
-			assert(t, readSocket(t, client), authorized)
+			assertSocket(t, readSocket(t, client), authorized)
 		}
 	})
 	for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
@@ -272,7 +285,7 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			frames = append(frames, api.LiveEventFrameAtForTest("events", core.RelayedEvent{Event: event, Encoded: encoded}, nil))
+			frames = append(frames, api.LiveEventFrameAtForTest("events", events.RelayedEvent{Event: event, Encoded: encoded}, nil))
 		}
 		return frames
 	}
@@ -376,7 +389,7 @@ func TestLiveProjectionReadsGrantsBeforeALowerEventIDArrives(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	queued, err := rig.Deps.Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(child), "issue.updated",
-		model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, map[string]any{"key": child, "parent": parent}))
+		model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, model.IssueEventPayload{Issue: model.Issue{Key: child, Parent: &parent}}))
 	if err != nil {
 		t.Fatal(err)
 	}

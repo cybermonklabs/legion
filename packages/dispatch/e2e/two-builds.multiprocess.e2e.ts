@@ -56,7 +56,15 @@ import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  test,
+} from "./test";
 import { PNG_RED } from "./tiny-pictures";
 import {
   type Dist,
@@ -68,6 +76,7 @@ import {
 } from "./two-builds-pair";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
+import { testTone } from "./wav-fixture";
 
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
 
@@ -170,6 +179,7 @@ interface Seeded {
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
+  readonly issueTone: string;
   readonly priority: string;
   readonly treeIssue: string;
   readonly treePost: string;
@@ -269,6 +279,11 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     contentType: "text/plain",
     name: "rollout.txt",
   });
+  const issueTone = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(testTone()),
+    contentType: "audio/wav",
+    name: "rollout.wav",
+  });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
     name: "handbook.md",
@@ -363,6 +378,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
+    issueTone: issueTone.artifact.slug,
     priority: priority.id,
     ...(await seedTree()),
   };
@@ -450,11 +466,37 @@ function treeRow(page: Page, row: string): Locator {
 
 const agentImagesChunk = /^\/assets\/agent-images-[A-Za-z0-9_-]+\.js$/;
 
+const membersChunk = /^\/assets\/MembersSection-[A-Za-z0-9_-]+\.js$/;
+
+async function asAdministrator(context: BrowserContext): Promise<void> {
+  await context.route("**/api/v2/me", (route) =>
+    route.fulfill({
+      json: {
+        admin: true,
+        cut: null,
+        kind: "user",
+        member_kind: "full",
+        person: "alice",
+        project: null,
+        project_scope: null,
+        scopes: [],
+        service: null,
+        session: null,
+        sign_in_required: false,
+      },
+    })
+  );
+  await context.route("**/api/v2/members?*", (route) =>
+    route.fulfill({ json: { items: [], limit: 100, offset: 0, total: 0 } })
+  );
+}
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
   const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
+  const drawsMedia = [...dist.files.keys()].some((file) => /\/MediaView-[^/]+\.js$/.test(file));
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
@@ -463,6 +505,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
+  const members = [...dist.files.keys()].some((file) => membersChunk.test(file));
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   return [
@@ -716,6 +759,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
+    ...(drawsMedia
+      ? [
+          {
+            route: "/issues/:key/*" as const,
+            shows: (page: Page) => [
+              page.getByRole("heading", { name: "rollout.wav" }),
+              page.locator("audio[controls][data-file-view-drawn]"),
+            ],
+            url: `${issue}/artifacts/${seed.issueTone}`,
+          },
+        ]
+      : []),
     {
       addsNoAsset: true,
       route: "/issues/:key/*",
@@ -829,9 +884,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/credentials/machine",
     },
     {
-      addsNoAsset: true,
       route: "/settings",
-      shows: (page) => [heading(page, "Settings")],
+      shows: (page) => [
+        heading(page, "Settings"),
+        ...(members ? [page.getByRole("heading", { exact: true, level: 2, name: "Members" })] : []),
+      ],
       url: "/settings",
     },
     {
@@ -1050,6 +1107,7 @@ async function walk(
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -1381,6 +1439,7 @@ async function roll(
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 

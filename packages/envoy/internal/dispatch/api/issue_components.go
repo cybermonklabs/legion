@@ -6,5 +6,5 @@ import (
 )
 
 func issueComponentsTermsAtCutOn(chain string) string {
-	return core.IssueComponentsTermsAtCutOver(refs.IssueComponentOwnerTermsByKey(refs.IssueComponentChainOn(chain), true))
+	return core.IssueComponentsTermsAtCutOver(refs.IssueComponentOwnerTermsByKey(refs.IssueComponentChainOn(chain)))
 }

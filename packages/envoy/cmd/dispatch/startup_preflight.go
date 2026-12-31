@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,15 +20,20 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
+
+func setDefaultLogger(w io.Writer) {
+	slog.SetDefault(slog.New(logging.NewCloudHandler(w)))
+}
 
 func prepareStartup(build buildOptions) *startupState {
 	log := &switchedLines{direct: os.Stderr}
 	if build.holdLines {
 		log.direct = os.Stdout
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
+	setDefaultLogger(log)
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
 	if err != nil {
@@ -215,20 +221,16 @@ func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, app
 }
 
 func loadEnvoyConfig(env settingValues, options config.LoadOptions) (*config.EnvoyConfig, error) {
-	return loadEnvoyConfigLogged(env.lookup, options, slog.Default(), os.Stderr)
+	return loadEnvoyConfigLogged(env.lookup, options, slog.Default())
 }
 
-func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.LoadOptions, logger *slog.Logger, stderr io.Writer) (*config.EnvoyConfig, error) {
+func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.LoadOptions, logger *slog.Logger) (*config.EnvoyConfig, error) {
 	cfg, err := config.Load(lookup, options)
 	if err != nil {
 		return nil, err
 	}
 	for _, warning := range cfg.Warnings {
-		if warning.Command == "" {
-			logger.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
-		} else {
-			logThenCommand(logger, stderr, slog.LevelWarn, warning.Command, warning.Message, "path", warning.Path)
-		}
+		logger.Warn(warning.Message, "path", warning.Path, "fix", cmp.Or(warning.Command, warning.Fix))
 	}
 	return cfg, nil
 }
@@ -236,13 +238,8 @@ func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.Lo
 func logEnvoyConfigRefusal(err error) {
 	var unread *config.UnreadFileError
 	if errors.As(err, &unread) && unread.Command != "" {
-		logThenCommand(slog.Default(), os.Stderr, slog.LevelError, unread.Command, "dispatch: load envoy config", "error", unread.Notice)
+		slog.Error("dispatch: load envoy config", "error", unread.Notice, "fix", unread.Command)
 		return
 	}
 	slog.Error("dispatch: load envoy config", "error", err)
-}
-
-func logThenCommand(logger *slog.Logger, stderr io.Writer, level slog.Level, command, msg string, args ...any) {
-	logger.Log(context.Background(), level, msg, append(args, "fix", "run the command on the next line")...)
-	fmt.Fprintln(stderr, command)
 }
