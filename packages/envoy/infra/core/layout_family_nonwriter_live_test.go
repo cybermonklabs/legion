@@ -10,8 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -32,7 +30,7 @@ func (g clientsGrant) admits(subject string) bool {
 var rigStaticIdentities = map[string][]string{
 	rigListener:     {reviewed.IdentityListener},
 	rigListenerHost: {reviewed.IdentityListener},
-	rigHost:         {reviewed.IdentityListener},
+	rigHost:         nil,
 	rigWebhook:      {reviewed.IdentityWebhookListener},
 	rigDispatch:     {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
 	rigDaemon:       {reviewed.IdentityDaemon},
@@ -47,8 +45,6 @@ var calloutIdentities = map[string][]string{
 	natsgrant.KindEdgeListener:     {reviewed.IdentityEdgeListener},
 	natsgrant.KindDaemon:           {reviewed.IdentityDaemon},
 }
-
-var hostRefusedFamilies = []string{native.NoticePrefix + ">", contracts.LegionWakeSubject("*")}
 
 func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	t.Helper()
@@ -196,9 +192,6 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 					continue
 				}
 				writes := func(g clientsGrant) bool {
-					if g.name == rigHost && slices.Contains(hostRefusedFamilies, f.Pattern) {
-						return false
-					}
 					return slices.ContainsFunc(g.identities, func(identity string) bool { return slices.Contains(f.Writers, identity) })
 				}
 				for _, g := range grants {

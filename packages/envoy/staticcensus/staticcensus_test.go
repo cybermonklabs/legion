@@ -438,7 +438,7 @@ func TestTheReleasedFamiliesAdmitTheEdgeListenersOfAHubsFile(t *testing.T) {
 	conf := func(user string) string {
 		return authConfOf(grantedUser(user, userA, natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantEdge)))
 	}
-	captured := append(bus.StreamCarriedSubjects(), "$KV.>")
+	captured := append(bus.StreamCapturableSubjects(), "$KV.>")
 	for _, user := range []string{"edge-a", "edge-b"} {
 		if _, err := staticcensus.StaticUserCensus(conf(user), staticcensus.ReleasedFamilies(), captured); err != nil {
 			t.Errorf("the census refuses %s: %v", user, err)
