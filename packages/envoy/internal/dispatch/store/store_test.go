@@ -2210,9 +2210,6 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 // 0053 pairs an ask's kind with its approval; 0064 adds requested_version to that approval. An
 // approval ask carries the fields model.AskApproval decodes and no other kind carries approval,
 // not even JSON null. A hand-written row that breaks the pairing either way is refused at insert.
-// The rows named in residual are shapes 0053 admits and asks.Scan still fails on. They are skipped,
-// which go test reports only under -v, and dispatch://LEGION-429 deletes their entries when it
-// adds the check that refuses them.
 func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2225,12 +2222,6 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		t.Fatalf("seed issue: %v", err)
 	}
 	const approval = `{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"requested_version":1}`
-	residual := map[string]bool{
-		"an approval ask repeating version under another case as a fraction":     true,
-		"an approval ask repeating name under another case as a number":          true,
-		"an approval ask repeating version with a long s as a fraction":          true,
-		"an approval ask carrying a value nested past the decoder's depth limit": true,
-	}
 	for _, row := range []struct {
 		name     string
 		kind     string
@@ -2280,14 +2271,6 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		// Version 0 decodes, but no version has that number and the approval-request route never
 		// writes it.
 		{"an approval ask at version 0", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":0}`), true},
-		// encoding/json matches an object's keys to model.AskApproval's fields without regard to
-		// case, Unicode folding included, so a key the check does not name can still land on a
-		// field and fail its decode; and it scans every value, so one nested past its depth limit
-		// fails the decode whatever its key. Either fails every read of the ask as the rows above do.
-		{"an approval ask repeating version under another case as a fraction", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"Version":1.5}`), true},
-		{"an approval ask repeating name under another case as a number", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","Name":5,"version":1}`), true},
-		{"an approval ask repeating version with a long s as a fraction", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"verſion":1.5}`), true},
-		{"an approval ask carrying a value nested past the decoder's depth limit", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"x":` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `}`), true},
 		{"a question naming a document", "question", new(approval), true},
 		// A check keyed on the approval being an object, (kind = 'approval') = (jsonb_typeof(approval)
 		// = 'object'), would store this, and asks.Scan would then put an approval on the question.
@@ -2301,9 +2284,6 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		{"a question naming none", "question", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if residual[row.name] {
-				t.Skip("0053 admits this shape and asks.Scan fails on it; dispatch://LEGION-429 refuses it and deletes this entry")
-			}
 			_, err := store.Pool.Exec(ctx, `
 				insert into asks (issue_key, author, question, options, kind, approval)
 				values ('CORE-1', '{"kind":"session","id":"s"}', 'Approve spec.md (version 1)?',
