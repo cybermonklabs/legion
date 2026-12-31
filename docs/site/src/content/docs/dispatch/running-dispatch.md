@@ -1520,9 +1520,8 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-The BM25 counts fill runs in `api` because it pauses on the answer latency that its own process's routes record.
-The keyword fill runs in `api` too, and pauses while `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` or more other clients of the database are in a transaction.
-The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
+The keyword fill and the BM25 counts fill run in `worker`, and pause while `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` or more other clients of the database are in a transaction.
+The search word counts' walk does not pause; it follows the BM25 counts fill in one job, `search counts`, on that job's lease caller and under a lease of its own, `search-word-counts-fill`.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
@@ -1544,7 +1543,7 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Rooms | Every role | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` | `dispatch-rooms` |
 | Room appends | Every role | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` | `dispatch-room-appends` |
 | Compaction | Every role | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` | `dispatch-compaction` |
-| Lease | Every role | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
+| Lease | `worker` | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
 | Outbox | `worker` | 2 | 2 | `DISPATCH_POOL_SIZE_OUTBOX` | `dispatch-outbox` |
 | Delivery relay | `worker` | 4 | — | — | `dispatch-relay` |
 | Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` | `dispatch-text-trees` |
@@ -1564,12 +1563,12 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 81 | 3 |
+| `api` or `api,rooms` | 78 | 0 |
 | `rooms` | 71 | 0 |
-| `worker` or `rooms,worker` | 141 | 50 |
-| `api,worker` or `all` | 145 | 53 |
+| `worker` or `rooms,worker` | 143 | 52 |
+| `api,worker` or `all` | 144 | 52 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and fifty with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+Every lease caller is of `worker`, among them the keyword fill's and its hold renewal's, one that the BM25 counts fill and the search word counts' walk share, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 

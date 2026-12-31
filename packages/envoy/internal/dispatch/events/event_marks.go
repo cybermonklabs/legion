@@ -70,7 +70,7 @@ func (m *EventMarks) WriterFloor(ctx context.Context, horizon *Horizon) (floor i
 
 // LiveReadFloor answers the id at or below which no event can still be open, from which a live
 // reader of the log starts. It waits for bootMark, the channel that closes once the process's boot
-// mark is in m; nil waits for none.
+// mark is in m or could not be taken; nil waits for none.
 func (m *EventMarks) LiveReadFloor(ctx context.Context, horizon *Horizon, bootMark <-chan struct{}) (int64, error) {
 	if bootMark != nil {
 		select {
