@@ -3681,23 +3681,29 @@ impl<'a> Engine<'a> {
     /// A file that is certainly nobody's counts too where its unit may be kept only since another file stayed
     /// ([`Engine::may_have_stayed`]): else the unit was put back, and the file would have gone.
     pub fn note_left(&mut self) {
-        let left = self.whose_is_left(
-            self.left_by_others(),
-            &self.gone_units.iter().map(|unit| (unit.as_str(), None)).collect(),
-            |_| false,
-        );
+        let left = self.left_by_others();
+        // Where nobody asks for one of them that is new here, no result rests on it, and it does not matter whose it is. To find that
+        // out takes a look at each result in the store.
+        let at = |path: &Below| self.world.places().at(&self.with_no_link(path));
+        let mut asked = self.writes();
+        let new = left.paths().filter_map(at).filter(|at| !self.doubted.contains_key(at));
+        new.for_each(|at| asked.add(&at, ""));
+        if asked.is_empty() || !self.can_have_read(&asked) {
+            return;
+        }
+        let left =
+            self.whose_is_left(left, &self.gone_units.iter().map(|unit| (unit.as_str(), None)).collect(), |_| false);
         let stays = left.stays.iter().flat_map(|(unit, all)| all.iter().map(move |(one, _)| (unit, one)));
         let may_have_stayed = self.may_have_stayed(left.goes.keys());
         let nobodys = left.goes.iter().filter(|(unit, _)| may_have_stayed.contains(*unit));
         let nobodys = nobodys.flat_map(|(unit, all)| all.iter().map(move |one| (unit, one)));
-        let at = |one: &Leftover| self.world.places().at(&self.with_no_link(&one.path));
         let stays = stays.chain(nobodys);
-        let mut stays: BTreeMap<_, _> = stays.filter_map(|(unit, one)| Some((at(one)?, unit.clone()))).collect();
+        let mut stays: BTreeMap<_, _> = stays.filter_map(|(unit, one)| Some((at(&one.path)?, unit.clone()))).collect();
         self.without_outputs(&mut stays);
         stays.retain(|at, _| !self.doubted.contains_key(at));
         let is_new = !stays.is_empty();
         self.doubted.append(&mut stays);
-        if is_new && self.can_have_read_left() {
+        if is_new && self.can_have_read(&self.at_doubted()) {
             self.moved();
             self.is_old = true;
         }
@@ -3765,13 +3771,11 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Whether a record of before this run asks where such a file lies, or that of a unit which ran in it.
-    fn can_have_read_left(&self) -> bool {
-        let doubted = self.at_doubted();
+    /// Whether a record of before this run asks where one of these files lies, or that of a unit which ran in it.
+    fn can_have_read(&self, files: &Writes) -> bool {
         let asker = |unit: &String| self.held.get(unit).and_then(|held| held.asker);
         let mut ran = self.settled.keys().filter_map(|unit| Some((unit, self.ran_in_this(unit)?.1)));
-        self.may_read_at(&doubted)
-            || ran.any(|(unit, record)| self.rests_on_left(&doubted, asker(unit), &record, &[]).is_some())
+        self.may_read_at(files) || ran.any(|(unit, record)| self.asks_at(files, asker(unit), &record, &[]).is_some())
     }
 
     /// Where such files lie, each with its path as the one who writes there.
@@ -3791,23 +3795,28 @@ impl<'a> Engine<'a> {
         record: &Record,
         loose: &[NoteNo],
     ) -> Option<Excluded> {
-        if doubted.is_empty() {
-            return None;
-        }
-        let at = |no: QuestionNo, question: &Question| doubted.of(no, question).first().cloned();
-        let is_led_to = |path: &String| self.led_to(&record.outputs).into_iter().flatten().any(|to| to == *path);
-        let asked = |no: QuestionNo, question: &Question| {
-            let looked = |_: &String| !matches!(question, Question::File(at) | Question::Tree(at) if is_led_to(at));
-            at(no, question).filter(looked)
-        };
-        let notes = record.notes.iter().flat_map(|list| list.iter()).chain(loose);
-        let at = self.find_noted(asker, notes, asked, at)?;
+        let at = self.asks_at(doubted, asker, record, loose)?;
         let (unit, path) = (self.doubted.get(Path::new(&at))?.clone(), self.shown(Path::new(&at)));
         let why = format!(
             "it looked where {path} is, which a result of {unit} left and which may not be there from nothing; it runs each \
              time until somebody deletes that file"
         );
         Some(Excluded::new(NotUsed::LeftBehind { path, unit }, why))
+    }
+
+    /// The first of these files about which this record asks.
+    fn asks_at(&self, files: &Writes, asker: Option<AskerNo>, record: &Record, loose: &[NoteNo]) -> Option<String> {
+        if files.is_empty() {
+            return None;
+        }
+        let at = |no: QuestionNo, question: &Question| files.of(no, question).first().cloned();
+        let is_led_to = |path: &String| self.led_to(&record.outputs).into_iter().flatten().any(|to| to == *path);
+        let asked = |no: QuestionNo, question: &Question| {
+            let looked = |_: &String| !matches!(question, Question::File(at) | Question::Tree(at) if is_led_to(at));
+            at(no, question).filter(looked)
+        };
+        let notes = record.notes.iter().flat_map(|list| list.iter()).chain(loose);
+        self.find_noted(asker, notes, asked, at)
     }
 
     fn shown(&self, at: &Path) -> String {
@@ -3877,7 +3886,15 @@ impl<'a> Engine<'a> {
     fn add_left(&self, left: &mut Left, unit: &str, outputs: &BTreeMap<String, Kept>) {
         let waiting = self.store.waiting(unit);
         let is_link = |content: &str| world::kind_of(content).0 == world::Kind::Link;
-        for kept in self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values) {
+        // Nearly all results of a unit have the same paths.
+        let is_same = |(had, now): (&Kept, &Kept)| match (had, now) {
+            (Kept::Path(path, content), now) => is_at(now, path) && (now == had || !is_link(content)),
+            (Kept::Text(_), _) => true,
+        };
+        let has_others = |had: &&BTreeMap<String, Kept>| {
+            had.len() != outputs.len() || !had.values().zip(outputs.values()).all(is_same)
+        };
+        for kept in self.outputs_of(unit).chain(&waiting).filter(has_others).flat_map(BTreeMap::values) {
             if let Kept::Path(path, content) = kept
                 && !outputs.values().any(|now| is_at(now, path) && (now == kept || !is_link(content)))
             {
