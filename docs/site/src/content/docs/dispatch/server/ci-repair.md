@@ -130,7 +130,8 @@ A context with an unanswered receipt reads `ci_copy_not_applied` until the repai
 A gap that no covered range holds still marks every status stored before its end: one whose range is waiting, unknown or on the legacy stream, one of copies stored before the activation, and one whose extent is unknown.
 A measured legacy gap with no recorded reason keeps its own `gap_to` until one covered range of its epoch contains the whole gap.
 For measured gaps with a recorded reason, covered ranges of the same stream epoch can jointly release their copies.
-A copy in `delivery_gap_absence_unconfirmed` also needs a durable proof of that copy in the same epoch. Receipt coverage alone leaves its warning open.
+A copy in `delivery_gap_absence_unconfirmed` also needs a durable proof of that copy in the same epoch.
+Receipt coverage alone leaves its warning open.
 The per-copy cutoff rule below applies only to those rows.
 Each held copy uses the earliest `gap_to` of the rows that still hold it.
 The intake records a gap's extent for each loss its copy durable's deliveries prove, each quiet tail and each jump's span, and the purge command records the extent of what it removes.
@@ -154,11 +155,13 @@ The pass can record receipt coverage for a proved range while a request is ineli
 The ordinary scan waits for the copy intake to apply through `retained_through`, or for the stream to pass that sequence too.
 While the applied position is short, a range wholly contained in the durable's proofs can read its own receipts in stage 1.
 Stage 1 keeps a cursor of its own for each range (`proved_after_raw`, `proved_after_receipt`, `proved_after_guid`), so receipts declined early in a range never keep a later one from its read, and at the range's end it starts again from the range's first copy.
-Only the ordinary scan can finish the range. It resumes at `after_raw`, `after_receipt`, and `after_guid`.
+Only the ordinary scan can finish the range.
+It resumes at `after_raw`, `after_receipt`, and `after_guid`.
 A pass that paged a range before a later pass moved it back to `waiting` changes nothing of it, even where another pass made it ready again at the same cursor.
 Stage one saves its cursor under the copy-lane lock while its writer generation still matches.
 A claim holds only for a receipt inside the range that authorized it and while that range is ready under the bound the pass read.
-The claim takes the range's row for share. If the range has moved back to `waiting` by the time the claim gets the lock, the receipt stays unclaimed.
+The claim takes the range's row for share.
+If the range has moved back to `waiting` by the time the claim gets the lock, the receipt stays unclaimed.
 
 The repository's App authorizes the read.
 The repair reads check runs, suites and workflow jobs by object ID and workflow runs by ID and attempt.

@@ -364,8 +364,10 @@ Such an image can also merge an unmeasured finding into an open `consumer_recrea
 The later release can then release the row when receipt coverage contains its widened span.
 
 An image of generation 1 ignores the saved delivery and the held spans of jumps, and records a lost prefix from the stream's first sequence and an age finding on the copy lane again.
-Its repair waits for the applied watermark before reading a proved range's receipts. Both versions wait for the stream's first sequence to pass the range ([CI repair](/legion/dispatch/server/ci-repair/), "How it reads").
-It and this release read the hold from the same rows with the same functions. Migration `20261230053829` changes no gap-table column or lane function.
+Its repair waits for the applied watermark before reading a proved range's receipts.
+Both versions wait for the stream's first sequence to pass the range ([CI repair](/legion/dispatch/server/ci-repair/), "How it reads").
+It and this release read the hold from the same rows with the same functions.
+Migration `20261230053829` changes no gap-table column or lane function.
 After a writing rollback, run a full `ci-backfill` (not `--statuses-only`) of the open heads once this release writes the lane again.
 Hand the lane back with the same writer quiescence before the roll forward; the first writer of this release to take the lane again puts the fence start in place.
 
