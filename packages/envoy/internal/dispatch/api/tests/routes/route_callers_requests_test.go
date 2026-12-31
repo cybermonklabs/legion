@@ -99,7 +99,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					t.Fatal(err)
 				}
 				defer tx.Rollback(ctx)
-				stored, err := goingrun.Read(ctx, tx, run, "alice")
+				stored, err := goingrun.Read(ctx, tx, run, person)
 				if err != nil {
 					t.Fatal(err)
 				}

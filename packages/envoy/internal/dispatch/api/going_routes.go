@@ -128,7 +128,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	origin := searchorigin.ForAnswerRun(r)
-	request, err := s.recordGoingRequest(r.Context(), caller.Recorded(), project, words)
+	request, err := s.recordGoingRequest(r.Context(), caller, project, words)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -307,7 +307,7 @@ func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		writeGoingRequestNotFound(w, r)
 		return goingRequest{}, model.Actor{}, false
 	}
-	request, err := s.readGoingRequest(r.Context(), id.String())
+	request, err := s.readGoingRequest(r.Context(), id.String(), actor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeGoingRequestNotFound(w, r)
 		return goingRequest{}, model.Actor{}, false

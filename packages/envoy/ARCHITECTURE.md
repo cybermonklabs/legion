@@ -718,6 +718,12 @@ The three share one module, which pins their dependency versions, and one image;
   In the person's own history such a request can still read the name of another of their tokens, or the scopes that an old answer lacks, but no list of projects and nothing of another person's token.
   The person's own sign-in reaches every token, so that they can revoke one that lists a project they have lost.
 
+- A run of the command bar reads with all the rights of its person, and nothing holds it to the project that it was asked in.
+  So the project opens no run: once one is private, a run goes to its person at their own sign-in and to the personal token that asked it, each only while they see every project that the run, or a run that it continues, names.
+  `visibleRun` (`internal/dispatch/goingrun/run.go`) is the one condition for that, and each function that reads, locks, stops or follows a run for a caller takes the caller, not a login.
+  The worker that holds a run's lease reads without it (`ReadLeased`, `ReadContext`), because what the worker writes is held to whoever reads the run.
+  `asked_by` of `going_runs` and `going_requests` names the token, since every personal token of a person writes as the same author.
+
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
   None of them grants `EXECUTE` to `PUBLIC`.

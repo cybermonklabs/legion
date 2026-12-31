@@ -200,8 +200,7 @@ func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 func (s *server) undoGoingEffects(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant) (goingplan.Undo, error) {
 	out := goingplan.Undo{Run: id, Lines: []goingplan.UndoLine{}}
 	pool := s.Deps.Store.Pool
-	login := model.CanonicalLogin(person.ID)
-	run, err := goingrun.Read(ctx, pool, id, login)
+	run, err := goingrun.Read(ctx, pool, id, person)
 	if err != nil {
 		return out, err
 	}
@@ -290,7 +289,6 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		return nil
 	}
-	login := model.CanonicalLogin(person.ID)
 	for range 2 {
 		line.Fields = line.Fields[:0]
 		reader, err := s.GoingPlanReader(ctx, pool, person)
@@ -314,7 +312,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		mutation.BeforeIssue = prepare
 		mutation.Keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
-			state, _, err := goingrun.LockOwned(ctx, tx, id, login)
+			state, _, err := goingrun.LockOwned(ctx, tx, id, person)
 			if err != nil {
 				return err
 			}
