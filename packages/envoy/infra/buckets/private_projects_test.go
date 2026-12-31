@@ -33,8 +33,9 @@ func privateProjectKeys(t *testing.T, js natsgo.JetStreamContext) []string {
 // TestCreateFinishesAnEmptyPrivateProjectsListOnlyInAnEmptyBucket: on a hub that no Dispatch serves,
 // create with --empty-private-projects writes the completion marker alone in an envoy_private_projects
 // that has never held a message, making the bucket where it is absent. A run after it leaves the
-// marker as it is and ends at 0. A bucket that holds anything else, a project's key above all, refuses
-// the run, and nothing is written in it.
+// marker as it is and ends at 0, and so does a run over a list that a Dispatch beside the hub
+// finished. A bucket without a completion marker whose value is a time, one with a project's key
+// alone above all, refuses the run, and nothing is written in it.
 func TestCreateFinishesAnEmptyPrivateProjectsListOnlyInAnEmptyBucket(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	const wrote = "wrote in " + bus.PrivateProjectsBucket + " its completion marker alone, a finished list that names no private project\n"
@@ -79,7 +80,6 @@ func TestCreateFinishesAnEmptyPrivateProjectsListOnlyInAnEmptyBucket(t *testing.
 		want  []string
 	}{
 		{"a project's key", map[string]string{"PRIV": "private"}, "1 project keys, 0 other keys and no completion marker", []string{"PRIV"}},
-		{"a project's key and the marker", map[string]string{"PRIV": "private", bus.PrivateProjectsSyncedKey: time.Now().UTC().Format(time.RFC3339Nano)}, "1 project keys, 0 other keys and a completion marker", []string{"PRIV", bus.PrivateProjectsSyncedKey}},
 		{"a marker that is no time", map[string]string{bus.PrivateProjectsSyncedKey: "private"}, "0 project keys, 0 other keys and a completion marker whose value is no time", []string{bus.PrivateProjectsSyncedKey}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -108,6 +108,34 @@ func TestCreateFinishesAnEmptyPrivateProjectsListOnlyInAnEmptyBucket(t *testing.
 			}
 		})
 	}
+	t.Run("a list that Dispatch finished", func(t *testing.T) {
+		// A Dispatch beside the hub wrote a project's key and its completion marker: the list is
+		// finished, so a later run leaves it as it is and ends at 0.
+		uri, js := server(t)
+		if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+			t.Fatal(err)
+		}
+		bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bucket.Put("PRIV", []byte("private")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+			t.Fatal(err)
+		}
+		before := streamOf(t, js, bus.PrivateProjectsBucket)
+		const finished = bus.PrivateProjectsBucket + " holds a finished list, its completion marker with 1 project keys and 0 other keys: left as it is\n"
+		code, stdout, stderr := run(t, uri)
+		if code != 0 || stderr != "" || !strings.HasSuffix(stdout, finished) {
+			t.Fatalf("create over a list that Dispatch finished = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, finished, stdout, stderr)
+		}
+		assertUnchanged(t, js, bus.PrivateProjectsBucket, before)
+		if keys := privateProjectKeys(t, js); !slices.Equal(keys, []string{"PRIV", bus.PrivateProjectsSyncedKey}) {
+			t.Fatalf("%s holds %v after the run, want PRIV and the marker", bus.PrivateProjectsBucket, keys)
+		}
+	})
 	t.Run("a project's key after the read", func(t *testing.T) {
 		// Dispatch writes its first project key between the run's read of an untouched stream and
 		// its marker: the marker's expected last sequence of 0 refuses it, and the bucket keeps

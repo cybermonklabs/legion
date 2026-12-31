@@ -28,8 +28,9 @@ body: |-
   `envoy-infra buckets create --empty-private-projects`, for a hub that no Dispatch serves, makes
   `envoy_private_projects` where it is absent and writes in it the completion marker alone, a
   finished list that names no private project, only where the bucket has never held a message. A
-  bucket that holds the marker alone is left as it is and the run ends at 0; one that holds
-  anything else, such as a project's key, is left as it is and the run fails. The single-node
+  bucket whose marker's value is a time holds a finished list, alone or with the project keys of a
+  Dispatch beside the hub, and is left as it is, and the run ends at 0; one without such a marker,
+  such as one with a project's key alone, is left as it is and the run fails. The single-node
   compose's `buckets` one-shot passes it, so its listener serves sessions as before.
 time: 2026-12-27T21:08:39Z
 custom:

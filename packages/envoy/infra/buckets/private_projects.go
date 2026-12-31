@@ -90,10 +90,11 @@ func finishPrivateProjects(ctx context.Context, stdout, stderr io.Writer, js nat
 	return 1
 }
 
-// judgePrivateProjects reads a bucket that has held a message, and writes nothing. One that holds
-// the completion marker alone, its value a time, holds the list an earlier run wrote, and the run
-// ends at 0, so the compose one-shot runs again at each start. Any other bucket, one with a
-// project's key above all, fails the run.
+// judgePrivateProjects reads a bucket that has held a message, and writes nothing. One whose
+// completion marker's value is a time holds a finished list, alone as an earlier run wrote it or with
+// the project keys of a Dispatch beside the hub, and the run ends at 0, so the compose one-shot runs
+// again at each start. A bucket without such a marker, one with a project's key alone above all,
+// holds no finished list and fails the run.
 func judgePrivateProjects(stdout, stderr io.Writer, js nats.JetStreamContext) int {
 	kv, err := js.KeyValue(bus.PrivateProjectsBucket)
 	if err != nil {
@@ -125,11 +126,12 @@ func judgePrivateProjects(stdout, stderr io.Writer, js nats.JetStreamContext) in
 		}
 		marker = "a completion marker whose value is no time"
 		if _, err := time.Parse(time.RFC3339Nano, string(entry.Value())); err == nil {
-			marker = "a completion marker"
 			if named == 0 && other == 0 {
-				_, err := fmt.Fprintf(stdout, "%s holds its completion marker alone, a finished list that names no private project: left as it is\n", bus.PrivateProjectsBucket)
-				return printResult(stderr, err)
+				_, err = fmt.Fprintf(stdout, "%s holds its completion marker alone, a finished list that names no private project: left as it is\n", bus.PrivateProjectsBucket)
+			} else {
+				_, err = fmt.Fprintf(stdout, "%s holds a finished list, its completion marker with %d project keys and %d other keys: left as it is\n", bus.PrivateProjectsBucket, named, other)
 			}
+			return printResult(stderr, err)
 		}
 	}
 	stderrf(stderr, "envoy-infra buckets create: refused: %s has held messages, and holds %d project keys, %d other keys and %s; it is left as it is and nothing is written. "+
