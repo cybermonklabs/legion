@@ -2577,7 +2577,7 @@ impl World {
         let at = self.places.at(output).unwrap_or_default();
         let found = match kind_of(content).0 {
             Kind::Link => link(&at).map_err(unread(&at)),
-            _ => content_where(&at, &mut |object, _| object.read().map(|(digest, _)| digest)),
+            _ => content_where(&at, &mut |object, _| object.read().map(|read| read.content)),
         };
         match found {
             Ok(found) => Ok(found == content),
@@ -2614,13 +2614,13 @@ impl World {
             return Ok(kind(there.file_type()).to_owned());
         }
         let read = || {
-            let mut is_held = false;
+            let (mut is_held, mut opened) = (false, None);
             let content = content(path, &mut |object| {
-                let (digest, is) = object.read()?;
-                is_held |= is;
-                Ok(digest)
+                let read = object.read()?;
+                (is_held, opened) = (read.is_held, read.opened);
+                Ok(read.content)
             })?;
-            Ok((content, is_held))
+            Ok(OneRead { content, is_held, opened })
         };
         // What the kernel makes up lies on file systems of its own. So a file on that of the root is none of it, wherever its
         // path leads.
@@ -2640,7 +2640,7 @@ impl World {
         path: &Path,
         there: &Metadata,
         looked: SystemTime,
-        read: impl FnOnce() -> io::Result<(String, bool)>,
+        read: impl FnOnce() -> io::Result<OneRead>,
         is_made_up: impl FnOnce() -> bool,
     ) -> io::Result<String> {
         let stamp = Stamp::of(there);
@@ -2663,8 +2663,9 @@ impl World {
         let holds = holds(path, there, looked);
         let began = millis(SystemTime::now());
         let (found, tells) = stamp.read_for(path, read);
-        let (content, is_held) = found?;
-        let is_steady = stamp == Stamp::of(&fs::metadata(path)?) && tells;
+        let OneRead { content, is_held, opened } = found?;
+        let is_that = opened.is_none_or(|opened| opened == stamp);
+        let is_steady = is_that && stamp == Stamp::of(&fs::metadata(path)?) && tells;
         if is_held {
             let held = Held { stamp, moves, content: is_steady.then(|| content.clone()) };
             self.held.borrow_mut().insert(path.to_owned(), held);
@@ -2795,8 +2796,8 @@ impl World {
     fn member(&self, object: Object, there: &Metadata, looked: SystemTime, is_made_up: bool) -> io::Result<String> {
         let Object::File(path) = object else { return object.digest() };
         let read = || {
-            let (digest, is_held) = Object::File(path).read()?;
-            Ok((digest + if is_executable(there) { " x" } else { "" }, is_held))
+            let read = Object::File(path).read()?;
+            Ok(OneRead { content: read.content + if is_executable(there) { " x" } else { "" }, ..read })
         };
         let found = self.known(path, there, looked, read, || is_made_up)?;
         Ok(found.strip_suffix(" x").map(str::to_owned).unwrap_or(found))
@@ -3015,7 +3016,7 @@ pub fn may_be_in_a_write(path: &Path, there: &Metadata, looked: SystemTime) -> b
 /// The digest of the file at a path, and whether somebody has it open for writing ([`Object::read`]). Then nothing may be kept for
 /// its stamp: who has it mapped can change it later, and the stamp stays.
 pub fn digest_and_held(path: &Path) -> io::Result<(String, bool)> {
-    Object::File(path).read()
+    Object::File(path).read().map(|read| (read.content, read.is_held))
 }
 
 /// Whether what is read of a file from now on holds for as long as its stamp stays.
@@ -3153,6 +3154,17 @@ pub fn question_of(path: &str, content: &str) -> Question {
     }
 }
 
+/// What one read of a file gave.
+struct OneRead {
+    content: String,
+    /// Whether somebody had the file open for writing: then it is of what was there now, and the stamp of the file does not say for
+    /// how long.
+    is_held: bool,
+    /// The stamp of the file that was opened. A link on the way can lead elsewhere for as long as the read takes, and then a look at
+    /// the path before the read and one after it both find another file than was read.
+    opened: Option<Stamp>,
+}
+
 /// What a digest in a content is of.
 pub enum Object<'a> {
     /// A file, by its path.
@@ -3174,18 +3186,19 @@ impl Object<'_> {
         }
     }
 
-    /// Its digest, and whether somebody has the file open for writing: then it is of what was there now, and the stamp of the
-    /// file does not say for how long. Nobody waits here for a program that is just being started ([`open`]): the digest is
-    /// right all the same, and costs one more read at most. Fails where this process may not open the file.
-    pub fn read(&self) -> io::Result<(String, bool)> {
+    /// Its digest, and with it what the read tells of a file. Nobody waits here for a program that is just being started
+    /// ([`open`]): the digest is right all the same, and costs one more read at most. Fails where this process may not open the
+    /// file.
+    fn read(&self) -> io::Result<OneRead> {
         match self {
             Self::File(path) => reading(path, || {
                 let file = File::open(path)?;
+                let opened = Some(Stamp::of(&file.metadata()?));
                 // Before the first byte: a write that begins later moves the time.
                 let is_held = is_written_to(path, &file);
-                Ok((copy_from(file, None, &mut |_| {})?, is_held))
+                Ok(OneRead { content: copy_from(file, None, &mut |_| {})?, is_held, opened })
             }),
-            Self::List(bytes) => Ok((digest(bytes), false)),
+            Self::List(bytes) => Ok(OneRead { content: digest(bytes), is_held: false, opened: None }),
         }
     }
 }
@@ -3235,7 +3248,7 @@ fn content_where(
 
 /// The first part of what is at this path that can't be read, for another reason than that it is not there, if there is one.
 pub(crate) fn unread_at(path: &Path) -> Option<Unread> {
-    content_where(path, &mut |object, _| object.read().map(|(digest, _)| digest))
+    content_where(path, &mut |object, _| object.read().map(|read| read.content))
         .err()
         .filter(|unread| !is_gone(&unread.error))
 }
@@ -3548,6 +3561,40 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// The looks at the path before and after such a read find the same file, and it is not the one that was read.
+    #[test]
+    fn what_was_read_while_a_link_led_elsewhere_for_a_moment_is_not_kept_for_the_file_to_which_it_leads() {
+        let root = std::env::temp_dir().join(format!("incremental-elsewhere-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let (link, new) = (root.join("link"), root.join("new"));
+        let lead = |to: &str| {
+            std::os::unix::fs::symlink(to, &new).unwrap();
+            fs::rename(&new, &link).unwrap();
+        };
+        fs::write(root.join("one"), "1").unwrap();
+        fs::write(root.join("two"), "2").unwrap();
+        lead("one");
+        std::thread::sleep(6 * TICK);
+        for is_turned in [false, true] {
+            let world = World::new(&root);
+            let read = || {
+                if is_turned {
+                    lead("two");
+                }
+                let read = Object::File(&link).read();
+                lead("one");
+                read
+            };
+            let there = fs::metadata(&link).unwrap();
+            let found = world.known(&link, &there, SystemTime::now(), read, || false).unwrap();
+            assert_eq!(found, digest(if is_turned { b"2" } else { b"1" }), "UNKNOWN: the read was of the other file");
+            let is_kept = world.seen().files.get(&link).is_some_and(|known| known.content.is_some());
+            assert_eq!(is_kept, !is_turned, "kept for the stamp of the file to which the link leads");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Where nobody can tell who writes to a file, what one read gave holds for its stamp once a later read gives the same, and until
     /// then each run reads the file. Where the file only has to be old enough, one read is enough then.
     #[test]
@@ -3566,7 +3613,8 @@ mod tests {
             let mut reads = 0;
             let read = || {
                 reads += 1;
-                content(&path, &mut |object| object.digest()).map(|content| (content, false))
+                let content = content(&path, &mut |object| object.digest())?;
+                Ok(OneRead { content, is_held: false, opened: None })
             };
             let looked = SystemTime::now() + Duration::from_secs(later);
             let found = world.known(&path, &fs::metadata(&path).unwrap(), looked, read, || false).unwrap();
