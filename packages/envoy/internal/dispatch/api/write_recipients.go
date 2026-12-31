@@ -7,10 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-var _ routing.JSONWriter = (*core.WriteRecipientWriter)(nil)
 
 func takeStoredWriteRecipients(headers http.Header) *model.WriteRecipients {
 	values := headers[core.StoredWriteRecipients]
