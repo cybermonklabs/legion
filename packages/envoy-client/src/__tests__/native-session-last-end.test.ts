@@ -121,3 +121,42 @@ test("an end runs to the bound that the host gave it, and takes the host's word 
   expect(await ended).toEqual({ handled: [id(1)] });
   expect((endedAt ?? 0) - from).toBe(20_000);
 });
+
+test.each([
+  { verb: "receipt", word: "handled" },
+  { verb: "refuse", word: "never" },
+] as const)(
+  "rule 14: a stop whose first $verb hears an answer that cannot be read waits for the second, and the next program gets neither message",
+  async ({ verb, word }) => {
+    const { bench, mail } = await opened();
+    bench.hold = "session";
+    for (const n of [1, 2]) bench.store(n);
+    await bench.run(100);
+    expect(bench.seen).toEqual(["m1", "m2"]);
+    const from = bench.clock.now();
+    let closedAt = 0;
+    const closed = mail.close(10_000).then(() => {
+      closedAt = bench.clock.now() - from;
+    });
+    await bench.run(4_000);
+    const count = bench.calls(verb).length;
+    const unread = { answer: { raw: "no JSON" } };
+    bench.service.plan(verb, ...(verb === "receipt" ? [unread] : [unread, unread]));
+    for (const text of ["m1", "m2"]) bench.answer(text, word);
+    await bench.run(6_000);
+    await closed;
+    expect(bench.calls(verb).length).toBeGreaterThan(count + 1);
+    expect(closedAt).toBeGreaterThanOrEqual(7_000);
+    expect(closedAt).toBeLessThan(8_000);
+    expect(presenceEnds(bench)).toBe(1);
+    bench.seen.length = 0;
+    bench.saved = { isNew: false };
+    const next = bench.session();
+    await bench.run(1_000);
+    expect(bench.seen).toEqual([]);
+    bench.store(3);
+    await bench.run(1_000);
+    expect(bench.seen).toEqual(["m3"]);
+    await next.close(0);
+  }
+);

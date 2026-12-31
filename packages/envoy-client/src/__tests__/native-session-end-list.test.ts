@@ -366,3 +366,72 @@ describe("rule 14: the end of a session waits for no receipt and no refusal whos
     expect(presences(rig)).toBe(0);
   });
 });
+
+describe("rule 14: while the end waits, a receipt and a refusal go once more a second before the presence has to end", () => {
+  const WORDS = [
+    { what: "a receipt", verb: "receipt", word: "handled" },
+    { what: "a refusal", verb: "refuse", word: "never" },
+  ] as const;
+  type Word = (typeof WORDS)[number];
+  const countBefore = ({ verb }: Word): number => idle().calls(verb).length;
+  const SEND_AT = BOUND - SHARE;
+  const unread = (rig: Rig, { verb }: Word): Rig =>
+    rig.event({ kind: "malformed", call: rig.last(verb).call }).run();
+  const answered = (rig: Rig, { verb }: Word): Rig =>
+    ack(verb === "receipt" ? rig : rig.answer("refuse", { status: "refused" }));
+  const said = (one: Word, withinMs = BOUND, at = 0): Rig => {
+    const rig = comes(idle(), copy(1));
+    rig.event({ kind: "end", withinMs }).run();
+    return rig.advance(at).word("m1", one.word);
+  };
+
+  test.each(WORDS)("$what whose answer cannot be read, and its next try is answered", (one) => {
+    const rig = unread(said(one, BOUND, 4_000), one);
+    const count = rig.calls(one.verb).length;
+    expect(presences(rig)).toBe(0);
+    rig.advance(SEND_AT - 1_001);
+    expect([rig.calls(one.verb).length, presences(rig)]).toEqual([count, 0]);
+    rig.advance(SEND_AT - 1_000);
+    expect([rig.calls(one.verb).length, presences(rig)]).toEqual([count + 1, 0]);
+    answered(rig, one);
+    expect([rig.now, presences(rig)]).toEqual([SEND_AT - 1_000, 1]);
+  });
+
+  test.each(WORDS)("$what goes only once more, though that answer cannot be read either", (one) => {
+    const rig = unread(said(one, BOUND, 4_000), one).advance(SEND_AT - 1_000);
+    const count = rig.calls(one.verb).length;
+    unread(rig, one);
+    expect([rig.calls(one.verb).length, presences(rig)]).toEqual([count, 1]);
+  });
+
+  test.each(WORDS)("$what whose pause has begun before the host's word to end", (one) => {
+    const rig = comes(idle(), copy(1)).word("m1", one.word);
+    unread(rig.advance(5_000), one);
+    const count = rig.calls(one.verb).length;
+    end(rig);
+    expect(presences(rig)).toBe(0);
+    rig.advance(5_000 + SEND_AT - 1_000);
+    expect(rig.calls(one.verb)).toHaveLength(count + 1);
+  });
+
+  test.each(WORDS)("$what does not go again before the time that the service has named", (one) => {
+    const rig = comes(idle(), copy(1)).word("m1", one.word);
+    const first = rig.last(one.verb);
+    rig.advance(5_000);
+    const refusal = { code: "unavailable", retry_after_ms: SEND_AT + 1 } as const;
+    end(answerTo(rig, first, { refusal }));
+    const count = rig.calls(one.verb).length;
+    expect(presences(rig)).toBe(0);
+    unread(rig, one);
+    expect([rig.calls(one.verb).length, presences(rig)]).toEqual([count, 1]);
+  });
+
+  test.each(WORDS)("$what does not go again without a pause where the bound is short", (one) => {
+    const rig = unread(said(one, SHARE + 1_000 + 249), one);
+    expect([rig.calls(one.verb).length - countBefore(one), presences(rig)]).toEqual([1, 1]);
+    const longer = unread(said(one, SHARE + 1_000 + 250), one);
+    expect(presences(longer)).toBe(0);
+    longer.advance(250);
+    expect(longer.calls(one.verb).length - countBefore(one)).toBe(2);
+  });
+});
