@@ -46,11 +46,21 @@ begin
   end loop;
 end $$`
 
-const (
-	hideTheState     = `alter table search_upkeep_state enable row level security;`
-	hideTheDocuments = `alter table artifacts enable row level security;`
-	hideTheVectors   = `alter table embeddings enable row level security;`
-)
+var hideTheState, hideTheDocuments, hideTheVectors = hideRows("search_upkeep_state"), hideRows("artifacts"), hideRows("embeddings")
+
+const hideTheIssueAlone = `alter table artifacts disable row level security; alter table artifact_versions disable row level security;`
+
+func hideRows(table string) string {
+	return `do $$
+declare
+  held name;
+begin
+  for held in select polname from pg_catalog.pg_policy where polrelid = 'public.` + table + `'::regclass loop
+    execute format('drop policy %I on public.` + table + `', held);
+  end loop;
+end $$;
+alter table ` + table + ` enable row level security;`
+}
 
 func enqueueWindow(text string) string {
 	return `select embedding_windows_enqueue('comment_block', 'comment/one', '[{"suffix":"b1","text":"` + text + `","covers":["b1"]}]')`
@@ -173,7 +183,8 @@ func TestARequestsWriteKeepsTheUpkeepOfItsOwnersWrite(t *testing.T) {
 			control: []string{"+ count document_version items=1"},
 		},
 		{
-			name: "a new version of the primary document of a hidden issue",
+			name:  "a new version of the primary document of a hidden issue",
+			hides: hideTheIssueAlone,
 			write: `insert into artifact_versions (id, artifact_id, number, markdown) values
 				('e0000000-0000-4000-8000-000000000003', 'd0000000-0000-4000-8000-000000000002', 2, 'New text.')`,
 			want:    []string{"+ count document_version items=1", "+ issue_text issue HIDDEN-1 title=Hidden version=e0000000-0000-4000-8000-000000000003/2"},
@@ -181,12 +192,14 @@ func TestARequestsWriteKeepsTheUpkeepOfItsOwnersWrite(t *testing.T) {
 		},
 		{
 			name:    "the deletion of the versions of a hidden issue's document",
+			hides:   hideTheIssueAlone,
 			write:   `delete from artifact_versions where artifact_id = 'd0000000-0000-4000-8000-000000000002'`,
 			want:    []string{"+ count document_version items=-1", "+ issue_text issue HIDDEN-1 title=Hidden"},
 			control: []string{"+ count document_version items=-1", "+ issue_text issue HIDDEN-1"},
 		},
 		{
 			name:  "the move of a primary document to a hidden issue",
+			hides: hideTheIssueAlone,
 			write: `update artifacts set issue_key = 'HIDDEN-2', project_key = 'HIDDEN' where id = 'd0000000-0000-4000-8000-000000000001'`,
 			want: []string{"+ issue_text issue HIDDEN-2 title=Without a document version=e0000000-0000-4000-8000-000000000001/1",
 				"+ issue_text issue SEEN-1 title=Seen"},
@@ -236,7 +249,7 @@ func TestTheCountsStandForTheirSourceAfterARequestsWrites(t *testing.T) {
 		t.Run(rights.name, func(t *testing.T) {
 			t.Parallel()
 			f, w, request, writer := openRequestWriter(t)
-			for _, statement := range []string{hideTheState, hideTheDocuments, hideTheVectors, rights.change} {
+			for _, statement := range []string{hideTheIssueAlone, hideTheState, hideTheDocuments, hideTheVectors, rights.change} {
 				exec(t, f.Pool, statement)
 			}
 			for _, write := range []string{
