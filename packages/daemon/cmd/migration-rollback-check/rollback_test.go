@@ -3373,6 +3373,19 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 		{"control: a parameter in a subquery in FROM, which cannot see the table beside it", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i, (select c.issue from claims c where c.issue = issue_key) s where s.issue = i.key; end $$;", issueKey, ""},
 		{"control: a parameter in a JOIN's ON clause, which cannot see the table before the join", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i, claims c join locks l on l.claim = c.id and l.owner = issue_key; end $$;", issueKey, ""},
 		{"control: a parameter in the INSERT arm of a MERGE, which cannot see the target", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin merge into issues i using claims c on c.issue = i.key when not matched then insert (key) values (issue_key); end $$;", issueKey, ""},
+		{"a parameter in a subquery in the subscript of an assignment's target", "create function probe_mark(issue_key text) returns void language plpgsql as $$ declare v text[] := '{a,b}'; begin v[(select count(*) from issues where key = issue_key)] := 'ok'; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"control: an assignment with = whose target's subscript holds =", "create function probe_mark(issue_key text) returns void language plpgsql as $$ declare v text[] := '{a,b}'; begin v[case when length(issue_key) = 1 then 1 else 2 end] = 'ok'; end $$;", issueKey, ""},
+		{"an SQL function's parameter qualified by the function's name, which a FROM item that reads the table also has", "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from issues probe_count where probe_count.issue_key = 'x' $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_count(text)")},
+		{"a PL/pgSQL parameter qualified by the function's name, which a FROM item that reads the table also has", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues probe_mark where probe_mark.issue_key = 'x'; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a variable qualified by its block's label, which a FROM item that reads the table also has", "create function probe_mark() returns void language plpgsql as $$ <<probe_block>> declare issue_key text := 'x'; begin perform 1 from issues probe_block where probe_block.issue_key = 'x'; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark()")},
+		{"a column added to the table under another name, which a rename then gives back", plpgsqlMark,
+			"alter table issues rename to probe_interim; alter table probe_interim add column issue_key text; alter table probe_interim rename to issues;", sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"control: ADD COLUMN IF NOT EXISTS of a column that the table already has", "create table probe_items (key text, issue_key text); create function probe_open() returns bigint language sql as $$ select count(*) from probe_items where issue_key = 'x' $$;",
+			"alter table probe_items add column if not exists issue_key text;", ""},
 		{"control: an SQL-standard body, which PostgreSQL resolves when it creates the function", "create function probe_count(issue_key text) returns bigint language sql begin atomic select count(*) from issues where key = issue_key; end;", issueKey, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3389,6 +3402,36 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 				t.Errorf("check = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestAnErrorReadingThePreviousReleasesFunctionsKeepsTheCandidatesOtherRefusals runs check on a
+// previous release with a migration that does not parse, so the check cannot read its functions,
+// and a candidate whose new migration also refuses for another reason. The check reports both.
+func TestAnErrorReadingThePreviousReleasesFunctionsKeepsTheCandidatesOtherRefusals(t *testing.T) {
+	const broken = daemon + "/internal/store/migrations/20000101000000_probe_broken.up.sql"
+	const doBlock = "do $$ begin end $$;"
+	gitRepository(t, claimsReader, map[string]string{broken: "create function (\n"}, map[string]string{probeColumnPath: doBlock + "\nalter table issues add column issue_key text;\n"})
+	useRecords(t)
+	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	for _, want := range []string{"parse the previous release's migration " + broken, "cannot classify migration statement: " + doBlock} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("check = %v, want %q", err, want)
+		}
+	}
+}
+
+// TestAFunctionsRefusalNeedsNoReadOfThePreviousDaemonsGoSource runs check on a previous release that
+// holds a function and no Go source with SQL, and a candidate that adds a column whose name the
+// function writes without a table name. The function's refusal does not depend on the Go source, so
+// the check reports it whether or not it can read that source.
+func TestAFunctionsRefusalNeedsNoReadOfThePreviousDaemonsGoSource(t *testing.T) {
+	const function = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	gitRepository(t, map[string]string{probeFunctionPath: function + "\n"}, map[string]string{probeColumnPath: "alter table issues add column issue_key text;\n"})
+	useRecords(t)
+	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	if want := sameName("public.issues.issue_key", "probe_mark(text)"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("check = %v, want %q", err, want)
 	}
 }
 
