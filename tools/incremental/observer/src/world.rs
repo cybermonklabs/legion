@@ -4459,6 +4459,7 @@ mod tests {
             ("rm -f f; echo a > ../own; rm ../own; look", Some("../own"), 1, true),
             ("echo a > g; rm g; mkdir e; echo b > e/x; mv e/x y; mv y z; rm -r e z; rm -f none; look", None, 0, false),
         ];
+        let _alone = looks::tests::alone();
         let ways = if crate::notify::works() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] };
         let mut wrong = Vec::new();
         for way in ways {
@@ -4592,6 +4593,7 @@ mod tests {
     #[test]
     fn a_look_that_gave_no_answer_is_in_the_record() {
         use looks::{BYTES, NAMES, PLACE, TARGET, tests};
+        let _alone = tests::alone();
         let root = std::env::temp_dir().join(format!("observer-lost-{}", std::process::id()));
         std::fs::create_dir_all(root.join("dir")).unwrap();
         let root = root.canonicalize().unwrap();
@@ -4649,6 +4651,7 @@ mod tests {
     #[test]
     fn an_error_at_a_link_or_a_directory_on_the_way_is_in_the_record() {
         use looks::{PLACE, TARGET, tests};
+        let _alone = tests::alone();
         let root = std::env::temp_dir().join(format!("observer-lost-way-{}", std::process::id()));
         std::fs::create_dir_all(root.join("dir")).unwrap();
         let root = root.canonicalize().unwrap();

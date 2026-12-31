@@ -113,7 +113,7 @@ impl Drop for Listens {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, MutexGuard};
 
     /// Looks that fail with an error that a test planted: what they ask for, the path and the error. Each test has paths of its own.
     static PLANTED: Mutex<Vec<(&str, Vec<u8>, i32)>> = Mutex::new(Vec::new());
@@ -121,6 +121,13 @@ pub mod tests {
     pub fn planted(what: &str, path: &[u8]) -> Option<i32> {
         let all = PLANTED.lock().unwrap_or_else(|held| held.into_inner());
         all.iter().find(|(one, at, _)| *one == what && at == path).map(|(.., error)| *error)
+    }
+
+    /// What nobody hears of counts for every record of this process ([`UNHEARD`]). So a test that plants such looks, and one that asks whether
+    /// a record is whole while it runs, have this one after the other.
+    pub fn alone() -> MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        ALONE.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     /// Lets each such look fail until [`unplant`].

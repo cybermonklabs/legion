@@ -1726,12 +1726,19 @@ mod tests {
                 said.push(byte[0]);
             }
             let made: i32 = String::from_utf8(said).unwrap().trim().parse().unwrap();
-            let (top, shell) = (shell.id().cast_signed(), std::cell::RefCell::new(shell));
+            let (top, shell) = (shell.id().cast_signed(), std::cell::RefCell::new(Some(shell)));
             let is_others = |one: i32| {
-                if one == top {
-                    let mut shell = shell.borrow_mut();
+                // This is asked more than once, and by then another process can have the number.
+                if one == top
+                    && let Some(mut shell) = shell.take()
+                {
                     shell.kill().unwrap();
-                    shell.wait().unwrap();
+                    // A recorder that another test has in this program can bury it first, as an orphan of its own work. Then it has ended.
+                    let ended = shell.wait();
+                    assert!(
+                        ended.as_ref().map_or_else(|error| error.raw_os_error() == Some(ECHILD), |_| true),
+                        "{ended:?}"
+                    );
                 }
                 one == made && is_anothers
             };
