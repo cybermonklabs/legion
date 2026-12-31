@@ -616,6 +616,15 @@ func (g TreeGate) ToldOpen() bool {
 	return g.openBy(ToldStanding)
 }
 
+// PublishedOpen is the readiness the pull request check reads: a later draft does not close it while
+// the approval of an earlier version stands, so a draft removes no queued pull request.
+func (g TreeGate) PublishedOpen() bool {
+	return g.openBy(func(gate DesignGate) bool {
+		approval := gate.ApprovedByPerson()
+		return GateOpen(gate) || approval != nil && approval.Version < gate.LatestVersion
+	})
+}
+
 func (g TreeGate) openBy(open func(DesignGate) bool) bool {
 	for _, step := range g.Required() {
 		if row, registered := g.Rows[step]; !registered || !open(row) {

@@ -639,8 +639,10 @@ func (e *Engine) recordHandover(ctx context.Context, tx pgx.Tx, gate record.Desi
 func (e *Engine) artifactIgnored(gate record.DesignGate, fact intake.DispatchArtifact) (ungated, stale bool) {
 	ungated = !e.gatesStep(gate.Step)
 	review := fact.Kind == intake.DispatchArtifactApproved || fact.Kind == intake.DispatchArtifactChangesRequested
+	withdrawn := fact.Kind == intake.DispatchArtifactChangesRequested && gate.Verdict == nil &&
+		gate.ApprovedVersion != nil && *gate.ApprovedVersion == fact.Version
 	stale = review && !(fact.Kind == intake.DispatchArtifactApproved && readsVerdict(fact)) &&
-		(fact.Version < gate.LatestVersion || classify.StaleReview(gate, fact.Version, fact.Mark))
+		(fact.Version < gate.LatestVersion && !withdrawn || classify.StaleReview(gate, fact.Version, fact.Mark))
 	return ungated, stale
 }
 
