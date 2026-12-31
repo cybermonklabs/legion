@@ -746,10 +746,12 @@ func TestTaskTesterFailureOnASharedPullFailsEachInputOnIt(t *testing.T) {
 }
 
 // R24: when the checks of a test of several inputs cannot show which input a failure belongs to,
-// Dispatch refuses a report that names no failed task and asks for failed_tasks, also while the
-// checks wait. A check that fails after such a report passed fails every input, since the checks
-// cannot tell them apart. Control: accept the waiting report, or leave the later failure
-// undecided, and the report is never decided.
+// Dispatch refuses a report that names no failed task while the checks fail, and asks for
+// failed_tasks. A report sent while the checks wait is accepted. A later failure that the checks
+// do not trace returns no task, since nothing shows which input failed: the task stays in testing
+// with no standing pass, and the architect is told once, with the failed check's name, however
+// often the check fails. Control: refuse the waiting report, fail every input on the untraced
+// failure, or tell the architect at each failure, and the test fails.
 func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
@@ -772,6 +774,7 @@ func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) 
 			PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull}})
 		inputs[task] = input
 	}
+	architect := registerTaskArchitect(t, f)
 	attempt := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
@@ -779,17 +782,40 @@ func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) 
 		return *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: state, Reason: reason, Version: 1})
 	}
 	facts := report.Facts{Summary: "Ran the test's own pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"}
-	for _, reason := range []string{"no_result", "fail"} {
-		f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", reason))
-		apitest.RequireRefusedNaming(t, "a report with the check "+reason+" and no failed_tasks", f.Submit(t, attempt, binding, tester, facts),
-			http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
-	}
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("yes", ""))
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "fail"))
+	apitest.RequireRefusedNaming(t, "a report with the check failed and no failed_tasks", f.Submit(t, attempt, binding, tester, facts),
+		http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "no_result"))
 	receipt := f.ReportFor(t, attempt, binding, tester, facts)
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	requireUntracedFailureWaits := func(stage string) {
+		t.Helper()
+		after := f.Workflow(t)
+		a := apitest.TaskAttemptIn(t, after, attempt)
+		if apitest.TaskSlotIn(t, after, "test").Attempt != attempt || !a.Current || a.Decision == report.TaskFail || a.PassStands {
+			t.Fatalf("%s: the untraced failure decided the test: %+v, want it in testing with no standing pass", stage, a)
+		}
+		for task, input := range inputs {
+			if apitest.TaskSlotIn(t, after, task).Attempt != input {
+				t.Fatalf("%s: the untraced failure returned the %s input %s: %+v", stage, task, input, after.Tasks)
+			}
+		}
+		var told []taskNoticeDelivery
+		for _, notice := range taskNoticeDeliveries(t, f) {
+			if strings.Contains(notice.Body, receipt.ID) {
+				told = append(told, notice)
+			}
+		}
+		if len(told) != 1 || told[0].Target != "session:"+architect.Token || !strings.Contains(told[0].Body, "`proof`") || !strings.Contains(told[0].Body, attempt) {
+			t.Fatalf("%s: the messages about report %s are %+v, want one to the architect naming attempt %s and the failed check proof", stage, receipt.ID, told, attempt)
+		}
+	}
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "fail"))
+	requireUntracedFailureWaits("the waiting report's check failed")
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("yes", ""))
 	f.RequireStoredDecision(t, receipt.ID, "pass")
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "fail"))
-	f.RequireStoredDecision(t, receipt.ID, "fail")
-	requireInputsReturned(t, f, inputs)
+	requireUntracedFailureWaits("the passed report's check failed")
 }
 
 func requireInputsReturned(t *testing.T, f testserver.TaskSettlementFixture, inputs map[string]string) {
