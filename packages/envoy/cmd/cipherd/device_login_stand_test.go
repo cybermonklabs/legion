@@ -233,6 +233,7 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 
 	before = traffic.read()
 	status, event, err := send(home)
+	_, _, _ = send(home)
 	sent := traffic.read().since(before)
 	if err == nil && status == http.StatusOK {
 		testwait.Until(t, "the recipient's stand-in to take the message", func() (int, bool) {
