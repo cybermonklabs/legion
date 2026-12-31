@@ -1,0 +1,6 @@
+diff --git a/packages/envoy/internal/dispatch/refs/block_derive.go b/packages/envoy/internal/dispatch/refs/block_derive.go
+--- a/packages/envoy/internal/dispatch/refs/block_derive.go
++++ b/packages/envoy/internal/dispatch/refs/block_derive.go
+@@ -161,1 +161,1 @@
+-			case !holdsBlockID(nodes, holders[position], parent) || !standsAt(stood, ordinals[position]):
++			case !holdsBlockID(nodes, holders[position], parent) || !standsAt(stood, ordinals[position]) && false:

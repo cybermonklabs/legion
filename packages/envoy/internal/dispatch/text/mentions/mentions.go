@@ -21,8 +21,16 @@ type Prefix struct {
 }
 
 func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, error) {
-	spans := text.ReferenceSpans(body)
-	located, code := text.ExtractSpans(body, origins, spans, true)
+	scan := CandidateScan{body: body, spans: text.ReferenceSpans(body)}
+	if r != nil {
+		scan.bare, scan.keys, scan.hasID = bareCandidates(body, scan.spans)
+	}
+	return scan.Mentions(origins, r)
+}
+
+// Mentions resolves the selected candidates in their original whole-document context.
+func (s CandidateScan) Mentions(origins text.Origins, r Resolver) ([]text.Located, error) {
+	located, code := text.ExtractSpans(s.body, origins, s.spans, true)
 	if r == nil {
 		return located, nil
 	}
@@ -30,7 +38,7 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 		return nil, err
 	}
 
-	candidates, keys, hasID := bareCandidates(body, spans)
+	candidates, keys, hasID := s.bare, s.keys, s.hasID
 	if len(candidates) == 0 {
 		return located, nil
 	}
@@ -83,6 +91,11 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 	}
 	merged = append(merged, located...)
 	return append(merged, resolved...), nil
+}
+
+// CandidateOffsets lists canonical and unresolved bare references in byte order.
+func CandidateOffsets(body string) []int {
+	return ScanCandidates(body).Offsets()
 }
 
 type bareMention struct {
