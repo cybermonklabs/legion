@@ -200,7 +200,7 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 	candidates, err := c.facts.ContainingMerges(ctx, issue, repo)
 	if err != nil {
 		if !errors.Is(err, errCloseFactMissing) {
-			slog.WarnContext(ctx, "dispatch: read protected containing merges", "issue", issue, "error", err)
+			slog.WarnContext(ctx, "dispatch: read protected containing merges", append([]any{"issue", issue}, apirefusal.LogFields(err)...)...)
 		}
 		return nil, false
 	}
@@ -293,7 +293,7 @@ func (c *ComparisonReader) selectMergeCandidate(ctx context.Context, repo string
 	candidates, err := c.facts.Uncontained(ctx, repo, candidates)
 	if err != nil {
 		if !errors.Is(err, errCloseFactMissing) {
-			slog.Warn("dispatch: read stored containment of branch merge candidates", "repo", repo, "error", err)
+			slog.Warn("dispatch: read stored containment of branch merge candidates", append([]any{"repo", repo}, apirefusal.LogFields(err)...)...)
 		}
 		return delivery.MergedPullRequest{}, mergeUnknown
 	}
