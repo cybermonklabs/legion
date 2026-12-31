@@ -2,12 +2,14 @@ package mergebot_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -256,5 +258,188 @@ func TestStagingASplitWhoseHalvesEndedWithoutAResultIsStagedAgainAtItsBase(t *te
 	}
 	if all = r.all(t); len(all) != 4 || !slices.Equal(stagedNumbers(all[3]), []int{1, 2, 3, 4}) {
 		t.Fatalf("after the wait of both halves the stagings are %+v; want #1 to #4 staged again at the split's base", all)
+	}
+}
+
+func endedStaging(t *testing.T, r *stagingRig, g mergebot.Group, verdict mergebot.StagingVerdict, halves [][]int, halfOf uuid.UUID, numbers ...int) mergebot.Staging {
+	t.Helper()
+	s := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: g.ID, BaseSHA: g.BaseSHA, StartedMode: mergebot.ModeStage, HalfOf: halfOf}
+	for _, m := range g.Members {
+		if slices.Contains(numbers, m.Number) {
+			s.Members = append(s.Members, m)
+		}
+	}
+	if ok, err := r.s.StartStaging(t.Context(), s, nil); err != nil || !ok {
+		t.Fatalf("control: a staging of %v did not start: %t %v", numbers, ok, err)
+	}
+	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 0, 0, verdict, nil, halves, mergebot.ModeStage); err != nil || !ok {
+		t.Fatalf("control: the staging of %v did not end %s: %t %v", numbers, verdict, ok, err)
+	}
+	return s
+}
+
+func stagedSets(t *testing.T, r *stagingRig) [][]int {
+	t.Helper()
+	var out [][]int
+	for _, s := range r.all(t) {
+		out = append(out, stagedNumbers(s))
+	}
+	return out
+}
+
+func halfConsumed(t *testing.T, r *stagingRig, split uuid.UUID, ordinal int) bool {
+	t.Helper()
+	var consumed bool
+	if err := r.p.QueryRow(t.Context(), `select $3::int=any(consumed_halves) from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, split, ordinal).Scan(&consumed); err != nil {
+		t.Fatal(err)
+	}
+	return consumed
+}
+
+// Rules 3 and 5, case 4 of the review of d132bf00: under size 4, #1 and #2 split into the halves
+// #1 and #2, and the half of #1 ends after three cancels. Before the half of #2 runs, #2 is stacked
+// on #1 at the same head and the group is recorded again. It leaves #2 out as waits_for_layer
+// behind the waiting #1, so the half of #2 matches nothing in it and stays pending while #3 and #4
+// are staged. Once the wait ends the half is consumed and one staging holds #1 to #4. No staging
+// holds #2 without #1.
+func TestStagingAHalfStackedOnAWaitingLayerWaitsForThatLayer(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 4}
+	for n := 1; n <= 4; n++ {
+		r.g.pull[n] = mergebot.PullRequestState{Head: fmt.Sprintf("head-%d", n), Base: botBranch}
+	}
+	g := recordBotGroup(t, r, mergebot.ModeStage)
+	split := endedStaging(t, r, g, mergebot.StagingSplits, [][]int{{1}, {2}}, uuid.Nil, 1, 2)
+	endedStaging(t, r, g, mergebot.StagingCancelledThrice, nil, split.ID, 1)
+	for i, pr := range r.readiness.Snapshot.PullRequests {
+		if pr.Number <= 2 {
+			pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: 1, Trunk: botBranch}, true
+		}
+		if pr.Number == 2 {
+			pr.BaseRef = "branch-1"
+		}
+		r.readiness.Snapshot.PullRequests[i] = pr
+	}
+	waiting := recordBotGroup(t, r, mergebot.ModeStage)
+	left := map[int]string{}
+	for _, l := range waiting.LeftOut {
+		left[l.Number] = fmt.Sprintf("%s behind %d", l.Reason, l.Behind)
+	}
+	if !slices.Equal(botMembers(waiting), []int{3, 4}) || left[1] != "cooling_down behind 0" || left[2] != "waits_for_layer behind 1" {
+		t.Errorf("while #1 waits the group holds %v and leaves out\n%s\nwant #3 and #4, with #1 cooling_down and #2 waits_for_layer behind #1", botMembers(waiting), leftOutText(waiting.LeftOut))
+	}
+	withoutLower := func() [][]int {
+		var out [][]int
+		for _, numbers := range stagedSets(t, r) {
+			if slices.Contains(numbers, 2) && !slices.Contains(numbers, 1) {
+				out = append(out, numbers)
+			}
+		}
+		return out
+	}
+	for range 6 {
+		stagingStep(t, r)
+	}
+	if alone := withoutLower(); len(alone) != 0 {
+		t.Fatalf("while #1 waits the stagings %v hold #2 without #1, the layer it is stacked on; all stagings: %v", alone, stagedSets(t, r))
+	}
+	if got := stagedSets(t, r); len(got) != 3 || !slices.Equal(got[2], []int{3, 4}) || halfConsumed(t, r, split.ID, 2) {
+		t.Fatalf("while #1 waits the stagings are %v and the half of #2 is consumed: %t; want #3 and #4 staged after the split and the half of #1, with the half of #2 still pending", got, halfConsumed(t, r, split.ID, 2))
+	}
+	ageStagingEndings(t, r, 31*time.Minute)
+	if together := recordBotGroup(t, r, mergebot.ModeStage); !slices.Equal(botMembers(together), []int{1, 2, 3, 4}) {
+		t.Fatalf("after the wait the group holds %v and leaves out\n%s\nwant #1 to #4", botMembers(together), leftOutText(together.LeftOut))
+	}
+	for range 6 {
+		stagingStep(t, r)
+	}
+	if got := stagedSets(t, r); len(got) != 4 || !slices.Equal(got[3], []int{1, 2, 3, 4}) || !halfConsumed(t, r, split.ID, 2) || len(withoutLower()) != 0 {
+		t.Fatalf("after the wait the stagings are %v and the half of #2 is consumed: %t; want #1 to #4 staged last, the half consumed, and no staging of #2 without #1", got, halfConsumed(t, r, split.ID, 2))
+	}
+}
+
+// Rule 8, case 6 of the review of d132bf00: under size 4, at one base, #2 passes alone, then #1 and
+// #2 split into the halves #1 and #2, and the half of #1 ends after three cancels. The split is then
+// no result, so #2's pass is the latest result, which the half of #2 would test again: the bot
+// consumes that half, with no staging and no departure of #2, and goes on. #2 to #4 are staged
+// while #1 waits, and #1 to #4 once the wait ends. The control without #2's pass stages the half
+// of #2 instead.
+func TestStagingAHalfThatTheLatestResultTestedIsConsumed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		passed bool
+		want   [][]int
+	}{
+		{"half_2_passed_alone_before", true, [][]int{{2}, {1, 2}, {1}, {2, 3, 4}, {1, 2, 3, 4}}},
+		{"control_no_earlier_pass", false, [][]int{{1, 2}, {1}, {2}, {2, 3, 4}, {1, 2, 3, 4}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 4}
+			for _, run := range []int64{100, 200, 300} {
+				r.g.jobs[run] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
+			}
+			g := recordBotGroup(t, r, mergebot.ModeStage)
+			if tc.passed {
+				endedStaging(t, r, g, mergebot.StagingPassed, nil, uuid.Nil, 2)
+			}
+			split := endedStaging(t, r, g, mergebot.StagingSplits, [][]int{{1}, {2}}, uuid.Nil, 1, 2)
+			for range 8 {
+				stagingStep(t, r)
+			}
+			if !halfConsumed(t, r, split.ID, 2) {
+				t.Errorf("after the half of #1 ended the half of #2 is still pending; the stagings are %v", stagedSets(t, r))
+			}
+			if waiting := recordBotGroup(t, r, mergebot.ModeStage); !slices.Equal(botMembers(waiting), []int{2, 3, 4}) {
+				t.Fatalf("control: while #1 waits the group holds %v and leaves out\n%s\nwant #2 to #4", botMembers(waiting), leftOutText(waiting.LeftOut))
+			}
+			for range 6 {
+				stagingStep(t, r)
+			}
+			ageStagingEndings(t, r, 31*time.Minute)
+			recordBotGroup(t, r, mergebot.ModeStage)
+			for range 6 {
+				stagingStep(t, r)
+			}
+			if got := stagedSets(t, r); !slices.EqualFunc(got, tc.want, slices.Equal[[]int]) {
+				t.Fatalf("the stagings are %v, want %v", got, tc.want)
+			}
+			var departures int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`, stagingRepo, split.ID).Scan(&departures); err != nil || departures != 0 {
+				t.Errorf("the split records %d departures of #2, %v; want none", departures, err)
+			}
+		})
+	}
+}
+
+// Rule 4, case 7 of the review of d132bf00: under size 2, with every run lost, one pass of the window
+// and then the bot's steps build the group again only as waits begin, so the count of recorded
+// groups stops growing once every pull request waits.
+func TestStagingGroupsStopGrowingWhenEveryPullRequestWaits(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
+	r.b.Intervals.Staging = time.Microsecond
+	r.g.everyRun([]mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}})
+	deliverStagingPass(t, r)
+	groups := func() int {
+		var n int
+		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_groups where repo=$1`, stagingRepo).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	settled := 0
+	for step := 1; step <= 40; step++ {
+		r.b.Step(t.Context())
+		if step == 20 {
+			settled = groups()
+		}
+	}
+	if got := groups(); got != settled || stagingCount(t, r) != 2 {
+		t.Errorf("after 40 steps %d groups and %d stagings are recorded, and %d groups after 20; want the count of groups to stop growing, with #1, #2 and #3, #4 each staged once", got, stagingCount(t, r), settled)
 	}
 }
