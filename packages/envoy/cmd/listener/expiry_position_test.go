@@ -265,12 +265,31 @@ func TestAYoungMessageThatSomebodyRemovesIsToldOnce(t *testing.T) {
 	}
 }
 
+const builtCaseTries = 5
+
+func untilBuilt(t *testing.T, name string, run func(t *testing.T, missed *string)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		t.Parallel()
+		var missed string
+		for try := 1; try <= builtCaseTries; try++ {
+			missed = ""
+			if !t.Run(fmt.Sprintf("try %d", try), func(t *testing.T) { run(t, &missed) }) || missed == "" {
+				return
+			}
+			t.Logf("try %d of %d did not build the case: %s", try, builtCaseTries, missed)
+		}
+		t.Fatalf("UNKNOWN: none of %d tries built the case; in the last, %s", builtCaseTries, missed)
+	})
+}
+
 // Mail that was handed out twice and never answered is lost when it leaves the stream, and one notice tells it. A purge
 // of such mail also leaves the consumer's acknowledgement floor behind the messages that the session answers next, which
 // mail that leaves by its age does not. The listener reads that floor as mail that it cannot vouch for, so it can tell of
 // one more loss, which was none.
 func TestAPurgeUnderMailHandedOutTwiceTellsThatMailOnce(t *testing.T) {
 	t.Parallel()
+	const returns = 6
 	for _, row := range []struct {
 		name       string
 		unanswered int
@@ -278,8 +297,7 @@ func TestAPurgeUnderMailHandedOutTwiceTellsThatMailOnce(t *testing.T) {
 		{"with one message left unanswered", 1},
 		{"with every later message answered", 0},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
+		untilBuilt(t, row.name, func(t *testing.T, missed *string) {
 			rig := newExpiryRig(t)
 			rig.requireNoLoss(t, "before any mail", expiryReturn{})
 			var mail []uint64
@@ -303,7 +321,7 @@ func TestAPurgeUnderMailHandedOutTwiceTellsThatMailOnce(t *testing.T) {
 			end(once)
 			again := rig.attach(t, answerReceived)
 			again.receive(t, 3)
-			rig.times.pass(time.Hour)
+			rig.times.pass((returns + 1) * session.ExpiryLossPatience)
 			rig.setClock(rig.now())
 			store()
 			again.receive(t, 3)
@@ -324,10 +342,14 @@ func TestAPurgeUnderMailHandedOutTwiceTellsThatMailOnce(t *testing.T) {
 					return false
 				}
 				if behind := info.AckFloor.Stream < answered; behind != (row.unanswered > 0) {
-					t.Fatalf("UNKNOWN: with the messages through %d answered and %d left the server's floor is at %d", answered, row.unanswered, info.AckFloor.Stream)
+					*missed = fmt.Sprintf("with the messages through %d answered and %d left the server's floor is at %d, and its consumer counts %d deliveries",
+						answered, row.unanswered, info.AckFloor.Stream, info.Delivered.Consumer)
 				}
 				return true
 			})
+			if *missed != "" {
+				return
+			}
 			rig.pass(t, walkedAge)
 			for _, sequence := range mail[3:] {
 				if sequence > answered {
@@ -340,8 +362,9 @@ func TestAPurgeUnderMailHandedOutTwiceTellsThatMailOnce(t *testing.T) {
 			lost := session.ExpiryKey{StreamID: rig.streamID(t), Sequence: mail[0]}
 			told, heard := 0, 0
 			back := expiryReturn{confirms: true}
-			for hours := range 6 {
-				rig.pass(t, walkedAge+time.Duration(hours)*time.Hour)
+			for range returns {
+				rig.times.pass(session.ExpiryLossPatience)
+				rig.pass(t, 0)
 				answer := rig.comeBack(t, back)
 				switch {
 				case answer.key != nil && slices.Contains(rig.reported(t, rig.sessionID, *answer.key), lost):
@@ -350,6 +373,7 @@ func TestAPurgeUnderMailHandedOutTwiceTellsThatMailOnce(t *testing.T) {
 					heard++
 				}
 				back = back.confirming(answer.key)
+				rig.takes(t)
 			}
 			if told != 1 || heard > row.unanswered {
 				t.Fatalf("the session is told %d times of the messages through %d, which it lost, and %d times of later mail, want once and at most %d", told, mail[2], heard, row.unanswered)
