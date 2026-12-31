@@ -235,7 +235,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			}
 			return liveEndedBehind, false
 		case state == replayNoResponder && reply.state == replayConnecting:
-			state = replayConnecting
+			state, crowded = replayConnecting, false
 			return "", true
 		case reply.state == state && reply.crowded != crowded:
 			crowded = reply.crowded

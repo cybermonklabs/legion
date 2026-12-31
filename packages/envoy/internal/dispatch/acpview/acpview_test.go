@@ -355,8 +355,11 @@ func TestACompactionThatIsStoppedOrWritesItsSummaryInPieces(t *testing.T) {
 	}
 	l := startLauncher(t)
 	l.say(programSession, turnStarted("t1"), update("k1", "in_progress"), piece("k1", "We fixed "), piece("k1", "the test."), update("k1", "completed"),
-		update("k2", "in_progress"), update("k2", "cancelled"), update("k3", "in_progress"), piece("k3", "We "), update("k3", "cancelled"),
-		piece("k4", "They "), piece("k4", "spoke."), turnEnded("t1", "cancelled"))
+		update("k2", "in_progress"), update("k2", "cancelled"), piece("k2", "We "), update("k3", "in_progress"), piece("k3", "We "), update("k3", "cancelled"),
+		piece("k4", "They "), piece("k4", "spoke."), update("k5", "completed"), piece("k5", "We fixed it."),
+		update("k6", "in_progress"), piece("k6", "All is "), piece("k6", "done."),
+		`{"sessionUpdate":"compaction_update","compactionId":"k6","status":"completed","summary":[{"type":"text","text":"All is done."}]}`,
+		update("k7", "failed"), piece("k7", "We "), turnEnded("t1", "cancelled"))
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
 user (event compaction)
   text: Compaction:
@@ -369,7 +372,16 @@ user (event compaction)
   text: The earlier conversation was not shortened.
 user (event compaction)
   text: Compaction:
-  text: They spoke.`)
+  text: They spoke.
+user (event compaction)
+  text: Compaction:
+  text: We fixed it.
+user (event compaction)
+  text: Compaction:
+  text: All is done.
+user (event compaction)
+  text: Compaction:
+  text: The earlier conversation could not be shortened.`)
 }
 
 func TestTheStateBesideTheConversation(t *testing.T) {

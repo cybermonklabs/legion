@@ -267,6 +267,7 @@ export function applyRenderableFrame(
     if (told === before) return state;
     return {
       ...state,
+      ...(state.cutOff?.has(before) ? { cutOff: new Set(state.cutOff).add(told) } : {}),
       messages: state.messages.map((message) => (message === before ? told : message)),
     };
   }
@@ -290,6 +291,13 @@ function withFailure(
 ): AgentStreamMessage {
   const failure = again?.failure;
   return failure === undefined || reply.failure !== undefined ? reply : { ...reply, failure };
+}
+
+function withState(
+  { state: _state, ...rest }: AgentStreamMessage,
+  told: AgentStreamSendState | undefined
+): AgentStreamMessage {
+  return told === undefined ? rest : { ...rest, state: told };
 }
 
 function supersededIds(frame: Extract<AgentStreamFrame, { kind: "message" }>): readonly string[] {
@@ -472,7 +480,8 @@ export function mergeReplay(
     messagesChanged && byID !== undefined
       ? [...byID.values()].sort(compareMessages)
       : state.messages;
-  const cutOff = messages.filter(({ id, streaming }) => streaming && !replayed.has(id));
+  const goingOn = new Set(replay.messages.filter(({ streaming }) => streaming).map(({ id }) => id));
+  const cutOff = messages.filter(({ id, streaming }) => streaming && !goingOn.has(id));
   if (
     applied === undefined &&
     !messagesChanged &&
@@ -523,9 +532,15 @@ export function mergeHistory(
         older = applyRenderableFrame(older, frame);
         continue;
       }
-      let completed = state.cutOff?.has(previous) ? frame.message : previous;
+      let completed = state.cutOff?.has(previous) ? withFailure(frame.message, previous) : previous;
       if (completesBackgroundNotice(completed, frame.message)) {
         completed = { ...completed, parts: frame.message.parts };
+      }
+      if (
+        completed.state?.name !== frame.message.state?.name &&
+        frame.seq > (state.applied[`m:${previous.id}`] ?? 0)
+      ) {
+        completed = withState(completed, frame.message.state);
       }
       const next = withNewImages(withFailure(completed, frame.message), frame.message);
       if (next !== previous) {

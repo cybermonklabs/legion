@@ -123,6 +123,50 @@ func TestAPageThatAsksDuringTheDialHearsThatItGoesOn(t *testing.T) {
 	}
 }
 
+func TestAPageHearsThatTheLastOpeningFailedWhileTheNextGoesOn(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("a", "I am here."))
+	answers := make(chan error)
+	dial := func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+		if err := <-answers; err != nil {
+			return nil, err
+		}
+		return l.dial(ctx, sessionID)
+	}
+	source := New(OverRelay(dial, registration{words: []string{"acp"}}), agentstream.NewMemory(), clocktest.Held())
+	t.Cleanup(source.Close)
+	watch(t, source)
+	joins := func(what string, want bool) {
+		t.Helper()
+		testwait.Eventually(t, what, func() bool {
+			v := source.view(dispatchSession)
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			return (v.joining != nil) == want
+		})
+	}
+	hears := func(when string, want error) {
+		t.Helper()
+		late, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := source.Replay(late, dispatchSession); !errors.Is(err, want) {
+			t.Errorf("a page that asks %s got the error %v, want %v", when, err, want)
+		}
+	}
+	hears("during the first opening", agentstream.ErrConnecting)
+	answers <- io.ErrUnexpectedEOF
+	joins("the first opening fails", false)
+	hears("during the second", agentstream.ErrNoResponder)
+	answers <- nil
+	if replay, err := source.Replay(t.Context(), dispatchSession); err != nil || !strings.Contains(string(replay), "I am here.") {
+		t.Fatalf("after the second opening the page got %.200s and the error %v", replay, err)
+	}
+	l.dropClients()
+	joins("the view joins again after the loss", true)
+	hears("after a connection that stood was lost", agentstream.ErrConnecting)
+}
+
 func TestADialThatHearsNothingIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	for name, each := range map[string]struct {

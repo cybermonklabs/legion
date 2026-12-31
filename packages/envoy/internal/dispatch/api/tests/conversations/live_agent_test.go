@@ -389,6 +389,9 @@ func TestAViewThatStillConnectsSaysNothingUntilItKnows(t *testing.T) {
 	source.answers <- agentstream.ErrNoResponder
 	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
 	next("responder", `{"v":1,"responding":false}`)
+	again(agentstream.ErrTooManyViews)
+	next("responder", `{"v":1,"responding":false,"reason":"too_many_views"}`)
+	again(agentstream.ErrConnecting)
 	again(agentstream.ErrConnecting)
 	fake.AwaitArmedAt(t, "the try after it", fake.Now().Add(access.AgentStreamWatchIntervalForTest))
 	source.Publish(apitest.PlannerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":1}`))

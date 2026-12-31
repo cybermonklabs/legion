@@ -443,6 +443,7 @@ type view struct {
 	pages   map[int]func(agentstream.Frame)
 	next    int
 	joining *joining
+	failed  error
 	client  *client
 	fold    *fold
 	since   time.Time
@@ -497,12 +498,11 @@ func (v *view) join(ctx context.Context) error {
 	v.mu.Unlock()
 	select {
 	case <-j.done:
-		if j.err == nil || errors.Is(j.err, agentstream.ErrTooManyViews) {
-			return j.err
-		}
-		return fmt.Errorf("%w: %w", agentstream.ErrNoResponder, j.err)
+		return j.err
 	case <-ctx.Done():
-		return agentstream.ErrConnecting
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return cmp.Or(v.failed, agentstream.ErrConnecting)
 	}
 }
 
@@ -516,8 +516,11 @@ func (v *view) connect(j *joining, f *fold) {
 	}
 	v.mu.Unlock()
 	err := v.start(ctx, f)
+	if err != nil && !errors.Is(err, agentstream.ErrTooManyViews) {
+		err = fmt.Errorf("%w: %w", agentstream.ErrNoResponder, err)
+	}
 	v.mu.Lock()
-	v.joining, j.err = nil, err
+	v.joining, v.failed, j.err = nil, err, err
 	v.mu.Unlock()
 	close(j.done)
 }

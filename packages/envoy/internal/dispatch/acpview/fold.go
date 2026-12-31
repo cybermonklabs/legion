@@ -21,7 +21,6 @@ const (
 	partBytes     = 64
 	rowsInAReply  = 50
 	stoppedOutput = "Stopped before it ended."
-	compacting    = "The earlier conversation is being shortened."
 	eventPrefix   = "e:"
 	reasoningPart = "reasoning"
 	textPart      = "text"
@@ -392,29 +391,37 @@ func (f *fold) event(l line, key, kind, heading, body string) *row {
 	return r
 }
 
+var compactionSaid = map[string]string{
+	"in_progress": "The earlier conversation is being shortened.",
+	"completed":   "The earlier conversation was shortened.",
+	"failed":      "The earlier conversation could not be shortened.",
+	"cancelled":   "The earlier conversation was not shortened.",
+}
+
 func (f *fold) compaction(l line) {
 	u := l.update
 	key := "compaction:" + u.CompactionID
-	known := f.events[key]
+	known, shown := f.events[key], ""
+	if known != nil {
+		shown = known.parts[1].text.String()
+	}
 	body := wordsOf(u.Summary)
 	switch {
 	case u.Kind == "compaction_summary_chunk":
 		body = wordsOf(readBlocks(u.Content))
-		if known != nil && known.parts[1].text.String() != compacting {
+		switch shown {
+		case "", compactionSaid["in_progress"], compactionSaid["completed"]:
+		case compactionSaid["failed"], compactionSaid["cancelled"]:
+			return
+		default:
 			known.parts[1].text.add(body, contracts.AgentStreamPartChars)
 			known.size += len(body)
 			known.touch(l)
 			return
 		}
-	case u.Status == "failed":
-		body = "The earlier conversation could not be shortened."
-	case u.Status == "cancelled":
-		body = "The earlier conversation was not shortened."
-	case body != "":
-	case u.Status == "in_progress":
-		body = compacting
-	case known == nil || known.parts[1].text.String() == compacting:
-		body = "The earlier conversation was shortened."
+	case u.Status == "failed" || u.Status == "cancelled",
+		body == "" && (u.Status == "in_progress" || shown == "" || shown == compactionSaid["in_progress"]):
+		body = compactionSaid[u.Status]
 	}
 	f.event(l, key, "compaction", "Compaction:", body)
 }
