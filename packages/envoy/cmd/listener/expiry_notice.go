@@ -119,7 +119,7 @@ type expiryAsk struct {
 	confirmed, gone *session.ExpiryKey
 	start           *session.ExpiryAnswer
 	heard           uint64
-	frontReported   func()
+	frontReported   func(held []session.ExpiryReport)
 }
 
 func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, streamID string, ask expiryAsk) (*expiryNotice, error) {
@@ -163,7 +163,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 			before := len(expiry.Reports)
 			expiry.ReportFront(m.permitsExpiry(sessionID), *ask.gone, answered)
 			if len(expiry.Reports) > before {
-				ask.frontReported()
+				ask.frontReported(expiry.Reports)
 			}
 		}
 		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision))
@@ -229,7 +229,7 @@ func (m *sessionRelays) judgeExpiryStart(ctx context.Context, run *relayRun, sta
 	m.runs.Go(func() {
 		ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
-		notice, err := m.judgeExpiryNotice(ctx, sessionID, start.StreamID, expiryAsk{gone: gone, start: answer, frontReported: func() { m.frontReported(run, *gone, at) }})
+		notice, err := m.judgeExpiryNotice(ctx, sessionID, start.StreamID, expiryAsk{gone: gone, start: answer, frontReported: func(held []session.ExpiryReport) { m.frontReported(run, *gone, at, held) }})
 		if err != nil && !errors.Is(context.Cause(ctx), context.Canceled) {
 			m.logger.Warn("session relay could not judge the session's expired mail; its next registration asks again",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))

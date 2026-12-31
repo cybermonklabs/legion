@@ -547,8 +547,9 @@ func (r *frontMoves) awaitReported(t *testing.T) {
 
 func (r *frontMoves) frameTells(t *testing.T, gone session.ExpiryKey) {
 	t.Helper()
-	r.store(t, r.inbox())
+	sequence := r.store(t, r.inbox())
 	r.requireFrameNames(t, r.standIn.receive(t, 1)[0], gone)
+	awaitAcked(t, r.consumers, r.sessionID, sequence)
 }
 
 func TestARegistrationThatARelayStartsAfterLeavesItsFrontGapsToItsFrames(t *testing.T) {
@@ -558,6 +559,14 @@ func TestARegistrationThatARelayStartsAfterLeavesItsFrontGapsToItsFrames(t *test
 		start func(t *testing.T, rig *frontMoves)
 	}{
 		{"a start on the consumer as it was listed before the registration", func(*testing.T, *frontMoves) {}},
+		{"a second start, after the front moved again", func(t *testing.T, rig *frontMoves) {
+			rig.frameTells(t, rig.gone[0])
+			rig.move(t)
+			if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
+				t.Fatalf("reconnect the session-consumer connection, so that the relay starts again: %v", err)
+			}
+			rig.awaitReported(t)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
