@@ -2,6 +2,7 @@ import { captureCommand } from "./commands.ts";
 import { PROJECT_KEY } from "./config.ts";
 import { asObject, isStrings } from "./json.ts";
 import { answerEventId, issueKey, namedOwnerActor, uuid } from "./learning-daily-store-identity.ts";
+import { withinDailyCut } from "./learning-run-input.ts";
 import { checkWakeDeadline, remainingWakeMs } from "./wake-deadline.ts";
 
 const sourceTypes = ["comment.created", "ask.answered", "artifact.changes_requested"] as const;
@@ -22,7 +23,7 @@ FROM events.dispatch_events_public AS e
 WHERE actor_kind = 'user' AND lower(actor_id) = {owner:String}
   AND type IN ('comment.created', 'ask.answered', 'artifact.changes_requested')
   AND (issued_at >= {from:DateTime64(3, 'UTC')} OR {after:UInt64} > 0)
-  AND issued_at < {to:DateTime64(3, 'UTC')}
+  AND issued_at <= {to:DateTime64(3, 'UTC')}
   AND e.event_id > {after:UInt64} AND e.event_id <= {head:UInt64}
 ORDER BY issued_at, e.event_id`;
 
@@ -136,7 +137,7 @@ export async function readDailySourceStore(
       event > head ||
       !Number.isFinite(at) ||
       (after === 0 && at < +from) ||
-      at >= +to ||
+      at > +to ||
       !isSourceType(type) ||
       typeof project !== "string" ||
       !PROJECT_KEY.test(project) ||
@@ -188,11 +189,13 @@ export function assertDailySourceCoverage(
     if (
       !isSourceType(event.type) ||
       (after === 0 && at < +from) ||
-      at >= +to ||
+      at > +to ||
       !namedOwnerActor(event.actor, owner)
     )
       continue;
     const row = rows.get(event.id);
+    // The millisecond bucket can include later native events.
+    if (!row && !withinDailyCut(event.created_at, to)) continue;
     const payload = asObject(event.payload);
     if (
       !row ||
@@ -222,7 +225,7 @@ export function dailySourceThrough(
 ): number | undefined {
   let firstDeferred = head + 1;
   for (const event of events) {
-    if (Date.parse(event.created_at) >= +to) firstDeferred = Math.min(firstDeferred, event.id);
+    if (!withinDailyCut(event.created_at, to)) firstDeferred = Math.min(firstDeferred, event.id);
   }
   if (firstDeferred > head) return head;
   let through = cursor;

@@ -16,6 +16,7 @@ import {
 } from "./learning-daily-store-native.ts";
 import { admitsDispatchRepairCorrection, learningAnswer } from "./learning-records.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
+import { withinDailyCut } from "./learning-run-input.ts";
 import {
   admitsLearningSample,
   isGeneratedSampleAsk,
@@ -90,8 +91,10 @@ export async function ownerWords(
       typeof row.answer !== "string"
     )
       continue;
-    const at = sourceTime(row.answered_at ?? row.observed_at);
-    if (!at || Date.parse(at) >= +storeTo) continue;
+    const observed = row.answered_at ?? row.observed_at;
+    if (typeof observed !== "string" || !withinDailyCut(observed, storeTo)) continue;
+    const at = sourceTime(observed);
+    if (!at) continue;
     const eventId =
       row.source === "dispatch" ? answerEventId(row.answer_event_id ?? row.event_id) : undefined;
     if (row.source === "dispatch" && eventId === undefined) continue;
@@ -129,7 +132,7 @@ export async function ownerWords(
       seen.has(sample.link) ||
       consumed.has(sample.link) ||
       Date.parse(sample.answered_at) < +lower ||
-      Date.parse(sample.answered_at) >= +storeTo
+      !withinDailyCut(sample.answered_at, storeTo)
     )
       continue;
     words.set(sample.link, {
@@ -144,7 +147,7 @@ export async function ownerWords(
   }
   for (const event of events) {
     const { id, project, issue_key } = event;
-    if (Date.parse(event.created_at) >= +storeTo) continue;
+    if (!withinDailyCut(event.created_at, storeTo)) continue;
     const key = `event:${id}`;
     if (seen.has(key) || typeof project !== "string" || !PROJECT_KEY.test(project)) continue;
     try {

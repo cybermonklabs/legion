@@ -2,7 +2,7 @@ import { asObject } from "./json.ts";
 import { getLearning } from "./learning-daily-events.ts";
 import type { OwnerWords } from "./learning-daily-sources.ts";
 import { verifiedOwnerActor } from "./learning-daily-store-identity.ts";
-import type { DailyRunInput } from "./learning-run-input.ts";
+import { type DailyRunInput, withinDailyCut } from "./learning-run-input.ts";
 
 interface SpecIdentity {
   project: string;
@@ -59,7 +59,10 @@ function inRun(event: NativeEvent, bounds: RunBounds) {
   const at = Date.parse(event.created_at);
   const from = bounds.after === undefined ? bounds.from : bounds.sourceStart;
   return (
-    event.id > (bounds.after ?? 0) && event.id <= bounds.head && at >= +from && at < +bounds.to
+    event.id > (bounds.after ?? 0) &&
+    event.id <= bounds.head &&
+    at >= +from &&
+    withinDailyCut(event.created_at, bounds.to)
   );
 }
 

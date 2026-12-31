@@ -1,6 +1,7 @@
 import { getOk } from "./commands.ts";
 import { asObject } from "./json.ts";
 import { learningDispatchGet } from "./learning-dispatch-create.ts";
+import { timestampMicros } from "./timestamp.ts";
 
 export const getLearning = (path: string) => getOk(learningDispatchGet, path);
 
@@ -21,7 +22,7 @@ async function eventPage(params: URLSearchParams, limit: number): Promise<Source
       !Number.isSafeInteger(id) ||
       id < 1 ||
       typeof created_at !== "string" ||
-      !Number.isFinite(Date.parse(created_at))
+      timestampMicros(created_at) === undefined
     ) {
       throw new Error("Dispatch returned an invalid source event");
     }

@@ -137,7 +137,10 @@ const defaults = (state.days ?? ['2026-12-30']).map((day) => ({
 if (command === 'tq') {
   assert.deepEqual(args.slice(0, 3), ['sql', '--format', 'JSONEachRow']);
   assert.equal(args.at(-1), '-');
-  assert.match(await input.text(), /FROM events\.dispatch_events_public/i);
+  const sql = await input.text();
+  assert.match(sql, /FROM events\.dispatch_events_public/i);
+  const [, upper] = /issued_at (<|<=) \{to:/.exec(sql) ?? [];
+  assert(upper, 'Missing event-store cutoff');
   const params = Object.fromEntries(args.filter((_, i) => args[i - 1] === '--param').map((value) => value.split('=')));
   const from = Date.parse(params.from.replace(' ', 'T') + 'Z');
   const to = Date.parse(params.to.replace(' ', 'T') + 'Z');
@@ -146,10 +149,11 @@ if (command === 'tq') {
   await save();
   const rows = (state.truncateStore ? [] : state.events ?? defaults).filter((row) =>
     !row.type && row.id > Number(params.after) && row.id <= Number(params.head) &&
-    (Number(params.after) > 0 || Date.parse(row.at) >= from) && Date.parse(row.at) < to)
+    (Number(params.after) > 0 || Date.parse(row.at) >= from) &&
+    (upper === '<=' ? Date.parse(row.at) <= to : Date.parse(row.at) < to))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id)
     .map((row) => ({
-      event_id: String(row.id), issued_at: row.at,
+      event_id: String(row.id), issued_at: new Date(Date.parse(row.at)).toISOString(),
       type: 'comment.created', project: row.project ?? 'CASE',
       issue_key: row.issue === undefined ? (row.project ?? 'CASE') + '-24' : row.issue ?? '',
       artifact_id: row.artifact ?? '', actor_kind: 'user', actor_id: owner, id: sourceId(row.id),

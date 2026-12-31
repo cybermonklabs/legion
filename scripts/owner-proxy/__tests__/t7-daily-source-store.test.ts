@@ -84,7 +84,7 @@ test.each([
   { event_id: "9007199254740993" },
   { event_id: "15" },
   { actor_id: "other@example.test" },
-  { issued_at: "2026-12-31 00:00:00.000" },
+  { issued_at: "2026-12-31 00:00:00.001" },
   { chose: "Preserve" },
 ])("rejects a malformed or out-of-capture store row %j", async (bad) => {
   await expect(decode([{ ...row, ...bad }])).rejects.toThrow();
@@ -99,6 +99,21 @@ test("detects a partial store read and a row tied to a different native issue", 
     assertDailySourceCoverage(stored, [{ ...event, issue_key: "CASE-9" }], bounds)
   ).toThrow();
   expect(() => assertDailySourceCoverage(stored, [], bounds)).toThrow();
+});
+
+test("requires the source at the cutoff and defers the next native microsecond", async () => {
+  const boundary = { ...event, created_at: "2026-12-31T00:00:00.000000Z" };
+  const deferred = { ...boundary, id: 14, created_at: "2026-12-31T00:00:00.000001Z" };
+  const boundaryRow = { ...row, issued_at: "2026-12-31 00:00:00.000" };
+  const stored = await decode([boundaryRow, { ...boundaryRow, event_id: "14" }]);
+
+  expect(dailySourceThrough([boundary, deferred], bounds.to, 14, 10)).toBe(13);
+  expect(() => assertDailySourceCoverage(stored, [boundary, deferred], bounds)).not.toThrow();
+  expect(() => assertDailySourceCoverage(new Map(), [boundary, deferred], bounds)).toThrow();
+  const settledRows = new Map(stored);
+  settledRows.delete(14);
+  expect(() => assertDailySourceCoverage(settledRows, [boundary, deferred], bounds)).not.toThrow();
+  expect(() => assertDailySourceCoverage(stored, [boundary], bounds)).toThrow();
 });
 
 test("keeps an authorization failure distinct from a jointly confirmed empty window", async () => {
@@ -208,7 +223,7 @@ test("uses the native standalone review reason and leaves a linked review to the
 
 test("keeps the cursor before the first deferred event even if a higher ID was written before midnight", () => {
   const prefix = { ...event, id: 11 };
-  const deferred = { ...event, id: 12, created_at: "2026-12-31T00:00:00Z" };
+  const deferred = { ...event, id: 12, created_at: "2026-12-31T00:00:00.000001Z" };
   expect(dailySourceThrough([event, deferred, prefix], bounds.to, 13, 10)).toBe(11);
   expect(dailySourceThrough([event, prefix], bounds.to, 13, 10)).toBe(13);
   expect(dailySourceThrough([deferred], bounds.to, 12, undefined)).toBeUndefined();

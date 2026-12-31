@@ -27,8 +27,8 @@ test("resumes at the completed cut across a skipped day and leaves the unsettled
   expect(run.after).toBe(40);
 
   const captured = [
-    { id: 41, created_at: "2026-12-30T14:00:00Z" },
-    { id: 42, created_at: "2026-12-31T08:57:00Z" },
+    { id: 41, created_at: "2026-12-31T08:57:00Z" },
+    { id: 42, created_at: "2026-12-31T08:57:00.000001Z" },
     { id: 43, created_at: "2026-12-31T08:56:59Z" },
   ];
   const through = dailySourceThrough(captured, run.to, 43, run.after);
@@ -163,7 +163,7 @@ function unexpectedFailure(_project: string, _ref: string, failure: unknown): ne
 
 test("reads a late direct owner edit from both exact versions and protects only its changed block", async () => {
   const earlyAndAlreadyRead = { ...lateOwnerEdit, id: 40 };
-  const afterTheCut = { ...lateOwnerEdit, id: 42, created_at: "2026-12-31T08:57:00Z" };
+  const afterTheCut = { ...lateOwnerEdit, id: 42, created_at: "2026-12-31T08:57:00.000001Z" };
   const afterTheHead = { ...lateOwnerEdit, id: 51 };
   const result = await collectDirectSpecEdits(
     [earlyAndAlreadyRead, lateOwnerEdit, afterTheCut, afterTheHead],
@@ -195,6 +195,20 @@ test("reads a late direct owner edit from both exact versions and protects only 
       },
     }),
   ]);
+
+  const atTheCut = { ...lateOwnerEdit, created_at: "2026-12-31T08:57:00Z" };
+  const boundary = await collectDirectSpecEdits(
+    [atTheCut, afterTheCut],
+    [spec],
+    owner,
+    bounds,
+    unexpectedFailure,
+    exactReads()
+  );
+  expect(boundary.words.map(({ eventId, at }) => ({ eventId, at }))).toEqual([
+    { eventId: 41, at: "2026-12-31T08:57:00Z" },
+  ]);
+  expect([...boundary.protectedBlocks]).toEqual([[artifact, new Set(["traffic"])]]);
 });
 
 test("does not attribute proxy, delegated, other-user, unverified or jointly authored edits to the owner", async () => {

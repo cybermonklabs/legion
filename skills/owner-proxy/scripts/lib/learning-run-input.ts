@@ -1,4 +1,11 @@
+import { timestampMicros } from "./timestamp.ts";
+
 const settleMargin = 10 * 60_000;
+
+export function withinDailyCut(value: string, to: Date): boolean {
+  const at = timestampMicros(value);
+  return at !== undefined && at <= BigInt(+to) * 1_000n;
+}
 
 export interface DailySourceCheckpoint {
   id: number;

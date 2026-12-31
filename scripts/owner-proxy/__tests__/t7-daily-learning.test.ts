@@ -938,7 +938,7 @@ test("daily learning offers to keep or revert a draft edit that landed after app
 test("daily run resumes a skipped day and protects the owner’s direct Spec wording", async () => {
   await withDailyLearningFixture(async (fixture) => {
     const spec = "891ed017-ac56-4ae6-9b40-65f4da98dd6b";
-    const first = { id: 12, at: "2026-12-29T23:00:00Z", text: "Keep an offline copy." };
+    const first = { id: 12, at: "2026-12-30T00:00:00Z", text: "Keep an offline copy." };
     const before = {
       number: 1,
       markdown: "Restore after switching traffic.\n",
@@ -954,7 +954,7 @@ test("daily run resumes a skipped day and protects the owner’s direct Spec wor
     const after = {
       number: 2,
       markdown: "Restore the verified backup before switching traffic.\n",
-      created_at: "2026-12-31T23:15:00Z",
+      created_at: "2027-01-01T00:00:00Z",
       authors: [{ kind: "user", id: "owner@example.test", proven: true }],
     };
     const late = {
@@ -979,6 +979,7 @@ test("daily run resumes a skipped day and protects the owner’s direct Spec wor
           type: "artifact.version",
           version: 2,
         },
+        { id: 15, at: "2027-01-01T00:00:00.000001Z", text: "Defer this new evidence." },
       ],
       crossSpecFromOwner: true,
     });
@@ -998,7 +999,7 @@ test("daily run resumes a skipped day and protects the owner’s direct Spec wor
         "from=2026-12-30 00:00:00.000",
         "to=2027-01-01 00:00:00.000",
         "after=12",
-        "head=14",
+        "head=15",
       ])
     );
     expect(await fixture.rows()).toContainEqual(

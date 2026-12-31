@@ -264,6 +264,7 @@ _SHARDS = {
     "daily_source_store": {
         "t7-daily-source-store": [
             "reconciles duplicate store deliveries with one exact native event",
+            "requires the source at the cutoff and defers the next native microsecond",
             "detects a partial store read and a row tied to a different native issue",
             "keeps an authorization failure distinct from a jointly confirmed empty window",
             "admits a direct answer and excludes the proxy's exact receipt, a delegated actor and a learning ask",
@@ -273,7 +274,7 @@ _SHARDS = {
             {"event_id": "9007199254740993"},
             {"event_id": "15"},
             {"actor_id": "other@example.test"},
-            {"issued_at": "2026-12-31 00:00:00.000"},
+            {"issued_at": "2026-12-31 00:00:00.001"},
             {"chose": "Preserve"},
         ]],
     },
