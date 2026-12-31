@@ -2,6 +2,8 @@ package agentrun_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -106,4 +108,32 @@ func TestMsgReview3GoodEndSurvivesEightDaysBeforeClaim(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestMsgReview3SavedGoodEndSurvivesAWriterFileFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }
+		claims := filepath.Join(r.dir, "writers.jsonl")
+		if err := os.Mkdir(claims, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		v := r.viewAs(ana, "write")
+		v.ended(v.prompt("saved-id", "Keep this fact."), `{"stopReason":"end_turn"}`)
+		v.wantStates("saved-id", "saved")
+		pass(time.Minute)
+		r.dies()
+		if err := os.Remove(claims); err != nil {
+			t.Fatal(err)
+		}
+		pass(8 * 24 * time.Hour)
+		r.dies()
+		v = r.viewAs(ana, "write")
+		v.ended(v.prompt("saved-id", "Keep this fact."), `{"stopReason":"end_turn"}`)
+		pass(time.Minute)
+		t.Logf("saved before the writer file worked; prompts=%q", r.prompts())
+		if len(r.prompts()) != 1 {
+			t.Fatal("a message with a saved good-end proof was sent again after writer recovery")
+		}
+	})
 }
