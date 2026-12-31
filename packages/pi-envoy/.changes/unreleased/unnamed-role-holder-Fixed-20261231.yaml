@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When the listener refuses a role without saying which session holds it, Oh My
+  Pi now treats that as a refusal and tells the agent that another session holds
+  the role. Until now it counted as an error of the listener.
+time: 2026-12-31T22:32:00Z
+custom:
+    Issue: INFRA-8612
