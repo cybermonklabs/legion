@@ -103,7 +103,7 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 	}
 	st := outboxTreeStore(t, pool, issue.Key)
 	if _, err := st.PutClaim(ctx, supervise.Claim{Token: planner, Project: board.project, Issue: issue.Key, Tree: issue.Key,
-		Role: claim.RolePlanner, State: supervise.StateWorking, Generation: 2, ServingGeneration: 1, TreeEpoch: 1,
+		Role: claim.RolePlanner, State: supervise.StateWorking, Generation: 2, ServingGeneration: 1,
 		Session: "ses-model-counts", SessionFile: "/tmp/ses-model-counts.jsonl", Locator: &runtime.Locator{
 			Runtime: runtime.RuntimeTmux, Claim: planner, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
 		}}); err != nil {

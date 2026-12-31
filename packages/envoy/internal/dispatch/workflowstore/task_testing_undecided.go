@@ -51,7 +51,7 @@ func (w *TaskWorkflow) TestingWaitOf(a *TaskAttempt, placement *report.Placement
 			}
 		}
 		for _, id := range ids {
-			if waiting, _ := testingCheckVerdicts(set, []string{id}); waiting && !slices.Contains(wait.Undecided, id) {
+			if waiting, _, _ := testingCheckVerdicts(set, []string{id}); waiting && !slices.Contains(wait.Undecided, id) {
 				wait.Undecided = append(wait.Undecided, id)
 			}
 		}

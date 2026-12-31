@@ -79,7 +79,7 @@ func checkSharedStepSnapshot(t *testing.T, proveCoverage bool) {
 	}
 	st := outboxTreeStore(t, pool, issue.Key)
 	if _, err := st.PutClaim(ctx, supervise.Claim{Token: planner, Project: board.project, Issue: issue.Key, Tree: issue.Key,
-		Role: claim.RolePlanner, State: supervise.StateWorking, Generation: generation, ServingGeneration: 1, TreeEpoch: 1,
+		Role: claim.RolePlanner, State: supervise.StateWorking, Generation: generation, ServingGeneration: 1,
 		Session: session, SessionFile: "/tmp/" + session + ".jsonl", Locator: &runtime.Locator{
 			Runtime: runtime.RuntimeTmux, Claim: planner, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
 		}}); err != nil {

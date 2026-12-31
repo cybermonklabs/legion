@@ -204,7 +204,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 			if !valid {
 				continue
 			}
-			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failed); err != nil {
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failed, workflowstore.TestingResult{}); err != nil {
 				return err
 			}
 			continue
