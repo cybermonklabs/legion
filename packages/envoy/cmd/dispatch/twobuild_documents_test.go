@@ -571,6 +571,11 @@ func (m blockManifest) readsLinkedImages() bool {
 	})
 }
 
+func (p *dispatchProcess) createImageLinks(t *testing.T, on bool) {
+	t.Helper()
+	p.call(t, http.MethodPut, "/api/v1/artifacts/_test/create-staged", fmt.Sprintf(`{"on":%t,"image_links_only":true}`, on), http.StatusNoContent)
+}
+
 const linkedImagesCorpus = "linked-images.md"
 
 //nolint:paralleltest // it runs both builds' processes at once with no slots reserved (dispatchSlots.reserve), as only a test that runs alone may: its second start calls t.Setenv (requireRunsAlone).
@@ -580,6 +585,7 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	builds.startCurrent(t, nil)
 	sides := builds.documentSides(t)
 	previous, current := sides[0], sides[1]
+	current.process.createImageLinks(t, true)
 	keepsTheLink := previous.manifest.readsLinkedImages()
 	project := uniqueProjectKey(t, "LIM")
 	current.process.createProject(t, project, "Pictures across two builds")

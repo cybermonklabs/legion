@@ -276,6 +276,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 		return nil, supported, err
 	}
 	*budget = trial
+	dropNewImageLinks(rows, doc, budget)
 	alignTableRows(rows, table.Children[0])
 
 	out := cloneNode(doc)

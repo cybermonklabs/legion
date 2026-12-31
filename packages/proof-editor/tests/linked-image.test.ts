@@ -8,9 +8,10 @@ import { createAskMark } from "../src/dispatch-marks.js";
 import type { DocumentJSON } from "../src/document-json";
 import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { imageLinksCreatedSchema, serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { withMarksEditor } from "./marks-editor";
-import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
+import { typeText, withMarksEditor } from "./marks-editor";
+import { cellHolding, pasteHtml, pastePlainText, placeCaret, withHTMLElementGlobal } from "./paste";
 
 const LINKED = "[![x](i.png)](https://u.com)\n";
 const LINKED_WITH_TITLES = '[![x](i.png "t")](https://u.com "lt")\n';
@@ -200,6 +201,89 @@ test("an HTML copy and paste of the editor's own linked image keeps its link and
       expect(handle.getMarkdown()).toBe(source);
     });
   }
+});
+
+const PASTED_ANCHOR = '<a href="https://u.com" title="lt"><img src="i.png" alt="x" title="t"></a>';
+
+for (const { creates, blockSchema } of [
+  { blockSchema: serverBlockSchema, creates: false },
+  { blockSchema: imageLinksCreatedSchema, creates: true },
+]) {
+  const stored = creates ? "keeps the link" : "stores the picture without its link";
+  for (const [name, paste] of [
+    ["text", (view: EditorView) => pastePlainText(view, LINKED_WITH_TITLES)],
+    ["HTML", (view: EditorView) => pasteHtml(view, PASTED_ANCHOR)],
+    [
+      "HTML of the editor's own",
+      (view: EditorView) =>
+        pasteHtml(
+          view,
+          '<p data-pm-slice="1 1 []"><img src="i.png" alt="x" title="t" data-link="javascript:alert(1)" data-link-title="lt"></p>'
+        ),
+    ],
+  ] as const) {
+    test(`a paste of ${name} with a linked image ${stored} where the manifest ${creates ? "creates" : "does not create"} it`, async () => {
+      await withMarksEditor(
+        "",
+        ({ view }) => {
+          withHTMLElementGlobal(() => paste(view));
+          const pasted = images(view.state.doc);
+          expect(pasted).toHaveLength(1);
+          expect(pasted[0].attrs).toMatchObject({ alt: "x", src: "i.png", title: "t" });
+          expect([linkOf(pasted[0]) !== null, pasted[0].attrs.linkTitle]).toEqual([
+            creates,
+            creates ? "lt" : null,
+          ]);
+        },
+        { blockSchema }
+      );
+    });
+  }
+}
+
+test("a paste into a table cell stores a linked image without its link where the manifest does not create it", async () => {
+  for (const [blockSchema, link] of [
+    [serverBlockSchema, null],
+    [imageLinksCreatedSchema, "https://u.com"],
+  ] as const) {
+    await withMarksEditor(
+      "| head |\n| --- |\n| body |\n",
+      ({ view }) => {
+        placeCaret(view, cellHolding(view.state.doc, "body") + 2);
+        withHTMLElementGlobal(() =>
+          pasteHtml(view, `<table><tr><td>${PASTED_ANCHOR}</td></tr></table>`)
+        );
+        expect(images(view.state.doc).map(linkOf)).toEqual([link]);
+      },
+      { blockSchema }
+    );
+  }
+});
+
+test("a stored text that the page loads keeps an image's link that the manifest does not create yet, and so does the text it saves", async () => {
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setMarkdown(LINKED_WITH_TITLES);
+      expect(images(view.state.doc).map(linkOf)).toEqual(["https://u.com"]);
+      expect(handle.getMarkdown()).toBe(LINKED_WITH_TITLES);
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
+test("typing beside an image whose link the document holds keeps the link that the manifest does not create yet", async () => {
+  await withMarksEditor(
+    `Before ${LINKED_WITH_TITLES}`,
+    ({ handle, view }) => {
+      placeCaret(view, 1);
+      typeText(view, "Typed. ");
+      withHTMLElementGlobal(() => pastePlainText(view, "Pasted. "));
+      expect(view.state.doc.textContent).toStartWith("Typed. Pasted.");
+      expect(handle.getMarkdown()).toEndWith(`Before ${LINKED_WITH_TITLES}`);
+    },
+    { blockSchema: serverBlockSchema }
+  );
 });
 
 test("an HTML paste of a rendered README's linked image keeps the anchor's link and no link mark", async () => {
