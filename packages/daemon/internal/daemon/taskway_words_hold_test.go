@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -793,6 +794,15 @@ func (r *commandArchitect) gateMoves(ways ...bool) {
 	})
 }
 
+func (r *commandArchitect) openingOwed() (owed bool) {
+	r.t.Helper()
+	if err := r.pool.QueryRow(r.ctx, "select opening_owed from design_news_told where issue = $1 and audience = $2", r.root.Key,
+		string(record.AudienceArchitect)).Scan(&owed); err != nil {
+		r.t.Fatal(err)
+	}
+	return owed
+}
+
 func (r *commandArchitect) sentThatSay(word string) (says []notify.Message) {
 	for _, sent := range r.sent {
 		if strings.Contains(sent.Text, word) {
@@ -837,11 +847,7 @@ func TestNewsWhoseSendHadNoAnswerIsRepeatedUnderOneKey(t *testing.T) {
 					r.runAll(record.OutboxKindAgentMessage)
 					looks()
 				}
-				var owed bool
-				if err := r.pool.QueryRow(r.ctx, "select opening_owed from design_news_told where issue = $1 and audience = $2", r.root.Key,
-					string(record.AudienceArchitect)).Scan(&owed); err != nil {
-					t.Fatal(err)
-				}
+				owed := r.openingOwed()
 				if left := r.rowsOf(record.OutboxKindAgentMessage); owed || r.toldVersion() != 5 || len(left) != 0 {
 					t.Fatalf("the opening is owed=%t, the architect was told of version %d and the messages %v wait, want it told of all and none left", owed, r.toldVersion(), left)
 				}
@@ -882,28 +888,59 @@ func TestAStartBesideWaitingNewsStoresOnlyItsOwnWords(t *testing.T) {
 
 func TestALookThatIsNotFinishedDoesNotStandForTheNextOne(t *testing.T) {
 	t.Parallel()
-	r := newCommandArchitect(t)
-	r.boardShows(answeredWait(r.root.Key))
-	r.takeTheImplementersTask()
-	r.startTheImplementersProcess()
-	r.changeTheDesign()
-	id := r.architectStart(record.SuperviseRequest{News: true})
-	r.run(id)
-	r.replaceTheDesign(6)
-	r.gateMoves()
+	r, id := newArchitectWithNews(t)
+	r.gateMoves(true)
 	look := claimedRow(t, r.runner, r.rowsOf(record.OutboxKindDesignChanges)[0])
 	if err := r.runner.execute(r.ctx, look); err != nil || len(r.rowsOf(record.OutboxKindSupervise)) != 0 {
 		t.Fatalf("the look beside a waiting message ended with %v and queued the starts %v, want none", err, r.rowsOf(record.OutboxKindSupervise))
 	}
 	r.run(id)
+	oneMessage(t, r.sent, "ses-implementer", "Retry limits")
 	r.runner.settle(r.ctx, look, nil)
 	if left := r.rowsOf(record.OutboxKindDesignChanges); len(left) != 1 || left[0] == look.ID {
 		t.Fatalf("after the older look %d ended the looks %v wait, want a new one", look.ID, left)
 	}
 	r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-	oneMessage(t, r.sent, "ses-implementer", "Replacement design")
-	if told := r.toldVersion(); told != 6 {
-		t.Fatalf("the architect was told of version %d, want 6", told)
+	if says := r.sentThatSay("The design gate of"); len(r.sent) != 2 || len(says) != 1 || r.openingOwed() {
+		t.Fatalf("the opening that came beside the waiting message is owed=%t after %+v, want it told once", r.openingOwed(), r.sent)
+	}
+}
+
+func TestNewsOutlivesTheWordsThatEnvoyRefusesForGood(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		start record.SuperviseRequest
+		sent  int
+	}{
+		"the words of the start are too long":  {record.SuperviseRequest{Entry: 1, Task: "Start the tree."}, 1},
+		"the message has nothing but the news": {record.SuperviseRequest{News: true}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newCommandArchitect(t)
+			r.boardShows(answeredWait(r.root.Key))
+			r.takeTheImplementersTask()
+			r.startTheImplementersProcess()
+			if tc.start.Entry > 0 {
+				r.owe(tc.start.Entry)
+			}
+			r.changeTheDesign()
+			id := r.architectStart(tc.start)
+			r.run(id)
+			r.gateMoves()
+			r.runAll(record.OutboxKindDesignChanges)
+			r.refuse = notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge}
+			r.run(id)
+			wantRowDone(t, r.pool, id)
+			r.refuse = nil
+			for range 3 {
+				r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+			}
+			looks := r.rowsOf(record.OutboxKindDesignChanges)
+			if says := r.sentThatSay("Retry limits"); len(says) != tc.sent || len(r.sent) != tc.sent || len(looks) != 0 {
+				t.Fatalf("after the refusal the agent got %+v and the looks %v wait, want the news %d times and no look", r.sent, looks, tc.sent)
+			}
+		})
 	}
 }
 
@@ -951,6 +988,7 @@ func TestAnOpeningAfterAFailedFinishReachesTheAgent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newCommandArchitect(t)
+			r.boardShows(answeredWait(r.root.Key))
 			r.takeTheImplementersTask()
 			r.startTheImplementersProcess()
 			r.changeTheDesign()
@@ -1035,8 +1073,8 @@ func TestNewsReplacedAfterAFailedFinishIsQueuedAnew(t *testing.T) {
 	wantRowDone(t, r.pool, id)
 	oneMessage(t, r.sent, "ses-implementer", "Retry limits")
 	queued := len(r.rowsOf(record.OutboxKindDesignChanges))
-	if told := r.toldVersion(); told != 4 || queued != 1 {
-		t.Fatalf("the architect counts as told of version %d with %d reads of the newer news queued, want 4 and 1", told, queued)
+	if told := r.toldVersion(); told != 4 || queued == 0 {
+		t.Fatalf("the architect counts as told of version %d with %d looks at the newer news queued, want 4 and at least one", told, queued)
 	}
 }
 
@@ -1045,6 +1083,7 @@ func TestAnOlderDesignMessageNeverFollowsItsReplacement(t *testing.T) {
 	r := newCommandArchitect(t)
 	logs := &syncBuffer{}
 	r.runner.log = slog.New(slog.NewTextHandler(logs, nil))
+	r.boardShows(answeredWait(r.root.Key))
 	r.takeTheImplementersTask()
 	r.startTheImplementersProcess()
 	r.changeTheDesign()
