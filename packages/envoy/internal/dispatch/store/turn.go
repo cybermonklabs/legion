@@ -364,6 +364,9 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 			take = tx.try
 		}
 		if err := take(ctx, tx.Tx, batch, known[start].mode); err != nil {
+			if inLine && errors.Is(err, errTurnBusy) {
+				tx.elsewhere = batch[0]
+			}
 			return err
 		}
 		start = end
@@ -386,13 +389,13 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, locks []turnLock, 
 		QueueLockWait(batch, "", statement, args...)
 	}
 	err := SendBatch(ctx, tx, batch)
-	if limited && ReadSQLState(err).Is(pgerrcode.QueryCanceled) && ctx.Err() == nil {
-		return w.expired(locks[0])
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled):
+		return errTurnBusy
 	}
-	if err != nil {
-		return fmt.Errorf("wait in line for %s: %w", locks[0].name(), err)
-	}
-	return nil
+	return fmt.Errorf("wait in line for %s: %w", locks[0].name(), err)
 }
 
 func turnStatement(locks []turnLock, mode turnMode) (string, []any) {
