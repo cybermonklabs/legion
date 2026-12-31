@@ -5,6 +5,7 @@
     "audit-read": false,
     "broker-wake": true,
     "capture-read": false,
+    "connection-cut": false,
     "consumer-age": false,
     "consumer-drill": false,
     "daemon": false,

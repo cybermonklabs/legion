@@ -1,0 +1,20 @@
+# nats-path-line-pod-clusters-call-without-its-token: the wait for the broker's own token does not count for a call to the cluster of the pods.
+# package: ./internal/cipher/podperson/
+# must fail: TestTheTimeOfEachCallCountsForItsRequest
+--- a/packages/envoy/internal/cipher/podperson/apiserver.go
++++ b/packages/envoy/internal/cipher/podperson/apiserver.go
+@@ -122,12 +122,12 @@
+ }
+ 
+ func (a *APIServer) call(ctx context.Context, method, path string, body []byte, who string, out any) error {
+-	began := time.Now()
+-	defer func() { answer.FromContext(ctx).NotePodClusterCall(time.Since(began)) }()
+ 	bearer, err := a.Source.Token()
+ 	if err != nil || bearer.AccessToken == "" {
+ 		return fmt.Errorf("%w: the broker's account gave no token for %s", ErrClusterUnavailable, who)
+ 	}
++	began := time.Now()
++	defer func() { answer.FromContext(ctx).NotePodClusterCall(time.Since(began)) }()
+ 	var reader io.Reader
+ 	if body != nil {
+ 		reader = bytes.NewReader(body)

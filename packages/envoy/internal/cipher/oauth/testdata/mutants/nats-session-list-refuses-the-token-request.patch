@@ -12,4 +12,4 @@
 +	}
  	if err != nil {
  		if ctx.Err() == nil {
- 			slog.Error("broker: a token request could not be told its session's mail path", "session", claims.Session, "error", err)
+ 			slog.Error("broker: a token request could not be told its session's mail path", append([]any{"session", claims.Session, "error", err}, unreadFields(ctx, err)...)...)
