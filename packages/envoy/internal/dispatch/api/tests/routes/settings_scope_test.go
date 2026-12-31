@@ -134,10 +134,12 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		}
 	}
 	noSetup := func(*testing.T, *testserver.ControllerAPIRig) {}
-	noSource := func(t *testing.T, rig *testserver.ControllerAPIRig) {
-		t.Helper()
-		if removed := rig.AsPerson(t, http.MethodDelete, v1+"/architecture-sources/legion/arch", nil); removed.Code != http.StatusNoContent && removed.Code != http.StatusNotFound {
-			t.Fatalf("the person's removal of the source: status=%d body=%s", removed.Code, removed.Body.String())
+	noSource := func(path string) func(*testing.T, *testserver.ControllerAPIRig) {
+		return func(t *testing.T, rig *testserver.ControllerAPIRig) {
+			t.Helper()
+			if removed := rig.AsPerson(t, http.MethodDelete, path, nil); removed.Code != http.StatusNoContent && removed.Code != http.StatusNotFound {
+				t.Fatalf("the person's DELETE %s: status=%d body=%s", path, removed.Code, removed.Body.String())
+			}
 		}
 	}
 	branch := map[string]any{"branch": "main"}
@@ -160,9 +162,9 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		{settingsWrite{"v2 default assignee", http.MethodPatch, v2, map[string]any{"default_assignee": apitest.BrokerTestPerson}, http.StatusOK}, noSetup, v2Project + "default_assignee"},
 		{settingsWrite{"v2 proven sessions on", http.MethodPatch, v2, map[string]any{"proven_sessions": true}, http.StatusOK}, person(http.MethodDelete, v1+"/proven-sessions", nil, http.StatusOK), v2Project + "proven_sessions"},
 		{settingsWrite{"v2 proven sessions off", http.MethodPatch, v2, map[string]any{"proven_sessions": false}, http.StatusOK}, person(http.MethodPut, v1+"/proven-sessions", nil, http.StatusOK), v2Project + "proven_sessions"},
-		{settingsWrite{"v2 architecture source", http.MethodPut, v2 + "/architecture-sources/legion/arch", branch, http.StatusOK}, noSource, put + v2Source},
+		{settingsWrite{"v2 architecture source", http.MethodPut, v2 + "/architecture-sources/legion/arch", branch, http.StatusOK}, noSource(v2 + "/architecture-sources/legion/arch"), put + v2Source},
 		{settingsWrite{"v2 architecture source removal", http.MethodDelete, v2 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v1+"/architecture-sources/legion/arch", branch, http.StatusOK), del + v2Source},
-		{settingsWrite{"v2 spec source", http.MethodPut, v2 + "/spec-sources/legion/arch", branch, http.StatusOK}, noSetup, put + v2SpecSource},
+		{settingsWrite{"v2 spec source", http.MethodPut, v2 + "/spec-sources/legion/arch", branch, http.StatusOK}, noSource(v2 + "/spec-sources/legion/arch"), put + v2SpecSource},
 		{settingsWrite{"v2 spec source removal", http.MethodDelete, v2 + "/spec-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v2+"/spec-sources/legion/arch", branch, http.StatusOK), del + v2SpecSource},
 	}
 }
