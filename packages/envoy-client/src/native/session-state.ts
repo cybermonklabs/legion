@@ -215,6 +215,11 @@ export interface Session {
    * once the recovery is stored, and holds back every list but one that the mail waits for.
    */
   readonly lost: { readonly tries: number; readonly pace?: Pace };
+  /**
+   * @internal The answered lists in a row that named removals in `saved`, and the newest notice of the last of them. Their
+   * pause holds back a list that goes for newer notices alone.
+   */
+  readonly confirming: { readonly tries: number; readonly newest: number; readonly pace?: Pace };
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;

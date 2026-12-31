@@ -17,7 +17,7 @@ import {
   withoutTopics,
 } from "./follows";
 import { isNamedByOther, newRemovals, stillTold, type ToldRemovals } from "./removals";
-import { chain, type PendingChange, withWhole, wordsOnceSaved } from "./session-changes";
+import { chain, ownFollow, type PendingChange, withWhole, wordsOnceSaved } from "./session-changes";
 import { isOwnName } from "./session-names";
 import {
   endsMark,
@@ -33,6 +33,7 @@ import {
   type SessionNews,
   type TakenOff,
   type TopicChange,
+  toldOn,
   withTopics,
 } from "./session-news";
 import { projectsBack, queueListNews, takeLacks, takeOtherList } from "./session-projects";
@@ -351,7 +352,7 @@ function settle(
     if (open?.kind === "follow")
       changes.set(topic, { ...open, until: Math.max(until, open.until ?? until) });
     if (isOver(topic) || wordsOnceSaved(state, topic).length > 0) continue;
-    const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
+    const word = ownFollow(list.list_id, topic);
     made.push(word);
     changes.set(topic, { ...word, until, before: [] });
   }
@@ -414,7 +415,8 @@ function differences(
   const again = [...(addsBack ? state.changes.keys() : [])]
     .filter((topic) => isAdding(topic) && !now.has(topic) && !removedNow.has(topic))
     .filter((topic) => before.has(topic) || wordsOnceSaved(state, topic).some(isOfKnownTopic));
-  const gone = [...before].filter(
+  const promised = [...toldOn(state)].filter((topic) => saved.has(topic));
+  const gone = [...new Set([...before, ...promised])].filter(
     (topic) =>
       !now.has(topic) &&
       !explained.has(topic) &&

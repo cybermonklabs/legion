@@ -39,6 +39,7 @@ export class WishJudge {
   #due = nothingDue();
   #wishes: readonly TopicChange[] = [];
   readonly #settled = new Set<string>();
+  readonly #made = new Set<string>();
   readonly #unsaved = new Map<number, Unsaved>();
   readonly #refusals = new Map<string, SessionTopicRefusal>();
   readonly #waits = new Map<string, Wait>();
@@ -81,8 +82,25 @@ export class WishJudge {
     return this.open.filter((wish) => wish.topic === topic).at(-1);
   }
 
+  /** @internal The topics that the session had before and whose newest word is a follow that waits. A whole list has to name them. */
+  get known(): readonly string[] {
+    return [...new Set(this.open.map(({ topic }) => topic))].filter((topic) => {
+      const words = this.open.filter((wish) => wish.topic === topic);
+      const last = words.map(({ kind }) => kind).lastIndexOf("unfollow");
+      return (
+        !this.isRemovalUnsaved(topic) &&
+        words.slice(last + 1).some((wish) => isMarkedFollow(wish) || this.#made.has(wish.id))
+      );
+    });
+  }
+
   isRemovalUnsaved(topic: string): boolean {
     return [...this.#unsaved.values()].some(({ off }) => off.includes(topic));
+  }
+
+  /** @internal A waiting save tells the topic as followed again. */
+  isToldOn(topic: string): boolean {
+    return [...this.#unsaved.values()].some(({ back }) => back.includes(topic));
   }
 
   #goes(by: (wait: Wait) => number): boolean {
@@ -130,7 +148,11 @@ export class WishJudge {
     for (const topic of topics) this.#refusals.delete(topic);
   }
 
-  carries({ add, remove, whole }: ListCall, last?: Sent, given?: ReadonlySet<string>): Carried {
+  carries(
+    { add, remove, whole }: ListCall,
+    last: Sent | undefined,
+    { given, saved }: { readonly given?: ReadonlySet<string>; readonly saved: readonly string[] }
+  ): Carried {
     const wishes = new Set<string>();
     const newer = new Set<string>();
     const takes = (kind: TopicChange["kind"], topic: string, before?: readonly string[]): void => {
@@ -142,8 +164,10 @@ export class WishJudge {
       const isRepeated = before?.includes(topic) === true;
       for (const { id } of own) (!isRepeated || last?.wishes.has(id) ? wishes : newer).add(id);
     };
-    if (whole && given === undefined) return { wishes, newer };
-    for (const topic of add) takes("follow", topic, last?.call.add);
+    const isRemembered = whole && given === undefined;
+    for (const topic of add)
+      if (!isRemembered || (this.known.includes(topic) && !saved.includes(topic)))
+        takes("follow", topic, last?.call.add);
     for (const topic of remove) takes("unfollow", topic, last?.call.remove);
     return { wishes, newer };
   }
@@ -161,7 +185,10 @@ export class WishJudge {
   ): void {
     const isRemembered = call.whole && given === undefined;
     const waits = new Set(later?.topics);
-    if (!isRemembered) for (const topic of call.add) this.#waits.delete(topic);
+    const isCarried = (topic: string): boolean =>
+      this.waiting.some((wish) => wish.topic === topic && wishes.has(wish.id));
+    const added = isRemembered ? call.add.filter(isCarried) : call.add;
+    for (const topic of added) if (!isRemembered || !waits.has(topic)) this.#waits.delete(topic);
     for (const topic of waits) {
       explained.add(topic);
       const ms = named(later?.retry_after_ms ?? 0);
@@ -188,8 +215,7 @@ export class WishJudge {
       const isUnasked = !call.add.includes(topic) || (isRemembered && hasSaved(topic));
       if (isUnasked && this.newest(topic) === undefined) this.#due.created.add(topic);
     }
-    if (isRemembered) return;
-    for (const topic of [...call.add, ...call.remove]) {
+    for (const topic of [...added, ...call.remove]) {
       const carried = this.waiting.filter((wish) => wish.topic === topic && wishes.has(wish.id));
       if (this.open.some(({ id }) => carried.some((wish) => wish.id === id))) explained.add(topic);
       if (waits.has(topic)) continue;
@@ -210,6 +236,7 @@ export class WishJudge {
 
   hears({ id, news }: NewsEntry, off: readonly string[]): void {
     this.#wishes = [...(news.changes ?? []), ...this.#wishes];
+    for (const made of news.changes ?? []) this.#made.add(made.id);
     for (const answered of news.answered) this.#settled.add(answered);
     this.#unsaved.set(id, { off, back: news.takenOn.map(({ topic }) => topic) });
     for (const refusal of news.refused) this.#refusals.set(refusal.topic, refusal);
