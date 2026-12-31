@@ -76,6 +76,7 @@ type outbox struct {
 	readRunReport         func(context.Context, string, record.RunReportRead) error
 	readAffectedIssue     func(context.Context, string) error
 	wakeFoldTasks         func(string)
+	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
@@ -3188,7 +3189,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
-		if checkerStart(payload) && (issue.StoppedBy != "" || record.VerificationParked(issue)) {
+		if checkerStart(payload) && !record.CheckerStartsIn(issue) {
 			r.log.Info("outbox checker start of a stopped or parked issue; finished without acting", "row", row.ID,
 				"issue", issue.Key, "status", issue.Status, "stopped_by", issue.StoppedBy, "role", payload.Role, "look", payload.CheckLook)
 			return r.owedRowDropped(ctx, issue.Key, payload)
@@ -3419,10 +3420,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				if err := machine.Handle(ctx, startRetry(token, payload, work, row.ID)); err != nil {
 					brought = fmt.Errorf("retry claim %s: %w", token, err)
 				}
-			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
+			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload),
+				CallerRetriesAdmission: payload.RuleResume}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateLaunching:
+			if payload.RuleResume && payload.Readmission == nil {
+				brought = machine.SpawnAdmissionWait()
+				break
+			}
 			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 				break
 			}
@@ -3531,7 +3537,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held, stoppable := claimToStop(machine)
-		if !stoppable {
+		if !stoppable && held.State != supervise.StateQueued {
 			return nil
 		}
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {

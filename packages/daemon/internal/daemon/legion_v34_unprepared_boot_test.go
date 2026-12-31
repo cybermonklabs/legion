@@ -858,7 +858,11 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 					http.Error(w, "the launch does not name its prepared placement", http.StatusConflict)
 					return
 				}
-				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: placement})
+				confirmation := report.Confirmation{Placement: placement}
+				if r.URL.Query().Get("report_write_route") == report.DurableWriteRoute {
+					confirmation.ReportWriteRoute = report.DurableWriteRoute
+				}
+				writeOutsideTaskTestJSON(t, w, confirmation)
 				return
 			}
 			http.Error(w, "fixture records the launch request", http.StatusConflict)

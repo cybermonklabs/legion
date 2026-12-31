@@ -77,6 +77,7 @@ When you change the action, also compare the SHA-256 of two builds with no cache
 A PostgreSQL service of a test with `size = "small"` keeps its data and log in a private directory under `/dev/shm` when there is room for its reservation: 512 MiB, or 2,048 MiB for `postgres_large`.
 A service can also set `medium_shm_mib` to use `/dev/shm` for tests with `size = "medium"` when there is room for that reservation.
 `postgres_dispatch` reserves 2,048 MiB for a medium test.
+`postgres_dispatch_disk` is `postgres_dispatch` without that reservation, so it keeps a medium test's files in the test's directory: name it for a medium test whose databases can pass twice 2,048 MiB, as those of `dispatch_full_margin_memory_test` do.
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
 The service keeps its files in the test's directory when `/dev/shm` cannot fit its reservation, when the test has no reservation for its size, or when `TEST_TMPDIR` is already in memory.
 The launcher stops a service in `/dev/shm` if its files exceed twice its reservation, which fails its test.
@@ -96,7 +97,7 @@ A server gets its room where the free space of `/dev/shm` still holds it after e
 The servers that run there share the directory `/dev/shm/legion-test-servers-<uid>`: each has a folder `<MiB>.<random>` in it, and the launcher of that server holds a lock on it.
 The launchers count and take room under the lock of the directory, so of two that start together only one can take the last of it.
 Without room, the launcher logs why in one line and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
-A container has 64 MiB of `/dev/shm` by default, room for one or two such servers and for none of `clickhouse_volume_timeline`; give a remote run of many of these targets more, for example `--shm 8Gi` with `$LEGION_REMOTE_TEST`.
+A container has 64 MiB of `/dev/shm` by default, room for one or two such servers and for none of `clickhouse_volume_timeline` or `clickhouse_volume_timeline_held`; give a remote run of many of these targets more, for example `--shm 8Gi` with `$LEGION_REMOTE_TEST`.
 Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay there.
 Both routes use the same replicated fixture and table settings.
 The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
@@ -104,7 +105,7 @@ Put a test on such a service only where its server's directory stays under the r
 A statement that finds no space there fails with exception 243 (`NOT_ENOUGH_SPACE`) or 75 (`No space left on device`), and so does its test.
 The room also has to hold what the test's largest insert reserves: before ClickHouse writes a block, it reserves free space in the store's filesystem for the block at its uncompressed size, and then about as much again for a projection that holds all the inserted columns.
 Where less is free, it refuses the insert (`Cannot reserve ..., not enough space`), however little the files would take.
-`clickhouse_volume_timeline` has the largest room, 512 MiB, and also serves the two tests that fill `events.github_deliveries` with one insert: with its projection that insert reserves up to 398 MiB, and the files of those tests take about 25 MiB.
+`clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` have the largest room, 512 MiB; the first also serves the two tests that fill `events.github_deliveries` with one insert: with its projection that insert reserves up to 398 MiB, and the files of those tests take about 25 MiB.
 Where less than 4 MiB of `/dev/shm` is free at a server's end, the launcher's line in the test's log says so, with what that server used of its room.
 These files are memory, so the target's `resources:memory` tag has to cover the room beside the server's own limit.
 The health check follows the test directory's restore marker to the memory-backed data directory.
@@ -126,12 +127,14 @@ The checks catch that growth and a collection outside the expected ones; they do
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 They restore nothing else outside `events`, so a check of what a migration makes there, such as a settings profile, always finds none.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
-`clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`.
+`clickhouse_claims`, `clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use `//bazel/clickhouse:state_migrated`.
 `clickhouse_before_phase_session_end`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
-A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`.
-So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
+A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`, or its service also names the state in `TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE` (with the state in the service's `data`).
+Then a later `Start` on one server clears the store and restores the same backup and startup file (`telemetrytest.RestoreStore`), so each test of the target starts from the store the first one got; `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` do this.
+A store on two replicas is always cleared and migrated again.
+So a test saves that time where it is the first of its target to start the store, where the tests of the target share one store, or where its service names its backup.
 Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
 On a busy disk, a server that reads the executable one page at a time for its integrity check can spend most of the test waiting for it.
 After eight seconds the launcher tells the readers to stop and gives them one second to exit before it kills them.
@@ -181,6 +184,10 @@ The restorer resumes merges before publishing readiness.
 The restore uses ClickHouse's own refresh pause while loading tables and leaves the running service's startup pause off.
 Tests that reset the database can then create enabled refresh views.
 A successful `SYSTEM WAIT VIEW` does not show that a disabled view ran; the test helper checks that the view is enabled, and consumers check the resulting rows.
+`clickhouse_volume_timeline_held` keeps that startup pause on (`CLICKHOUSE_HOLD_VIEWS` in `bazel/clickhouse/BUILD.bazel`), so every refreshable view stays held from the server's start through each restore, and it gives its tests `TELEMETRY_CLICKHOUSE_HOLDS_VIEWS`.
+Its restore (`storestate -restore -hold-views`, `telemetrytest.RestoreHeldFixture`) starts no view: it runs each snapshot view of the startup file once, as it starts it, holds it again, and fails unless every view is held at its end.
+A test on it names each view it refreshes (`needViews` in `telemetry/timeline_stored_test.go`), and its first refresh of a view starts that view; the views it does not name stay held, and the test helper refuses them.
+A held view that has never run runs as it starts, whatever its schedule, so the start cannot come before that first refresh without one refresh more.
 The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
 After that extraction, the fixture builder rejects values at or after its start time in timestamp and date fields stored in active `events` parts from the MergeTree engine family.
 It compares `DateTime` and `DateTime64` to the start second, and `Date` and `Date32` to that UTC day, including values in nullable fields, arrays and tuples.

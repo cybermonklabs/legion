@@ -13,7 +13,12 @@ import type { AssembledTree } from "./assemble";
 import { type LiftPlace, type LinePlace, type LinesPage, treeLineStore } from "./tree-line-store";
 import { type Line, type LineKind, newLineKey, type StoredNode, unsaved } from "./tree-lines";
 
-export { type LiftPlace, type LinePlace, POST_PAUSE_MS } from "./tree-line-store";
+export {
+  type LiftPlace,
+  type LinePlace,
+  NEW_POST_PAUSE_MS,
+  POST_PAUSE_MS,
+} from "./tree-line-store";
 
 export interface TreeLines {
   readonly lines: readonly Line[];

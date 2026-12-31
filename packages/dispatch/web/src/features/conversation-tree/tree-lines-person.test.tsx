@@ -11,6 +11,7 @@ import type { ConversationNode } from "./conversation-wire";
 import { KEY, onShortWait, READER, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
+  NEW_POST_PAUSE_MS,
   POST_PAUSE_MS,
   RETRY_MS,
   resetTreeLineStores,
@@ -787,24 +788,26 @@ function keptOf(login: string): readonly string[] {
 }
 
 const editInFlight = (view: View, state: { answer: Answer }, sent: readonly Sent[]) =>
-  onShortWait(POST_PAUSE_MS, SHORT_WAIT_MS, async () => {
-    const live = () => view.result.current;
-    let key = "";
-    act(() => {
-      key = live().open({ after: null, parent: null });
-    });
-    act(() => live().type(key, "Saved"));
-    await waitFor(() => expect(live().lines[0]?.stored).toEqual({ id: "c1", kind: "comment" }));
-    expect(live().live).toBe(key);
-    const first = Promise.withResolvers<unknown>();
-    state.answer = () => first.promise;
-    act(() => live().type(key, "First edit"));
-    await waitFor(() => expect(sent).toHaveLength(2));
-    expect(sent[1]?.words).toBe("First edit");
-    rewrite(view, key, "Latest edit");
-    expect(sent).toHaveLength(2);
-    return { first, key };
-  });
+  onShortWait(NEW_POST_PAUSE_MS, SHORT_WAIT_MS, () =>
+    onShortWait(POST_PAUSE_MS, SHORT_WAIT_MS, async () => {
+      const live = () => view.result.current;
+      let key = "";
+      act(() => {
+        key = live().open({ after: null, parent: null });
+      });
+      act(() => live().type(key, "Saved"));
+      await waitFor(() => expect(live().lines[0]?.stored).toEqual({ id: "c1", kind: "comment" }));
+      expect(live().live).toBe(key);
+      const first = Promise.withResolvers<unknown>();
+      state.answer = () => first.promise;
+      act(() => live().type(key, "First edit"));
+      await waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[1]?.words).toBe("First edit");
+      rewrite(view, key, "Latest edit");
+      expect(sent).toHaveLength(2);
+      return { first, key };
+    })
+  );
 
 test("an edit asked to save again while its send is out, whose send then fails after the page was left, sends nothing until the page opens again", async () => {
   const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
@@ -1479,7 +1482,7 @@ for (const [landing, answer] of [
 }
 
 test("later words of a new post whose answer was lost go out once the person leaves the line, not at a pause in the typing", () =>
-  onShortWait(POST_PAUSE_MS, SHORT_WAIT_MS, () =>
+  onShortWait(NEW_POST_PAUSE_MS, SHORT_WAIT_MS, () =>
     onShortWait(RETRY_MS[0], SHORT_WAIT_MS / 5, async () => {
       const { restore, sent, state } = server(lost);
       try {

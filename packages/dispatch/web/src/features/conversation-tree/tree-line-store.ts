@@ -45,6 +45,7 @@ import {
 import { TREE_WORDS } from "./tree-words";
 
 export const POST_PAUSE_MS = 10_000;
+export const NEW_POST_PAUSE_MS = 120_000;
 
 export const RETRY_MS = [2_000, 5_000, 10_000, 30_000] as const;
 
@@ -615,13 +616,17 @@ function createStore(login: string, issueKey: string): HeldStore {
       patch(key, { text });
       window.clearTimeout(pauses.get(key));
       pauses.delete(key);
-      if (lineOf(key)?.kind !== "post" || pages.size === 0) return;
+      const line = lineOf(key);
+      if (line?.kind !== "post" || pages.size === 0) return;
       pauses.set(
         key,
-        window.setTimeout(() => {
-          pauses.delete(key);
-          if (lineOf(key)?.failed !== TREE_WORDS.notes.savedElsewhere) save(key);
-        }, POST_PAUSE_MS)
+        window.setTimeout(
+          () => {
+            pauses.delete(key);
+            if (lineOf(key)?.failed !== TREE_WORDS.notes.savedElsewhere) save(key);
+          },
+          line.stored === undefined ? NEW_POST_PAUSE_MS : POST_PAUSE_MS
+        )
       );
     },
   };

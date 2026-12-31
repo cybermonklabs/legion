@@ -283,11 +283,11 @@ export function askReadOf(asks: readonly IssueAskRow[], id: string): AskRead | u
   };
 }
 
-export async function onShortWait<Value>(
+export async function withShortWait<Value>(
   waitMs: number,
   shortMs: number,
   body: () => Promise<Value>
-): Promise<Value> {
+): Promise<{ readonly armed: number; readonly value: Value }> {
   const original = window.setTimeout;
   const realTimeout = original.bind(window);
   let armed = 0;
@@ -302,6 +302,15 @@ export async function onShortWait<Value>(
   } finally {
     window.setTimeout = original;
   }
+  return { armed, value };
+}
+
+export async function onShortWait<Value>(
+  waitMs: number,
+  shortMs: number,
+  body: () => Promise<Value>
+): Promise<Value> {
+  const { armed, value } = await withShortWait(waitMs, shortMs, body);
   if (armed === 0) throw new Error(`nothing armed a wait of ${waitMs} ms`);
   return value;
 }

@@ -64,6 +64,7 @@ func (c *gateClock) pastCache() { c.ahead.Add(int64(projectaccess.CacheTTL + tim
 
 type holdBroker struct {
 	*testServer
+	access   *projectaccess.Client
 	dispatch *projectaccesstest.Server
 	account  *brokerAccount
 	clock    *gateClock
@@ -91,7 +92,7 @@ func newHoldBroker(t *testing.T, adjust ...func(*api.Deps)) *holdBroker {
 	})
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))
 	client.UIToken, client.DPoP = ts.uiToken, cipherclient.NewDPoPTransport
-	return &holdBroker{testServer: ts, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client}
+	return &holdBroker{testServer: ts, access: access, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client}
 }
 
 func (b *holdBroker) hold() {

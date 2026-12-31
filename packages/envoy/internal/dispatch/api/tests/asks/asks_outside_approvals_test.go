@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -410,6 +411,60 @@ func TestAWriteThatWaitedBehindTheRemovalOfItsDocumentFindsItRemoved(t *testing.
 				}
 				if events := outsideEventsOf(t, rig.handler, issue.Key); events[len(events)-1].Type != "artifact.removed" {
 					t.Errorf("the last event of the issue is %s, want the removal's: the refusal writes none", events[len(events)-1].Type)
+				}
+			})
+		}
+	}
+}
+
+func TestAWriteWhoseDocumentIsRemovedBeforeItsLockFindsNoVersion(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	alice, session := apitest.OutsidePerson("alice"), apitest.OutsideSession("session-after-a-removal")
+	for _, write := range []struct {
+		name, route, words string
+		caller             apitest.OutsideCaller
+		body               map[string]any
+	}{
+		{name: "a review", route: "reviews", words: "the document has no settled version to review yet",
+			caller: alice, body: map[string]any{"state": "approved"}},
+		{name: "an approval request", route: "approval-requests", words: "the document has no settled version to approve yet",
+			caller: session},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(write.name+" on "+version, func(t *testing.T) {
+				issue := apitest.CreateOutsideIssue(t, rig.handler, "AFTER", "After a removal: "+write.name+" on "+version, "A spec.\n")
+				document := apitest.EmptyDocument(t, rig.handler, issue.Key, "notes.md").ID
+				at := "/api/" + version + "/artifacts/" + document
+				before := len(outsideEventsOf(t, rig.handler, issue.Key))
+
+				var removed *httptest.ResponseRecorder
+				remove := sync.OnceFunc(func() { removed = alice.Send(t, rig.handler, http.MethodDelete, at, nil) })
+				config := rig.database.Pool.Config()
+				config.ConnConfig.Tracer = testserver.BatchStatementHook(func(sql string) {
+					if strings.Contains(sql, "owner_lock(") {
+						remove()
+					}
+				})
+				_, handler, _ := testserver.OneConnectionServerOn(t, rig.deps, config)
+
+				refused := write.caller.Send(t, handler, http.MethodPost, at+"/"+write.route, write.body)
+
+				if removed == nil {
+					t.Fatalf("%s took no owner lock: status=%d body=%s", write.name, refused.Code, refused.Body.String())
+				}
+				if removed.Code != http.StatusNoContent {
+					t.Fatalf("the removal: status=%d body=%s, want 204", removed.Code, removed.Body.String())
+				}
+				requireAgreementRefusal(t, write.name, refused, http.StatusConflict, "NO_VERSION")
+				if words := apitest.DecodeBody[apitest.RefusedAnswer](t, refused).Error; words != write.words {
+					t.Errorf("%s is refused with the words %q, want %q", write.name, words, write.words)
+				}
+				if asks := apitest.OutsideAsksOf(t, rig.handler, issue.Key, "all"); len(asks) != 0 {
+					t.Errorf("the refusal leaves the asks %s, want none", apitest.AsJSON(t, asks))
+				}
+				if events := outsideEventsOf(t, rig.handler, issue.Key)[before:]; len(events) != 1 || events[0].Type != "artifact.removed" {
+					t.Errorf("the two requests wrote the events %s, want the removal's alone", apitest.AsJSON(t, events))
 				}
 			})
 		}
