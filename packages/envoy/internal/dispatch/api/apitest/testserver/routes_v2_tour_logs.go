@@ -83,7 +83,7 @@ func logsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/me/threads", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				replied := tour.RepliedThread(t)
+				replied := uuid.NewString() // INFRA-9347 plant: the step's own setup is removed
 				return TourRequest{
 					Query: url.Values{"kind": {"reply,agent"}, "state": {"inbox"}}, As: alice,
 					Holds: TourHoldsItem("items", "thread_id", replied),
