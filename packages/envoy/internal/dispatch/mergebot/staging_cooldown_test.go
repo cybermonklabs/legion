@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func stagingCount(t *testing.T, r *stagingRig) int {
@@ -155,14 +154,7 @@ func TestStagingAMembersSecondInfrastructureEndingWaitsAnHourInAnotherGroup(t *t
 
 func deliverStagingPass(t *testing.T, r *stagingRig) {
 	t.Helper()
-	var now time.Time
-	if err := r.p.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
-		t.Fatal(err)
-	}
-	r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
-	r.readiness.Evaluation.Judgement = storetest.Judgement(t, r.p, now)
-	r.readiness.Evaluation.PassAt = now
-	r.recordWindowDecision(t, stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.readiness.Evaluation.Judgement)
+	r.judgeWindow(t)
 	r.b.OnEvaluation(t.Context(), stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 }
 

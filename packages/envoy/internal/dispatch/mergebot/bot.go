@@ -323,7 +323,7 @@ func (b *Bot) Step(ctx context.Context) {
 				b.lastSeen[repo] = seen.at
 			}
 			attempted[repo] = true
-			retry, err := b.recordGroup(ctx, repo, seen)
+			retry, err := b.recordGroup(ctx, repo, seen, groupWaits{})
 			if err != nil {
 				break
 			}
@@ -343,10 +343,17 @@ func (b *Bot) Step(ctx context.Context) {
 		if mode == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
 		}
-		if seen, held := b.latest[repo]; held && !attempted[repo] && (seen.refresh || b.groupWaitsChanged(ctx, repo)) {
-			if retry, err := b.recordGroup(ctx, repo, seen); err == nil {
-				seen.refresh = retry
-				b.latest[repo] = seen
+		if seen, held := b.latest[repo]; held && !attempted[repo] {
+			var known groupWaits
+			rebuild := seen.refresh
+			if !rebuild {
+				known, rebuild = b.groupWaitsChanged(ctx, repo)
+			}
+			if rebuild {
+				if retry, err := b.recordGroup(ctx, repo, seen, known); err == nil {
+					seen.refresh = retry
+					b.latest[repo] = seen
+				}
 			}
 		}
 		claimed, err := b.Store.ClaimOutcomeStep(ctx, repo, OutcomeInterval)
@@ -368,7 +375,7 @@ func (b *Bot) Step(ctx context.Context) {
 	}
 }
 
-func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unreadResults bool, err error) {
+func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated, known groupWaits) (unreadResults bool, err error) {
 	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
 		return false, nil
 	}
@@ -387,7 +394,8 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 		log.Error("dispatch: merge bot: make a group id", "error", err)
 		return false, err
 	}
-	var excluded, coolingDown map[int][]string
+	var excluded map[int][]string
+	var coolingDown map[int]bool
 	var evidenceFor []int
 	mode := b.Modes.Of(repo)
 	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
@@ -400,15 +408,25 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
 			return false, err
 		}
-		var cooldowns map[int]StagingCooldown
-		if cooldowns, err = b.Stagings.StagingMemberCooldowns(ctx, repo, candidates); err != nil {
-			log.Error("dispatch: merge bot: read the retry deadlines", "error", err)
-			return false, err
-		}
-		coolingDown = map[int][]string{}
+		coolingDown = map[int]bool{}
+		var unread []Member
 		for _, c := range candidates {
-			if cooldowns[c.Number].Active {
-				coolingDown[c.Number] = []string{c.Head}
+			if head, read := known.heads[c.Number]; !read || head != c.Head {
+				unread = append(unread, c)
+			} else if known.waits[c.Number].Active {
+				coolingDown[c.Number] = true
+			}
+		}
+		if len(unread) > 0 {
+			var waits map[int]StagingCooldown
+			if waits, err = b.Stagings.StagingMemberCooldowns(ctx, repo, unread); err != nil {
+				log.Error("dispatch: merge bot: read the retry deadlines", "error", err)
+				return false, err
+			}
+			for _, c := range unread {
+				if waits[c.Number].Active {
+					coolingDown[c.Number] = true
+				}
 			}
 		}
 		evidenceFor, err = b.Stagings.StagingEvidenceNumbers(ctx, repo)
@@ -440,16 +458,21 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	return unreadResults, nil
 }
 
-func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) bool {
+type groupWaits struct {
+	heads map[int]string
+	waits map[int]StagingCooldown
+}
+
+func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) (groupWaits, bool) {
 	if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand || b.Stagings == nil {
-		return false
+		return groupWaits{}, false
 	}
 	group, found, err := b.Store.LastGroup(ctx, repo)
 	if err != nil {
 		b.log().Warn("dispatch: merge bot: read the last group for its waits", "repo", repo, "error", err)
 	}
 	if err != nil || !found {
-		return false
+		return groupWaits{}, false
 	}
 	members := slices.Clone(group.Members)
 	waited := map[int]bool{}
@@ -460,14 +483,18 @@ func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) bool {
 		}
 	}
 	if len(members) == 0 {
-		return false
+		return groupWaits{}, false
 	}
 	cooldowns, err := b.Stagings.StagingMemberCooldowns(ctx, repo, members)
 	if err != nil {
 		b.log().Warn("dispatch: merge bot: read the retry deadlines of the group", "repo", repo, "error", err)
-		return false
+		return groupWaits{}, false
 	}
-	return slices.ContainsFunc(members, func(m Member) bool { return cooldowns[m.Number].Active != waited[m.Number] })
+	known := groupWaits{heads: make(map[int]string, len(members)), waits: cooldowns}
+	for _, m := range members {
+		known.heads[m.Number] = m.Head
+	}
+	return known, slices.ContainsFunc(members, func(m Member) bool { return cooldowns[m.Number].Active != waited[m.Number] })
 }
 
 func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
