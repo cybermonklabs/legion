@@ -53,7 +53,7 @@ func TestDispatchFixedRolesRenderAOneTaskRollAndRetainTheService(t *testing.T) {
 func TestDispatchTailnetWorkerScalesWithoutTheStateLease(t *testing.T) {
 	args := minimalDispatchArgs()
 	args.ClusterArn = pulumi.String("arn:aws:ecs:us-west-2:000000000000:cluster/example")
-	require.NoError(t, json.Unmarshal([]byte(`{"connectionBudget":606,"roles":[
+	require.NoError(t, json.Unmarshal([]byte(`{"connectionBudget":610,"roles":[
 		{"name":"web","roles":["api","rooms"],"replicas":1,"poolSizes":{"shared":16}},
 		{"name":"worker","roles":["worker"],"autoscaler":{"minReplicas":2,"maxReplicas":3,"targetCpuUtilization":60}}
 	]}`), args))
