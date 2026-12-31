@@ -83,7 +83,6 @@
 ["TestAV1AnswerLinksTheV2RouteThatAnswersForIt"]	300
 ["TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore"]	300
 ["TestAV1ReadAnswersAsItDidBefore"]	300
-["TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand"]	300
 ["TestAV2AcceptanceWriteWaitsForAnOpenChildOfAnotherProject"]	300
 ["TestAV2ApprovalRequestWhoseAnswerCannotBeReadOpensNothing"]	300
 ["TestAV2AskStateWriteWhoseAnswerCannotBeReadChangesNothing"]	300
