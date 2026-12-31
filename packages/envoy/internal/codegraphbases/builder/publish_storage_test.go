@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -284,6 +286,29 @@ func (f *publicationStorage) refuseWrite(bucket, name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refuse[publicationKey{bucket, name}] = true
+}
+
+// allowWrite lifts a refusal that refuseWrite set.
+func (f *publicationStorage) allowWrite(bucket, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.refuse, publicationKey{bucket, name})
+}
+
+// generationIDs returns, sorted, each generation ID that has an object under engine's
+// generations prefix in bucket, read from the stored objects and not from any index.
+func (f *publicationStorage) generationIDs(bucket string, engine codegraphbases.Engine) []string {
+	prefix := publicationEnginePrefix + engine.Hash + "/generations/"
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ids := make(map[string]bool)
+	for key := range f.objects {
+		if rest, ok := strings.CutPrefix(key.name, prefix); ok && key.bucket == bucket {
+			id, _, _ := strings.Cut(rest, "/")
+			ids[id] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(ids))
 }
 
 func (f *publicationStorage) beforeWrite(bucket, name string, hook func()) {
