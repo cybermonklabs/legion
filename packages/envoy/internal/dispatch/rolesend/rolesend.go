@@ -5,14 +5,12 @@ package rolesend
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -43,20 +41,6 @@ type Request struct {
 	// Deadline is when the caller's right to send ends, or nil where it has no end. A sender that
 	// waits before it sends reads it after the wait: another process may send by then.
 	Deadline func() time.Time
-}
-
-// SecondIssue is the key of the issue that an event with payload tells its owner of, and whether it tells
-// of one: a child, or the issue that recorded a result for a check of the owner. An event of a step or a
-// plan names its owner there.
-func SecondIssue(payload any) (key string, told bool) {
-	fields := model.StoredPayloadMembers(payload)
-	for _, field := range []string{contracts.DispatchChildKeyField, "issue"} {
-		if value, has := fields[field]; has {
-			_ = json.Unmarshal(value, &key)
-			return key, true
-		}
-	}
-	return "", false
 }
 
 // Projects lists the project of an item and the project of the second issue that it tells of, for

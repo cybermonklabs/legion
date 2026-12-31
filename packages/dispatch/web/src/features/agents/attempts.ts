@@ -7,11 +7,9 @@ import {
   deliveryOutcomeState,
   rowAnsweredWithError,
 } from "../conversation/delivery";
+import type { TargetedMessageAttempt } from "../conversation/delivery-headline";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
-import type {
-  RetryCapabilities,
-  TargetedMessageAttempt,
-} from "../conversation/TargetedMessageCard";
+import type { RetryCapabilities } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
 export function withdrawnFromSession(
