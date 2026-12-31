@@ -39,10 +39,11 @@ const (
 	SourceGitHub = "github"
 )
 
-var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>` + commitid.AbbreviatedPattern(7) + `)/check-runs|(?<runs>actions/runs))$`)
+var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/(?<number>[0-9]+)|commits/(?<checks>` + commitid.AbbreviatedPattern(7) + `)/check-runs|(?<runs>actions/runs))$`)
 
 var (
 	referenceGroup = readable.SubexpIndex("reference")
+	numberGroup    = readable.SubexpIndex("number")
 	checksGroup    = readable.SubexpIndex("checks")
 	runsGroup      = readable.SubexpIndex("runs")
 )
@@ -207,11 +208,14 @@ func (u *undecodable) Unwrap() error { return u.err }
 // share one read of GitHub, by a flight of its own and not by singleflight: an answer that outdates
 // other paths also marks the reads of them that still run as stale, and singleflight shows neither
 // the keys that run nor a call's state.
-func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
-	proxyREST(w, r, client, facts, proxyResponses)
+//
+// What reader hides (nil hides nothing) answers what GitHub answers for a number or a commit that it
+// does not have, or for a repository that it does not know, before the facts or GitHub are asked.
+func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, reader Reader) {
+	proxyREST(w, r, client, facts, reader, proxyResponses)
 }
 
-func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, cache *responseCache) {
+func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, reader Reader, cache *responseCache) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		apirefusal.Write(w, r, apirefusal.V1, apicode.MethodNotAllowed, "the GitHub proxy reads only: use GET")
@@ -228,6 +232,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	read, group := kindOf(match)
 	if _, _, err := reponame.ParseGitHubRepo(name); err != nil || !read.query(r.URL.RawQuery) {
 		refusePath(w, r)
+		return
+	}
+	if reader != nil && answeredHidden(w, r, reader, name, match) {
 		return
 	}
 	target := "/" + path
