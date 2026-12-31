@@ -133,34 +133,7 @@ func (e *Engine) TakeRead(ctx context.Context, tx pgx.Tx, read intake.DispatchIs
 	if read.Seq == 0 || issue.LastDispatchSeq != read.Seq {
 		return nil
 	}
-	if !read.LinksKnown {
-		return nil
-	}
-	_, err = e.takeLinksOfRead(ctx, tx, read.Key, intake.IssueLinks{Seq: read.Seq, Links: read.Links})
-	return err
-}
-
-func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, read intake.IssueLinks) (bool, error) {
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil {
-		return false, err
-	}
-	if issue == nil {
-		return false, nil
-	}
-	if read.Seq != 0 && read.Seq < issue.LastDispatchSeq {
-		return false, nil
-	}
-	// The read at the record's own sequence takes no links older than those a later fact gave the
-	// issue (takeLinksAt), as a read that moves no record does not (TakeReadLinks).
-	claimed, err := e.store.ClaimLinksSeq(ctx, tx, key, read.Seq)
-	if err != nil || !claimed {
-		return false, err
-	}
-	if _, err := e.takeLinks(ctx, tx, *issue, read.Links); err != nil {
-		return false, err
-	}
-	return true, nil
+	return e.TakeReadLinks(ctx, tx, read)
 }
 
 type queuedOwner struct {

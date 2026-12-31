@@ -35,9 +35,7 @@ type IssueHint struct {
 	Lifecycle     bool
 	Priority      bool
 	ParentChanged bool
-	// Links is an issue.updated that changed the issue's external links. The issue worker applies it
-	// at its own event, so the workflow records the pull requests it links (R53).
-	Links bool
+	Links         bool
 }
 
 type taskRootReopen struct {

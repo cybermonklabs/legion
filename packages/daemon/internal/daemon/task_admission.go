@@ -40,15 +40,6 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	return w.readRankOrder(ctx)
 }
 
-func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {
-	return w.reconcileReadTaskAdmission(ctx, listed, nil, boot)
-}
-
-// reconcileReadTaskAdmission is reconcileTaskAdmission over issues whose rows the issue reconcile
-// read. A listed fact at its row's own sequence carries the row's links, as the legacy reconcile's
-// listing does (reconcileListingWithOptions). A read that moves a record past an event then takes the
-// links that event carried (admit's applySummary, workflow's TakeRead), so a link is not lost when a
-// read passes its event and the event comes after it (R53).
 func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, reads map[string]intake.DispatchIssue, boot bool) error {
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
@@ -331,9 +322,6 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			return err
 		}
 		w.admission.QueueRetainedListings(ctx, retained)
-		// Each row this reconcile read gives its recorded issue the row's links where they differ,
-		// whether or not admission moved the record (R53): a level read moves none, and a link only a
-		// given-up event carried is not lost (workflow.Engine.TakeReadLinks).
 		for _, key := range slices.Sorted(maps.Keys(reads)) {
 			if err := w.engine.TakeReadLinks(ctx, tx, reads[key]); err != nil {
 				return fmt.Errorf("take the links of the read of %s: %w", key, err)

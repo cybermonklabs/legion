@@ -29,8 +29,6 @@ const mergedLink = "https://github.com/acme/widgets/pull/7"
 
 const levelServerErrorLine = "workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error"
 
-// droppingTaskDispatch is the dropping stand-in as the native issue worker reads it: the workflow of
-// an issue is its listed row and the status move of its event log that the row shows.
 type droppingTaskDispatch struct {
 	*droppingDispatch
 	dispatch.TaskIssueClient
@@ -189,6 +187,10 @@ func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 	}
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)
 	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
+}
+
+func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {
+	return w.reconcileReadTaskAdmission(ctx, listed, nil, boot)
 }
 
 func (r *issueReconcileRig) receiveWithTaskWorker(t *testing.T, event intake.DispatchIssue) {
@@ -661,9 +663,6 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			return rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
 		},
 	}
-	// A stale read moves the record past both events. A level read moves no record on the native path:
-	// the reconcile hands admission the listing, and a running root's level listing changes nothing
-	// admission or a stop takes (reconcileReadTaskAdmission), so its link comes from its own event.
 	passed := func(t *testing.T, rig *issueReconcileRig, read, what string) {
 		t.Helper()
 		got := readIssue(t, rig.w.pool, reconcileRunning)
@@ -741,7 +740,6 @@ func TestEachReadOfARowGivesTheRecordItsLinks(t *testing.T) {
 		rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
 		rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 		rig.settleTaskAdmission(t)
-		t.Logf("after the read %s stands at sequence %d", reconcileRunning, viewOf(t, rig.w.pool, reconcileRunning).LastDispatchSeq)
 		linked(t, rig, reconcileRunning, "the give-up read alone", want)
 	})
 	t.Run("the listing's read of a behind root that admission takes", func(t *testing.T) {
