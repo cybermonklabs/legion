@@ -146,7 +146,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.seesAgent(r.Context(), session)
+	seen, err := s.SeesAgent(r.Context(), session)
 	if err == nil && messageInput.InReplyTo != nil {
 		err = s.requireReadReplyParent(r.Context(), *messageInput.InReplyTo)
 	}
@@ -170,11 +170,6 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		core.WithholdWriteRecipients(r.Context())
 	}
 	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
-}
-
-func (s *Server) seesAgent(ctx context.Context, session string) (bool, error) {
-	visibility, err := s.AgentRosterVisibility(ctx, []string{session}, false)
-	return visibility.Seen[session], err
 }
 
 func (s *Server) requireReadReplyParent(ctx context.Context, id string) error {
@@ -217,7 +212,7 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.seesAgent(r.Context(), r.PathValue("session_id"))
+	seen, err := s.SeesAgent(r.Context(), r.PathValue("session_id"))
 	if err == nil && message.ReplyBlock != nil {
 		var reads bool
 		if reads, err = s.ReadsRow(r.Context(), core.ProjectPathMessageForAPI, core.StepPath{"id": message.ID}); !reads {

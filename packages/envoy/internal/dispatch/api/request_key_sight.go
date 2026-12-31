@@ -27,6 +27,7 @@ const (
 	keptBroadcast
 	keptCheck
 	keptDryRun
+	keptAgent
 )
 
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
@@ -34,7 +35,7 @@ const (
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
 // member reads. keptBroadcast is one of these whose refusal names sessions by their titles. The path of a result names
 // the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that issue,
-// and keptDryRun is the dry run, which names none.
+// and keptDryRun is the dry run, which names none. keptAgent holds what the agent of the path said.
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         keptIssue,
 	"POST /projects":       keptProject,
@@ -45,7 +46,7 @@ var keptAnswers = map[string]keptAnswer{
 	"POST /issues/{key}/result-carries":         keptCheck,
 	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
 
-	"POST /agents/{session_id}/interrupts":     keptNoProject,
+	"POST /agents/{session_id}/interrupts":     keptAgent,
 	"POST /agents/{session_id}/messages":       keptNoProject,
 	"POST /broadcasts":                         keptBroadcast,
 	"DELETE /credential-grants/{id}":           keptNoProject,
@@ -169,8 +170,11 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	if refused && names == keptBroadcast {
 		return s.refuseTitles(r)
 	}
-	if names == keptNoProject || names == keptBroadcast || refused {
-		return s.refuseOtherWriter(r, held)
+	if names == keptNoProject || names == keptBroadcast || names == keptAgent || refused {
+		if err := s.refuseOtherWriter(r, held); err != nil || refused || names != keptAgent {
+			return err
+		}
+		return s.refuseUnseenAgent(r)
 	}
 	ctx := r.Context()
 	if !core.ViewerHidesRows(ctx) {
@@ -221,6 +225,18 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 		return core.ErrProjectNotFound()
 	}
 	return nil
+}
+
+func (s *server) refuseUnseenAgent(r *http.Request) error {
+	session, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
+	if problem != "" {
+		return errKeptUnjudged
+	}
+	seen, err := s.SeesAgent(r.Context(), session)
+	if err == nil && !seen {
+		err = errKeptUnjudged
+	}
+	return err
 }
 
 // The code of a refused result alone tells what kind of check its request named, and that check can stand on a parent
