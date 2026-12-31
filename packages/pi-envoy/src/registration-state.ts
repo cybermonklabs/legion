@@ -1,4 +1,5 @@
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { messageFor } from "@legion/envoy-client/errors";
 import type { RegistrationVisit } from "@legion/envoy-client/registration-lane";
 import {
   EnvoyApiError,
@@ -6,10 +7,11 @@ import {
   newClientInstanceID,
   type RoleClaimRetryState,
   roleHeldBy,
+  type SetRoleResult,
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport";
-import { RoleHeldError, type RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
+import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
 import { createHandBackLedger } from "./hand-back-ledger";
 import {
   createListenerReads,
@@ -168,6 +170,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     clientInstanceID,
     warn: (message, context) => deps.log.warn(message, context),
   });
+  const askedFor = new Set<string>();
+  const askedKey = (role: string, sessionID: string): string =>
+    `${listenerRoleKey(role)}@${sessionID}`;
   const refusedRoles = new Map<string, string>();
   let roleNoticesFor: string | undefined;
   const roleNoticeSubjects = new Set<string>();
@@ -324,6 +329,18 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return restored;
     };
 
+    const handBackLeftRole = async (topic: string, role: string, left: string): Promise<void> => {
+      try {
+        await holds.handBack(topic, left);
+      } catch (error) {
+        throw new Error(
+          `role ${role} is still held by session ${left}, which this process left, and could not be handed back: ${messageFor(error)}`,
+          { cause: error }
+        );
+      }
+      holds.forgetHoldsOf(topic);
+    };
+
     const claimRole = async (
       role: string,
       options: {
@@ -342,15 +359,29 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           ? previousTopic
           : ROLE_TOPIC_PREFIX + role;
       const previousHoldID = claimedRoleSessionID;
-      const result = await deps.client().setRole({
-        sessionID: id,
-        role,
-        soft: options.soft,
-        previousSessionID: options.previousSessionID,
-        retryUnansweredConditionally: options.retryUnansweredConditionally,
-        retryState: options.retryState,
-        clientInstanceID,
-      });
+      const ask = (): Promise<SetRoleResult> =>
+        deps.client().setRole({
+          sessionID: id,
+          role,
+          soft: options.soft,
+          previousSessionID: options.previousSessionID,
+          retryUnansweredConditionally: options.retryUnansweredConditionally,
+          retryState: options.retryState,
+          clientInstanceID,
+        });
+      askedFor.add(askedKey(role, id));
+      let result = await ask();
+      if (
+        !result.claimed &&
+        !options.soft &&
+        result.holder !== id &&
+        askedFor.has(askedKey(role, result.holder))
+      ) {
+        guard();
+        await handBackLeftRole(topic, role, result.holder);
+        guard();
+        result = await ask();
+      }
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began while the claim was in flight`
       );
@@ -374,7 +405,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         refuse(`the session moved on while its claim of role ${role} was in flight`);
       }
       if (!result.claimed && !options.soft) {
-        throw new RoleHeldError(role, result.holder);
+        throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
       }
       if (!result.claimed) {
         if (result.holder === id) return { claimed: false };

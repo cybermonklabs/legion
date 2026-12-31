@@ -114,8 +114,8 @@ This file owns the interface between those two plugins and the rules both follow
   Each try after the first asks for the role only if no other session holds it (`/v1/roles/set-if-holder`), so a session that comes back from an outage leaves the role with a session that took it meanwhile.
   Three repeats inside `setRole` ask outright instead, and can take it: those after a first claim whose connection was refused, and those after a first claim that the listener answered with `role_claim_not_written`, each for up to 30 s, and each one after a 405 from an older listener, which has no conditional route.
   A claim names as replaced only the session that the daemon gives, because the listener hands that session's messages over with the role.
-  So where a repeat finds the role still with an earlier session of the same process, a controller that a person started asks again within its five tries.
-  Oh My Pi gives that role back once: if that failed in the outage, the role is free only when the listener drops the earlier session.
+  Where a repeat finds the role still with an earlier session of the same process, because handing it back failed in the outage, pi-envoy hands it back again and asks once more in that try.
+  If handing it back fails again, the role stays with the earlier session: the try fails with that session's name and the reason, and the claim is made again like any claim that met that failure.
   A claim that a person typed stops after five tries and shows its failure.
 
 - The phase reminder stays quiet while the same confirmed wait stands and the session has had no ordinary news for it.
