@@ -181,8 +181,12 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     follow(topics, at = now()) {
       turn += 1;
       for (const topic of topics) {
-        const { removed } = wishFor(topic);
-        wishes.set(interestOf(topic), { followed: turn, removed, followedAt: at });
+        const { removed, followedAt = at } = wishFor(topic);
+        wishes.set(interestOf(topic), {
+          followed: turn,
+          removed,
+          followedAt: Math.max(followedAt, at),
+        });
       }
     },
     wait(named, at) {

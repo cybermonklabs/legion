@@ -424,6 +424,27 @@ describe("an unsubscribe request", () => {
     ]);
   });
 
+  test.each([
+    [
+      "older than the follow leaves it",
+      10 * MINUTE_MS,
+      [TOPIC, OTHER_TOPIC],
+      `unfollow ${ISSUE} ${OTHER_ISSUE}`,
+    ],
+    ["newer than the follow still takes it", -10 * MINUTE_MS, [], UNFOLLOW],
+  ] as const)(
+    "that is %s, after a start adopted the topic's other spelling with no time",
+    async (_, followedAfter, left, asks) => {
+      const f = removalHost();
+      f.follow(TOPIC, ASKED + followedAfter);
+      f.follow(OTHER_TOPIC, 0);
+      await createRemovals(f.host).carryOut({ ...REQUEST, askedAt: ASKED });
+      await settled();
+      expect([...f.followed]).toEqual([...left]);
+      expect(f.steps.filter((step) => step.startsWith("unfollow"))).toEqual([asks]);
+    }
+  );
+
   test("leaves a follow that was made while its save waited", async () => {
     const f = removalHost();
     const { claim } = f.host;
