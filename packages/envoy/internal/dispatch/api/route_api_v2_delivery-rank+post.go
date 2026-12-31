@@ -29,6 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.ValuePastBoundRefusal,
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })
 

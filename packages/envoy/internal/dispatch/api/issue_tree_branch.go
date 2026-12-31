@@ -146,7 +146,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "unknown issue tree query parameter %q", "session"))
 		return
 	}
-	for _, name := range []string{"branch", "cursor", "comments_before"} {
+	for _, name := range []string{"branch", "kind", "cursor", "comments_before"} {
 		if values := decoded.Values[name]; len(values) != 0 && values[0] == "" {
 			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "%s is a nonempty value given once", name))
 			return
