@@ -310,32 +310,26 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 	covered := 0
+	itemSends := make([]*sentPublish, len(messages))
 	cover := func() {
 		if stored := min(outcome.Stored, len(answers)); stored > covered {
 			w.answers.cover(answers[covered:stored])
+			for _, sent := range itemSends[covered:stored] {
+				sent.forget()
+			}
 			covered = stored
 		}
 	}
 	life := w.lifeEnded()
-	signal := w.client.refusalSignal()
-	sentAt := time.Now()
+	call := w.client.newPublishCall()
+	defer call.end()
 	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-life:
-				cancel(ErrUnavailable)
-				return
-			case <-signal:
-				signal = w.client.refusalSignal()
-				for _, msg := range messages {
-					if denied := w.client.deniedPublish(msg.Subject, sentAt); denied != nil {
-						cancel(&BatchStopError{Cause: denied})
-						return
-					}
-				}
-			}
+		select {
+		case <-ctx.Done():
+		case <-life:
+			cancel(ErrUnavailable)
+		case <-call.refusedSignal():
+			cancel(&BatchStopError{Cause: call.refusalSoFar()})
 		}
 	}()
 	check := func() error {
@@ -424,6 +418,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		}
 		began := time.Now()
 		outcome.Sent++
+		itemSends[i] = call.track(w.conn, msg.Subject, w.reconnects)
 		if i < len(messages)-1 {
 			var ack *jetstreamext.FastPubAck
 			ack, err = publisher.AddMsg(msg)
@@ -454,6 +449,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		if err != nil {
 			if (i == 0 && !publisher.IsClosed()) || orbitUnsent(err) {
 				outcome.Sent--
+				itemSends[i].forget()
 			}
 			break
 		}

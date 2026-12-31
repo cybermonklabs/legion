@@ -1056,7 +1056,7 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 		if err != nil {
 			return nil, err
 		}
-		reply, err := refusedByContext(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
+		reply, err := refusedByOwnSends(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
 			return c.requestConfirmedOn(sends, watch, msg, gated, again)
 		})
 		if !sentNothingWhileDown(ctx, err) {

@@ -403,6 +403,10 @@ type Client struct {
 	closeWatch        *closeWatch
 
 	deniedPublishes            map[string][]publishViolation
+	sendsMu                    sync.Mutex
+	sends                      map[sendKey][]*sentPublish
+	sendOrders                 map[string]*sendOrder
+	sendsSwept                 time.Time
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool
