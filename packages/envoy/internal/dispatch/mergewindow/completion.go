@@ -97,9 +97,9 @@ func (w *window) completionIndex() completionIndex {
 			continue
 		}
 		x.questions[i] = w.questions(i)
-		seen := make(map[ConflictKey]bool, len(x.questions[i]))
+		seen := make(map[peerQuestion]bool, len(x.questions[i]))
 		for _, q := range x.questions[i] {
-			seen[q.key] = true
+			seen[peerQuestion{q.key, q.q}] = true
 		}
 		moves := slices.ContainsFunc(w.chain[i], func(layer int) bool { return mutable[layer] })
 		below := ""
@@ -114,8 +114,8 @@ func (w *window) completionIndex() completionIndex {
 					continue
 				}
 				key := ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[layer].Head, Protected: p.Head}
-				if !seen[key] {
-					seen[key] = true
+				if peer := (peerQuestion{key, q}); !seen[peer] {
+					seen[peer] = true
 					x.questions[i] = append(x.questions[i], question{x: layer, q: q, key: key})
 				}
 			}
@@ -123,6 +123,11 @@ func (w *window) completionIndex() completionIndex {
 		}
 	}
 	return x
+}
+
+type peerQuestion struct {
+	key ConflictKey
+	q   int
 }
 
 func (w *window) capContends(x completionIndex, members []int, contender int) bool {
