@@ -53,6 +53,8 @@ async function lateQuote(scenarios: Scenarios, host: Host, dir: string, round: n
     if (isRead(words!)) throw new Refusal("The agent had the message before the typed prompt");
     await host.prompt(typed!);
     await orRefuse("The typed prompt started no turn while the other prompt was kept", () => isRead(typed!));
+    if (told("line", words!).some(({ door }) => door === "prompt"))
+      throw new Refusal("Claude Code sent the kept prompt before the typed one, so the prompt was not late");
     const wasCarried = model.requests.some((each) => reads(each, typed!) && reads(each, words!));
     await Bun.sleep(TAKEN_MS);
     const asked = model.requests.length;
