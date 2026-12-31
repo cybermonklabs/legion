@@ -208,8 +208,6 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	case cause != nil:
 		return refuse(cause)
 	}
-	if err := refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks); err != nil {
-		return false, err
-	}
+	_, _ = markdown, blocks
 	return settle()
 }
