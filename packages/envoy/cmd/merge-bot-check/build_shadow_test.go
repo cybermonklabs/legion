@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,11 +22,12 @@ const (
 	shadowAbsent = "01a2a77e-4900-7000-8000-000000000009"
 )
 
-// Each case is build-shadow's pass.json with one planted fault. The window holds two stage-mode
-// groups on the build service: 01…01 passed (members #101 and #102; parts 0 and 1 test //a, //b
-// and //c), and 01…02 failed (members #103 and #104), with the verdict leaves and #104 gone for
-// its own failure. A group the GitHub tester ran, 01…03, is in the window too. The session's
-// record names 01…01 as passed, judges 01…02's cause as leaves #104, and links #12 of
+// Each case is build-shadow's record from shadowRecord with one planted fault. The window holds
+// the two stage-mode groups of pass.json on the build service: 01…01 passed (members #101 and
+// #102; parts 0 and 1 test //a, //b and //c), and 01…02 failed (members #103 and #104), with the
+// verdict leaves and #104 gone for its own failure, beside the copies shadowRecord adds. A group
+// the GitHub tester ran, 01…03, is in the window too. The session's record counts 01…01 as a
+// passed group and 01…02 as a failed group whose cause it judges as leaves #104, and links #12 of
 // acme/stack-test, the top layer of a stack that the bot's merge call 7 merged.
 func TestBuildShadowFromFile(t *testing.T) {
 	t.Parallel()
@@ -43,8 +45,6 @@ func TestBuildShadowFromFile(t *testing.T) {
 	}
 	several := severalLines{
 		"test-target-left-out":                                {3, "the left-out test also leaves its target report without evidence, so the report claims a result and output"},
-		"group-evidence-unread":                               {2, "each stage-mode group's push is unread"},
-		"failed-group-relabeled":                              {2, "the failed group named as passed is also a failed group with no judged cause"},
 		"merge-bot-check-run-of-a-stage-groups-journal-entry": {2, "the journal entry for the stage group is a fault of its own"},
 	}
 	for _, tc := range []struct {
@@ -64,32 +64,21 @@ func TestBuildShadowFromFile(t *testing.T) {
 				"merge_bot_checks", sha("a1a1"))
 		}, 0, "PASS: build-shadow"},
 
-		// A record with no passed group.
-		{"no-passed-group", func(r map[string]any) { stackSet(r, []any{}, "session", "passed") }, 1,
-			"the session's record names no group that passed"},
-		{"passed-key-absent", func(r map[string]any) { recordDelete(r, "passed", "session") }, 1,
-			"the session's record names no group that passed"},
-		{"passed-group-whose-run-failed", func(r map[string]any) { recordAppend(r, shadowFailed, "session", "passed") }, 1,
-			"the session's record names " + shadowFailed + " as a group that passed, but the journal records its run failed"},
-		{"failed-group-relabeled", func(r map[string]any) {
-			stackSet(r, []any{shadowFailed}, "session", "passed")
-			stackSet(r, []any{}, "session", "failed")
-		}, 1, "the session's record names " + shadowFailed + " as a group that passed, but the journal records its run failed"},
-
 		// A failed group with no judgment of its cause, or with a wrong cause.
-		{"failed-group-not-judged", func(r map[string]any) { stackSet(r, []any{}, "session", "failed") }, 1,
-			"the session's record judges no cause of failed group " + shadowFailed},
-		{"failed-group-with-empty-cause", func(r map[string]any) { stackSet(r, "", "session", "failed", 0, "cause") }, 1,
+		{"failed-group-not-judged", func(r map[string]any) {
+			recordDelete(r, "cause", "session", "groups", 1, "stagings", 0)
+			recordDelete(r, "cause_members", "session", "groups", 1, "stagings", 0)
+		}, 1, "the session's record judges no cause of failed group " + shadowFailed},
+		{"failed-group-with-empty-cause", func(r map[string]any) { stackSet(r, "", "session", "groups", 1, "stagings", 0, "cause") }, 1,
 			"the session's record judges no cause of failed group " + shadowFailed},
 		{"failed-group-wrong-verdict", func(r map[string]any) {
-			stackSet(r, "splits", "session", "failed", 0, "cause")
-			recordDelete(r, "members", "session", "failed", 0)
+			stackSet(r, "splits", "session", "groups", 1, "stagings", 0, "cause")
+			recordDelete(r, "cause_members", "session", "groups", 1, "stagings", 0)
 		}, 1, "the session's record judges the cause of failed group " + shadowFailed + " as splits, but the journal gives leaves #104"},
-		{"failed-group-wrong-member", func(r map[string]any) { stackSet(r, []any{103}, "session", "failed", 0, "members") }, 1,
+		{"failed-group-wrong-member", func(r map[string]any) {
+			stackSet(r, []any{103}, "session", "groups", 1, "stagings", 0, "cause_members")
+		}, 1,
 			"the session's record judges the cause of failed group " + shadowFailed + " as leaves #103, but the journal gives leaves #104"},
-		{"failed-group-judged-on-a-passed-group", func(r map[string]any) {
-			recordAppend(r, map[string]any{"staging": shadowPassed, "cause": "leaves", "members": []any{101}}, "session", "failed")
-		}, 1, "the session's record names " + shadowPassed + " as a failed group, but the journal records its run passed"},
 		{"failed-group-without-verdict", func(r map[string]any) { stackSet(r, "", "stagings", 2, "verdict") }, 3,
 			"the journal holds no verdict of failed group " + shadowFailed + ", so its judged cause cannot be compared"},
 
@@ -122,13 +111,10 @@ func TestBuildShadowFromFile(t *testing.T) {
 			"the stack the session's record links (https://github.com/acme/stack-test/pull/12) was not read"},
 
 		// A recorded group that the journal does not hold.
-		{"passed-group-not-in-journal", func(r map[string]any) { stackSet(r, []any{shadowAbsent}, "session", "passed") }, 1,
-			"the session's record names " + shadowAbsent + " as a group that passed, but the journal holds no stage-mode group " + shadowAbsent + " on the build service " + window},
-		{"failed-group-not-in-journal", func(r map[string]any) {
-			recordAppend(r, map[string]any{"staging": shadowAbsent, "cause": "splits"}, "session", "failed")
-		}, 1, "the session's record names " + shadowAbsent + " as a failed group, but the journal holds no stage-mode group " + shadowAbsent + " on the build service " + window},
-		{"passed-group-of-the-github-tester", func(r map[string]any) { recordAppend(r, shadowGitHub, "session", "passed") }, 1,
-			"the session's record names " + shadowGitHub + " as a group that passed, but the journal holds no stage-mode group " + shadowGitHub + " on the build service " + window},
+		{"recorded-group-not-in-journal", func(r map[string]any) {
+			recordAppend(r, map[string]any{"stagings": []any{map[string]any{"id": shadowAbsent, "commit": sha("5a5a"), "result": "passed"}},
+				"members": []any{}, "counted": true}, "session", "groups")
+		}, 1, "the session's record names staging " + shadowAbsent + ", but the journal holds no stage-mode group " + shadowAbsent + " on the build service " + window},
 
 		// A merge call or a merge-bot post for a stage group.
 		{"merge-call-for-a-stage-group", func(r map[string]any) { recordAppend(r, journalRow(3, shadowPassed, "merge"), "journal") }, 1,
@@ -218,7 +204,7 @@ func TestBuildShadowFromFile(t *testing.T) {
 			"the bot's journal holds no stage-mode group on the build service " + window},
 		{"no-group-in-the-window", func(r map[string]any) { stackSet(r, "2026-12-24T11:30:00Z", "since") }, 3,
 			"the bot's journal holds no stage-mode group on the build service from 2026-12-24T11:30:00Z to 2026-12-24T12:00:00Z"},
-		{"group-evidence-unread", func(r map[string]any) { stackSet(r, []any{}, "groups") }, 3,
+		{"group-evidence-unread", func(r map[string]any) { stackDrop(r, 0, "groups") }, 3,
 			"the evidence of push 1 of stage group " + shadowPassed + " was not read"},
 		{"query-unread", func(r map[string]any) { stackSet(r, nil, "groups", 0, "query") }, 3,
 			"run " + shadowPassed + "/1: no list of //... at its commit was given (--query-dir)"},
@@ -231,7 +217,7 @@ func TestBuildShadowFromFile(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := readFixture[map[string]any](t, "build-shadow", "pass")
+			r := shadowRecord(t, 24)
 			if tc.edit != nil {
 				tc.edit(r)
 			}
@@ -244,7 +230,7 @@ func TestBuildShadowFromFile(t *testing.T) {
 
 func TestBuildShadowUnreadableRecordIsUnknown(t *testing.T) {
 	t.Parallel()
-	for name, content := range map[string]string{"not JSON": "{", "a list": "[]"} {
+	for name, content := range map[string]string{"not JSON": "{", "a list": "[]", "an empty record": "{}"} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "record.json")
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -281,7 +267,7 @@ func TestBuildShadowReplaySelectors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			code, text := replayRecord(t, "build-shadow", readFixture[map[string]any](t, "build-shadow", "pass"), tc.flags...)
+			code, text := replayRecord(t, "build-shadow", shadowRecord(t, 24), tc.flags...)
 			if code != tc.code || !strings.Contains(text, tc.want) {
 				t.Errorf("exit %d with %q, want %d naming %q", code, text, tc.code, tc.want)
 			}
@@ -305,7 +291,7 @@ func TestBuildShadowLiveArguments(t *testing.T) {
 		{"no query directory", append(slices.Concat(runLine, manager), "--session", "s.json", "--objects", stubObjects), "build-shadow requires --query-dir"},
 		{"no build manager", append(slices.Clone(runLine), "--session", "s.json", "--objects", stubObjects, "--query-dir", "q"), "build-shadow requires --principal"},
 		{"a window that ends at its start", []string{"build-shadow", "--repo", "acme/widgets", "--since", "2026-12-24T09:00:00Z", "--until", "2026-12-24T09:00:00Z"}, "--until must be after --since"},
-		{"no since", []string{"build-shadow", "--repo", "acme/widgets", "--until", "2026-12-24T09:00:00Z"}, "--since must be the start of the first stage-mode group on the build service, RFC 3339"},
+		{"no since", []string{"build-shadow", "--repo", "acme/widgets", "--until", "2026-12-24T09:00:00Z"}, "--since must be the first staging start of the first stage-mode group at the first release that holds the full-coverage and shared-cache change, RFC 3339"},
 		{"an invalid prefix", append(slices.Concat(runLine, manager), "--session", "s.json", "--objects", stubObjects, "--query-dir", "q", "--ref-prefix", "refs/heads/x/"), "--ref-prefix must name the build tester branch prefix"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,11 +314,22 @@ func TestBuildShadowHelpGivesPurposeEvidenceExitsFlagsAndSessionShape(t *testing
 	text := stdout.String() + stderr.String()
 	for _, want := range []string{
 		"stage-mode groups on the build service", "Evidence:", "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN",
-		"Session's record", "the merge train's session writes it", "-record-issue", "-record-artifact", "INFRA-7964", "merge-bot-record-json", `"train_merges"`, `"passed"`, `"failed"`, `"staging"`, `"cause"`, `"members"`, `"merged_stack"`,
+		"Session's record", "the merge train's session writes it", "-record-issue", "-record-artifact", "INFRA-7964", "merge-bot-record-json", `"train_merges"`,
+		`"groups"`, `"stagings"`, `"id"`, `"commit"`, `"result"`, `"cause"`, `"cause_members"`, `"members"`, `"number"`, `"head"`, `"merged"`, `"merge_commit"`,
+		`"parent"`, `"merge_run"`, `"parent_run"`, `"run"`, `"failures"`, `"label"`, `"status"`, `"records"`, `"counted"`, `"reason"`,
+		`"planted"`, `"staging"`, `"member"`, `"comment"`, `"merged_stack"`,
+		"no_result", "runs_missing", "not_merged_at_tested_head", "other_changes", "planted_fault", "FAILED", "TIMEOUT", "FAILED_TO_BUILD",
+		"At least 25 groups count", "UUIDv7", "release", "half_of", "group_id", "smoke window",
+		"the first staging start of the first stage-mode group at the first release that holds the full-coverage and shared-cache change",
 		"-since", "-until", "-session", "-objects", "-query-dir", "-ref-prefix", "-principal", "-cluster", "-project", "-namespace",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("help omits %q:\n%s", want, text)
+		}
+	}
+	for _, gone := range []string{`"passed": [`, `"failed": [`} {
+		if strings.Contains(text, gone) {
+			t.Errorf("help still gives the v155 key %s:\n%s", gone, text)
 		}
 	}
 	stdout.Reset()
@@ -350,6 +347,8 @@ type shadowLive struct {
 	queries string
 	mu      sync.Mutex
 	reads   []string
+	// session is the bytes Dispatch serves as the newest version, 3, of the session's record.
+	session []byte
 }
 
 // recordedStagingRoute is the staging route's answer that legion#15158's handler gave at 5088277b
@@ -442,7 +441,8 @@ func servedGroups(groups []shadowGroupMode, day string) map[string]any {
 }
 
 // newShadowLive serves build-shadow's pass.json through stand-ins for Dispatch, GitHub, the audit
-// log, the objects, git, the query files and the session file. answer may serve a read first.
+// log, the objects, git and the query files; Dispatch serves the session's record as version 3 of
+// artifact merge-bot-record-json of INFRA-7964. answer may serve a read first.
 func newShadowLive(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool) *shadowLive {
 	t.Helper()
 	l := &shadowLive{fixture: readFixture[buildShadowRecord](t, "build-shadow", "pass"), stub: &stubRunner{objects: map[string][]byte{}}}
@@ -481,6 +481,8 @@ func newShadowLive(t *testing.T, answer func(w http.ResponseWriter, r *http.Requ
 		switch path := r.URL.Path; {
 		case path == "/api/v2/merge-bot/staging" && q.Get("repo") == "acme/widgets" && q.Get("day") == "2026-12-24":
 			_, _ = w.Write(stagings)
+		case path == "/api/v2/merge-bot/staging" && q.Get("repo") == "acme/widgets" && q.Get("day") == "2026-12-23":
+			_, _ = fmt.Fprint(w, `{"stagings":[]}`)
 		case path == "/api/v2/merge-bot/groups" && q.Get("repo") == "acme/widgets":
 			l.mu.Lock()
 			groups := servedGroups(l.fixture.GroupModes, q.Get("day"))
@@ -507,6 +509,54 @@ func newShadowLive(t *testing.T, answer func(w http.ResponseWriter, r *http.Requ
 			p := l.fixture.TestStack.Pulls[i]
 			encode(map[string]any{"number": p.Number, "node_id": p.NodeID, "created_at": p.CreatedAt, "merged_at": p.MergedAt,
 				"merge_commit_sha": p.MergeCommitSHA, "head": map[string]any{"sha": p.Head}, "user": map[string]any{"login": p.Author}, "stack": p.Stack})
+		case path == "/api/v1/issues/INFRA-7964":
+			l.mu.Lock()
+			digest := sha256Hex(string(l.session))
+			l.mu.Unlock()
+			_, _ = fmt.Fprintf(w, `{"key":"INFRA-7964","artifacts":[{"id":"rec-1","slug":"merge-bot-record-json","kind":"file","versions":[{"number":3,"sha256":%q},{"number":2,"sha256":%q}]}]}`,
+				digest, sha256Hex("older"))
+		case path == "/api/v1/artifacts/rec-1/versions/3":
+			l.mu.Lock()
+			_, _ = w.Write(l.session)
+			l.mu.Unlock()
+		case strings.HasPrefix(path, "/repos/acme/widgets/pulls/"):
+			i := slices.IndexFunc(l.fixture.Pulls, func(p shadowPull) bool { return path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", p.Number) })
+			if i < 0 {
+				http.NotFound(w, r)
+				return
+			}
+			p := l.fixture.Pulls[i]
+			encode(map[string]any{"number": p.Number, "state": "closed", "title": "a member", "merged": p.Merged, "merged_at": p.MergedAt,
+				"head": map[string]any{"sha": p.Head.SHA, "ref": "feature"}, "merge_commit_sha": p.MergeCommitSHA})
+		case strings.HasPrefix(path, "/repos/acme/widgets/git/commits/"):
+			i := slices.IndexFunc(l.fixture.Commits, func(c shadowCommit) bool { return path == "/repos/acme/widgets/git/commits/"+c.SHA })
+			if i < 0 {
+				http.NotFound(w, r)
+				return
+			}
+			c := l.fixture.Commits[i]
+			parents := []any{}
+			for _, p := range c.Parents {
+				parents = append(parents, map[string]any{"sha": p.SHA, "url": "https://api.example/commits/" + p.SHA})
+			}
+			encode(map[string]any{"sha": c.SHA, "tree": map[string]any{"sha": sha("7e7e")}, "message": "a merge", "parents": parents})
+		case path == "/repos/acme/widgets/releases":
+			releases := []any{}
+			for i, release := range l.fixture.Releases {
+				releases = append(releases, map[string]any{"id": 900 + i, "tag_name": release.Tag, "name": release.Tag, "draft": release.Draft,
+					"prerelease": false, "published_at": release.PublishedAt})
+			}
+			encode(releases)
+		case path == "/api/v2/comments/"+l.fixture.PlantedComment.ID:
+			read := servedComment(*l.fixture.PlantedComment)
+			read["replies"] = []any{}
+			encode(read)
+		case path == "/api/v2/issues/INFRA-7964/comments" && q.Get("limit") == "200" && q.Get("offset") == "0":
+			items := []any{servedComment(*l.fixture.PlantedComment)}
+			for _, c := range l.fixture.ReaderComments {
+				items = append(items, servedComment(c))
+			}
+			encode(map[string]any{"items": items, "total": len(items), "limit": 200, "offset": 0})
 		default:
 			t.Errorf("unexpected read %s", r.URL)
 			http.NotFound(w, r)
@@ -517,17 +567,27 @@ func newShadowLive(t *testing.T, answer func(w http.ResponseWriter, r *http.Requ
 	host := strings.TrimPrefix(server.URL, "http://")
 	l.fixture.GitHubHost = host
 	l.fixture.Session.MergedStack = "https://" + host + "/acme/stack-test/pull/12"
-	session := filepath.Join(dir, "session.json")
-	if err := os.WriteFile(session, []byte(recordJSON(t, l.fixture.Session)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	l.session = []byte(recordJSON(t, l.fixture.Session))
+	l.fixture.SessionSource = &sessionRecordSource{Issue: "INFRA-7964", Artifact: "merge-bot-record-json", Version: 3, SHA256: sha256Hex(string(l.session))}
 	l.o = options{
-		repo: "acme/widgets", since: "2026-12-24T09:00:00Z", until: "2026-12-24T12:00:00Z", session: session, queryDir: l.queries,
+		repo: "acme/widgets", since: "2026-12-24T09:00:00Z", until: "2026-12-24T12:00:00Z", queryDir: l.queries,
+		recordIssue: "INFRA-7964", recordArtifact: "merge-bot-record-json",
 		objects: stubObjects, refPrefix: "checks/staged-build/", principal: l.fixture.Principal,
 		cluster: "build-cluster", project: "build-project", namespace: "builds-ns", command: l.stub.run,
 	}
 	l.c = &apiClient{http: server.Client(), github: server.URL, dispatch: server.URL}
 	return l
+}
+
+// servedComment is a Dispatch comment as GET /api/v2/comments/{id} and the issue's comment list
+// serve it: Dispatch leaves proven out when it is false.
+func servedComment(c shadowComment) map[string]any {
+	author := map[string]any{"kind": c.Author.Kind, "id": c.Author.ID}
+	if c.Author.Proven {
+		author["proven"] = true
+	}
+	return map[string]any{"id": c.ID, "issue_key": c.IssueKey, "artifact_id": nil, "author": author, "body": c.Body, "anchor": nil,
+		"resolved": false, "edited_at": c.EditedAt, "deleted_at": c.DeletedAt, "created_at": c.CreatedAt, "mentions": []any{}}
 }
 
 func (l *shadowLive) collect(t *testing.T) (*buildShadowRecord, error) {
@@ -539,7 +599,8 @@ func (l *shadowLive) collect(t *testing.T) (*buildShadowRecord, error) {
 
 // The live collector reads Dispatch, GitHub, the audit log, the objects, git and the query files
 // through their stand-ins, and gives back the recorded fixture that the from-file cases plant
-// faults in.
+// faults in. pass.json alone counts one group, so the live read fails on the count alone, and
+// --from-file of what it recorded gives the same exit and output.
 func TestBuildShadowCollectsLiveEvidence(t *testing.T) {
 	l := newShadowLive(t, nil)
 	got, err := l.collect(t)
@@ -550,20 +611,47 @@ func TestBuildShadowCollectsLiveEvidence(t *testing.T) {
 	if want, have := recordJSON(t, l.fixture), recordJSON(t, got); want != have {
 		t.Fatalf("the live read differs from the recorded fixture:\nwant %s\nhave %s", want, have)
 	}
-	if out := checkBuildShadow(got, l.o); len(out.failures)+len(out.unknown) != 0 {
-		t.Fatalf("live read does not pass: %q %q", out.failures, out.unknown)
+	out := checkBuildShadow(got, l.o)
+	if want := []string{"the record holds 1 counted groups; at least 25 must count"}; !slices.Equal(out.failures, want) || len(out.unknown) != 0 {
+		t.Fatalf("live read gives failures %q and unknowns %q, want the failures %q alone", out.failures, out.unknown, want)
+	}
+	var recorded map[string]any
+	if err := json.Unmarshal([]byte(recordJSON(t, got)), &recorded); err != nil {
+		t.Fatal(err)
+	}
+	code, text := replayRecord(t, "build-shadow", recorded)
+	var live strings.Builder
+	for _, line := range out.summary {
+		live.WriteString(line + "\n")
+	}
+	for _, line := range out.failures {
+		live.WriteString("FAIL: " + line + "\n")
+	}
+	if code != 1 || text != live.String() {
+		t.Fatalf("--from-file of the live record gives exit %d and\n%s\nwant exit 1 and the live read's output\n%s", code, text, live.String())
 	}
 	for _, want := range []string{
+		"/api/v2/merge-bot/staging?day=2026-12-23&repo=acme%2Fwidgets",
 		"/api/v2/merge-bot/groups?day=2026-12-23&repo=acme%2Fwidgets",
 		"/api/v2/merge-bot/journal?day=2026-12-23&repo=acme%2Fwidgets",
 		"/api/v2/merge-bot/journal?day=2026-12-25&repo=acme%2Fwidgets",
 		"/api/v2/merge-bot/journal?day=2026-12-22&repo=acme%2Fstack-test",
 		"/repos/acme/widgets/actions/runs?branch=checks%2Fstaged-build%2F" + shadowFailed + "%2F1&page=1&per_page=100",
 		"/repos/acme/widgets/commits/" + sha("a4a4") + "/check-runs?check_name=merge-bot&filter=all&page=1&per_page=100",
+		"/api/v1/issues/INFRA-7964?",
+		"/api/v1/artifacts/rec-1/versions/3?",
+		"/repos/acme/widgets/pulls/104?",
+		"/repos/acme/widgets/git/commits/" + sha("c103") + "?",
+		"/api/v2/comments/" + shadowCommentID + "?",
+		"/api/v2/issues/INFRA-7964/comments?limit=200&offset=0",
+		"/repos/acme/widgets/releases?page=1&per_page=100",
 	} {
 		if !slices.Contains(l.reads, want) {
 			t.Errorf("no read of %s: %q", want, l.reads)
 		}
+	}
+	if slices.Contains(l.reads, "/repos/acme/widgets/git/commits/"+sha("c104")+"?") {
+		t.Errorf("read a merge commit of #104, which the record and GitHub give as not merged: %q", l.reads)
 	}
 	creates := slices.DeleteFunc(slices.Clone(l.stub.calls), func(call string) bool { return !strings.HasPrefix(call, "gcloud logging read") })
 	if len(creates) != 2 {
@@ -576,8 +664,9 @@ func TestBuildShadowCollectsLiveEvidence(t *testing.T) {
 	}
 }
 
-// A live read that cannot read its session file, the stagings, the bot's groups, the audit log or
-// a whole GitHub list gives no record to judge, so the command reads UNKNOWN. A group that Dispatch
+// A live read that cannot read the session's record, the stagings, the bot's groups, the audit
+// log, a whole GitHub list, a member's pull request, the releases, or the planted fault's or the
+// reader's comments gives no record to judge, so the command reads UNKNOWN. A group that Dispatch
 // lists twice has no one mode, so the groups are unreadable too.
 func TestBuildShadowLiveReadFailuresAreUnknown(t *testing.T) {
 	t.Parallel()
@@ -588,7 +677,38 @@ func TestBuildShadowLiveReadFailuresAreUnknown(t *testing.T) {
 		failOn  string
 		want    string
 	}{
-		{name: "a session file with an unknown key", session: `{"passed": ["x"], "judged": true}`, want: "judged"},
+		{name: "a session's record with an unknown key", session: `{"groups": [], "judged": true}`, want: "judged is a key the shape does not hold"},
+		{name: "a session's record in the v155 shape", session: `{"passed": ["x"]}`, want: "passed is a key the shape does not hold"},
+		{name: "a session's record with a group that does not say whether it counts", session: `{"groups": [{"stagings": [], "members": []}]}`,
+			want: "groups[0].counted is absent"},
+		{name: "a pull request without its merged flag", answer: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/repos/acme/widgets/pulls/101" {
+				return false
+			}
+			_, _ = fmt.Fprint(w, `{"number":101,"merged_at":null,"head":{"sha":"x"},"merge_commit_sha":null}`)
+			return true
+		}, want: "GitHub pull request #101: merged is absent"},
+		{name: "a release without its tag", answer: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/repos/acme/widgets/releases" {
+				return false
+			}
+			_, _ = fmt.Fprint(w, `[{"published_at":null,"draft":true}]`)
+			return true
+		}, want: "rows[0].tag_name is absent"},
+		{name: "the planted fault's comment", answer: func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasPrefix(r.URL.Path, "/api/v2/comments/") {
+				return false
+			}
+			http.NotFound(w, r)
+			return true
+		}, want: "the planted fault's comment " + shadowCommentID + " was not read"},
+		{name: "a page of the issue's comments that ends before the list", answer: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/api/v2/issues/INFRA-7964/comments" {
+				return false
+			}
+			_, _ = fmt.Fprint(w, `{"items":[],"total":3,"limit":200,"offset":0}`)
+			return true
+		}, want: "the page at offset 0 is empty, but the list holds 3"},
 		{name: "the audit log", failOn: "logging read", want: "exit status 1"},
 		{name: "a staging without its fields", answer: func(w http.ResponseWriter, r *http.Request) bool {
 			if r.URL.Path != "/api/v2/merge-bot/staging" {
@@ -596,7 +716,7 @@ func TestBuildShadowLiveReadFailuresAreUnknown(t *testing.T) {
 			}
 			_, _ = fmt.Fprint(w, `{"stagings":[{"id":"x"}]}`)
 			return true
-		}, want: "Dispatch staging for 2026-12-24"},
+		}, want: "Dispatch staging for 2026-12-23"},
 		{name: "a partial list of merge-bot check runs", answer: func(w http.ResponseWriter, r *http.Request) bool {
 			if !strings.HasSuffix(r.URL.Path, "/check-runs") {
 				return false
@@ -638,9 +758,9 @@ func TestBuildShadowLiveReadFailuresAreUnknown(t *testing.T) {
 			l := newShadowLive(t, tc.answer)
 			l.stub.failOn = tc.failOn
 			if tc.session != "" {
-				if err := os.WriteFile(l.o.session, []byte(tc.session), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				l.mu.Lock()
+				l.session = []byte(tc.session)
+				l.mu.Unlock()
 			}
 			if _, err := l.collect(t); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("collect gave %v, want an error naming %q", err, tc.want)
@@ -662,8 +782,11 @@ func TestBuildShadowLiveReadsEachGroupsMode(t *testing.T) {
 		failures []string
 		unknown  []string
 	}{
-		{"failed group admitted in land mode", "e05a272a-0909-5a1f-8bbb-08920930c938", "land", []string{shadowPassed + "/1"},
-			[]string{"the session's record names " + shadowFailed + " as a failed group, but the journal holds no stage-mode group " + shadowFailed + " on the build service from 2026-12-24T09:00:00Z to 2026-12-24T12:00:00Z"}, nil},
+		{"failed group admitted in land mode", "e05a272a-0909-5a1f-8bbb-08920930c938", "land", []string{shadowPassed + "/1"}, []string{
+			"the session's record names staging " + shadowFailed + ", but the journal holds no stage-mode group " + shadowFailed + " on the build service from 2026-12-24T09:00:00Z to 2026-12-24T12:00:00Z",
+			"the record holds 1 counted groups; at least 25 must count",
+			"the session's record names staging " + shadowFailed + " as the planted fault's, but the journal holds no stage-mode group " + shadowFailed + " on the build service from 2026-12-24T09:00:00Z to 2026-12-24T12:00:00Z",
+		}, nil},
 		{"passed group with no mode", "efb01f24-12f8-5876-8e52-3a40fae0143c", "", []string{shadowFailed + "/1"},
 			nil, []string{"group efb01f24-12f8-5876-8e52-3a40fae0143c of staging " + shadowPassed + " records no mode, so whether it is a stage-mode group is unread"}},
 	} {
@@ -698,7 +821,7 @@ func TestBuildShadowLiveReadsEachGroupsMode(t *testing.T) {
 }
 
 // A staging commit with no query file in --query-dir leaves the list of //... at it unread, so
-// only that run's coverage reads UNKNOWN.
+// only that run's coverage reads UNKNOWN; pass.json alone fails on the count of its groups.
 func TestBuildShadowMissingQueryFileIsUnknownForItsRun(t *testing.T) {
 	t.Parallel()
 	l := newShadowLive(t, nil)
@@ -711,7 +834,55 @@ func TestBuildShadowMissingQueryFileIsUnknownForItsRun(t *testing.T) {
 	}
 	out := checkBuildShadow(got, l.o)
 	want := "run " + shadowFailed + "/1: no list of //... at its commit was given (--query-dir)"
-	if len(out.failures) != 0 || !slices.Equal(out.unknown, []string{want}) {
-		t.Fatalf("failures %q, unknowns %q: want no failure and the UNKNOWN %q alone", out.failures, out.unknown, want)
+	count := "the record holds 1 counted groups; at least 25 must count"
+	if !slices.Equal(out.failures, []string{count}) || !slices.Equal(out.unknown, []string{want}) {
+		t.Fatalf("failures %q, unknowns %q: want the failure %q and the UNKNOWN %q alone", out.failures, out.unknown, count, want)
+	}
+}
+
+// The reader's comments are read a page at a time, by offset, until the issue's total, and only
+// those that name a version of the record's artifact are kept.
+func TestBuildShadowPagesTheIssuesComments(t *testing.T) {
+	t.Parallel()
+	comment := func(id, body string) map[string]any {
+		return map[string]any{"id": id, "issue_key": "INFRA-7964", "created_at": "2026-12-24T11:00:00Z", "edited_at": nil, "deleted_at": nil,
+			"author": map[string]any{"kind": "session", "id": shadowReaderSession, "proven": true}, "body": body}
+	}
+	all := []any{
+		comment("01a2a7f0-0000-7000-8000-000000000001", "Planted fault: #104 fails on purpose."),
+		comment("01a2a7f0-0000-7000-8000-000000000002", "Read merge-bot-record-json@v2."),
+		comment("01a2a7f0-0000-7000-8000-000000000003", "Read other-merge-bot-record-json@v3."),
+		comment("01a2a7f0-0000-7000-8000-000000000004", "Read merge-bot-record-json@v3, each comparison."),
+	}
+	var mu sync.Mutex
+	var offsets []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		offset, err := strconv.Atoi(q.Get("offset"))
+		if r.URL.Path != "/api/v2/issues/INFRA-7964/comments" || q.Get("limit") != "200" || err != nil || offset < 0 || offset > len(all) {
+			t.Errorf("unexpected read %s", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		offsets = append(offsets, q.Get("offset"))
+		mu.Unlock()
+		// One comment a page, whatever the limit.
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": all[offset:min(offset+1, len(all))], "total": len(all), "limit": 200, "offset": offset})
+	}))
+	t.Cleanup(server.Close)
+	c := &apiClient{http: server.Client(), dispatch: server.URL}
+	kept, err := c.readerComments(t.Context(), "INFRA-7964", "merge-bot-record-json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, k := range kept {
+		ids = append(ids, k.ID)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"01a2a7f0-0000-7000-8000-000000000002", "01a2a7f0-0000-7000-8000-000000000004"}; !slices.Equal(ids, want) || !slices.Equal(offsets, []string{"0", "1", "2", "3"}) {
+		t.Fatalf("kept %q after reading offsets %q, want %q after offsets 0 to 3", ids, offsets, want)
 	}
 }

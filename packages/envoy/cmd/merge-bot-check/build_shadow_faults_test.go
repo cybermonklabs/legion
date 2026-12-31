@@ -15,7 +15,7 @@ import (
 // result because the target's output is missing is no result, whatever its missing_output says.
 func TestBuildShadowFailsATargetWithNoResultForAMember(t *testing.T) {
 	t.Parallel()
-	r := readFixture[map[string]any](t, "build-shadow", "pass")
+	r := shadowRecord(t, 24)
 	recordDelete(r, "//a:a_test", "groups", 0, "evidence", "parts", 0, "test_xml")
 	placeholders := 0
 	for _, raw := range stackValue(r, "groups", 0, "batches", 0, "reports").([]any) {
@@ -37,7 +37,7 @@ func TestBuildShadowFailsATargetWithNoResultForAMember(t *testing.T) {
 func TestBuildShadowFailsATargetWithNoResultInAFailedGroup(t *testing.T) {
 	t.Parallel()
 	const failed = "01a2a77e-4600-7000-8000-000000000002"
-	r := readFixture[map[string]any](t, "build-shadow", "pass")
+	r := shadowRecord(t, 24)
 	if code, text := replayRecord(t, "build-shadow", r); code != 0 {
 		t.Fatalf("the fixture itself: exit %d, want 0: %s", code, text)
 	}
@@ -150,7 +150,7 @@ func TestBuildShadowTakesTheStackLinkOnlyOnItsGitHubHost(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := readFixture[map[string]any](t, "build-shadow", "pass")
+			r := shadowRecord(t, 24)
 			stackSet(r, tc.link, "session", "merged_stack")
 			if tc.host != "" {
 				r["github_host"] = tc.host
@@ -194,24 +194,27 @@ func TestBuildShadowCountsOnlyGroupsAdmittedInStageMode(t *testing.T) {
 		absent string
 	}{
 		{"recorded-groups", nil, 0,
-			[]string{"2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, "left out"},
+			[]string{"27 stage-mode groups on the build service " + window + ": 25 passed, 2 failed, 0 with no accepted result", "PASS: build-shadow"}, "left out"},
 		{"land-mode-group-at-the-passed-head", landAtThePassedHead, 0,
-			[]string{leftOut, "2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, ""},
-		{"land-mode-group-named-as-passed", func(r map[string]any) {
+			[]string{leftOut, "27 stage-mode groups on the build service " + window + ": 25 passed, 2 failed, 0 with no accepted result", "PASS: build-shadow"}, ""},
+		{"land-mode-group-named-in-the-passed-group", func(r map[string]any) {
 			landAtThePassedHead(r)
-			recordAppend(r, landing, "session", "passed")
-		}, 1, []string{leftOut, "FAIL: the session's record names " + landing + " as a group that passed, but the journal holds no stage-mode group " + landing + " on the build service " + window}, ""},
+			recordAppend(r, map[string]any{"id": landing, "commit": sha("5a5a"), "result": "passed"}, "session", "groups", 0, "stagings")
+		}, 1, []string{leftOut, "FAIL: the session's record names staging " + landing + ", but the journal holds no stage-mode group " + landing + " on the build service " + window}, ""},
 		{"failed-group-admitted-in-land-mode", func(r map[string]any) { stackSet(r, "land", "group_modes", 2, "mode") }, 1,
-			[]string{leftOut, "1 stage-mode groups on the build service " + window + ": 1 passed, 0 failed, 0 with no accepted result",
-				"FAIL: the session's record names " + shadowFailed + " as a failed group, but the journal holds no stage-mode group " + shadowFailed + " on the build service " + window}, ""},
+			[]string{leftOut, "26 stage-mode groups on the build service " + window + ": 25 passed, 1 failed, 0 with no accepted result",
+				"FAIL: the session's record names staging " + shadowFailed + ", but the journal holds no stage-mode group " + shadowFailed + " on the build service " + window}, ""},
+		// The owed staging ends with no result, so its group does not count, as no_result.
 		{"later-staging-of-a-stage-mode-group", func(r map[string]any) {
 			s := recordCopy(r, "stagings", 2)
-			s["id"], s["started_at"], s["ended_at"], s["verdict"] = owed, "2026-12-24T11:45:00Z", nil, ""
+			s["id"], s["started_at"], s["ended_at"], s["verdict"] = owed, "2026-12-24T11:45:00Z", "2026-12-24T11:50:00Z", ""
 			s["members"], s["pushes"], s["left"] = []any{stackValue(s, "members", 0)}, []any{}, []any{}
 			recordAppend(r, s, "stagings")
-		}, 0, []string{"3 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 1 with no accepted result", "PASS: build-shadow"}, "left out"},
+			recordAppend(r, map[string]any{"id": owed, "commit": sha("6b6b")}, "session", "groups", 1, "stagings")
+			shadowUncount(r, shadowFailed, "no_result")
+		}, 0, []string{"28 stage-mode groups on the build service " + window + ": 25 passed, 2 failed, 1 with no accepted result", "PASS: build-shadow"}, "left out"},
 		{"github-tested-group-with-no-mode", func(r map[string]any) { stackSet(r, "", "group_modes", 1, "mode") }, 0,
-			[]string{"2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, ""},
+			[]string{"27 stage-mode groups on the build service " + window + ": 25 passed, 2 failed, 0 with no accepted result", "PASS: build-shadow"}, ""},
 		{"group-with-no-mode", func(r map[string]any) { stackSet(r, "", "group_modes", 2, "mode") }, 3,
 			[]string{"UNKNOWN: group e05a272a-0909-5a1f-8bbb-08920930c938 of staging " + shadowFailed + " records no mode, so whether it is a stage-mode group is unread"}, ""},
 		{"group-with-a-mode-the-bot-has-not", func(r map[string]any) { stackSet(r, "stage:1", "group_modes", 2, "mode") }, 3,
@@ -226,11 +229,11 @@ func TestBuildShadowCountsOnlyGroupsAdmittedInStageMode(t *testing.T) {
 			[]string{"UNKNOWN: the record holds no read of the bot's groups"}, ""},
 		{"group-given-twice", func(r map[string]any) {
 			recordAppend(r, map[string]any{"id": "efb01f24-12f8-5876-8e52-3a40fae0143c", "pass_at": "2026-12-24T09:59:00Z", "mode": "land"}, "group_modes")
-		}, 3, []string{"UNKNOWN: Dispatch's groups: group_modes[3] duplicates the key efb01f24-12f8-5876-8e52-3a40fae0143c, so efb01f24-12f8-5876-8e52-3a40fae0143c is unread"}, ""},
+		}, 3, []string{"UNKNOWN: Dispatch's groups: group_modes[28] duplicates the key efb01f24-12f8-5876-8e52-3a40fae0143c, so efb01f24-12f8-5876-8e52-3a40fae0143c is unread"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := readFixture[map[string]any](t, "build-shadow", "pass")
+			r := shadowRecord(t, 24)
 			if tc.edit != nil {
 				tc.edit(r)
 			}
@@ -266,9 +269,15 @@ func TestBuildShadowCountsOnlyResultsAcceptedBeforeTheCutover(t *testing.T) {
 	late := func(recorded string) []string {
 		return []string{
 			"push 1 of stage-mode group " + shadowPassed + " has a passed result recorded at " + recorded + ", not before 2026-12-24T12:00:00Z, so it is not counted",
-			"2 stage-mode groups on the build service " + window + ": 0 passed, 1 failed, 1 with no accepted result",
-			"FAIL: the session's record names " + shadowPassed + " as a group that passed, but the journal records its run with no accepted result in the window",
+			"27 stage-mode groups on the build service " + window + ": 24 passed, 2 failed, 1 with no accepted result",
+			"FAIL: the session's record gives staging " + shadowPassed + " the result passed, but the journal records its run with no accepted result in the window",
+			"FAIL: group " + shadowPassed + " is counted, but its last staging " + shadowPassed + " did not end with a pass or a failure",
 		}
+	}
+	// A late result is a wrong result in the record and leaves the counted group with no result.
+	several := severalLines{
+		"passed-result-recorded-after-the-cutover": {2, "the record's result and the counted group's last staging"},
+		"passed-result-recorded-at-the-cutover":    {2, "the record's result and the counted group's last staging"},
 	}
 	for _, tc := range []struct {
 		name   string
@@ -283,18 +292,18 @@ func TestBuildShadowCountsOnlyResultsAcceptedBeforeTheCutover(t *testing.T) {
 			[]string{"UNKNOWN: push 1 of stage-mode group " + shadowPassed + " has a passed result with no time, so whether Dispatch accepted it before 2026-12-24T12:00:00Z is unread"}, "PASS"},
 		// The control: a result recorded a second before the cutover counts.
 		{"passed-result-recorded-a-second-before-the-cutover", passedAt("2026-12-24T11:59:59Z", "2026-12-24T12:00:30Z"), 0,
-			[]string{"2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, "not counted"},
+			[]string{"27 stage-mode groups on the build service " + window + ": 25 passed, 2 failed, 0 with no accepted result", "PASS: build-shadow"}, "not counted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := readFixture[map[string]any](t, "build-shadow", "pass")
+			r := shadowRecord(t, 24)
 			if stackValue(r, "stagings", 1, "id") != shadowPassed || stackValue(r, "stagings", 1, "pushes", 0, "build", "result", "outcome") != "passed" {
 				t.Fatal("the fixture's second staging is not the passed group with a passed result, so this case judges nothing")
 			}
 			tc.edit(r)
 			code, text := replayRecord(t, "build-shadow", r)
 			checkResult(t, fixtureCase{tc.name, tc.code, ""}, code, text)
-			checkVerdictLines(t, fixtureCase{tc.name, tc.code, ""}, text, nil)
+			checkVerdictLines(t, fixtureCase{tc.name, tc.code, ""}, text, several)
 			for _, line := range tc.lines {
 				if !strings.Contains(text, line+"\n") {
 					t.Errorf("output lacks the line %q: %s", line, text)

@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -23,7 +22,7 @@ func sha256Hex(s string) string {
 // doc-read reads an uploaded file: the issue's artifacts, then the bytes of the newest version.
 func TestSessionRecordFromDispatch(t *testing.T) {
 	t.Parallel()
-	const good = `{"passed":["s1"],"train_merges":{"2026-12-09":[]}}`
+	const good = `{"groups":[{"stagings":[{"id":"s1","commit":"c1","result":"passed"}],"members":[],"counted":true}],"train_merges":{"2026-12-09":[]}}`
 	const source = "the merge-bot session's record, artifact merge-bot-record-json of INFRA-7964"
 	for _, tc := range []struct {
 		name, slug, body, listed string
@@ -35,7 +34,10 @@ func TestSessionRecordFromDispatch(t *testing.T) {
 		{name: "missing", slug: "other-json", body: good, want: "issue INFRA-7964 holds no artifact merge-bot-record-json, the merge-bot session's record"},
 		{name: "refused", slug: "merge-bot-record-json", body: good, status: http.StatusNotFound, want: source + ", was not read: Dispatch issue INFRA-7964: HTTP 404"},
 		{name: "unreadable-json", slug: "merge-bot-record-json", body: "{", want: source + " version 2:", also: "is not JSON"},
-		{name: "unknown-key", slug: "merge-bot-record-json", body: `{"passed":["s1"],"causes":[]}`, want: source + " version 2:", also: "causes is a key the shape does not hold"},
+		{name: "unknown-key", slug: "merge-bot-record-json", body: `{"groups":[],"causes":[]}`, want: source + " version 2:", also: "causes is a key the shape does not hold"},
+		{name: "v155-shape", slug: "merge-bot-record-json", body: `{"passed":["s1"],"train_merges":{}}`, want: source + " version 2:", also: "passed is a key the shape does not hold"},
+		{name: "group-without-counted", slug: "merge-bot-record-json", body: `{"groups":[{"stagings":[],"members":[]}]}`, want: source + " version 2:",
+			also: "groups[0].counted is absent"},
 		{name: "digest-differs", slug: "merge-bot-record-json", body: good, listed: sha256Hex("other"),
 			want: source + " version 2 has SHA-256 " + sha256Hex(good) + ", not " + sha256Hex("other") + " as Dispatch lists it"},
 		{name: "dispatch-url-unset", slug: "merge-bot-record-json", body: good, unset: true, want: "DISPATCH_URL is unset, so " + source + ", was not read"},
@@ -74,8 +76,8 @@ func TestSessionRecordFromDispatch(t *testing.T) {
 			session, source, err := c.readSessionRecord(t.Context(), o)
 			if tc.want == "" {
 				want := sessionRecordSource{Issue: "INFRA-7964", Artifact: "merge-bot-record-json", Version: 2, SHA256: sha256Hex(good)}
-				if err != nil || !slices.Equal(session.Passed, []string{"s1"}) || source != want {
-					t.Fatalf("read %+v from %+v, error %v; want passed [s1] from %+v", session, source, err, want)
+				if err != nil || len(session.Groups) != 1 || len(session.Groups[0].Stagings) != 1 || session.Groups[0].Stagings[0].ID != "s1" || source != want {
+					t.Fatalf("read %+v from %+v, error %v; want one group of staging s1 from %+v", session, source, err, want)
 				}
 				return
 			}
@@ -90,7 +92,7 @@ func TestSessionRecordFromDispatch(t *testing.T) {
 func TestSessionRecordOverrideReadsNoDispatch(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.json")
-	if err := os.WriteFile(path, []byte(`{"passed":["s9"]}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"groups":[{"stagings":[{"id":"s9","commit":"c9"}],"members":[],"counted":false,"reason":"no_result"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,8 +103,8 @@ func TestSessionRecordOverrideReadsNoDispatch(t *testing.T) {
 	c := &apiClient{http: server.Client(), dispatch: server.URL}
 	o := options{session: path, recordIssue: "INFRA-7964", recordArtifact: "merge-bot-record-json"}
 	session, source, err := c.readSessionRecord(t.Context(), o)
-	if err != nil || !slices.Equal(session.Passed, []string{"s9"}) || source != (sessionRecordSource{File: path}) {
-		t.Fatalf("read %+v from %+v, error %v; want passed [s9] from %s", session, source, err, path)
+	if err != nil || len(session.Groups) != 1 || len(session.Groups[0].Stagings) != 1 || session.Groups[0].Stagings[0].ID != "s9" || source != (sessionRecordSource{File: path}) {
+		t.Fatalf("read %+v from %+v, error %v; want one group of staging s9 from %s", session, source, err, path)
 	}
 }
 

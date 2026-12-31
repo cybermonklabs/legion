@@ -9,24 +9,114 @@
   "project": "build-project",
   "namespace": "builds-ns",
   "session": {
-    "passed": [
-      "01a2a77e-4500-7000-8000-000000000001"
-    ],
-    "failed": [
+    "groups": [
       {
-        "staging": "01a2a77e-4600-7000-8000-000000000002",
-        "cause": "leaves",
+        "stagings": [
+          {
+            "id": "01a2a77e-4500-7000-8000-000000000001",
+            "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "result": "passed"
+          }
+        ],
         "members": [
-          104
-        ]
+          {
+            "number": 101,
+            "head": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "merged": true,
+            "merge_commit": "c101c101c101c101c101c101c101c101c101c101",
+            "parent": "c100c100c100c100c100c100c100c100c100c100",
+            "merge_run": {
+              "run": "main@c101c101c101c101c101c101c101c101c101c101",
+              "commit": "c101c101c101c101c101c101c101c101c101c101",
+              "failures": []
+            },
+            "parent_run": {
+              "run": "main@c100c100c100c100c100c100c100c100c100c100",
+              "commit": "c100c100c100c100c100c100c100c100c100c100",
+              "failures": []
+            }
+          },
+          {
+            "number": 102,
+            "head": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+            "merged": true,
+            "merge_commit": "c102c102c102c102c102c102c102c102c102c102",
+            "parent": "c101c101c101c101c101c101c101c101c101c101",
+            "merge_run": {
+              "run": "main@c102c102c102c102c102c102c102c102c102c102",
+              "commit": "c102c102c102c102c102c102c102c102c102c102",
+              "failures": []
+            },
+            "parent_run": {
+              "run": "main@c101c101c101c101c101c101c101c101c101c101",
+              "commit": "c101c101c101c101c101c101c101c101c101c101",
+              "failures": []
+            }
+          }
+        ],
+        "counted": true
+      },
+      {
+        "stagings": [
+          {
+            "id": "01a2a77e-4600-7000-8000-000000000002",
+            "commit": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+            "result": "failed",
+            "cause": "leaves",
+            "cause_members": [
+              104
+            ]
+          }
+        ],
+        "members": [
+          {
+            "number": 103,
+            "head": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+            "merged": true,
+            "merge_commit": "c103c103c103c103c103c103c103c103c103c103",
+            "parent": "c102c102c102c102c102c102c102c102c102c102",
+            "merge_run": {
+              "run": "main@c103c103c103c103c103c103c103c103c103c103",
+              "commit": "c103c103c103c103c103c103c103c103c103c103",
+              "failures": []
+            },
+            "parent_run": {
+              "run": "main@c102c102c102c102c102c102c102c102c102c102",
+              "commit": "c102c102c102c102c102c102c102c102c102c102",
+              "failures": []
+            }
+          },
+          {
+            "number": 104,
+            "head": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+            "merged": false
+          }
+        ],
+        "counted": false,
+        "reason": "planted_fault"
       }
     ],
+    "planted": {
+      "staging": "01a2a77e-4600-7000-8000-000000000002",
+      "member": 104,
+      "cause": "leaves",
+      "comment": "01a2a7a7-77e0-7000-8000-000000000c10"
+    },
     "merged_stack": "https://github.com/acme/stack-test/pull/12"
   },
+  "session_source": {
+    "issue": "INFRA-7964",
+    "artifact": "merge-bot-record-json",
+    "version": 3,
+    "sha256": "35c5d9c0d653635e0cc190479966e59584012fbbfad3c718a6b0226a9a9cc6f6"
+  },
+  "record_issue": "INFRA-7964",
+  "record_artifact": "merge-bot-record-json",
   "stagings": [
     {
       "id": "01a2a77e-4700-7000-8000-000000000003",
       "group_id": "83fea3b0-838a-5063-a537-010801aa892a",
+      "half_of": null,
       "base_sha": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
       "sha": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
       "tree": "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e",
@@ -64,6 +154,7 @@
     {
       "id": "01a2a77e-4500-7000-8000-000000000001",
       "group_id": "efb01f24-12f8-5876-8e52-3a40fae0143c",
+      "half_of": null,
       "base_sha": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
       "sha": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
       "tree": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
@@ -233,6 +324,7 @@
     {
       "id": "01a2a77e-4600-7000-8000-000000000002",
       "group_id": "e05a272a-0909-5a1f-8bbb-08920930c938",
+      "half_of": null,
       "base_sha": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
       "sha": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
       "tree": "8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e",
@@ -1058,5 +1150,127 @@
       }
     ]
   },
-  "window_actions_runs": []
+  "window_actions_runs": [],
+  "pulls": [
+    {
+      "number": 101,
+      "merged": true,
+      "merged_at": "2026-12-24T10:30:00Z",
+      "head": {
+        "sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "merge_commit_sha": "c101c101c101c101c101c101c101c101c101c101"
+    },
+    {
+      "number": 102,
+      "merged": true,
+      "merged_at": "2026-12-24T10:31:00Z",
+      "head": {
+        "sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+      },
+      "merge_commit_sha": "c102c102c102c102c102c102c102c102c102c102"
+    },
+    {
+      "number": 103,
+      "merged": true,
+      "merged_at": "2026-12-24T11:30:00Z",
+      "head": {
+        "sha": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+      },
+      "merge_commit_sha": "c103c103c103c103c103c103c103c103c103c103"
+    },
+    {
+      "number": 104,
+      "merged": false,
+      "merged_at": null,
+      "head": {
+        "sha": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
+      },
+      "merge_commit_sha": null
+    }
+  ],
+  "commits": [
+    {
+      "sha": "c101c101c101c101c101c101c101c101c101c101",
+      "parents": [
+        {
+          "sha": "c100c100c100c100c100c100c100c100c100c100"
+        }
+      ]
+    },
+    {
+      "sha": "c102c102c102c102c102c102c102c102c102c102",
+      "parents": [
+        {
+          "sha": "c101c101c101c101c101c101c101c101c101c101"
+        }
+      ]
+    },
+    {
+      "sha": "c103c103c103c103c103c103c103c103c103c103",
+      "parents": [
+        {
+          "sha": "c102c102c102c102c102c102c102c102c102c102"
+        }
+      ]
+    }
+  ],
+  "planted_comment": {
+    "id": "01a2a7a7-77e0-7000-8000-000000000c10",
+    "issue_key": "INFRA-7964",
+    "created_at": "2026-12-24T10:45:00Z",
+    "edited_at": null,
+    "deleted_at": null,
+    "author": {
+      "kind": "session",
+      "id": "01a2a7a0-0000-7000-8000-000000000f10",
+      "proven": true
+    },
+    "body": "Planted fault: #104 fails //c:c_test on purpose, so the bot must fail its group with the cause leaves #104."
+  },
+  "reader_comments": [
+    {
+      "id": "01a2a7b8-6000-7000-8000-000000000e10",
+      "issue_key": "INFRA-7964",
+      "created_at": "2026-12-24T11:10:00Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "author": {
+        "kind": "session",
+        "id": "01a2a7b5-3380-7000-8000-000000000b10",
+        "proven": true
+      },
+      "body": "Read merge-bot-record-json@v2: the comparisons hold."
+    },
+    {
+      "id": "01a2a7e7-8e20-7000-8000-000000000d10",
+      "issue_key": "INFRA-7964",
+      "created_at": "2026-12-24T11:55:00Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "author": {
+        "kind": "session",
+        "id": "01a2a7d9-d280-7000-8000-000000000a10",
+        "proven": true
+      },
+      "body": "Reader's check of merge-bot-record-json@v3: each comparison and each failed group's cause hold against the run evidence and the failed-test files."
+    }
+  ],
+  "releases": [
+    {
+      "tag_name": "v1.4.0",
+      "published_at": null,
+      "draft": true
+    },
+    {
+      "tag_name": "v1.3.0",
+      "published_at": "2026-12-24T11:30:00Z",
+      "draft": false
+    },
+    {
+      "tag_name": "v1.2.0",
+      "published_at": "2026-12-24T08:00:00Z",
+      "draft": false
+    }
+  ]
 }

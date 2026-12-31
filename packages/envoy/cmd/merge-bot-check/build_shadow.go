@@ -120,6 +120,8 @@ type shadowSession struct {
 	closedObject
 	Passed      []string            `json:"passed,omitempty"`
 	Failed      []shadowFailedGroup `json:"failed,omitempty"`
+	Groups      []shadowRecordGroup `json:"groups,omitempty"`
+	Planted     *shadowPlanted      `json:"planted,omitempty"`
 	MergedStack string              `json:"merged_stack,omitempty"`
 	// TrainMerges are the times of the merge train's merges for each UTC day, YYYY-MM-DD, from the
 	// train's own log, kept as the record gives them: writer judges them, and reads a day that is
@@ -139,6 +141,7 @@ type shadowFailedGroup struct {
 type shadowStaging struct {
 	buildStaging
 	GroupID string                `json:"group_id"`
+	HalfOf  *string               `json:"half_of"`
 	Left    []dispatchStagingLeft `json:"left"`
 }
 
@@ -211,6 +214,20 @@ type buildShadowRecord struct {
 	// GitHubHost is the host of the GitHub web pages for the API build-shadow read, github.com for
 	// api.github.com; a record without it was read from github.com.
 	GitHubHost string `json:"github_host,omitempty"`
+	// RecordIssue and RecordArtifact are --record-issue and --record-artifact: the issue the
+	// planted fault's comment and the reader's comment are on, and the artifact the reader names.
+	RecordIssue    string `json:"record_issue,omitempty"`
+	RecordArtifact string `json:"record_artifact,omitempty"`
+	// Pulls are GitHub's pull requests of the members the session's record names, and Commits the
+	// merge commit of each member that the record and GitHub give as merged.
+	Pulls   []shadowPull   `json:"pulls"`
+	Commits []shadowCommit `json:"commits"`
+	// PlantedComment is the comment the planted fault names; ReaderComments are the comments of
+	// --record-issue that name a version of --record-artifact.
+	PlantedComment *shadowComment  `json:"planted_comment"`
+	ReaderComments []shadowComment `json:"reader_comments"`
+	// Releases are GitHub's releases of the repository, newest first.
+	Releases []shadowRelease `json:"releases"`
 }
 
 // shadowWindowRun is a GitHub Actions run created in the window, as build-shadow keeps it. GitHub
