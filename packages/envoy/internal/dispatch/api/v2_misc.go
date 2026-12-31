@@ -72,7 +72,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	session, err := core.RequestSessionID(r)
 	hidden := false
 	if err == nil {
-		hidden, err = s.refuseAnswersOfAnotherPerson(r, caller, session)
+		hidden, err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -116,7 +116,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Items)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	s.writeSessionAnswers(w, r, session, hidden, answer)
 }
 
 type blockLinksV2Query struct {

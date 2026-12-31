@@ -68,6 +68,37 @@ func (s *Server) ActThroughSession(r *http.Request, session string) error {
 	return s.recordNamedSession(r.Context(), caller, session)
 }
 
+// ReadThroughSession records a read that names session as a use of it: only where a personal token
+// makes the read, and only where session is not known to act for another person.
+func (s *Server) ReadThroughSession(r *http.Request, session string) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	if !HoldsPersonalToken(caller) {
+		return nil
+	}
+	if err := s.RefuseNamedConversationSession(r.Context(), s.Database(), caller, session); err != nil {
+		if RefusesAnotherPerson(err) {
+			return nil
+		}
+		return err
+	}
+	return s.ActThroughSession(r, session)
+}
+
+// HoldsPersonalToken is whether caller's credential is a personal token.
+func HoldsPersonalToken(caller model.Actor) bool {
+	return caller.Credential != nil && caller.Credential.TokenID != ""
+}
+
+// RefusesAnotherPerson is whether err is the refusal of a session that acts for another person, and
+// no failure to read its owner.
+func RefusesAnotherPerson(err error) bool {
+	var refused *apicode.Refused
+	return errors.As(err, &refused) && refused.Code == apicode.ActorSessionMismatch
+}
+
 func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) error {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -43,18 +44,21 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 // itself leaves everything out.
 //
 // The owner is read before the sight, because a broker's request commits the place of its session
-// before the session's owner: a session whose owner stands is judged with its place.
+// before the session's owner: a session whose owner stands is judged with its place. An owner that
+// cannot be read fails the request before the sight is asked, so a hidden session and one that
+// Dispatch does not know fail alike.
 //
-// A personal token that gets the answers is recorded as a use of the session. One with the person
-// scope gets the answers of another person's session too: that read only looks at the agent and is
-// no use of it.
-func (s *server) refuseAnswersOfAnotherPerson(r *http.Request, caller model.Actor, session string) (hidden bool, err error) {
-	ctx, person, recorded := r.Context(), caller.Credential.Holds(model.ScopePerson), holdsPersonalToken(caller)
-	if person && !recorded {
-		return false, nil
+// A personal token is told of a hidden session whether or not it is refused, since a read that lists
+// nothing for that reason is no use of the session (writeSessionAnswers).
+func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) (hidden bool, err error) {
+	var refusal error
+	if !caller.Credential.Holds(model.ScopePerson) {
+		refusal = s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+		if refusal != nil && !core.RefusesAnotherPerson(refusal) {
+			return false, refusal
+		}
 	}
-	refusal := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
-	if refusal == nil && !recorded || person && refusesAnotherPerson(refusal) {
+	if refusal == nil && !core.HoldsPersonalToken(caller) {
 		return false, nil
 	}
 	viewer, err := s.ViewerAt(ctx, caller)
@@ -64,10 +68,19 @@ func (s *server) refuseAnswersOfAnotherPerson(r *http.Request, caller model.Acto
 	if hidden, err = sessionanswers.OutOfSight(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
 		return hidden, err
 	}
-	if refusal != nil {
-		return false, refusal
+	return false, refusal
+}
+
+// writeSessionAnswers answers a read of session's answers. It records the use of the session first,
+// so a request that is refused for its query leaves no record.
+func (s *server) writeSessionAnswers(w http.ResponseWriter, r *http.Request, session string, hidden bool, answer any) {
+	if !hidden {
+		if err := s.ReadThroughSession(r, session); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
-	return false, s.ActThroughSession(r, session)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +91,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	session, err := core.RequestSessionID(r)
 	hidden := false
 	if err == nil {
-		hidden, err = s.refuseAnswersOfAnotherPerson(r, caller, session)
+		hidden, err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -134,7 +147,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				asof.LeaveOut(r.Context(), "/items", "/total")
-				core.WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
+				s.writeSessionAnswers(w, r, session, hidden, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
 				return
 			}
 			s.WriteHandlerError(w, r, err)
@@ -156,7 +169,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	shapeSessionAnswers(reader, response.Items)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, response)
+	s.writeSessionAnswers(w, r, session, hidden, response)
 }
 
 func shapeSessionAnswers(reader *texttrees.Reader, items []displaymodel.SessionAnswerWithTrees) {
@@ -200,7 +213,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		SessionID: session, Cursor: after.Cursor(), Changed: []displaymodel.SessionAnswerWithTrees{}, Removed: []model.SessionAnswerRef{},
 	}
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		core.WriteJSON(w, http.StatusOK, answer)
+		s.writeSessionAnswers(w, r, session, hidden, answer)
 		return
 	}
 	horizon, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
@@ -231,7 +244,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Changed)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	s.writeSessionAnswers(w, r, session, hidden, answer)
 }
 
 func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time.Time, error) {
