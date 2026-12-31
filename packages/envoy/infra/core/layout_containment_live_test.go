@@ -88,12 +88,13 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	require.True(t, outbox.Connected(), "the outbox's connection is not confirmed: %+v", outbox.Status())
 	window := outbox.WindowUntil(nil)
 
-	items := make([]contracts.Envelope, events)
+	items := make([]bus.BatchItem, events)
 	for i := range items {
 		id := fmt.Sprintf("containment-%03d", i)
-		items[i] = contracts.Envelope{
+		item := contracts.Envelope{
 			EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id, Topic: topic, Payload: `{}`,
 		}
+		items[i] = bus.BatchItem{Subject: topic, Item: item, MsgID: bus.StoredMsgID(item)}
 	}
 	outcome := testwait.Receive(t, "the batch's outcome", window.PublishBatchAsync(rigContext(t), items).Outcome)
 	require.NoError(t, outcome.Err)
