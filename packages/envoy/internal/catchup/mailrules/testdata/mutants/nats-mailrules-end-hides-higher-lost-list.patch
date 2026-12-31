@@ -1,0 +1,14 @@
+# nats-mailrules-end-hides-higher-lost-list: an own end bypasses the higher-base loss check.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHigherLostListIsNotHiddenByAnOwnEnd
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -118,7 +118,7 @@
+ 		number = listName(*entry)
+ 	}
+ 	higher := base != nil && base.LogSeq > number
+-	if higher {
++	if higher && listCounts(entry) {
+ 		if !f.NewestRead {
+ 			out.Status = "read_last"
+ 			return out

@@ -45,7 +45,10 @@ func (p *PgVersioned) rebuildSourceFrom(ctx context.Context, room string, update
 	if err != nil || source.Doc == nil {
 		return source, err
 	}
-	guarded, unreadable := cuts.guarded()
+	guarded, unreadable := cuts.guarded(ctx)
+	if errors.Is(unreadable, context.Canceled) || errors.Is(unreadable, context.DeadlineExceeded) {
+		return RebuildSource{}, unreadable
+	}
 	if err := ctx.Err(); err != nil {
 		return RebuildSource{}, err
 	}
