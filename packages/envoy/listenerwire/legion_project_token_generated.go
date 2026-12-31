@@ -29,25 +29,25 @@ func LegionProjectToken(project string) (string, error) {
 	return token, nil
 }
 
-// ProjectWakeSubject is the wake lane of project: the wake subject of its token
-// (LegionProjectToken), so INFRA wakes on notifications.legion.infra.wake; a private project's lane
-// is "private.", the project and a dot, then that subject, which needs the
-// project to be one subject token. A subject past the bus's longest is refused.
+// ProjectWakeSubject is the subject of project's wakes. A public project's is the wake subject of
+// its token (LegionProjectToken): notifications.legion.infra.wake for INFRA. A private
+// project's is the shared wake subject behind the project's private prefix,
+// private.INFRA.notifications.legion.wake, which needs the project to be one subject token.
+// A subject past the bus's longest is refused.
 func ProjectWakeSubject(project string, private bool) (string, error) {
 	token, err := LegionProjectToken(project)
 	if err != nil {
 		return "", err
 	}
-	subject := "notifications.legion." + token + ".wake"
 	if !private {
-		return subject, nil
+		return "notifications.legion." + token + ".wake", nil
 	}
 	if !utf8.ValidString(project) || strings.ContainsFunc(project, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
 	}) {
 		return "", fmt.Errorf("private project %q is not one subject token", project)
 	}
-	subject = "private." + project + "." + subject
+	subject := "private." + project + ".notifications.legion.wake"
 	if len(subject) > 4032 {
 		return "", fmt.Errorf("the wake subject of private project %q is longer than 4032 bytes", project)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -115,6 +118,64 @@ func TestListenerStateBucketRefusalIsTheMissingGrant(t *testing.T) {
 	conn.Close()
 	if _, err := openListenerState(t.Context(), conn, 1, 500*time.Millisecond); err == nil || errors.Is(err, errListenerStateRefused) {
 		t.Fatalf("open on a closed connection: %v, want a connection error that is not the refusal", err)
+	}
+}
+
+func TestAReopenThatDialsAcrossTheStopLeavesNoLeaseConnection(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	lost, late := testnats.Connect(t, uri), testnats.Connect(t, uri)
+	t.Cleanup(late.Close)
+	lost.Close()
+	held := &leaseConn{stepConn: stepConn{conn: lost}}
+	l := &lease{disconnect: held.end}
+	dialling, dial := make(chan struct{}), make(chan struct{})
+	reopened := make(chan error, 1)
+	go func() {
+		_, err := held.reconnected(func() (*natsgo.Conn, error) {
+			close(dialling)
+			<-dial
+			return late, nil
+		})
+		reopened <- err
+	}()
+	testwait.Receive(t, "the reopen to dial", dialling)
+	closed := l.Disconnect()
+	close(dial)
+	if err := testwait.Receive(t, "the reopen to end", reopened); err != nil {
+		t.Fatalf("the reopen under way at the stop: %v", err)
+	}
+	testwait.Receive(t, "the lease's connection to close", closed)
+	if !late.IsClosed() {
+		t.Error("the connection dialled across the stop is still open")
+	}
+	conn, err := held.reconnected(func() (*natsgo.Conn, error) {
+		t.Error("a reopen after the stop dialled")
+		return nil, natsgo.ErrConnectionClosed
+	})
+	if conn != nil || !errors.Is(err, natsgo.ErrConnectionClosed) {
+		t.Errorf("a reopen after the stop = %v, %v, want no connection and %v", conn, err, natsgo.ErrConnectionClosed)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestALeaseThatReadsADeletedBucketWritesTheServersErrorOnce(t *testing.T) {
+	kv := leaseBucket(t)
+	l := testLease(kv, "pod-a", productionLeaseConfig(), time.Now)
+	js, err := kv.Conn().JetStream()
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	if err := js.DeleteKeyValue(bus.ListenerStateBucket); err != nil {
+		t.Fatalf("delete the bucket: %v", err)
+	}
+	lines := eventlinetest.Install(t, eventline.Listener, "lease-read", time.Hour)
+	if _, err := l.bucketState(t.Context()); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("read the deleted bucket's stream: %v, want %v", err, natsgo.ErrStreamNotFound)
+	}
+	want := []eventlinetest.APIError{{Family: "STREAM.INFO", Caller: "lease.bucketState", Code: int(natsgo.JSErrCodeStreamNotFound)}}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Errorf("the read wrote the API error lines %+v, want %+v", got, want)
 	}
 }
 

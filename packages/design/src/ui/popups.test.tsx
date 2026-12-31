@@ -1,7 +1,20 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { useState } from "react";
-import { Menu, MenuItem, MenuPopup, MenuTrigger, Tab, TabList, TabPanel, Tabs } from "./index";
+import {
+  Combobox,
+  ComboboxClear,
+  ComboboxInput,
+  Menu,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
+} from "./index";
 import { type RestoreFocus, usePopupFinalFocus } from "./layers";
 
 test("by default a tab list moves the focus with an arrow key and selects a tab only when it is pressed", async () => {
@@ -24,6 +37,23 @@ test("by default a tab list moves the focus with an arrow key and selects a tab 
   expect(notes.getAttribute("aria-selected")).toBe("false");
   fireEvent.click(notes);
   expect(notes.getAttribute("aria-selected")).toBe("true");
+});
+
+test("the button that empties a combobox is a Tab stop unless the page says otherwise", () => {
+  render(
+    <>
+      <Combobox defaultValue="Ada" items={["Ada"]}>
+        <ComboboxInput aria-label="Owner" />
+        <ComboboxClear>Clear</ComboboxClear>
+      </Combobox>
+      <Combobox defaultValue="Ada" items={["Ada"]}>
+        <ComboboxInput aria-label="Reviewer" />
+        <ComboboxClear tabIndex={-1}>Clear</ComboboxClear>
+      </Combobox>
+    </>
+  );
+  const clears = screen.getAllByRole("button", { name: "Clear" });
+  expect(clears.map((clear) => clear.tabIndex)).toEqual([0, -1]);
 });
 
 function HeldMenu() {
@@ -54,6 +84,100 @@ test("a held menu keeps its trigger and refuses to open until released", async (
   expect(trigger.getAttribute("aria-disabled")).not.toBe("true");
   fireEvent.click(trigger);
   expect(await screen.findByRole("menuitem", { name: "Assign" })).toBeDefined();
+});
+
+for (const [key, name] of [
+  [" ", "Space"],
+  ["Enter", "Enter"],
+] as const) {
+  for (const role of ["menuitem", "menuitemcheckbox"]) {
+    test(`a ${role} takes ${name} once however long it is held`, () => {
+      let presses = 0;
+      const Item = role === "menuitem" ? MenuItem : MenuCheckboxItem;
+      render(
+        <Menu open>
+          <MenuTrigger>Actions</MenuTrigger>
+          <MenuPopup aria-label="Actions">
+            <Item closeOnClick={false} onClick={() => presses++}>
+              Pin
+            </Item>
+          </MenuPopup>
+        </Menu>
+      );
+      const item = screen.getByRole(role, { name: "Pin" });
+      fireEvent.keyDown(item, { key, repeat: true });
+      expect(presses, "a key held since before the menu opened").toBe(0);
+      fireEvent.keyDown(item, { key });
+      fireEvent.keyDown(item, { key, repeat: true });
+      expect(presses).toBe(1);
+      fireEvent.keyUp(item, { key });
+      fireEvent.keyDown(item, { key });
+      expect(presses, "a new press").toBe(2);
+    });
+  }
+}
+
+test("the button of a menu refuses a held Enter, and takes a new one", () => {
+  render(
+    <Menu>
+      <MenuTrigger>Actions</MenuTrigger>
+      <MenuPopup aria-label="Actions">
+        <MenuItem>Pin</MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+  const trigger = screen.getByRole("button", { name: "Actions" });
+  expect(fireEvent.keyDown(trigger, { key: "Enter", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(trigger, { key: "Enter" })).toBe(true);
+});
+
+function RowsMenu({ rows }: { rows: readonly string[] }) {
+  return (
+    <Menu open>
+      <MenuTrigger>Actions</MenuTrigger>
+      <MenuPopup aria-label="Actions">
+        {rows.map((row) => (
+          <MenuItem key={row}>{row}</MenuItem>
+        ))}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+test("the row with the focus is the highlighted row after the rows change, and the keys count from it", async () => {
+  const view = render(<RowsMenu rows={["Read", "Mute", "Last"]} />);
+  const row = (name: string) => screen.getByRole("menuitem", { name });
+  const highlighted = () =>
+    screen
+      .getAllByRole("menuitem")
+      .filter((item) => item.hasAttribute("data-highlighted"))
+      .map((item) => item.textContent);
+  const change = (...rows: string[]) => act(async () => view.rerender(<RowsMenu rows={rows} />));
+  const press = (key: string) =>
+    act(async () => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key });
+    });
+  const expectRow = (name: string, when: string) => {
+    expect(document.activeElement?.textContent, when).toBe(name);
+    expect(highlighted(), when).toEqual([name]);
+  };
+  await act(async () => row("Read").focus());
+  expectRow("Read", "at first");
+  await change("View", "Done", "Read", "Mute", "Last");
+  expectRow("Read", "two rows come before it");
+  await press("ArrowDown");
+  expectRow("Mute", "ArrowDown");
+  await change("Mute", "Last");
+  expectRow("Mute", "the rows before it go");
+  await press("ArrowDown");
+  expectRow("Last", "ArrowDown again");
+  await change("View", "Last", "Done");
+  expectRow("Last", "one row comes on each side");
+  await press("Home");
+  expectRow("View", "Home");
+  await change("Read", "View", "Done");
+  await press("End");
+  expectRow("Done", "End");
 });
 
 test("a tab controls the panel id its caller supplies", () => {
@@ -294,3 +418,33 @@ test("final focus captures a new invoker and successor for every opening", () =>
   second.invoker.remove();
   expect(view.result.current()).toBe(second.successor);
 });
+
+for (const [mark, marked] of [
+  ["isComposing", { isComposing: true }],
+  ["key code 229", { keyCode: 229 }],
+] as const) {
+  for (const key of [" ", "Enter"]) {
+    test(`${key === " " ? "Space" : key} that an input method takes, marked by ${mark}, presses no item of a menu; the same key alone does`, () => {
+      const presses: string[] = [];
+      render(
+        <Menu open>
+          <MenuTrigger>Actions</MenuTrigger>
+          <MenuPopup aria-label="Actions">
+            <MenuItem closeOnClick={false} onClick={() => presses.push("Pin")}>
+              Pin
+            </MenuItem>
+            <MenuCheckboxItem onClick={() => presses.push("Watch")}>Watch</MenuCheckboxItem>
+          </MenuPopup>
+        </Menu>
+      );
+      const items = [
+        screen.getByRole("menuitem", { name: "Pin" }),
+        screen.getByRole("menuitemcheckbox", { name: "Watch" }),
+      ];
+      for (const item of items) fireEvent.keyDown(item, { ...marked, key });
+      expect(presses).toEqual([]);
+      for (const item of items) fireEvent.keyDown(item, { key });
+      expect(presses).toEqual(["Pin", "Watch"]);
+    });
+  }
+}

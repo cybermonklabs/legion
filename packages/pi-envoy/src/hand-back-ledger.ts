@@ -2,21 +2,19 @@ import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type EnvoyClient,
-  EnvoyStoppingError,
   isBusUnanswered,
-  isInterestOrderSuperseded,
+  listenerRoleKey,
   stopHandBack,
 } from "@legion/envoy-client/transport";
-import { listenerRoleKey } from "./listener-role-name";
-
-export type HandBackOutcome = "handed back" | "superseded" | "failed";
 
 export interface HandBackLedger {
+  readonly handBack: (topic: string, id: string, leftBy?: string) => Promise<void>;
+  readonly owes: (topic: string, id: string) => boolean;
   readonly handBackOrAbandon: (
     topic: string,
     id: string,
     logFields: Record<string, unknown>
-  ) => Promise<HandBackOutcome>;
+  ) => Promise<void>;
   readonly settleEnded: (acting: () => boolean, adopt: (hold: Hold) => boolean) => Promise<boolean>;
   readonly adoptFor: (sessionID: string) => void;
   readonly recordEndedHold: (topic: string, id: string) => void;
@@ -47,71 +45,53 @@ export interface HandBackLedgerDeps {
 export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
   const pending = new Map<string, Hold>();
   const abandoned = new Map<string, Hold & { readonly lastSeen?: number }>();
-  const handingBack = new Map<string, Hold>();
-  const superseded = new Map<string, Hold>();
-  const namedByStop = new Set<string>();
 
   const keyOf = (topic: string, id: string): string => `${topic}@${id}`;
 
   const handBack = async (
-    hold: Hold,
-    logFields: Record<string, unknown>,
-    abandon: (hold: Hold) => void
-  ): Promise<HandBackOutcome> => {
-    const key = keyOf(hold.topic, hold.id);
-    handingBack.set(key, hold);
-    try {
-      await deps.client().unsubscribe({
-        sessionID: hold.id,
-        topics: [hold.topic],
-        clientInstanceID: deps.clientInstanceID,
-      });
-      return "handed back";
-    } catch (error) {
-      if (error instanceof EnvoyStoppingError && namedByStop.has(key)) return "failed";
-      if (isInterestOrderSuperseded(error)) {
-        superseded.set(key, hold);
-        deps.warn(
-          "envoy: the listener refused the hand-back of a role this process gave up, as a newer call of the session stands; nothing sends it again before the stop",
-          { ...logFields, error: messageFor(error) }
-        );
-        return "superseded";
-      }
-      abandon(hold);
-      deps.warn(
-        isBusUnanswered(error)
-          ? "envoy: the listener's message bus did not answer the hand-back of a role this process gave up. The listener may already have freed the claim. The registry may already be without the role's topic."
-          : "envoy: a role this process gave up was not handed back",
-        { ...logFields, error: messageFor(error) }
-      );
-      return "failed";
-    } finally {
-      handingBack.delete(key);
-    }
+    topic: string,
+    id: string,
+    leftBy = deps.clientInstanceID
+  ): Promise<void> => {
+    await deps.client().unsubscribe({ sessionID: id, topics: [topic], clientInstanceID: leftBy });
+  };
+
+  const warnRefused = (error: unknown, logFields: Record<string, unknown>): void => {
+    deps.warn(
+      isBusUnanswered(error)
+        ? "envoy: the listener's message bus did not answer the hand-back of a role this process gave up. The listener may already have freed the claim. The registry may already be without the role's topic."
+        : "envoy: a role this process gave up was not handed back",
+      { ...logFields, error: messageFor(error) }
+    );
   };
 
   return {
+    handBack,
+
+    owes: (topic, id) => pending.has(keyOf(topic, id)) || abandoned.has(keyOf(topic, id)),
+
     handBackOrAbandon: (topic, id, logFields) =>
-      handBack({ topic, id }, logFields, (hold) => {
-        abandoned.set(keyOf(hold.topic, hold.id), hold);
+      handBack(topic, id).catch((error: unknown) => {
+        abandoned.set(keyOf(topic, id), { topic, id });
+        warnRefused(error, logFields);
       }),
 
     settleEnded: async (acting, adopt) => {
       let restored = false;
-      const failed = new Set<string>();
+      const failed: Hold[] = [];
       for (const [key, hold] of pending) {
         if (!acting()) break;
-        if (failed.has(key)) continue;
         pending.delete(key);
         if (adopt(hold)) {
           restored = true;
           continue;
         }
-        await handBack(hold, { topic: hold.topic, sessionID: hold.id }, (refused) => {
-          failed.add(key);
-          abandoned.set(key, refused);
+        await handBack(hold.topic, hold.id).catch((error: unknown) => {
+          failed.push(hold);
+          warnRefused(error, { topic: hold.topic, sessionID: hold.id });
         });
       }
+      for (const hold of failed) abandoned.set(keyOf(hold.topic, hold.id), hold);
       return restored;
     },
 
@@ -137,10 +117,6 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
         if (listenerRoleKey(hold.topic.slice(ROLE_TOPIC_PREFIX.length)) === role)
           pending.delete(key);
       }
-      for (const [key, hold] of superseded) {
-        if (listenerRoleKey(hold.topic.slice(ROLE_TOPIC_PREFIX.length)) === role)
-          superseded.delete(key);
-      }
     },
 
     observeAbandonedHold: async (topic, role, holder, live) => {
@@ -165,34 +141,25 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
     },
 
     handBackAll: async (held, warn) => {
-      for (const key of handingBack.keys()) namedByStop.add(key);
-      const bySession = new Map<string, Set<string>>();
-      const owe = ({ topic, id }: Hold): void => {
-        const topics = bySession.get(id);
-        if (topics === undefined) bySession.set(id, new Set([topic]));
-        else topics.add(topic);
-      };
-      if (held !== undefined) owe(held);
-      for (const holds of [pending, abandoned, handingBack, superseded]) {
-        for (const hold of holds.values()) owe(hold);
-      }
+      const owed = new Map<string, Hold>();
+      if (held !== undefined) owed.set(keyOf(held.topic, held.id), held);
+      for (const [key, hold] of pending) owed.set(key, hold);
+      for (const [key, hold] of abandoned) owed.set(key, { topic: hold.topic, id: hold.id });
       const handBackForStop = stopHandBack(deps.client());
       await Promise.all(
-        [...bySession].map(([sessionID, topics]) =>
+        [...owed.values()].map((hold) =>
           handBackForStop({
-            sessionID,
-            topics: [...topics],
+            sessionID: hold.id,
+            topics: [hold.topic],
             clientInstanceID: deps.clientInstanceID,
-          }).catch((error: unknown) => {
-            for (const topic of topics) {
-              warn(
-                isBusUnanswered(error)
-                  ? "envoy: the listener's message bus did not answer the stop's hand-back of a role this process held. The listener may already have freed the claim. The registry may already be without the role's topic."
-                  : "envoy: the stop did not hand back a role this process held",
-                { topic, sessionID, error: messageFor(error) }
-              );
-            }
-          })
+          }).catch((error: unknown) =>
+            warn(
+              isBusUnanswered(error)
+                ? "envoy: the listener's message bus did not answer the stop's hand-back of a role this process held. The listener may already have freed the claim. The registry may already be without the role's topic."
+                : "envoy: the stop did not hand back a role this process held",
+              { topic: hold.topic, sessionID: hold.id, error: messageFor(error) }
+            )
+          )
         )
       );
     },

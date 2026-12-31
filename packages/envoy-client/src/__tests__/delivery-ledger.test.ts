@@ -13,6 +13,7 @@ import {
   failureNoticeFields,
   type LedgerChange,
   type LedgerSnapshot,
+  type LedgerState,
   LedgerStateSchema,
   releasedOnResume,
 } from "../delivery-ledger";
@@ -180,6 +181,34 @@ describe("the frames a session was shown", () => {
     ]);
   });
 
+  test("recorded while an earlier write runs are written as the host leaves the session", async () => {
+    const writing = Promise.withResolvers<void>();
+    const landing = Promise.withResolvers<void>();
+    host.writeWith = () => {
+      host.writeWith = () => undefined;
+      writing.resolve();
+      return landing.promise;
+    };
+
+    const earlier = ledger.recordDelivered({ event_id: "evt-first" });
+    await settled("first delivery-ledger write to start", writing.promise);
+    const queued = ledger.recordDelivered({ event_id: "evt-second" });
+    const left = ledger.leave();
+    host.session = "ses-other";
+    landing.resolve();
+    await Promise.all([earlier, queued]);
+    expect(await left).toBe(true);
+
+    expect(host.writes.map((write) => write.delivered.map((entry) => entry.event_id))).toEqual([
+      ["evt-first"],
+      ["evt-second"],
+    ]);
+    expect(host.writes[1]?.snapshot().ledger.map((entry) => entry.event_id)).toEqual([
+      "evt-first",
+      "evt-second",
+    ]);
+  });
+
   test("whose write the host refuses answers false, and the next write carries the record", async () => {
     host.writeWith = () => {
       host.writeWith = () => undefined;
@@ -228,6 +257,85 @@ describe("the topics the ledger persists", () => {
 
     expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT, ISSUE] });
     expect(host.writes.at(-1)?.snapshot().state).toEqual({ topics: [AGENT, ISSUE] });
+  });
+
+  test("are written again where the host saved another list, until it saves them as they are", async () => {
+    const saves: LedgerState[] = [{ topics: [AGENT], unfollowed: [ISSUE] }];
+    const lists: LedgerChange["state"][] = [];
+    const own = createDeliveryLedger({
+      host: {
+        ...host,
+        followedSubjects: () => [AGENT, ISSUE],
+        write: async ({ state }) => {
+          lists.push(state);
+          return saves.shift();
+        },
+      },
+    });
+    for (let list = 0; list < 3; list += 1) await own.followedChanged();
+
+    expect(lists).toEqual([{ topics: [AGENT, ISSUE] }, { topics: [AGENT, ISSUE] }]);
+  });
+
+  test.each([true, false])(
+    "are written as the host leaves behind a running write, and the change answers whether they landed: %s",
+    async (lands) => {
+      const writing = Promise.withResolvers<void>();
+      const landing = Promise.withResolvers<void>();
+      host.writeWith = () => {
+        host.writeWith = () =>
+          lands ? undefined : Promise.reject(new Error("the records are closed"));
+        writing.resolve();
+        return landing.promise;
+      };
+      host.followed = [AGENT, ISSUE];
+      const earlier = ledger.followedChanged();
+      await settled("first delivery-ledger write to start", writing.promise);
+      host.followed = [AGENT, TEAM];
+      const waiting = ledger.followedChanged([ISSUE]);
+      const left = ledger.leave();
+      host.session = undefined;
+      landing.resolve();
+
+      expect(await Promise.all([earlier, waiting, left])).toEqual([true, lands, lands]);
+      expect(host.writes.map(({ state }) => state)).toEqual([
+        { topics: [AGENT, ISSUE] },
+        { topics: [AGENT, TEAM], unfollowed: [ISSUE] },
+      ]);
+    }
+  );
+
+  test("are written as the host leaves while an unfollow that they have undone is still being written", async () => {
+    host.followed = [AGENT, ISSUE];
+    await ledger.followedChanged();
+    const writing = Promise.withResolvers<void>();
+    const landing = Promise.withResolvers<void>();
+    host.writeWith = () => {
+      host.writeWith = () => undefined;
+      writing.resolve();
+      return landing.promise;
+    };
+    host.followed = [AGENT];
+    const unfollowing = ledger.followedChanged([ISSUE]);
+    await settled("the write of the unfollow to start", writing.promise);
+    host.followed = [AGENT, ISSUE];
+    const following = ledger.followedChanged();
+    const left = ledger.leave();
+    host.session = undefined;
+    landing.resolve();
+
+    expect(await Promise.all([unfollowing, following, left])).toEqual([true, true, true]);
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT, ISSUE] });
+  });
+
+  test("are not written as the host leaves a session that never followed anything", async () => {
+    expect(await ledger.leave()).toBe(true);
+    expect(host.writes).toEqual([]);
+  });
+
+  test("answer that they are not saved where the host has no session open", async () => {
+    host.session = undefined;
+    expect(await ledger.followedChanged()).toBe(false);
   });
 
   test("are not written once a restore has moved the ledger to another session's record", async () => {
@@ -314,178 +422,6 @@ describe("the person's unfollows the ledger persists", () => {
     ledger.restore({ state, ledger: [] });
     ledger.restore({ state: { topics: [AGENT] }, ledger: [] });
     expect(ledger.state()).toEqual({ topics: [AGENT] });
-  });
-
-  test("record opening removal debt without replacing restored follows", async () => {
-    const short = "team.deploys";
-    ledger.restore({
-      state: { topics: [AGENT, ISSUE, TEAM], refusedRemovals: [TEAM] },
-      ledger: [],
-    });
-    host.followed = [AGENT];
-    const pending = ledger.owed([TEAM], [short]);
-    const state = {
-      topics: [AGENT, ISSUE],
-      unfollowed: [TEAM],
-      unreleasedShortKeys: [short],
-    };
-    expect(ledger.state()).toEqual(state);
-    expect(await pending).toBe(true);
-    const written = host.writes.at(-1);
-    expect(written?.state).toEqual(state);
-    if (written === undefined) throw new Error("the owed removal was not written");
-    const restarted = createDeliveryLedger({ host, now: () => clock.now });
-    restarted.restore(written.snapshot());
-    expect(releasedOnResume([TEAM], restarted.state())).toEqual([TEAM]);
-
-    host.writeWith = () => {
-      throw new Error("the session file is not writable");
-    };
-    expect(await ledger.owed([ISSUE])).toBe(false);
-    expect(ledger.state().unfollowed).toEqual([ISSUE, TEAM]);
-    host.writeWith = () => undefined;
-    expect(await ledger.owed([])).toBe(true);
-    expect(host.writes.at(-1)?.state?.unfollowed).toEqual([ISSUE, TEAM]);
-    host.session = undefined;
-    expect(await ledger.owed([TEAM])).toBe(false);
-  });
-
-  test("keep a removal the listener refused apart from what is owed, until it is owed or followed again", async () => {
-    host.followed = [AGENT];
-    await ledger.followedChanged([ISSUE, TEAM]);
-    await ledger.released([TEAM], [], [TEAM]);
-    const state = LedgerStateSchema.parse(host.writes.at(-1)?.state);
-    expect(state).toEqual({ topics: [AGENT], unfollowed: [ISSUE], refusedRemovals: [TEAM] });
-    expect(releasedOnResume([ISSUE, TEAM], state)).toEqual([ISSUE]);
-
-    ledger.restore({ state, ledger: [] });
-    expect(ledger.state()).toEqual(state);
-    await ledger.followedChanged([TEAM]);
-    expect(ledger.state()).toEqual({ topics: [AGENT], unfollowed: [ISSUE, TEAM] });
-
-    await ledger.released([TEAM], [], [TEAM]);
-    host.followed = [AGENT, TEAM];
-    await ledger.followedChanged();
-    expect(ledger.state()).toEqual({ topics: [AGENT, TEAM], unfollowed: [ISSUE] });
-
-    host.followed = [AGENT];
-    await ledger.followedChanged([], []);
-    await ledger.released([ISSUE], [], [ISSUE]);
-    await ledger.released([ISSUE]);
-    expect(ledger.state()).toEqual({ topics: [AGENT] });
-  });
-
-  test("answer whether a settled removal reached the host's record", async () => {
-    host.followed = [AGENT];
-    await ledger.followedChanged([ISSUE, TEAM]);
-    host.writeWith = () => {
-      throw new Error("the session file is not writable");
-    };
-    const refused = await ledger.released([TEAM], [], [TEAM]);
-    host.writeWith = () => undefined;
-    const written = await ledger.released([TEAM], [], [TEAM]);
-
-    const held = Promise.withResolvers<void>();
-    host.writeWith = () => held.promise;
-    const earlier = ledger.followedChanged([ROLE]);
-    const moved = ledger.released([ISSUE], [], [ISSUE]);
-    host.session = "ses-2";
-    held.resolve();
-    await earlier;
-    const afterMove = await moved;
-    host.session = undefined;
-    const unbound = await ledger.released([ISSUE]);
-
-    expect({ refused, written, afterMove, unbound }).toEqual({
-      refused: false,
-      written: true,
-      afterMove: false,
-      unbound: false,
-    });
-  });
-
-  test.each([
-    [
-      "notifications.dispatch.issue.INFRA-12.comment.created",
-      "notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
-    ],
-    [
-      "notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
-      "notifications.dispatch.issue.INFRA-12.comment.created",
-    ],
-  ])("settle the logical removal of %s when its twin is refused", async (owed, refused) => {
-    const exact = "dispatch.issue.INFRA-12.comment.created";
-    const otherExact = "dispatch.issue.INFRA.INFRA-12.comment.created";
-    ledger.restore({
-      state: {
-        topics: [AGENT],
-        unfollowed: [owed],
-        unreleasedShortKeys: [exact, otherExact],
-      },
-      ledger: [],
-    });
-    expect(await ledger.released([refused], [otherExact], [refused])).toBe(true);
-    const saved = host.writes.at(-1);
-    if (saved === undefined) throw new Error("the refused removal was not written");
-    ledger.restore(saved.snapshot());
-    expect(releasedOnResume([owed, refused], ledger.state())).toEqual([]);
-    expect(ledger.state().unreleasedShortKeys).toEqual([exact]);
-
-    await ledger.owed([owed]);
-    expect(releasedOnResume([owed], ledger.state())).toEqual([owed]);
-    expect(releasedOnResume([refused], ledger.state())).toEqual([refused]);
-    expect(ledger.state().unreleasedShortKeys).toEqual([exact]);
-  });
-
-  test("restore only captured saved ownership when an opening removal is refused", async () => {
-    ledger.restore({ state: { topics: [AGENT, ISSUE, TEAM] }, ledger: [] });
-    host.followed = [AGENT, ROLE];
-    await ledger.owed([TEAM], ["team.deploys", "team.other"]);
-    await ledger.owed(["notifications.team.opening-only"]);
-    expect(
-      await ledger.released([TEAM, "notifications.team.opening-only"], ["team.deploys"], [], [TEAM])
-    ).toBe(true);
-    const saved = host.writes.at(-1);
-    if (saved === undefined) throw new Error("the restored removal was not written");
-    ledger.restore(saved.snapshot());
-    expect(ledger.state()).toEqual({
-      topics: [AGENT, ISSUE, TEAM],
-      unreleasedShortKeys: ["team.other"],
-    });
-    expect(releasedOnResume([TEAM, "notifications.team.opening-only"], ledger.state())).toEqual([]);
-  });
-
-  test("retain restored ownership after a failed bound write without writing a new session", async () => {
-    ledger.restore({ state: { topics: [AGENT, ISSUE], unfollowed: [TEAM] }, ledger: [] });
-    host.writeWith = () => {
-      throw new Error("the session file is not writable");
-    };
-    expect(await ledger.released([TEAM], [], [], [TEAM])).toBe(false);
-    host.writeWith = () => undefined;
-    expect(await ledger.released([TEAM], [], [], [TEAM])).toBe(true);
-    expect(host.writes.at(-1)?.snapshot().state).toEqual({ topics: [AGENT, ISSUE, TEAM] });
-
-    const held = Promise.withResolvers<void>();
-    host.writeWith = () => held.promise;
-    const earlier = ledger.followedChanged([ISSUE]);
-    const restoring = ledger.released([TEAM], [], [], [TEAM]);
-    host.session = "ses-2";
-    held.resolve();
-    await earlier;
-    expect(await restoring).toBe(false);
-  });
-
-  test("do not resume an older spelling's debt after its logical interest was refused", () => {
-    const legacy = "notifications.dispatch.issue.INFRA-12.comment.created";
-    const qualified = "notifications.dispatch.issue.INFRA.INFRA-12.comment.created";
-    const other = "notifications.dispatch.issue.INFRA-13.comment.created";
-    expect(
-      releasedOnResume([legacy, qualified, other], {
-        topics: [AGENT],
-        unfollowed: [legacy, other],
-        refusedRemovals: [qualified],
-      })
-    ).toEqual([other]);
   });
 });
 

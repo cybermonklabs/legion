@@ -25,10 +25,8 @@ export interface Arrival {
   readonly route: string;
   readonly op: ListenerOp;
   readonly session: string | undefined;
-  readonly order: number;
   readonly topics: readonly string[];
-  readonly shortKeys: readonly string[];
-  readonly applied: boolean;
+  readonly appliedAt: number | undefined;
   readonly status: number | undefined;
   readonly body: unknown;
   readonly held: HoldPoint | undefined;
@@ -37,10 +35,7 @@ export interface Arrival {
 }
 
 export interface ListenerRow {
-  readonly order: number;
   readonly topics: readonly string[];
-  readonly shortKeys: readonly string[];
-  readonly writes: number;
 }
 
 export interface RoleClaimRow {
@@ -60,6 +55,8 @@ export interface ListenerHold {
 export interface CaughtHold {
   readonly arrival: Arrival;
   readonly open: () => boolean;
+  readonly waits: () => boolean;
+  readonly appliedWithinMs: number;
   readonly release: () => void;
   readonly fail: (status: number) => void;
   readonly drop: () => void;
@@ -74,14 +71,15 @@ export interface ListenerModel {
     match: (arrival: Arrival) => boolean,
     where: HoldPoint,
     caught: (hold: CaughtHold) => void
-  ) => () => void;
-  readonly seedRow: (
-    sessionID: string,
-    row: { readonly order: number; readonly topics: readonly string[] }
   ) => void;
+  readonly seedRow: (sessionID: string, topics: readonly string[]) => void;
   readonly kill: (process: string) => void;
   readonly roleClaim: (role: string) => RoleClaimRow | undefined;
 }
+
+export const UNFOLLOW_APPLIED_WITHIN_MS = 12_000;
+
+export const HAND_BACK_APPLIED_WITHIN_MS = 12_000;
 
 const SUBSCRIBE_PATH = "/v1/interests/subscribe";
 const UNSUBSCRIBE_PATH = "/v1/interests/unsubscribe";
@@ -95,7 +93,6 @@ const InterestCallSchema = z.object({
   session_id: z.string().nullish(),
   dir: z.string().nullish(),
   topics: z.array(z.string()).nullish(),
-  interest_order: z.number().nonnegative().refine(Number.isInteger).nullish(),
   client_instance_id: z.string().nullish(),
 });
 
@@ -119,7 +116,6 @@ type RoleCall = {
 type Parsed = {
   readonly op: ListenerOp;
   readonly session: string;
-  readonly order: number;
   readonly topics: readonly string[];
   readonly dir: string;
   readonly instance: string;
@@ -128,14 +124,10 @@ type Parsed = {
 };
 
 type StoredRow = {
-  readonly order: number;
   readonly topics: readonly string[];
   readonly dir: string;
   readonly updatedAt: number;
-  readonly writes: number;
 };
-
-type RowWrite = Pick<StoredRow, "order" | "topics" | "dir">;
 
 type Ending =
   | { readonly kind: "release" }
@@ -206,7 +198,6 @@ function parseClaim(raw: unknown, none: Omit<Parsed, "op">): Parsed {
 function parse(method: string, path: string, text: string): Parsed {
   const none = {
     session: "",
-    order: 0,
     topics: [],
     dir: "",
     instance: "",
@@ -252,7 +243,6 @@ function parse(method: string, path: string, text: string): Parsed {
     ...none,
     op,
     session: (body.data.session_id ?? "").trim(),
-    order: body.data.interest_order ?? 0,
     topics: body.data.topics ?? [],
     dir: body.data.dir ?? "",
     instance: (body.data.client_instance_id ?? "").trim(),
@@ -263,25 +253,7 @@ function parse(method: string, path: string, text: string): Parsed {
       refusal: unapplied(400, { error: "session_id is required", expected: ["session_id"] }),
     };
   }
-  if (call.order > Number.MAX_SAFE_INTEGER) {
-    return {
-      ...call,
-      refusal: unapplied(400, {
-        error: `interest_order may be at most ${Number.MAX_SAFE_INTEGER}`,
-        expected: ["interest_order"],
-      }),
-    };
-  }
   return call;
-}
-
-function superseded(session: string, stored: number, requested: number): Decision | undefined {
-  if (requested === 0 || requested >= stored) return undefined;
-  return unapplied(409, {
-    error: `envoy: ${session}'s interest record stores interest order ${stored}, above this call's ${requested}: a newer subscribe or unsubscribe of the session is already applied`,
-    reason: "interest_order_superseded",
-    stored_order: stored,
-  });
 }
 
 function roleClaimKeyOf(role: string): string {
@@ -308,13 +280,11 @@ function oneInterest(topic: string): string {
   return role === undefined ? (legacyTwin(topic) ?? topic) : `${ROLE_TOPIC_PREFIX}${role}`;
 }
 
-function sameRow(stored: StoredRow, next: RowWrite): boolean {
-  return (
-    stored.order === next.order &&
-    stored.dir === next.dir &&
-    stored.topics.length === next.topics.length &&
-    stored.topics.every((topic, index) => topic === next.topics[index])
-  );
+function appliedWithinMs({ op, topics }: Pick<Arrival, "op" | "topics">): number {
+  if (op !== "unsubscribe") return Number.POSITIVE_INFINITY;
+  return topics.some((topic) => roleOfTopic(topic) === undefined)
+    ? UNFOLLOW_APPLIED_WITHIN_MS
+    : HAND_BACK_APPLIED_WITHIN_MS;
 }
 
 function interestWire(session: string, row: StoredRow) {
@@ -327,13 +297,10 @@ function interestWire(session: string, row: StoredRow) {
   };
 }
 
-function failureBody(status: number): { readonly error: string } {
-  return {
-    error:
-      status === 503
-        ? `${BUS_UNANSWERED_PREFIX}: nats: timeout`
-        : `the listener model failed this call with status ${status}`,
-  };
+function failureBody(status: number): { readonly error: string; readonly code?: string } {
+  return status === 503
+    ? { error: `${BUS_UNANSWERED_PREFIX}: nats: timeout`, code: "bus_unanswered" }
+    : { error: `the listener model failed this call with status ${status}` };
 }
 
 function connectionReset(): Error {
@@ -357,31 +324,22 @@ export function createListenerModel(): ListenerModel {
   const killed = new Set<string>();
   const claims = new Map<string, RoleClaimRow>();
   let claimRevision = 0;
+  let applies = 0;
 
-  const write = (session: string, next: RowWrite): StoredRow => {
-    const row = {
-      ...next,
-      updatedAt: Date.now(),
-      writes: (rows.get(session)?.writes ?? 0) + 1,
-    };
+  const write = (session: string, topics: readonly string[], dir: string): StoredRow => {
+    const row = { topics, dir, updatedAt: Date.now() };
     rows.set(session, row);
     return row;
   };
 
   const subscribeRow = (call: Parsed): Decision => {
     const stored = rows.get(call.session);
-    const refusal = superseded(call.session, stored?.order ?? 0, call.order);
-    if (refusal !== undefined) return refusal;
-    const next = {
-      order: Math.max(stored?.order ?? 0, call.order),
-      topics: [
-        ...new Set([...(stored?.topics ?? []), ...call.topics, legacyAgentSubject(call.session)]),
-      ]
-        .sort()
-        .filter((topic) => topic.startsWith(NOTIFICATION_PREFIX)),
-      dir: call.dir === "" ? (stored?.dir ?? "") : call.dir,
-    };
-    const row = stored !== undefined && sameRow(stored, next) ? stored : write(call.session, next);
+    const topics = [
+      ...new Set([...(stored?.topics ?? []), ...call.topics, legacyAgentSubject(call.session)]),
+    ]
+      .sort()
+      .filter((topic) => topic.startsWith(NOTIFICATION_PREFIX));
+    const row = write(call.session, topics, call.dir === "" ? (stored?.dir ?? "") : call.dir);
     return {
       applied: true,
       status: 200,
@@ -393,6 +351,14 @@ export function createListenerModel(): ListenerModel {
     };
   };
 
+  const freed = (role: string, claim: RoleClaimRow, call: Parsed): boolean => {
+    const isOwn = claim.holder === call.session && call.instance !== "";
+    if (!isOwn || claim.clientInstanceID !== call.instance) return false;
+    claimRevision += 1;
+    claims.delete(role);
+    return true;
+  };
+
   const releaseRoleClaims = (call: Parsed): Set<string> => {
     const kept = new Set<string>();
     for (const topic of call.topics) {
@@ -401,11 +367,7 @@ export function createListenerModel(): ListenerModel {
       if (role === undefined || standing === undefined || standing.holder !== call.session) {
         continue;
       }
-      if (standing.clientInstanceID !== "" && standing.clientInstanceID === call.instance) {
-        claimRevision += 1;
-        claims.delete(role);
-        continue;
-      }
+      if (freed(role, standing, call)) continue;
       kept.add(topic);
       if (call.instance === "" && !standing.handedBack) {
         claimRevision += 1;
@@ -417,21 +379,14 @@ export function createListenerModel(): ListenerModel {
 
   const unsubscribeRow = (call: Parsed): Decision => {
     const stored = rows.get(call.session);
-    const refusal = superseded(call.session, stored?.order ?? 0, call.order);
-    if (refusal !== undefined) return refusal;
     const removed = (topics: readonly string[]): Decision => ({
       applied: true,
       status: 200,
       body: { removed: topics },
     });
     if (call.topics.length === 0) {
-      if (stored !== undefined) {
-        write(call.session, {
-          order: Math.max(stored.order, call.order),
-          topics: [],
-          dir: stored.dir,
-        });
-      }
+      for (const [role, claim] of claims) freed(role, claim, call);
+      if (stored !== undefined) write(call.session, [], stored.dir);
       return removed([]);
     }
     const kept = releaseRoleClaims(call);
@@ -441,11 +396,8 @@ export function createListenerModel(): ListenerModel {
     const others = stored.topics.filter(
       (topic) => cut.has(oneInterest(topic)) && !taken.includes(topic)
     );
-    write(call.session, {
-      order: Math.max(stored.order, call.order),
-      topics: stored.topics.filter((topic) => !cut.has(oneInterest(topic))),
-      dir: stored.dir,
-    });
+    const left = stored.topics.filter((topic) => !cut.has(oneInterest(topic)));
+    write(call.session, left, stored.dir);
     return removed([...taken, ...others]);
   };
 
@@ -467,8 +419,8 @@ export function createListenerModel(): ListenerModel {
       });
     }
     const topic = `${ROLE_TOPIC_PREFIX}${role}`;
-    const merged = { ...claimant, topics: [...new Set([...claimant.topics, topic])].sort() };
-    const row = sameRow(claimant, merged) ? claimant : write(call.session, merged);
+    const topics = [...new Set([...claimant.topics, topic])].sort();
+    const row = write(call.session, topics, claimant.dir);
     claimRevision += 1;
     claims.set(role, {
       holder: call.session,
@@ -481,10 +433,8 @@ export function createListenerModel(): ListenerModel {
         ? undefined
         : rows.get(standing.holder);
     if (standing !== undefined && former !== undefined) {
-      write(standing.holder, {
-        ...former,
-        topics: former.topics.filter((each) => oneInterest(each) !== oneInterest(topic)),
-      });
+      const left = former.topics.filter((each) => oneInterest(each) !== oneInterest(topic));
+      write(standing.holder, left, former.dir);
     }
     return {
       applied: true,
@@ -583,7 +533,7 @@ export function createListenerModel(): ListenerModel {
     where: HoldPoint,
     released: () => void
   ): PendingHold | undefined => {
-    const seen = structuredClone(arrival);
+    const seen = { ...arrival };
     const next = holds.find((pending) => pending.where === where && pending.match(seen));
     const rule =
       next === undefined
@@ -602,10 +552,12 @@ export function createListenerModel(): ListenerModel {
     hold.caught = { arrival, released };
     arrival.held = where;
     arrival.holdEnd = undefined;
-    hold.reached.resolve(structuredClone(arrival));
+    hold.reached.resolve({ ...arrival });
     rule?.caught({
-      arrival: structuredClone(arrival),
+      arrival: { ...arrival },
       open: () => !hold.done,
+      waits: () => arrival.end === undefined && !killed.has(arrival.process),
+      appliedWithinMs: appliedWithinMs(arrival),
       ...actionsOf(hold),
     });
     return hold;
@@ -613,16 +565,20 @@ export function createListenerModel(): ListenerModel {
 
   const waitOn = async (
     hold: PendingHold,
-    process: string,
+    { op, process }: Arrival,
     signal: AbortSignal | undefined
   ): Promise<Ending> => {
+    const gaveUp = Promise.withResolvers<Ending>();
     const onAbort = () => {
-      if (!killed.has(process)) endHold(hold, { kind: "abort", reason: signal?.reason });
+      if (killed.has(process)) return;
+      const ending: Ending = { kind: "abort", reason: signal?.reason };
+      if (op === "unsubscribe" && hold.where === "before-apply") gaveUp.resolve(ending);
+      else endHold(hold, ending);
     };
     signal?.addEventListener("abort", onAbort);
     if (signal?.aborted) onAbort();
     try {
-      return await hold.ended.promise;
+      return await Promise.race([hold.ended.promise, gaveUp.promise]);
     } finally {
       signal?.removeEventListener("abort", onAbort);
     }
@@ -667,10 +623,8 @@ export function createListenerModel(): ListenerModel {
       route: `${sent.method} ${url.pathname}`,
       op: parsed.op,
       session: parsed.session === "" ? undefined : parsed.session,
-      order: parsed.order,
       topics: [...parsed.topics],
-      shortKeys: parsed.topics.filter((topic) => !topic.startsWith(NOTIFICATION_PREFIX)),
-      applied: false,
+      appliedAt: undefined,
       status: undefined,
       body: undefined,
       held: undefined,
@@ -682,7 +636,10 @@ export function createListenerModel(): ListenerModel {
     if (signal?.aborted) return settle(process, arrival, { kind: "abort", reason: signal.reason });
     const decide = () => {
       const decision = parsed.refusal ?? apply(parsed);
-      arrival.applied = decision.applied;
+      if (decision.applied) {
+        applies += 1;
+        arrival.appliedAt = applies;
+      }
       arrival.status = decision.status;
       arrival.body = decision.body;
     };
@@ -690,11 +647,11 @@ export function createListenerModel(): ListenerModel {
     if (before === undefined) {
       decide();
     } else {
-      const ending = await waitOn(before, process, signal);
+      const ending = await waitOn(before, arrival, signal);
       if (ending.kind !== "release") return settle(process, arrival, ending);
     }
     const after = catchHold(arrival, "after-apply", () => undefined);
-    const ending = after === undefined ? undefined : await waitOn(after, process, signal);
+    const ending = after === undefined ? undefined : await waitOn(after, arrival, signal);
     return settle(
       process,
       arrival,
@@ -709,16 +666,9 @@ export function createListenerModel(): ListenerModel {
       }),
     row: (sessionID) => {
       const stored = rows.get(sessionID);
-      return stored === undefined
-        ? undefined
-        : {
-            order: stored.order,
-            topics: [...stored.topics],
-            shortKeys: stored.topics.filter((topic) => !topic.startsWith(NOTIFICATION_PREFIX)),
-            writes: stored.writes,
-          };
+      return stored === undefined ? undefined : { topics: [...stored.topics] };
     },
-    log: () => arrivals.map((arrival) => structuredClone(arrival)),
+    log: () => arrivals.map((arrival) => ({ ...arrival })),
     holdNext: (match, where) => {
       const hold: PendingHold = {
         match,
@@ -732,19 +682,10 @@ export function createListenerModel(): ListenerModel {
       return { reached: hold.reached.promise, ...actionsOf(hold) };
     },
     holdEvery: (match, where, caught) => {
-      const rule = { match, where, caught };
-      standing.push(rule);
-      return () => {
-        if (standing.includes(rule)) standing.splice(standing.indexOf(rule), 1);
-      };
+      standing.push({ match, where, caught });
     },
-    seedRow: (sessionID, { order, topics }) => {
-      if (!Number.isSafeInteger(order) || order < 0) {
-        throw new RangeError(
-          `a row stores an interest order from 0 to ${Number.MAX_SAFE_INTEGER}, not ${order}`
-        );
-      }
-      write(sessionID, { order, topics: [...topics], dir: rows.get(sessionID)?.dir ?? "" });
+    seedRow: (sessionID, topics) => {
+      write(sessionID, [...topics], rows.get(sessionID)?.dir ?? "");
     },
     kill: (process) => {
       killed.add(process);

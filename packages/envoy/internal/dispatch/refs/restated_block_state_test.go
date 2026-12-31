@@ -11,7 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestAReindexLeavesAProposedRequirementProposed(t *testing.T) {
@@ -24,12 +26,12 @@ func TestAReindexLeavesAProposedRequirementProposed(t *testing.T) {
 
 	withRequirement := func(words string) blockDoc {
 		text := words + "\n"
-		return blockDoc{markdown: text + "bb\n", blocks: []model.ArtifactBlock{
+		return blockDoc{markdown: text + "bb\n", blocks: []pmdoc.BlockOffset{
 			{ID: requirement, Type: "requirement", From: 0, To: len(text)},
 			{ID: "b", Type: "paragraph", From: len(text), To: len(text) + len("bb\n")},
 		}}
 	}
-	without := blockDoc{markdown: "bb\n", blocks: []model.ArtifactBlock{
+	without := blockDoc{markdown: "bb\n", blocks: []pmdoc.BlockOffset{
 		{ID: "b", Type: "paragraph", From: 0, To: len("bb\n")},
 	}}
 	index := func(number int, doc blockDoc) versionRecord {
@@ -83,14 +85,14 @@ func TestAWriteOfANodeAgainKeepsTheValuesItDoesNotOwn(t *testing.T) {
 
 	withRequirement := func(words, otherWords string) blockDoc {
 		text, rest := words+"\n", otherWords+"\n"
-		return blockDoc{markdown: text + rest, blocks: []model.ArtifactBlock{
+		return blockDoc{markdown: text + rest, blocks: []pmdoc.BlockOffset{
 			{ID: requirement, Type: "requirement", From: 0, To: len(text)},
 			{ID: other, Type: "paragraph", From: len(text), To: len(text) + len(rest)},
 		}}
 	}
 	without := func(otherWords string) blockDoc {
 		rest := otherWords + "\n"
-		return blockDoc{markdown: rest, blocks: []model.ArtifactBlock{
+		return blockDoc{markdown: rest, blocks: []pmdoc.BlockOffset{
 			{ID: other, Type: "paragraph", From: 0, To: len(rest)},
 		}}
 	}
@@ -181,7 +183,7 @@ func requireBlockState(t *testing.T, document parentDocument, blockID, state, vi
 		{graphstore.AttributeState, node.State, states},
 		{graphstore.AttributeVisibility, node.Visibility, []string{node.Visibility}},
 	} {
-		current, held, err := graphstore.CurrentValue(ctx, document.database.Pool, BlockNodeKind, address, attribute.name)
+		current, held, err := graphstoretest.CurrentValue(ctx, document.database.Pool, BlockNodeKind, address, attribute.name)
 		if err != nil || !held || current != attribute.row {
 			t.Errorf("block %s's row reads %s %q and the log's newest is %q (held %t, %v)",
 				blockID, attribute.name, attribute.row, current, held, err)

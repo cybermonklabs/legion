@@ -174,7 +174,7 @@ describe("the stop gate", () => {
     });
 
     const accepted = client.subscribe(REGISTRATION);
-    const failed = refusal(client.subscribe({ ...REGISTRATION, sessionID: `${SESSION}_too` }));
+    const failed = refusal(client.subscribe(REGISTRATION));
     await settled("both registration requests to reach the wire", bothOnTheWire.promise);
     stopping = true;
     for (const go of answers.splice(0)) go();

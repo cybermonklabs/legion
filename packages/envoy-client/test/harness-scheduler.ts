@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import * as NodeFs from "node:fs";
 import * as NodeFsPromises from "node:fs/promises";
 import { resolve } from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type { Arrival, CaughtHold, HoldPoint, ListenerModel } from "./listener-model";
 
@@ -21,7 +22,6 @@ export interface Schedule {
 }
 
 export interface Taken<T = unknown> {
-  readonly id: string;
   readonly outcome: T;
 }
 
@@ -60,12 +60,10 @@ export interface ScheduledProcess {
 
 export interface SchedulerOptions {
   readonly seed: number;
-  readonly start?: number;
   readonly listener?: ListenerModel;
 }
 
 export interface Scheduler {
-  readonly seed: number;
   readonly now: () => number;
   readonly start: (name: string, options?: { readonly offset?: number }) => ScheduledProcess;
   readonly fetchFor: (process: ScheduledProcess, others?: ProcessFetch) => ProcessFetch;
@@ -160,11 +158,6 @@ class VirtualTimeout {
     return !this.timer.cleared;
   }
 
-  close(): this {
-    this.timer.cleared = true;
-    return this;
-  }
-
   [Symbol.toPrimitive](): number {
     return this.timer.seq;
   }
@@ -182,8 +175,8 @@ function never<T>(): Promise<T> {
   return Promise.withResolvers<T>().promise;
 }
 
-function seededDraw(seed: number, name: string): () => number {
-  let state = 2_166_136_261 ^ seed;
+export function seededDraw(seed: number, name: string): () => number {
+  let state = 2_166_136_261;
   for (const character of `${seed}:${name}`) {
     state = Math.imul(state ^ character.charCodeAt(0), 16_777_619);
   }
@@ -240,7 +233,6 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     throw new Error("a scheduler is already installed: uninstall it before creating another");
   }
   const { seed, listener } = options;
-  const epochStart = options.start ?? VIRTUAL_EPOCH;
   const saved = {
     setTimeout: globalThis.setTimeout,
     setInterval: globalThis.setInterval,
@@ -275,14 +267,13 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
   const timers = new Set<VirtualTimer>();
   const parked: Parked[] = [];
   const operations: FileOperation[] = [];
-  const caught: CaughtHold[] = [];
+  const caught: { readonly hold: CaughtHold; readonly at: number }[] = [];
   const events = new Map<
     string,
     { readonly perform: () => unknown; readonly enabled: () => boolean }
   >();
   const taken: string[] = [];
   const sent: Send[] = [];
-  const releases: (() => void)[] = [];
 
   const touch = (actor: string): void => {
     epoch += 1;
@@ -335,7 +326,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       index: processes.size,
       offsetMs: offset,
       running: 0,
-      now: () => epochStart + elapsed + process.offsetMs,
+      now: () => VIRTUAL_EPOCH + elapsed + process.offsetMs,
       offset: () => process.offsetMs,
       alive: () => alive,
       random: draw,
@@ -508,25 +499,25 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
 
   const callChoices = (): Enabled[] =>
     caught
-      .filter((hold) => hold.open())
-      .sort((one, other) => one.arrival.index - other.arrival.index)
-      .flatMap((hold) => {
-        const { process, index, op, order, held } = hold.arrival;
-        const what = `${op} ${order} held ${held}`;
+      .filter(({ hold }) => hold.open())
+      .sort((one, other) => one.hold.arrival.index - other.hold.arrival.index)
+      .flatMap(({ hold, at }) => {
+        const { process, index, op, held } = hold.arrival;
         const choice = (end: string, perform: () => void): Enabled => ({
           id: `call:${process}:${index}:${end}`,
           kind: "call",
           process,
-          what: `${end} the ${what}`,
+          what: `${end} the ${op} held ${held}`,
           perform: () => {
             touch(process);
             perform();
           },
         });
         return [
-          choice("release", hold.release),
-          choice("fail", () => hold.fail(503)),
-          choice("drop", hold.drop),
+          ...(elapsed - at <= hold.appliedWithinMs ? [choice("release", hold.release)] : []),
+          ...(hold.waits()
+            ? [choice("fail", () => hold.fail(503)), choice("drop", hold.drop)]
+            : []),
         ];
       });
 
@@ -596,16 +587,21 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     head.settle(head.outcome);
   };
 
+  const quiescent = (): boolean =>
+    operations.length === 0 && live().every((process) => process.busy() === 0);
+
   const settle = async (): Promise<void> => {
     if (processContext.getStore() !== undefined) {
       throw new Error("settle runs outside every simulated process");
     }
     await realTurn();
-    await turnsUntil(
-      "the simulated processes to reach quiescence",
-      () => operations.length === 0 && live().every((process) => process.busy() === 0),
-      { each: deliverNextFileOperation, turn: realTurn, state: describe }
-    );
+    if (!quiescent()) {
+      await turnsUntil("the simulated processes to reach quiescence", quiescent, {
+        each: deliverNextFileOperation,
+        turn: realTurn,
+        state: describe,
+      });
+    }
     quietEpoch = epoch;
   };
 
@@ -648,7 +644,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     const outcome = perform();
     if (outcome instanceof Promise) outcome.catch(() => undefined);
     await settle();
-    return { id, outcome };
+    return { outcome };
   };
 
   const event: Scheduler["event"] = (id, perform, isEnabled = () => true) => {
@@ -729,7 +725,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       });
       return controller.signal;
     };
-    const virtualNow = (): number => epochStart + elapsed + (current()?.offsetMs ?? 0);
+    const virtualNow = (): number => VIRTUAL_EPOCH + elapsed + (current()?.offsetMs ?? 0);
     Date.now = virtualNow;
     globalThis.Date = new Proxy(saved.date, {
       construct: (target, args, newTarget) =>
@@ -752,7 +748,6 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
   const uninstall = (): void => {
     if (installed === undefined) return;
     for (const process of processes.values()) process.freeze();
-    for (const release of releases) release();
     globalThis.setTimeout = saved.setTimeout;
     globalThis.setInterval = saved.setInterval;
     globalThis.clearTimeout = saved.clearTimeout;
@@ -776,8 +771,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
   installTime();
 
   const scheduler: Scheduler = {
-    seed,
-    now: () => epochStart + elapsed,
+    now: () => VIRTUAL_EPOCH + elapsed,
     start,
     fetchFor: (
       process,
@@ -806,12 +800,10 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     hold: (match, where) => {
       if (listener === undefined)
         throw new Error("the scheduler holds calls only of its listener model");
-      releases.push(
-        listener.holdEvery(match, where, (hold) => {
-          caught.push(hold);
-          touch(hold.arrival.process);
-        })
-      );
+      listener.holdEvery(match, where, (hold) => {
+        caught.push({ hold, at: elapsed });
+        touch(hold.arrival.process);
+      });
     },
     event,
     inject: async <T>(id: string, perform: () => T): Promise<Taken<T>> => {
@@ -827,7 +819,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
         );
       }
       const { outcome } = await take(id);
-      return { id, outcome: outcome as T };
+      return { outcome: outcome as T };
     },
     choices: () => enabled().map(({ id, kind, process, what }) => ({ id, kind, process, what })),
     take,
@@ -862,7 +854,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     },
     kill: (process) => {
       const state = own(process);
-      if (epoch !== quietEpoch || live().some((each) => each.busy() !== 0)) {
+      if (epoch !== quietEpoch || !quiescent()) {
         throw new Error(
           `the scheduler refuses to kill ${process.name}: it is not quiescent, since ${lastActor} ran after the last settle`
         );
@@ -936,14 +928,6 @@ const POLLED_STAT_FIELDS = [
   "birthtimeMs",
 ] as const;
 
-/**
- * Wraps `node:fs` so that a `watchFile` made inside a simulated process polls on that process's
- * virtual time: each poll is a `timer:` choice at the watch's interval that stats the file when it
- * is taken and calls the listeners in the process only when the stat changed (libuv's
- * `statbuf_eq` fields), a missing file reading as zeroed stats. The next poll is armed one interval
- * after the one taken, so a large `advance` gives one poll, not a burst. Outside every process, or
- * with no scheduler installed, `watchFile` and `unwatchFile` are the real ones.
- */
 export function scheduledFileWatch<
   Module extends Pick<typeof NodeFs, "Stats" | "statSync" | "watchFile" | "unwatchFile">,
 >(native: Module): Module {
@@ -1034,37 +1018,95 @@ export function scheduledFileWatch<
   return wrapped as Module;
 }
 
+function abortError(signal: AbortSignal): Error {
+  return Object.assign(new Error("The operation was aborted"), {
+    name: "AbortError",
+    code: "ABORT_ERR",
+    cause: signal.reason,
+  });
+}
+
+function waited<T>(
+  arm: (done: () => void) => unknown,
+  disarm: (handle: unknown) => void,
+  value: T,
+  signal: AbortSignal | undefined
+): Promise<T> {
+  if (signal?.aborted === true) return Promise.reject(abortError(signal));
+  const { promise, resolve, reject } = Promise.withResolvers<T>();
+  const aborted = (): void => {
+    disarm(handle);
+    if (signal !== undefined) reject(abortError(signal));
+  };
+  const handle = arm(() => {
+    signal?.removeEventListener("abort", aborted);
+    resolve(value);
+  });
+  signal?.addEventListener("abort", aborted, { once: true });
+  return promise;
+}
+
+export function scheduledTimers<Module extends typeof NodeTimersPromises>(native: Module): Module {
+  const inProcess = (): boolean => installed !== undefined && currentProcess() !== undefined;
+  const setTimeout = (
+    delay?: number,
+    value?: unknown,
+    options?: { readonly signal?: AbortSignal }
+  ): Promise<unknown> =>
+    inProcess()
+      ? waited(
+          (done) => globalThis.setTimeout(done, delay),
+          (handle) => globalThis.clearTimeout(handle as Timer),
+          value,
+          options?.signal
+        )
+      : native.setTimeout(delay, value, options);
+  const setImmediate = (
+    value?: unknown,
+    options?: { readonly signal?: AbortSignal }
+  ): Promise<unknown> =>
+    inProcess()
+      ? waited(
+          (done) => globalThis.setImmediate(done),
+          (handle) => globalThis.clearImmediate(handle as NodeJS.Immediate),
+          value,
+          options?.signal
+        )
+      : native.setImmediate(value, options);
+  const wrapped: Record<string, unknown> = {
+    ...native,
+    setTimeout,
+    setImmediate,
+  };
+  Object.assign(wrapped, { default: wrapped });
+  return wrapped as Module;
+}
+
 const REAL_FS = { ...NodeFs };
 
 const REAL_FS_PROMISES = { ...NodeFsPromises };
 
-/**
- * Mocks `node:fs/promises` with {@link scheduledFileSystem} for the rest of the calling test file
- * and puts the real module back in that file's `afterAll`, so the next file of the same `bun test`
- * process starts unmocked. It wraps the copy of the real module taken when this module loaded, never
- * the module as it now stands, so one wrapper never wraps another. Call it at the file's top level,
- * before the product is imported. `adapt` changes the real module before it is wrapped.
- */
+const REAL_TIMERS_PROMISES = { ...NodeTimersPromises };
+
 export function mockScheduledFileSystem(
-  options: {
-    readonly gate?: (name: string, args: readonly unknown[]) => string | undefined;
-    readonly adapt?: (native: typeof REAL_FS_PROMISES) => typeof REAL_FS_PROMISES;
-  } = {}
+  gate?: (name: string, args: readonly unknown[]) => string | undefined
 ): void {
-  const native = options.adapt?.(REAL_FS_PROMISES) ?? REAL_FS_PROMISES;
-  mock.module("node:fs/promises", () => scheduledFileSystem(native, options.gate));
+  mock.module("node:fs/promises", () => scheduledFileSystem(REAL_FS_PROMISES, gate));
   afterAll(() => {
     mock.module("node:fs/promises", () => REAL_FS_PROMISES);
   });
 }
 
-/**
- * Mocks `node:fs` with {@link scheduledFileWatch} for the rest of the calling test file and puts the
- * real module back in that file's `afterAll`, as {@link mockScheduledFileSystem} does.
- */
 export function mockScheduledFileWatch(): void {
   mock.module("node:fs", () => scheduledFileWatch(REAL_FS));
   afterAll(() => {
     mock.module("node:fs", () => REAL_FS);
+  });
+}
+
+export function mockScheduledTimers(): void {
+  mock.module("node:timers/promises", () => scheduledTimers(REAL_TIMERS_PROMISES));
+  afterAll(() => {
+    mock.module("node:timers/promises", () => REAL_TIMERS_PROMISES);
   });
 }

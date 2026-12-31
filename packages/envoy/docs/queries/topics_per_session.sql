@@ -4,6 +4,7 @@
 -- Answers one row for each session with an accepted registration record (status 200, committed)
 -- whose own timestamp lies in the window: the `topics` of its latest such registration, since a
 -- session registers again about every 103 seconds and its last registration is its state.
+-- `topics` is the number of topics that the request names, not the number that the listener stores.
 
 SET TimeZone = 'UTC';
 

@@ -1,6 +1,7 @@
 import { TradeUnansweredError } from "@legion/cipher-client/token-errors";
 import {
   BUS_UNANSWERED_PREFIX,
+  canonicalRole,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type ENVELOPE_URGENCIES,
   type Envelope,
@@ -13,8 +14,11 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
+  roleClaimKey,
+  SESSION_LIVE_WINDOW_MS,
   type TranscriptSources,
 } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { lazySchema } from "@legion/contracts/lazy-schema";
@@ -117,7 +121,7 @@ const RoleHeldWireSchema = /* @__PURE__ */ lazySchema("RoleHeldWireSchema", () =
   z.object({
     error: z.string(),
     role: z.string(),
-    holder: z.string(),
+    holder: z.string().optional(),
   })
 );
 
@@ -134,76 +138,8 @@ const ErrorWireSchema = /* @__PURE__ */ lazySchema("ErrorWireSchema", () =>
     last_seen: z.number().int().optional(),
     claim_released: z.boolean().optional(),
     retry_after_seconds: z.number().int().positive().optional(),
-    stored_order: z.number().int().nonnegative().optional(),
   })
 );
-
-export const INTEREST_ORDER_SUPERSEDED = "interest_order_superseded";
-
-export interface InterestScope {
-  issued: number;
-  readonly queues: Map<string, Promise<void>>;
-  readonly lastSubscribe: Map<string, { readonly fullPath: string; readonly order: number }>;
-  readonly now: () => number;
-}
-
-export function createInterestScope(now: () => number = () => Date.now()): InterestScope {
-  return { issued: 0, queues: new Map(), lastSubscribe: new Map(), now };
-}
-
-const PROCESS_SCOPE = createInterestScope();
-
-function nextInterestOrder(scope: InterestScope): number | undefined {
-  if (scope.issued >= Number.MAX_SAFE_INTEGER) return undefined;
-  scope.issued = Math.min(Math.max(scope.now() * 1000, scope.issued + 1), Number.MAX_SAFE_INTEGER);
-  return scope.issued;
-}
-
-function raiseInterestFloor(scope: InterestScope, error: unknown): void {
-  if (isInterestOrderSuperseded(error) && error.storedOrder !== undefined) {
-    scope.issued = Math.max(scope.issued, error.storedOrder);
-  }
-}
-
-async function inInterestQueue<T>(
-  scope: InterestScope,
-  sessionID: string,
-  endsAt: number,
-  waitedTooLong: () => Error,
-  send: () => Promise<T>
-): Promise<T> {
-  const ahead = scope.queues.get(sessionID);
-  const done = Promise.withResolvers<void>();
-  const line = ahead === undefined ? done.promise : ahead.then(() => done.promise);
-  scope.queues.set(sessionID, line);
-  void line.then(() => {
-    if (scope.queues.get(sessionID) === line) scope.queues.delete(sessionID);
-  });
-  try {
-    if (ahead !== undefined && !(await settlesBy(ahead, endsAt))) throw waitedTooLong();
-    return await send();
-  } finally {
-    done.resolve();
-  }
-}
-
-function settlesBy(settling: Promise<void>, endsAt: number): Promise<boolean> {
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const timer = setTimeout(() => resolve(false), endsAt - performance.now());
-  void settling.then(() => {
-    clearTimeout(timer);
-    resolve(true);
-  });
-  return promise;
-}
-
-export function isInterestOrderSuperseded(error: unknown): error is EnvoyApiError {
-  return (
-    error instanceof EnvoyApiError &&
-    error.details.status === 409 &&
-    error.reason === INTEREST_ORDER_SUPERSEDED
-  );
-}
 
 const EnvelopeResponseSchema = /* @__PURE__ */ lazySchema("EnvelopeResponseSchema", () =>
   EnvelopeSchema.extend({
@@ -273,7 +209,6 @@ export type EnvoyClientConfig = {
   readonly retry?: boolean;
   readonly retryDelayMs?: number;
   readonly retryDraw?: () => number;
-  readonly interestScope?: InterestScope;
   readonly credential?: RequestCredential | undefined;
   readonly stopping?: () => boolean;
   readonly noCredential?: string | undefined;
@@ -471,6 +406,15 @@ export function mayActOnRoleRecord(
   return !holdsRole;
 }
 
+export function listenerRoleName(role: string): string {
+  return goTrimSpace(role);
+}
+
+export function listenerRoleKey(role: string): string {
+  const { project, name } = canonicalRole(listenerRoleName(role));
+  return roleClaimKey(project, name);
+}
+
 export type SubscribeInput = {
   readonly sessionID: string;
   readonly directory: string;
@@ -531,71 +475,6 @@ export function expandSubscriptionTopics(
   return [...expanded];
 }
 
-function subscribeBody(input: SubscribeInput, order: number) {
-  return {
-    session_id: input.sessionID,
-    dir: input.directory,
-    ...(input.registrationProof === undefined
-      ? {}
-      : { registration_proof: input.registrationProof }),
-    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
-    port: input.port,
-    title: input.title,
-    ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
-    driving: input.driving,
-    ...(input.selfSubscribed === undefined ? {} : { self_subscribed: input.selfSubscribed }),
-    delivery: input.delivery,
-    ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
-    host: machineID(),
-    machine_label: machineLabel(),
-    ...(input.place === undefined ? {} : { tmux_place: input.place }),
-    plugin: input.plugin.name,
-    plugin_version: input.plugin.version,
-    transcript_sources: input.transcriptSources,
-    interest_order: order,
-  };
-}
-
-type SubscribeField =
-  | Exclude<keyof ReturnType<typeof subscribeBody>, "delivery" | "interest_order">
-  | `delivery.${keyof DeliveryRequest}`;
-
-export const SUBSCRIBE_FIELD_TAKES_FULL_PATH = {
-  session_id: false,
-  dir: true,
-  registration_proof: false,
-  topics: true,
-  port: false,
-  title: true,
-  capabilities: true,
-  driving: false,
-  self_subscribed: false,
-  client_instance_id: true,
-  host: false,
-  machine_label: false,
-  tmux_place: false,
-  plugin: false,
-  plugin_version: false,
-  transcript_sources: false,
-  "delivery.consumer": true,
-  "delivery.epoch": true,
-  "delivery.resume": false,
-  "delivery.confirms_gap": false,
-  "delivery.confirmed_gap": false,
-} as const satisfies { readonly [Field in SubscribeField]: boolean };
-
-function subscribeFullPath(input: SubscribeInput): string {
-  const body = subscribeBody(input, 0);
-  const fields = new Map<string, unknown>(Object.entries(body));
-  for (const [field, value] of Object.entries(body.delivery))
-    fields.set(`delivery.${field}`, value);
-  return JSON.stringify(
-    Object.entries(SUBSCRIBE_FIELD_TAKES_FULL_PATH).flatMap(([field, fullPath]) =>
-      fullPath ? [fields.get(field)] : []
-    )
-  );
-}
-
 export type MessageSource = "agent" | "human";
 
 export type AgentSourceInput = {
@@ -635,6 +514,7 @@ export type PublishInput = (AgentSourceInput | HumanSourceInput) &
 export type RoleClaimRetryState = {
   conditioned: boolean;
   legacy: boolean;
+  unanswered?: true;
   previousSessionID?: string;
 };
 
@@ -649,6 +529,8 @@ export type SetRoleInput = {
   /** Cancels this role claim's request and retries without stopping the Envoy client. */
   readonly signal?: AbortSignal | undefined;
 };
+
+export const UNNAMED_HOLDER = "another session";
 
 export type SetRoleResult =
   | {
@@ -722,8 +604,8 @@ export class EnvoyApiError extends Error {
   readonly claimReleased: boolean | undefined;
   readonly retryAfterSeconds: number | undefined;
   readonly refused: readonly string[] | undefined;
-  readonly storedOrder: number | undefined;
   readonly notSent: boolean;
+  readonly afterUnanswered: boolean;
 
   constructor(
     readonly details: {
@@ -772,8 +654,8 @@ export class EnvoyApiError extends Error {
     this.claimReleased = parsed?.claim_released;
     this.retryAfterSeconds = parsed?.retry_after_seconds;
     this.refused = parsed?.refused;
-    this.storedOrder = parsed?.stored_order;
-    this.notSent = notSentAnswer && shown.afterUnanswered !== true;
+    this.afterUnanswered = shown.afterUnanswered === true;
+    this.notSent = notSentAnswer && !this.afterUnanswered;
   }
 }
 
@@ -836,6 +718,25 @@ export type EnvoyClient = {
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
 };
 
+export type TransportSessionList = {
+  readonly sessions: readonly SessionInfo[];
+  readonly notice?: string;
+};
+
+export async function listTransportSessions(
+  listener: Pick<EnvoyClient, "listSessions">,
+  isNativeSession: (session: SessionInfo) => boolean,
+  input?: ListSessionsInput
+): Promise<TransportSessionList> {
+  const sessions = await listener.listSessions(input);
+  return sessions.some(isNativeSession)
+    ? { sessions }
+    : {
+        sessions,
+        notice: "A session missing from this list can still be live on native delivery.",
+      };
+}
+
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 
 const STOP_GATE: { readonly [Call in EnvoyCall]: "refused" | "sent" } = {
@@ -870,12 +771,29 @@ export class EnvoyUnreachedError extends Error {
 }
 
 export class EnvoyUnansweredError extends Error {
-  override readonly name = "EnvoyUnansweredError";
+  override readonly name: string = "EnvoyUnansweredError";
+}
+
+export class EnvoyCredentialError extends EnvoyUnansweredError {
+  override readonly name = "EnvoyCredentialError";
+}
+
+export class EnvoyNoAnswerError extends Error {
+  override readonly name = "EnvoyNoAnswerError";
 }
 
 export function mayHaveReachedListener(error: unknown): boolean {
   if (error instanceof EnvoyApiError) return mayHaveReachedServer(error.details.status);
   return error instanceof EnvoyUnansweredError;
+}
+
+export const LATE_ROLE_CLAIM_MS = SESSION_LIVE_WINDOW_MS;
+
+export function roleClaimMayLand(error: unknown): boolean {
+  if (error instanceof EnvoyApiError) {
+    return error.afterUnanswered || (!error.notSent && mayHaveReachedListener(error));
+  }
+  return mayHaveReachedListener(error);
 }
 
 export function lastAnswerOf(error: unknown): EnvoyApiError | undefined {
@@ -915,7 +833,6 @@ type RequestOptions = {
   readonly lastWord?: boolean;
   readonly fenced?: () => boolean;
   readonly signal?: AbortSignal | undefined;
-  readonly endsAt?: number;
 };
 
 type AttemptOutcome =
@@ -943,8 +860,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const baseUrl = holdUrlUserinfo(withoutTrailingSlashes(config.baseUrl));
   const { timeoutMs, attempts, retryDelayMs } = resolveCallTiming(config);
   const retryDraw = config.retryDraw ?? Math.random;
-  const interestCallMs = attempts * timeoutMs + (attempts - 1) * retryDelayMs;
-  const scope = config.interestScope ?? PROCESS_SCOPE;
 
   const credential = config.credential;
   const sent = new SentTokens(5);
@@ -1056,15 +971,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let lastEnd: (() => unknown) | undefined;
     let saidMaybeStored = false;
     let reachedNothingOnly = options.afterReached !== true;
-    const left = (): number =>
-      options.endsAt === undefined ? Number.POSITIVE_INFINITY : options.endsAt - performance.now();
     for (let attempt = 0; attempt < tries; attempt += 1) {
-      if (left() <= 0) {
-        if (lastEnd !== undefined) throw lastEnd();
-        throw new EnvoyUnreachedError(
-          `${init.method ?? "GET"} ${shown(url)} was not sent: its deadline passed before it could go out`
-        );
-      }
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
       const standing = options.unansweredStands === true && unanswered ? lastEnd : undefined;
@@ -1073,7 +980,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       const outcome = await attemptOnce(
         url,
         init,
-        Math.max(1, Math.min(options.timeoutMs ?? timeoutMs, left())),
+        options.timeoutMs ?? timeoutMs,
         options.actingSession,
         refusedByStop,
         lastAttempt && options.lastWord !== false
@@ -1098,7 +1005,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             init.method,
             url,
             outcome.reachedNothing,
-            unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
+            unanswered
+              ? EnvoyUnansweredError
+              : reachedNothingOnly
+                ? EnvoyUnreachedError
+                : EnvoyNoAnswerError
           );
         };
       } else if ("notSent" in outcome) {
@@ -1107,7 +1018,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           if (busUnanswered !== undefined) return busUnanswered;
           const notSent = outcome.notSent;
           return unanswered
-            ? new EnvoyUnansweredError(messageFor(notSent), { cause: notSent })
+            ? new EnvoyCredentialError(messageFor(notSent), { cause: notSent })
             : notSent;
         };
       } else {
@@ -1145,9 +1056,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       lastEnd = saysMaybeStored && !saidMaybeStored ? end : ended("failed", end);
       saidMaybeStored ||= saysMaybeStored;
       if (!lastAttempt) {
-        const delay = Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2);
-        if (delay >= left()) throw lastEnd();
-        await waitForRetry(delay, options.signal);
+        await waitForRetry(
+          Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2),
+          options.signal
+        );
         continue;
       }
       throw lastEnd();
@@ -1171,33 +1083,27 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       options
     );
 
-  const queued = <T>(
-    sessionID: string,
-    path: string,
-    send: (endsAt: number) => Promise<T>
-  ): Promise<T> => {
-    const endsAt = performance.now() + interestCallMs;
-    return inInterestQueue(
-      scope,
-      sessionID,
-      endsAt,
-      () =>
-        new EnvoyUnreachedError(
-          `POST ${shown(`${baseUrl}${path}`)} was not sent: an earlier call of session ${sessionID} held it past its ${interestCallMs} ms deadline`
-        ),
-      () => send(endsAt)
-    );
-  };
-
-  const drawOrder = (path: string): number => {
-    const order = nextInterestOrder(scope);
-    if (order === undefined) {
-      throw new Error(
-        `POST ${shown(`${baseUrl}${path}`)} was not sent: this process's interest_order has reached ${Number.MAX_SAFE_INTEGER}, the largest the listener takes, so it has no higher number to send`
-      );
-    }
-    return order;
-  };
+  const subscribeBody = (input: SubscribeInput) => ({
+    session_id: input.sessionID,
+    dir: input.directory,
+    ...(input.registrationProof === undefined
+      ? {}
+      : { registration_proof: input.registrationProof }),
+    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
+    port: input.port,
+    title: input.title,
+    ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+    driving: input.driving,
+    ...(input.selfSubscribed === undefined ? {} : { self_subscribed: input.selfSubscribed }),
+    delivery: input.delivery,
+    ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
+    host: machineID(),
+    machine_label: machineLabel(),
+    ...(input.place === undefined ? {} : { tmux_place: input.place }),
+    plugin: input.plugin.name,
+    plugin_version: input.plugin.version,
+    transcript_sources: input.transcriptSources,
+  });
 
   const removeTopics = async (
     call: "unsubscribe" | "handBack",
@@ -1215,61 +1121,35 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         }
       }
     }
-    const send = async (endsAt?: number): Promise<void> => {
-      scope.lastSubscribe.delete(input.sessionID);
-      try {
-        await post(
-          call,
-          "/v1/interests/unsubscribe",
-          {
-            session_id: input.sessionID,
-            topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
-            ...(input.clientInstanceID === undefined
-              ? {}
-              : { client_instance_id: input.clientInstanceID }),
-            interest_order: drawOrder("/v1/interests/unsubscribe"),
-          },
-          {
-            actingSession: input.sessionID,
-            busUnansweredStands: true,
-            ...(endsAt === undefined ? {} : { endsAt }),
-          }
-        );
-      } catch (error) {
-        raiseInterestFloor(scope, error);
-        throw error;
-      }
-    };
-    await (call === "handBack"
-      ? send()
-      : queued(input.sessionID, "/v1/interests/unsubscribe", send));
+    await post(
+      call,
+      "/v1/interests/unsubscribe",
+      {
+        session_id: input.sessionID,
+        topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
+        ...(input.clientInstanceID === undefined
+          ? {}
+          : { client_instance_id: input.clientInstanceID }),
+      },
+      { actingSession: input.sessionID, busUnansweredStands: true }
+    );
   };
 
   const client: EnvoyClient = {
     subscribe: async (input) => {
-      const fullPath = subscribeFullPath(input);
-      const answer = await queued(input.sessionID, "/v1/interests/subscribe", async (endsAt) => {
-        const last = scope.lastSubscribe.get(input.sessionID);
-        const order =
-          last?.fullPath === fullPath ? last.order : drawOrder("/v1/interests/subscribe");
-        scope.lastSubscribe.set(input.sessionID, { fullPath, order });
-        try {
-          return await post("subscribe", "/v1/interests/subscribe", subscribeBody(input, order), {
-            actingSession: input.sessionID,
-            busUnansweredStands: true,
-            endsAt,
-            ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
-            ...(input.registrationProof !== undefined && {
-              registrationProof: input.registrationProof,
-            }),
-          });
-        } catch (error) {
-          if (isInterestOrderSuperseded(error)) scope.lastSubscribe.delete(input.sessionID);
-          raiseInterestFloor(scope, error);
-          throw error;
-        }
-      });
-      const body = answerJson(answer, "POST", "/v1/interests/subscribe", true);
+      const body = answerJson(
+        await post("subscribe", "/v1/interests/subscribe", subscribeBody(input), {
+          actingSession: input.sessionID,
+          busUnansweredStands: true,
+          ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
+          ...(input.registrationProof !== undefined && {
+            registrationProof: input.registrationProof,
+          }),
+        }),
+        "POST",
+        "/v1/interests/subscribe",
+        true
+      );
       try {
         return parseSubscribeAnswer(body);
       } catch (error) {
@@ -1452,7 +1332,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const deadline = performance.now() + 30_000;
           let wait = 250;
           let afterReached = false;
-          let afterUnanswered = conditioned;
+          let afterUnanswered = retryState.unanswered === true;
           for (;;) {
             let unanswered = false;
             let notSent = false;
@@ -1482,6 +1362,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             } catch (error) {
               afterReached ||= !(error instanceof EnvoyUnreachedError);
               afterUnanswered ||= unanswered;
+              if (unanswered) {
+                retryState.conditioned = true;
+                retryState.unanswered = true;
+              }
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
                 retryState.legacy = true;
                 retryState.conditioned = false;
@@ -1497,10 +1381,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
                 throw error;
               }
-              if (!conditioned && unanswered) {
-                conditioned = true;
-                retryState.conditioned = true;
-              }
+              conditioned ||= unanswered;
               const notWritten = error instanceof EnvoyApiError && error.notSent;
               if ((!unanswered && !notSent && !notWritten) || error instanceof EnvoyStoppingError) {
                 throw error;
@@ -1525,7 +1406,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           if (held.success) {
             return {
               claimed: false,
-              holder: held.data.holder,
+              holder: held.data.holder ?? UNNAMED_HOLDER,
               ...(conditioned ? { conditioned: true } : {}),
             };
           }

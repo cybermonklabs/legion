@@ -1,7 +1,6 @@
 import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   dedupeKeyNamesItsEvent,
-  legacyTwin,
   normalizeSubscriptionTopic,
 } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
@@ -21,11 +20,13 @@ export const DELIVERY_LEDGER_TTL_MS = DELIVERY_DUPLICATE_WINDOW_MS;
 
 export const DELIVERY_LEDGER_LIMIT = 20_000;
 
-export const LedgerEntrySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  at: z.number(),
-});
+export const LedgerEntrySchema = /* @__PURE__ */ lazySchema("LedgerEntrySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    at: z.number(),
+  })
+);
 
 export type LedgerEntry = z.infer<typeof LedgerEntrySchema>;
 
@@ -33,15 +34,9 @@ export const LedgerStateSchema = z.object({
   topics: z.array(z.string()).default([]),
   unfollowed: z.array(z.string()).optional(),
   unreleasedShortKeys: z.array(z.string()).optional(),
-  refusedRemovals: z.array(z.string()).optional(),
 });
 
 export type LedgerState = z.infer<typeof LedgerStateSchema>;
-
-const removalInterest = (topic: string): string => {
-  const normalized = normalizeSubscriptionTopic(topic);
-  return legacyTwin(normalized) ?? normalized;
-};
 
 export function releasedOnResume(
   entry: readonly string[],
@@ -49,14 +44,10 @@ export function releasedOnResume(
   followedNow: Iterable<string> = []
 ): string[] {
   if (state?.unfollowed === undefined) return [];
-  const unfollowed = new Set(state.unfollowed.map(removalInterest));
+  const unfollowed = new Set(state.unfollowed.map(normalizeSubscriptionTopic));
   const followed = new Set([...state.topics, ...followedNow].map(normalizeSubscriptionTopic));
-  const refused = new Set(state.refusedRemovals?.map(removalInterest));
   return [...new Set(rememberedTopics(entry).map(normalizeSubscriptionTopic))].filter(
-    (topic) =>
-      unfollowed.has(removalInterest(topic)) &&
-      !followed.has(topic) &&
-      !refused.has(removalInterest(topic))
+    (topic) => unfollowed.has(topic) && !followed.has(topic)
   );
 }
 
@@ -110,7 +101,7 @@ export interface DeliveryLedgerHost {
   ): Promise<FailureNoticeOutcome> | Promise<void>;
   failureNoticeFailed(notice: FailureNotice, error: unknown): void;
   log(message: string, error?: unknown): void;
-  write(change: LedgerChange): void | Promise<void>;
+  write(change: LedgerChange): void | Promise<void> | Promise<LedgerState | undefined>;
 }
 
 export interface DeliveryLedgerOptions {
@@ -118,25 +109,19 @@ export interface DeliveryLedgerOptions {
   readonly now?: () => number;
 }
 
+export const FOLLOW_NOT_SAVED =
+  "Not saved yet: this change counts now, and a restart before the session's records answer can undo it.";
+
 export interface DeliveryLedger {
-  followedChanged(
-    unfollowed?: readonly string[],
-    shortKeys?: readonly string[],
-    refused?: readonly string[]
-  ): Promise<void>;
-  owed(topics: readonly string[], shortKeys?: readonly string[]): Promise<boolean>;
-  released(
-    topics: readonly string[],
-    shortKeys?: readonly string[],
-    refused?: readonly string[],
-    ownedTopics?: readonly string[]
-  ): Promise<boolean>;
+  followedChanged(unfollowed?: readonly string[], shortKeys?: readonly string[]): Promise<boolean>;
+  released(topics: readonly string[], shortKeys?: readonly string[]): Promise<void>;
   state(): LedgerState;
   delivered(frame: DedupeIdentity): boolean;
   recordDelivered(frame: DedupeIdentity): Promise<void>;
   recordDeliveredFor(sessionID: string, frame: DedupeIdentity): Promise<boolean>;
   liveFailed(sessionID: string, envelope: FailureNoticeEnvelope, error: unknown): Promise<boolean>;
   restore(snapshot: LedgerSnapshot): void;
+  leave(): Promise<boolean>;
 }
 
 interface Ledger {
@@ -159,9 +144,10 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   let unfollowed = new Set<string>();
   let unreleasedShortKeys = new Set<string>();
   let unwritten: LedgerEntry[] = [];
-  let refusedRemovals = new Set<string>();
   let writtenState: string | undefined;
+  let openWrites = 0;
   let writes: Promise<void> = Promise.resolve();
+  let left: Promise<boolean> | undefined;
   let epoch = 0;
 
   const safely = (what: string, call: () => void) => {
@@ -202,53 +188,53 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     ...(unreleasedShortKeys.size === 0
       ? {}
       : { unreleasedShortKeys: [...unreleasedShortKeys].sort() }),
-    ...(refusedRemovals.size === 0 ? {} : { refusedRemovals: [...refusedRemovals].sort() }),
   });
   const stateJSON = (): string => JSON.stringify(currentState());
+  const emptyJSON = stateJSON();
 
   const record = (identity: LedgerIdentity) => {
     const entry = ledger.record(identity);
     if (entry !== undefined) unwritten.push(entry);
   };
 
+  const save = async (): Promise<boolean> => {
+    const json = stateJSON();
+    const delivered = unwritten;
+    const isWritten = json === writtenState && openWrites === 0;
+    if (isWritten && delivered.length === 0) return true;
+    unwritten = [];
+    const state = isWritten ? undefined : (JSON.parse(json) as LedgerState);
+    openWrites += 1;
+    try {
+      const saved = await host.write({
+        delivered,
+        state,
+        snapshot: () => ({ state: JSON.parse(json) as LedgerState, ledger: ledger.list() }),
+      });
+      if (saved !== undefined) writtenState = JSON.stringify(saved);
+      else if (state !== undefined) writtenState = json;
+      return true;
+    } catch (error) {
+      unwritten = [...delivered, ...unwritten];
+      log("delivery ledger: could not persist the state; the next write carries it", error);
+      return false;
+    } finally {
+      openWrites -= 1;
+    }
+  };
+
   const flush = (alive: () => boolean): Promise<boolean> => {
-    const written = writes.then(async (): Promise<boolean> => {
-      if (!alive()) return false;
-      const json = stateJSON();
-      const delivered = unwritten;
-      if (json === writtenState && delivered.length === 0) return true;
-      unwritten = [];
-      const state = json === writtenState ? undefined : (JSON.parse(json) as LedgerState);
-      try {
-        await host.write({
-          delivered,
-          state,
-          snapshot: () => ({ state: JSON.parse(json) as LedgerState, ledger: ledger.list() }),
-        });
-        if (state !== undefined) writtenState = json;
-        return true;
-      } catch (error) {
-        unwritten = [...delivered, ...unwritten];
-        log("delivery ledger: could not persist the state; the next write carries it", error);
-        return false;
-      }
-    });
+    left = undefined;
+    const written = writes.then(() => (alive() ? save() : (left ?? false)));
     writes = written.then(() => undefined);
     return written;
   };
 
   const syncFollowed = (unfollowedNow: readonly string[]) => {
     topics = [...new Set(host.followedSubjects())];
-    for (const topic of rememberedTopics(unfollowedNow)) {
-      const owed = normalizeSubscriptionTopic(topic);
-      unfollowed.add(owed);
-      refusedRemovals.delete(removalInterest(owed));
-    }
-    for (const topic of topics) {
-      const followed = normalizeSubscriptionTopic(topic);
-      unfollowed.delete(followed);
-      refusedRemovals.delete(removalInterest(followed));
-    }
+    for (const topic of rememberedTopics(unfollowedNow))
+      unfollowed.add(normalizeSubscriptionTopic(topic));
+    for (const topic of topics) unfollowed.delete(normalizeSubscriptionTopic(topic));
   };
 
   const failureNotice = (envelope: FailureNoticeEnvelope, error: string): FailureNotice => ({
@@ -280,52 +266,24 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   };
 
   return {
-    async followedChanged(unfollowedNow = [], shortKeys = [], refused = []) {
+    async followedChanged(unfollowedNow = [], shortKeys = []) {
       const alive = bind()?.alive;
-      if (alive === undefined) return;
+      if (alive === undefined) return false;
       try {
         syncFollowed(unfollowedNow);
-        for (const topic of refused) {
-          const interest = removalInterest(topic);
-          if (![...unfollowed].some((owed) => removalInterest(owed) === interest)) {
-            refusedRemovals.add(interest);
-          }
-        }
         for (const key of shortKeys) unreleasedShortKeys.add(key);
-        await flush(alive);
+        return await flush(alive);
       } catch (error) {
         log("delivery ledger: could not take the followed subjects", error);
+        return false;
       }
     },
-    async owed(removed, shortKeys = []) {
+    async released(topics, shortKeys = []) {
       const alive = bind()?.alive;
-      if (alive === undefined) return false;
-      const owed = new Set(rememberedTopics(removed).map(normalizeSubscriptionTopic));
-      topics = topics.filter((topic) => !owed.has(normalizeSubscriptionTopic(topic)));
-      for (const topic of owed) {
-        unfollowed.add(topic);
-        refusedRemovals.delete(removalInterest(topic));
-      }
-      for (const key of shortKeys) unreleasedShortKeys.add(key);
-      return await flush(alive);
-    },
-    async released(settledTopics, shortKeys = [], refused = [], ownedTopics = []) {
-      const alive = bind()?.alive;
-      if (alive === undefined) return false;
-      for (const topic of settledTopics) {
-        const settled = removalInterest(topic);
-        for (const owed of unfollowed) {
-          if (removalInterest(owed) === settled) unfollowed.delete(owed);
-        }
-        refusedRemovals.delete(settled);
-      }
-      for (const topic of refused) refusedRemovals.add(removalInterest(topic));
+      if (alive === undefined) return;
+      for (const topic of topics) unfollowed.delete(normalizeSubscriptionTopic(topic));
       for (const key of shortKeys) unreleasedShortKeys.delete(key);
-      for (const topic of ownedTopics) {
-        const normalized = normalizeSubscriptionTopic(topic);
-        if (!topics.includes(normalized)) topics.push(normalized);
-      }
-      return await flush(alive);
+      await flush(alive);
     },
     state: currentState,
     delivered: (frame) => ledger.has(ledgerIdentity(frame)),
@@ -366,9 +324,18 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       topics = [...new Set(snapshot.state?.topics.map(normalizeSubscriptionTopic))];
       unfollowed = new Set(snapshot.state?.unfollowed?.map(normalizeSubscriptionTopic));
       unreleasedShortKeys = new Set(snapshot.state?.unreleasedShortKeys);
-      refusedRemovals = new Set(snapshot.state?.refusedRemovals?.map(removalInterest));
       writtenState = snapshot.state === undefined ? undefined : stateJSON();
       unwritten = [];
+    },
+    async leave() {
+      const isUntouched =
+        writtenState === undefined &&
+        openWrites === 0 &&
+        unwritten.length === 0 &&
+        stateJSON() === emptyJSON;
+      if (isUntouched || writeSession() === undefined) return true;
+      left = save();
+      return await left;
     },
   };
 }
@@ -404,7 +371,7 @@ export interface ReplayedRemovalHost {
   readonly relay: RelayFollowClock | undefined;
   close(topic: string): boolean;
   unregister(topics: readonly string[]): Promise<void> | void;
-  followedChanged(closed: readonly string[]): Promise<void>;
+  followedChanged(closed: readonly string[]): Promise<unknown>;
 }
 
 export interface RelayFollowClock {

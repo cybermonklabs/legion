@@ -75,14 +75,12 @@ export interface InterestEntry {
   readonly topics: Set<string>;
   readonly releases: string[][];
   refusing: boolean;
-  storedOrder: number;
 }
 
 export const interestEntry = (): InterestEntry => ({
   topics: new Set(),
   releases: [],
   refusing: false,
-  storedOrder: 0,
 });
 
 interface SentCard {
@@ -113,10 +111,11 @@ export async function bootConsumer(
     ) => Response | undefined | Promise<Response | undefined>;
     readonly hostSessionID?: () => string;
     readonly refuseCard?: (message: SentCard) => boolean;
+    readonly losesRow?: (message: SentCard) => boolean;
     readonly unsubscribe?: () => Response;
     readonly clock?: PassClock;
     readonly registry?: InterestEntry;
-    readonly refuseEntry?: (customType: string) => boolean;
+    readonly refuseEntry?: (customType: string, data: unknown) => boolean;
   } = {}
 ) {
   const ownRow = rowCheck();
@@ -173,22 +172,10 @@ export async function bootConsumer(
     if (url.pathname === "/v1/interests/unsubscribe" && options.registry !== undefined) {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {
         readonly topics: readonly string[];
-        readonly interest_order?: number;
       };
       options.registry.releases.push([...body.topics]);
       if (options.registry.refusing) {
         return new Response(JSON.stringify({ error: "the listener is down" }), { status: 409 });
-      }
-      const stored = options.registry.storedOrder;
-      if ((body.interest_order ?? 0) < stored) {
-        return Response.json(
-          {
-            error: `envoy: this session's interest record stores interest order ${stored}`,
-            reason: "interest_order_superseded",
-            stored_order: stored,
-          },
-          { status: 409 }
-        );
       }
       for (const topic of body.topics) options.registry.topics.delete(topic);
       return response({});
@@ -249,11 +236,11 @@ export async function bootConsumer(
       if (options.refuseCard?.(message) === true) throw new Error("the host refused the card");
       fixture.pi.sendMessage(message, sendOptions);
       events.push(`handed ${message.details?.event_id ?? message.content}`);
-      if (turn === "idle") void write(message);
-      else held.push(message);
+      if (turn !== "idle") held.push(message);
+      else if (options.losesRow?.(message) !== true) void write(message);
     },
     appendEntry: (customType: string, data: unknown) => {
-      if (options.refuseEntry?.(customType) === true) {
+      if (options.refuseEntry?.(customType, data) === true) {
         throw new Error("the session file could not be written");
       }
       fixture.pi.appendEntry(customType, data);

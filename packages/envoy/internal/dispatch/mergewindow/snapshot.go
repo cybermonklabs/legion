@@ -8,14 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// GitHubReadBound limits the age of a completed repository read's start time.
-// The reconciler stores that start time as read_at only after the read completes.
-// Partial reads do not renew it. A read_at older than this bound makes the repository unread
-// as a whole (Snapshot.Unread), and the window gives way (Snapshot.GiveWay, GivesWay).
+// GitHubReadBound limits the age of the repository's recorded GitHub observation.
+// A complete read records its start as read_at after reading any CODEOWNERS file it needs.
+// A bounded repair pass renews read_at with its start only after it settles the pending reads
+// and catches up with the events through that start.
+// An older observation makes the repository unread and the window gives way.
 // Before any complete read, GiveWayUnreadSince uses persistent merge_window_passes.watched_at.
 // The first evaluator pass sets it. Pre-existing rows use the migration's time.
-// Each head the window would hold gets a success saying it could not judge and why.
-// Holds can apply again after a fresh complete read.
+// Pull-request heads without a known queued pull request get action_required until a fresh read.
 // Within the bound, a repository never read completely is Not judged.
 // Startup then posts no success to withdraw at its first complete read.
 const GitHubReadBound = 15 * time.Minute
@@ -47,10 +47,10 @@ type SnapshotPullRequest struct {
 	LinkReadOwed bool
 }
 
-// SnapshotInput is every fact the snapshot's rules read: the start time of the repository's
-// last completed read (ReadAt, nil before the first), its default branch and that branch's head,
-// the checks its rules require and what else that read found of them (Snapshot.Rules), whether
-// that read found the repository private (Snapshot.Private), the deployment's approval check
+// SnapshotInput is every fact the snapshot's rules read: the start time of the last read that
+// renewed the repository's read_at (ReadAt, nil before the first; GitHubReadBound), its default branch and that branch's head,
+// the checks its rules require and what else the last finished read found of them (Snapshot.Rules),
+// whether that read found the repository private (Snapshot.Private), the deployment's approval check
 // (Snapshot.ApprovalCheck), the heads of its open merge groups, its merge queue as the last
 // recorded read of it found it, front first, and when that read began (QueueReadAt, nil before
 // the first), the CI serving mode of the read (Snapshot.EventCIEvidence), its pull requests, and

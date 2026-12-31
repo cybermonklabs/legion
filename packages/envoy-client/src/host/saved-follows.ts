@@ -1,11 +1,12 @@
 import { normalizeSubscriptionTopic } from "@legion/contracts";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
+import { rememberedTopics } from "../stream-topics";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
 
 const UNBOUND_STREAM = "legacy-unbound";
 
-const LISTS = ["topics", "unfollowed", "unreleasedShortKeys", "refusedRemovals"] as const;
+const LISTS = ["topics", "unfollowed", "unreleasedShortKeys"] as const;
 
 type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>>;
 
@@ -19,7 +20,6 @@ function setsOf(lists: FollowLists | undefined): FollowSets {
     topics: new Set(lists?.topics),
     unfollowed: new Set(lists?.unfollowed),
     unreleasedShortKeys: new Set(lists?.unreleasedShortKeys),
-    refusedRemovals: new Set(lists?.refusedRemovals),
   };
 }
 
@@ -33,12 +33,34 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
   }
   for (const topic of change.added.topics ?? []) {
     next.unfollowed.delete(normalizeSubscriptionTopic(topic));
-    next.refusedRemovals.delete(normalizeSubscriptionTopic(topic));
-  }
-  for (const topic of change.added.unfollowed ?? []) {
-    next.refusedRemovals.delete(normalizeSubscriptionTopic(topic));
   }
   return next;
+}
+
+export function unfollowChange(topics: readonly string[]): FollowPayload {
+  const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
+  return {
+    operation: "change",
+    added: { unfollowed: [...unfollowed] },
+    removed: { topics: [...topics] },
+  };
+}
+
+export function followsAfter(state: LedgerState | undefined, change: FollowPayload): LedgerState {
+  return stateOf(changed(setsOf(state), change));
+}
+
+export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: () => void): Saved {
+  let isLeftOut = false;
+  const named: Saved = JSON.parse(JSON.stringify(saved), (key, value: unknown) => {
+    const isTimeOfEmpty = key === "" && typeof value === "number";
+    const isListWithEmpty = Array.isArray(value) && value.includes("");
+    isLeftOut ||= isTimeOfEmpty || isListWithEmpty;
+    if (isTimeOfEmpty) return undefined;
+    return isListWithEmpty ? value.filter((topic) => topic !== "") : value;
+  });
+  if (isLeftOut) leftOut();
+  return named;
 }
 
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
@@ -79,17 +101,11 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   return { state: sets && stateOf(sets), position };
 }
 
-function stateOf({
-  topics,
-  unfollowed,
-  unreleasedShortKeys,
-  refusedRemovals,
-}: FollowSets): LedgerState {
+function stateOf({ topics, unfollowed, unreleasedShortKeys }: FollowSets): LedgerState {
   return {
     topics: [...topics],
     ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed] }),
     ...(unreleasedShortKeys.size === 0 ? {} : { unreleasedShortKeys: [...unreleasedShortKeys] }),
-    ...(refusedRemovals.size === 0 ? {} : { refusedRemovals: [...refusedRemovals] }),
   };
 }
 

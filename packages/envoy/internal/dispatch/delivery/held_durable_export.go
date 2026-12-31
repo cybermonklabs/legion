@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -38,10 +37,6 @@ func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() 
 	})}
 	held.fencedHold, held.subscribing, held.bound = true, subscribing, bound
 	return held
-}
-
-func (h *HeldDurable) SetStopBudget(budget time.Duration) {
-	h.tuning.stopBudget = budget
 }
 
 func (h *HeldDurable) Run(ctx context.Context) {

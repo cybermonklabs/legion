@@ -31,6 +31,10 @@
       "minimum": 1,
       "type": "integer"
     },
+    "task_text": {
+      "$ref": "#/components/schemas/TaskText",
+      "description": "For a task: the text that the launch's worker reads. A launch that has a text keeps it, and the answer gives it."
+    },
     "team_run": {
       "type": "string"
     }

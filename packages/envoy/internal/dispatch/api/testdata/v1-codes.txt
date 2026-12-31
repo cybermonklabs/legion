@@ -13,15 +13,15 @@
 # answers every path in dev sign-in mode, unchanged), and TEST_HOOK_TIMEOUT 504 and
 # TEST_HOOK_UNAVAILABLE 503, which only the test hooks' testHookFailure writes.
 #
-# After them, each pair a later merge on main added, named on its line, added at each forward
-# merge as v1-only-routes.txt is. Last, as comments, each pair of c8a44f97, or added after it,
-# that a later merge on main stopped answering, named on its line, taken out of the list at the
-# forward merge that brings it.
+# After them, the pairs merges on main added after c8a44f97 that this list already holds, each
+# named on its line. Last, as comments, each pair of c8a44f97, or added after it, that a later
+# merge on main stopped answering, named on its line, taken out of the list at the forward merge
+# that brings it.
 #
-# A pair a pull request adds goes in a file of its own under v1-codes/ rather than here, and a pair
-# c8a44f97 never answered that /api/v1 may answer in one under v1-code-exceptions/ that says why
-# (TestV1CodesAreTheCodesOfC8a44f97 names each file), so two pull requests that each add a pair
-# share no line.
+# A new pair goes in a file of its own under v1-codes/, never here, whether a merge on main or a
+# pull request adds it, and a pair c8a44f97 never answered that /api/v1 may answer in one under
+# v1-code-exceptions/ that says why (TestV1CodesAreTheCodesOfC8a44f97 names each file), so two
+# changes that each add a pair share no line.
 ACCEPT_ALREADY_ACCEPTED 409
 ACCEPT_FAILED 409
 ACCEPT_FORBIDDEN 403
@@ -97,8 +97,6 @@ DATABASE_UNAVAILABLE 503
 DECISION_BLOCK_IN_BODY 400
 DECISION_CHANGED 409
 DELIVERY_NOT_CONFIGURED 404
-DELIVERY_SETTINGS_ACCESS 409
-DELIVERY_SETTINGS_INPUT 400
 DEPENDENCY_CYCLE 409
 DOCUMENT_LIVE 409
 DOCUMENT_LOADS 409
@@ -313,10 +311,7 @@ CHECK_STATES_UNSETTLED 503 # a test handoff of a release that waits until the ch
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 CONSTRAINT_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/constraints
 DECISIONS_ARE_NODES 409 # #4173, decisions and the readings under them are nodes of the spec, and no decisions document is written
-DEFINE_NO_MODEL 503 # a person's Define needs the model group of Rewrite and Define
 DEFINITION_ANSWER_LATE 409 # a definition takes the asking session's answer within the side question's wait
-DEFINITION_INPUT 400 # a person's Define names the words and where they are
-DEFINITION_NOT_FOUND 404 # a definition is kept for the person who asked for it alone
 DELEGATION_ONLY_TOKEN 403 # #9341, a token a daemon traded for its registered session reads and writes only the text answers its policy names
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
@@ -349,7 +344,6 @@ MACHINE_LOGIN_APPROVAL_IN_FLIGHT 409 # INFRA-7414, a removal from an access list
 MEMBER_INPUT 400 # INFRA-7414, an administrator makes a member full or restricted
 MEMBER_NOT_FOUND 404 # INFRA-7414, an administrator makes a member full or restricted
 MEMBER_OWNS 409 # INFRA-7414, a restricted member owns no project and no group
-NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NEEDS_INPUT 400 # #8958, invalid needs on an issue create or patch
 NEGATIVE_CONTROL_REQUIRED 400 # INFRA-1253, a passing before_merge result states its negative control
@@ -368,14 +362,11 @@ POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mor
 POINTER_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/pointers
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
-PRIVATE_SWITCH_UNAVAILABLE 409 # INFRA-7414, no release before E6b makes a project private
+PRIVATE_SWITCH_UNAVAILABLE 409 # INFRA-7414, a project turns private only where the deployment names it
 PROJECTS_REQUIRED 400 # INFRA-7414, a restricted member's agent token lists its projects
 PROJECT_ACCESS_INPUT 400 # INFRA-7414, owners and admins manage who sees a project
 PROJECT_OWNER_REQUIRED 403 # INFRA-7414, owners and admins manage who sees a project
 PROOF_STORE_UNAVAILABLE 503 # #6834, a broker token's proof that Dispatch's proof store could not record is refused 503 naming that store
-PUSH_ENDPOINT_REFUSED 400 # #11507, a push subscription names an allowed push service
-PUSH_OFF 404 # #11507, push notifications are off on this deployment
-PUSH_SUBSCRIPTION_NOT_FOUND 404 # #11507, a push subscription is the caller's own
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READER_WORDS_FORBIDDEN 403 # a person reads their own recorded words alone
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
@@ -423,6 +414,8 @@ WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results an
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 
 # Answered at c8a44f97 and no longer, since a merge on main dropped the refusal.
+# DELIVERY_SETTINGS_ACCESS 409 # INFRA-10470, the delivery settings are written under /api/v2 alone
+# DELIVERY_SETTINGS_INPUT 400 # INFRA-10470, the delivery settings are written under /api/v2 alone
 # INVALID_REPO_PROJECT 400 # #4457, Dispatch writes no repository mapping, and the App's installation read answers INVALID_REPOSITORY
 # PROJECT_UNMAPPED 400 # #4457, every issue create names its project, an import from a repository included
 # REPO_NOT_MAPPED 400 # #3730, an issue's own repository needs no mapping of its project
@@ -436,5 +429,10 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
 # ARTIFACT_NOT_DELETABLE 409 # #6573's refusal is gone: both delete routes remove only an untouched document of an open issue again, and refuse any other ARTIFACT_NOT_UNTOUCHED or ARTIFACT_PROJECT_DOCUMENT
-# SEARCH_COVERAGE_NOT_FILLED 503 # #14158 removed the fill of the coverage counts, so the coverage route reads them without waiting
+# DEFINE_NO_MODEL 503 # #18060, the four definition routes are under /api/v2 alone
+# DEFINITION_INPUT 400 # #18060, the four definition routes are under /api/v2 alone
+# DEFINITION_NOT_FOUND 404 # #18060, the four definition routes are under /api/v2 alone
+# PUSH_ENDPOINT_REFUSED 400 # INFRA-10470, a browser turns push on and off under /api/v2 alone
+# PUSH_OFF 404 # INFRA-10470, a browser turns push on and off under /api/v2 alone
+# PUSH_SUBSCRIPTION_NOT_FOUND 404 # INFRA-10470, a browser turns push on and off under /api/v2 alone
 # SEARCH_ITEMS_NOT_FILLED 503 # #14158 removed the search_items fill, so no search of the present waits for it

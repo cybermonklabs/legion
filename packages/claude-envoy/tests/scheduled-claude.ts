@@ -1,6 +1,7 @@
 import { afterEach } from "bun:test"
-import { basename } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { type Binding, type HostRecord, projectRecords } from "@legion/envoy-client/host/records"
+import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows"
 import {
   type Choice,
   createScheduler,
@@ -10,31 +11,37 @@ import {
 import type { ListenerModel } from "@legion/envoy-client/test/listener-model"
 import {
   createEnvoyClient,
-  createInterestScope,
   type EnvoyClient,
   newClientInstanceID,
 } from "@legion/envoy-client/transport"
 import type { ChannelConnectionStatus, ChannelTopicSubscription } from "../src/channel-topics"
-import type { ChannelSession, ChannelSessionOptions } from "../src/envoy-channel-server"
+import type { DeliveryRecords } from "../src/claude-record-delivery"
+import type {
+  ChannelSession,
+  ChannelSessionOptions,
+  OpenHostRecords,
+} from "../src/envoy-channel-server"
 import {
   type SessionIdentity,
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { FakeNats, sessionOptions } from "./channel-session-harness"
+import { FakeNats, optionsWithoutRecords, optionsWithRecords } from "./channel-session-harness"
 
 export interface ClaudeProduct {
   readonly startChannelSession: (options: ChannelSessionOptions) => Promise<ChannelSession>
   readonly identity: (sessionID: string) => SessionIdentity
 }
 
-export interface RelayFrame {
+interface RelayFrame {
   readonly subject: string
   readonly seq: number
   readonly raw: string
   readonly reply: string
   readonly storedAt?: string
 }
+
+type SessionExtra = Partial<Pick<ChannelSessionOptions, "handoffPid" | "notifier">>
 
 export interface ClaudeProcess {
   readonly process: ScheduledProcess
@@ -44,21 +51,21 @@ export interface ClaudeProcess {
   readonly start: (
     stateDirectory: string,
     sessionID: string,
-    extra?: Partial<ChannelSessionOptions>,
+    extra?: SessionExtra,
   ) => Promise<ChannelSession>
-  /**
-   * Writes the session id to this process's handoff file, as Claude's SessionStart hook does on
-   * /clear or /resume.
-   */
   readonly handOff: (stateDirectory: string, sessionID: string) => Promise<void>
   readonly relay: (sessionID: string, frame: RelayFrame) => void
   readonly status: (type: ChannelConnectionStatus["type"]) => void
 }
 
-export interface ScheduledClaude {
+interface ScheduledClaude {
   readonly scheduler: Scheduler
-  readonly start: (name: string, options?: { readonly offset?: number }) => ClaudeProcess
+  readonly start: (
+    name: string,
+    options?: { readonly offset?: number; readonly records?: false },
+  ) => ClaudeProcess
   readonly kill: (process: ClaudeProcess) => void
+  readonly saved: (sessionID: string) => SavedFollows
 }
 
 function never<T>(): Promise<T> {
@@ -67,11 +74,42 @@ function never<T>(): Promise<T> {
 
 const PID_MAX_LIMIT = 4_194_304
 
-export function replayStateCommit(name: string, args: readonly unknown[]): string | undefined {
-  if (name !== "rename") return undefined
-  const file = basename(String(args[1]))
-  return file.startsWith("replay-") ? `replay state ${file}` : undefined
-}
+const openRecords =
+  (saved: HostRecord[]): OpenHostRecords =>
+  async ({ binding }) => {
+    const read = () => projectRecords(binding, saved)
+    const view = read()
+    if (view.kind !== "found") return view
+    const absent = async () => ({ kind: "absent" }) as const
+    const append = async (_binding: Binding, batch: readonly HostRecord[]) => {
+      saved.push(...batch)
+      return {
+        kind: "committed",
+        receipt: {
+          binding,
+          journal: { journalId: binding.journalId, incarnation: "memory" },
+          frontier: { kind: "entry", entryId: "entry", ordinal: saved.length },
+          fence: { kind: "local" },
+        },
+      } as const
+    }
+    const records: DeliveryRecords = {
+      capability: "confirmed",
+      read: async () => read(),
+      findRow: absent,
+      findRepeat: absent,
+      confirmRow: absent,
+      prepareCard: async (_identity, content) => ({ kind: "found", value: content }),
+      append,
+      appendIf: async (own, batch, may) => {
+        const found = read()
+        return found.kind === "found" && may(found.value)
+          ? await append(own, batch)
+          : { kind: "refused" }
+      },
+    }
+    return { kind: "found", value: { records, view: view.value } }
+  }
 
 export function choicesOf(
   process: string,
@@ -80,7 +118,133 @@ export function choicesOf(
   return (choice) => choice.process === process && kinds.includes(choice.kind)
 }
 
-export class ScheduledNats extends FakeNats {
+export async function act<T>(
+  scheduler: Scheduler,
+  { process }: ClaudeProcess,
+  what: string,
+  body: () => Promise<T>,
+): Promise<{ readonly pending: Promise<T> }> {
+  const { outcome } = await scheduler.inject(`${process.name}:${what}`, () => process.run(body))
+  return { pending: outcome }
+}
+
+export async function acted<T>(
+  scheduler: Scheduler,
+  claude: ClaudeProcess,
+  what: string,
+  body: () => Promise<T>,
+): Promise<T> {
+  const { name } = claude.process
+  const { pending } = await act(scheduler, claude, what, body)
+  return await scheduler.drive(`${name}'s ${what}`, pending, choicesOf(name, "write"))
+}
+
+export function started(
+  scheduler: Scheduler,
+  claude: ClaudeProcess,
+  stateDirectory: string,
+  sessionID: string,
+  extra?: SessionExtra,
+): Promise<ChannelSession> {
+  return acted(scheduler, claude, "start", () => claude.start(stateDirectory, sessionID, extra))
+}
+
+export async function stopped(
+  scheduler: Scheduler,
+  claude: ClaudeProcess,
+  session: ChannelSession | undefined,
+): Promise<void> {
+  const { name, alive, run } = claude.process
+  if (session === undefined || !alive()) return
+  await scheduler.drive(
+    `${name}'s shutdown`,
+    run(() => session.shutdown()),
+    choicesOf(name, "write"),
+  )
+}
+
+export async function takeFrame(scheduler: Scheduler, { process }: ClaudeProcess): Promise<void> {
+  const frame = scheduler.choices().find(choicesOf(process.name, "frame"))
+  await scheduler.take(frame?.id ?? `no queued frame of ${process.name}`)
+}
+
+export async function takeDueTimers(scheduler: Scheduler, process: string): Promise<string[]> {
+  const fired: string[] = []
+  for (;;) {
+    const due = scheduler.choices().find(choicesOf(process, "timer"))
+    if (due === undefined) return fired
+    fired.push(due.what)
+    await scheduler.take(due.id)
+  }
+}
+
+export async function takeHandoffPoll(scheduler: Scheduler, claude: ClaudeProcess): Promise<void> {
+  const isTimer = choicesOf(claude.process.name, "timer")
+  const poll = scheduler
+    .choices()
+    .find((choice) => isTimer(choice) && choice.what.startsWith("watchFile "))
+  await scheduler.take(poll?.id ?? `no handoff poll of ${claude.process.name} is due`)
+}
+
+export function mail(
+  claude: ClaudeProcess,
+  sessionID: string,
+  label: string,
+  seq: number,
+  storedAt: number,
+  topic: string,
+): void {
+  claude.relay(sessionID, {
+    subject: topic,
+    seq,
+    reply: `_INBOX.${label}`,
+    storedAt: new Date(storedAt).toISOString(),
+    raw: JSON.stringify({
+      event_id: label,
+      source: "agent",
+      source_session: "ses_peer",
+      topic,
+      dedupe_key: `delivery-${label}`,
+      issued_at: 1,
+      payload_summary: label,
+    }),
+  })
+}
+
+export function dispatchRemoval(
+  claude: ClaudeProcess,
+  sessionID: string,
+  label: string,
+  storedAt: number,
+  topics: readonly string[],
+  seq = 1,
+): void {
+  const agent = `notifications.agent.${sessionID}`
+  const by = { kind: "user", id: "alice" }
+  claude.relay(sessionID, {
+    subject: agent,
+    seq,
+    reply: `_INBOX.${label}`,
+    storedAt: new Date(storedAt).toISOString(),
+    raw: JSON.stringify({
+      event_id: label,
+      source: "dispatch",
+      source_event_id: label,
+      topic: agent,
+      dedupe_key: `dispatch-${label}`,
+      issued_at: 1,
+      payload_summary: `${label} subscription removed`,
+      payload: JSON.stringify({
+        issue_key: "DSP-3",
+        type: "subscription.removed",
+        actor: by,
+        payload: { session_id: sessionID, by, topics },
+      }),
+    }),
+  })
+}
+
+class ScheduledNats extends FakeNats {
   private frozen = false
 
   constructor(private readonly owner: ScheduledProcess) {
@@ -140,6 +304,12 @@ export function useScheduledClaude(): (
   })
   return (listener, { seed, product }) => {
     const scheduler = createScheduler({ seed, listener })
+    const stores = new Map<string, HostRecord[]>()
+    const storeOf = (sessionID: string): HostRecord[] => {
+      const saved = stores.get(sessionID) ?? []
+      stores.set(sessionID, saved)
+      return saved
+    }
     current = scheduler
     globalThis.process.kill = (pid: number, signal?: string | number) => {
       const owner = simulated.get(pid)
@@ -150,16 +320,16 @@ export function useScheduledClaude(): (
       if (owner.alive()) return true
       throw Object.assign(new Error(`kill ESRCH: ${owner.name} was killed`), { code: "ESRCH" })
     }
-    const start: ScheduledClaude["start"] = (name, options = {}) => {
-      const process = scheduler.start(name, options)
+    const start: ScheduledClaude["start"] = (name, { offset, records } = {}) => {
+      const process = scheduler.start(name, offset === undefined ? {} : { offset })
       const pid = PID_MAX_LIMIT + simulated.size
       simulated.set(pid, process)
       const connection = new ScheduledNats(process)
+      const sessions: ChannelSession[] = []
       const client = createEnvoyClient({
         baseUrl: "http://listener",
-        interestScope: createInterestScope(process.now),
-        retryDraw: process.random,
         fetch: scheduler.fetchFor(process, async () => Response.json({})),
+        stopping: () => sessions.some((session) => session.stopping()),
       })
       const clientInstanceID = process.run(() => newClientInstanceID())
       return {
@@ -167,25 +337,42 @@ export function useScheduledClaude(): (
         pid,
         connection,
         client,
-        start: (stateDirectory, sessionID, extra = {}) =>
-          process.run(() =>
-            product.startChannelSession(
-              sessionOptions(product.identity(sessionID), stateDirectory, {
-                client,
-                connection,
-                clientInstanceID,
-                scheduleRetry: (run, delayMs) =>
-                  process.timer(run, delayMs, { source: "scheduleRetry" }).clear,
-                ...extra,
-              }),
-            ),
-          ),
+        start: async (stateDirectory, sessionID, extra = {}) => {
+          const own = {
+            client,
+            connection,
+            clientInstanceID,
+            scheduleRetry: (run: () => void, delayMs: number) =>
+              process.timer(run, delayMs, { source: "scheduleRetry" }).clear,
+            ...extra,
+          }
+          const identity = product.identity(sessionID)
+          const options =
+            records === false
+              ? optionsWithoutRecords(identity, stateDirectory, own)
+              : optionsWithRecords(identity, stateDirectory, {
+                  ...own,
+                  hostRecords: {
+                    open: (opening) => openRecords(storeOf(opening.binding.sessionId))(opening),
+                    file: (session) => `the records of ${session}`,
+                  },
+                })
+          const session = await process.run(() => product.startChannelSession(options))
+          sessions.push(session)
+          return session
+        },
         handOff: (stateDirectory, sessionID) =>
           writeSessionHandoff(sessionHandoffFile(stateDirectory, pid), sessionID),
         relay: (sessionID, frame) => connection.scheduledRelay(sessionID, frame),
         status: (type) => connection.scheduledStatus(type),
       }
     }
-    return { scheduler, start, kill: ({ process }) => scheduler.kill(process) }
+    return {
+      scheduler,
+      start,
+      kill: ({ process }) => scheduler.kill(process),
+      saved: (sessionID) =>
+        savedFollows({ records: storeOf(sessionID).map((record) => ({ raw: "", record })) }),
+    }
   }
 }

@@ -10,14 +10,14 @@ type Message = {
   readonly headers?: MessageHeaders;
 };
 
-export interface ProcessSubscription {
+interface ProcessSubscription {
   readonly push: (data: string, reply?: string, headers?: Readonly<Record<string, string>>) => void;
 }
 
 export interface ProcessNats {
   readonly connect: (options: unknown) => Promise<NatsConnection>;
   readonly subscription: (subject: string) => ProcessSubscription | undefined;
-  readonly status: (type: "reconnect" | "disconnect") => void;
+  readonly reconnect: () => void;
   readonly published: readonly { readonly subject: string; readonly data: string }[];
 }
 
@@ -109,7 +109,7 @@ export function createProcessNats(process: ScheduledProcess): ProcessNats {
         subscriptions.set(subject, {
           push: (data, reply = "", headers) =>
             process.frame(subject, `a frame on ${subject}`, () => {
-              if (frozen || !active) return;
+              if (!active) return;
               queue.push({
                 subject,
                 data: encoder.encode(data),
@@ -145,10 +145,9 @@ export function createProcessNats(process: ScheduledProcess): ProcessNats {
   return {
     connect,
     subscription: (subject) => subscriptions.get(subject),
-    status: (type) =>
-      process.frame("status", `a ${type} status`, () => {
-        if (frozen) return;
-        for (const read of statusReaders) read({ type, server: "process-nats" } as Status);
+    reconnect: () =>
+      process.frame("status", "a reconnect status", () => {
+        for (const read of statusReaders) read({ type: "reconnect", server: "process-nats" });
       }),
     published,
   };

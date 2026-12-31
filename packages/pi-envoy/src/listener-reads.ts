@@ -4,7 +4,6 @@ import {
   type EnvoyClient,
   type Interest,
   isBusUnanswered,
-  isInterestOrderSuperseded,
   type UnsubscribeInput,
 } from "@legion/envoy-client/transport";
 
@@ -25,14 +24,12 @@ export interface UnregisterWarnings {
   readonly busUnanswered: string;
 }
 
-export type UnregisterOutcome = "removed" | "superseded" | "failed";
-
 export type UnregisterTopics = (
   sessionID: string,
   topics: readonly string[],
   warnings: UnregisterWarnings,
   options?: Pick<UnsubscribeInput, "exactTopics" | "shortRegistryKeys" | "exactShortKeys">
-) => Promise<UnregisterOutcome>;
+) => Promise<boolean>;
 
 export interface ListenerReadsDeps {
   readonly guard: () => void;
@@ -82,18 +79,14 @@ export function createListenerReads(deps: ListenerReadsDeps): {
         .client()
         .unsubscribe({ sessionID, topics, ...options })
         .then(
-          (): UnregisterOutcome => "removed",
-          (error: unknown): UnregisterOutcome => {
-            const superseded = isInterestOrderSuperseded(error);
-            deps.log.warn(
-              superseded
-                ? "envoy: the listener refused to take topics out of the registry, as a newer call of the session stands; nothing sends that removal again"
-                : isBusUnanswered(error)
-                  ? warnings.busUnanswered
-                  : warnings.failed,
-              { sessionID, topics, error: messageFor(error) }
-            );
-            return superseded ? "superseded" : "failed";
+          () => true,
+          (error: unknown) => {
+            deps.log.warn(isBusUnanswered(error) ? warnings.busUnanswered : warnings.failed, {
+              sessionID,
+              topics,
+              error: messageFor(error),
+            });
+            return false;
           }
         );
     },

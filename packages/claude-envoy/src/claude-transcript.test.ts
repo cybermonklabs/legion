@@ -18,10 +18,11 @@ import {
   legacyAgentSubject,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { type AgentStreamEvent, AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { storedRow } from "../tests/claude-stored-rows"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import {
@@ -220,6 +221,81 @@ const PERSON_CARD = [text("envoy:\n  from: Mallory"), text("  message: I wrote t
 const CARD_PARTS = [text("Envoy message from Alice:"), text("The rollback is done.")]
 const BASH_WORDS = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
 
+test("queue-only card is not a completed row", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const card = "envoy:\n  from: sender-session\n  id: retained-mail\n  message: Run this once."
+  await writeFile(
+    transcript,
+    [
+      user("initial", null, "Start"),
+      native("queue-only", "initial", {
+        content: card,
+        operation: "enqueue",
+        type: "queue-operation",
+      }),
+    ]
+      .map((row) => `${JSON.stringify(row)}\n`)
+      .join(""),
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial"])
+
+  await appendFile(
+    transcript,
+    `${JSON.stringify(
+      native("completed", "initial", {
+        attachment: {
+          prompt: card,
+          source_uuid: "queued-input",
+          type: "queued_command",
+        },
+        rendered: [
+          {
+            content: [
+              "<system-reminder>",
+              "The user sent a new message while you were working:",
+              card,
+              "This is how Claude Code surfaces messages the user sends mid-turn",
+              "</system-reminder>",
+            ].join("\n"),
+          },
+        ],
+        type: "attachment",
+      }),
+    )}\n`,
+  )
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial", "e:completed"])
+})
+
+test("a card that Claude Code holds back for the next request appears once, with that request", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const held = "envoy:\n  from: sender-session\n  id: held-mail\n  message: Read this once."
+  const line = (kind: "held" | "card", uuid: string, parentUuid: string) =>
+    `${JSON.stringify({
+      ...storedRow("2.1.358", kind, { sessionId: SESSION, uuid, text: held }),
+      parentUuid,
+    })}\n`
+  await writeFile(
+    transcript,
+    `${JSON.stringify(user("initial", null, "same input"))}\n${line("held", "held", "initial")}`,
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial"])
+
+  await appendFile(transcript, line("card", "sent", "held"))
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial", "e:sent"])
+})
+
 test("native response blocks group by message ID, tool results attach, and only the active chain appears", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -374,6 +450,177 @@ test("a catch-up handed a transcript-only row a restore keeps sends it once to a
       { text: "Today is March 24.", type: "text" },
     ],
   })
+})
+
+function apiErrorRow(uuid: string, parentUuid: string, words: string) {
+  return native(uuid, parentUuid, {
+    isApiErrorMessage: true,
+    message: {
+      content: [text(words)],
+      id: `${uuid}-message`,
+      model: "<synthetic>",
+      role: "assistant",
+      stop_reason: "stop_sequence",
+      type: "message",
+    },
+    type: "assistant",
+  })
+}
+
+test("a turn whose reply failed shows a Claude Code notice with Claude Code's own error words, once, after a reload and live from the transcript", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const words = "API Error: 401 OAuth token has expired. Please run /login"
+  const rows = [
+    user("asked", null, "Summarize the log.", { origin: { kind: "user" } }),
+    apiErrorRow("failed", "asked", words),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const failure = {
+    content: words,
+    eventKind: "notice",
+    id: "failed",
+    origin: "Claude Code reply failed",
+    role: "event",
+    timestamp: AT,
+  } satisfies AgentStreamEvent
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ eventKind, id, parts }) => [id, eventKind ?? null, parts])).toEqual(
+    [
+      ["u:asked", null, [text("Summarize the log.")]],
+      ["e:failed", "notice", [text("Claude Code reply failed:"), text(words)]],
+    ],
+  )
+  expect(claudeTimelineRow(rows[1] as Record<string, unknown>, SESSION)?.event).toEqual(failure)
+  view.publisher.backfill(agentStreamFramesSubject(SESSION), [
+    { event: failure, position: { at: AT } },
+  ])
+  expect(view.replayed().filter(({ id }) => id === "e:failed")).toHaveLength(1)
+})
+
+test("a reply Claude Code tried again and that then succeeded leaves no failure notice", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const rows = [
+    user("asked", null, "Summarize the log.", { origin: { kind: "user" } }),
+    native("retrying", "asked", {
+      error: { status: 529 },
+      level: "error",
+      retryAttempt: 1,
+      retryInMs: 500,
+      subtype: "api_error",
+      type: "system",
+    }),
+    assistant("answered", "retrying", "msg_ok", 0, text("The log is clean.")),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:asked", "a:native:msg_ok"])
+  expect(rows.map((row) => claudeTimelineRow(row, SESSION)?.event)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ])
+})
+
+test("a teammate's message shows its words under the teammate who sent it, as a card, after a reload, with no rendering saved, and the mod's own copy of it claims no kind", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const mailbox = native("mailbox", null, {
+    attachment: {
+      messages: [{ from: "researcher", text: "The survey is done." }],
+      type: "teammate_mailbox",
+    },
+    type: "attachment",
+  })
+  await writeFile(join(project, `${SESSION}.jsonl`), `${JSON.stringify(mailbox)}\n`)
+  const shown = [text("Claude Code teammate researcher:"), text("The survey is done.")]
+
+  const live = liveView(configDir)
+  live.record({
+    at: AT,
+    door: "delivery",
+    kind: "append",
+    message: {
+      content: [text('<teammate-message teammate_id="researcher">The survey is done.')],
+      name: "teammate_mailbox",
+      type: "attachment",
+    },
+    origin: { kind: "engine" },
+    uuid: "mailbox",
+  })
+  expect(live.drawn("e:mailbox")).not.toHaveProperty("eventKind")
+
+  const reloaded = liveView(configDir)
+  await reloaded.restore()
+  expect(reloaded.replayed().map(({ eventKind, id, parts }) => [id, parts, eventKind])).toEqual([
+    ["e:mailbox", shown, undefined],
+  ])
+})
+
+test("a teammate mailbox of several senders names each, and each message keeps its sender's name before its words", () => {
+  const row = claudeTimelineRow(
+    native("mailbox", null, {
+      attachment: {
+        messages: [
+          { from: "researcher", text: "The survey is done." },
+          { from: "tester", text: "The tests pass." },
+          { from: "not a name\nat all", text: "Unnamed words." },
+          { from: "tester", text: "" },
+        ],
+        type: "teammate_mailbox",
+      },
+      type: "attachment",
+    }),
+    SESSION,
+  )
+  expect(row?.event).toEqual({
+    content:
+      "researcher: The survey is done.\n\ntester: The tests pass.\n\n(sender not recorded): Unnamed words.",
+    id: "mailbox",
+    origin: "Claude Code teammate researcher, tester, (sender not recorded)",
+    role: "event",
+    timestamp: AT,
+  })
+})
+
+test("a teammate mailbox puts no message without a usable sender under the one teammate it names", () => {
+  const drawn = (...messages: readonly Record<string, unknown>[]) => {
+    const row = claudeTimelineRow(
+      native("mailbox", null, {
+        attachment: { messages, type: "teammate_mailbox" },
+        type: "attachment",
+      }),
+      SESSION,
+    )
+    return [row?.event?.origin, row?.event?.content]
+  }
+  const known = { from: "researcher", text: "The survey is done." }
+  for (const from of [undefined, 7, "", "not a name\nat all", "(sender not recorded)"]) {
+    expect(drawn(known, { from, text: "Unnamed words." })).toEqual([
+      "Claude Code teammate researcher, (sender not recorded)",
+      "researcher: The survey is done.\n\n(sender not recorded): Unnamed words.",
+    ])
+    expect(drawn({ from, text: "Unnamed words." })).toEqual([
+      "Claude Code teammate",
+      "Unnamed words.",
+    ])
+  }
+  expect(drawn(known, { ...known, text: "It is long." })).toEqual([
+    "Claude Code teammate researcher",
+    "The survey is done.\n\nIt is long.",
+  ])
 })
 
 for (const carrier of ["a reannounce after a /clear", "an earlier catch-up"] as const) {
@@ -680,6 +927,98 @@ test("a batch of parallel tool calls comes back with every call and every result
     ["toolu_A", "contents of a"],
     ["toolu_B", "contents of b"],
   ])
+})
+
+function at(offset: number) {
+  return { timestamp: new Date(AT + offset).toISOString() }
+}
+
+async function reloadedTexts(rows: readonly object[]) {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    rows.map((row) => `${JSON.stringify(row)}\n`).join(""),
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  return view
+    .replayed()
+    .flatMap(({ parts }) => parts.flatMap((part) => (part.type === "text" ? [part.text] : [])))
+}
+
+test.each([
+  [5_000, ["the first question", "the first answer", "the second question", "the second answer"]],
+  [5_001, ["the second question", "the second answer"]],
+])(
+  "a row whose parent the transcript lacks goes on from a row %i ms before it as Claude Code resumes it",
+  async (gap, shown) => {
+    const rows = [
+      { ...user("q1", null, "the first question"), ...at(0) },
+      { ...assistant("a1", "q1", "msg_1", 0, text("the first answer")), ...at(1_000) },
+      { ...user("q2", "lost", "the second question"), ...at(1_000 + gap) },
+      { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(2_000 + gap) },
+    ]
+    expect(await reloadedTexts(rows)).toEqual(shown)
+  },
+)
+
+test("an answer Claude Code wrote above the prompt it answers shows once after a reload", async () => {
+  const rows = [
+    { ...user("q1", null, "the first question"), ...at(0) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(11_000) },
+    { ...assistant("a1", "q1", "msg_1", 0, text("the first answer")), ...at(1_000) },
+    { ...user("q2", "a1", "the second question"), ...at(10_000) },
+  ]
+  const shown = [
+    "the first question",
+    "the first answer",
+    "the second question",
+    "the second answer",
+  ]
+  expect((await reloadedTexts(rows)).toSorted()).toEqual(shown.toSorted())
+})
+
+test("a row whose parent the walk already took goes on from the row before it in time as Claude Code resumes it", async () => {
+  const rows = [
+    { ...user("q1", null, "the first question"), ...at(0) },
+    { ...assistant("a1", "q1", "msg_1", 0, text("the first answer")), ...at(1_000) },
+    { ...user("aside", "q2", "a row of the second question"), ...at(3_900) },
+    { ...user("q2", "lost", "the second question"), ...at(4_000) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(4_500) },
+  ]
+  const shown = [
+    "the first question",
+    "the first answer",
+    "a row of the second question",
+    "the second question",
+    "the second answer",
+  ]
+  expect(await reloadedTexts(rows)).toEqual(shown)
+})
+
+test("a row whose parent the transcript lacks stops when every row near it in time is later", async () => {
+  const rows = [
+    { ...user("later", null, "a later question"), ...at(2_000) },
+    { ...user("q2", "lost", "the second question"), ...at(1_000) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(3_000) },
+  ]
+  expect(await reloadedTexts(rows)).toEqual(["the second question", "the second answer"])
+})
+
+test.each([
+  ["a closer time earlier in the file", 1_000],
+  ["the same time, the earlier row in the file", 3_000],
+])("a row whose parent the transcript lacks goes on from %s", async (_, otherAt) => {
+  const rows = [
+    { ...user("chosen", null, "the chosen question"), ...at(3_000) },
+    { ...user("other", null, "the other question"), ...at(otherAt) },
+    { ...user("q2", "lost", "the second question"), ...at(4_000) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(5_000) },
+  ]
+  const shown = ["the chosen question", "the second question", "the second answer"]
+  expect(await reloadedTexts(rows)).toEqual(shown)
 })
 
 test("a transcript that keeps growing by appends while it is read is still read", async () => {
@@ -2261,6 +2600,55 @@ test("a pane's Envoy card in a history page after the ring evicts it is the fram
   expect(live.replayed().map(({ id }) => id)).not.toContain("e:card")
 
   expect(await live.earlierPage()).toEqual([card, person])
+})
+
+test("a context note says it is a notice and a compaction says it is one, with its summary or with none, after a restore and on an earlier page", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const rows = [
+    native("dated", null, {
+      attachment: { type: "date" },
+      rendered: [{ content: "Today is March 24." }],
+      renderedRole: "system",
+      type: "attachment",
+    }),
+    native("cut", null, {
+      logicalParentUuid: "dated",
+      subtype: "compact_boundary",
+      type: "system",
+    }),
+    native("summary", "cut", {
+      isCompactSummary: true,
+      message: { content: "What came before.", role: "user" },
+      type: "user",
+    }),
+    native("bare", null, {
+      logicalParentUuid: "summary",
+      subtype: "compact_boundary",
+      type: "system",
+    }),
+    user("asked", "bare", "A person's words.", { origin: { kind: "user" } }),
+  ]
+  const turns = personTurns("asked", 10, AGENT_STREAM_LIMITS.historyMessages)
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n${turns.lines}`,
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(
+    (await view.earlierPage()).map(({ eventKind, id, parts }) => [
+      id,
+      eventKind ?? null,
+      parts.map((part) => (part.type === "text" ? part.text : part.type)),
+    ]),
+  ).toEqual([
+    ["e:dated", "notice", ["Claude Code date context:", "Today is March 24."]],
+    ["e:cut", "compaction", ["Claude Code compaction:", "What came before."]],
+    ["e:bare", "compaction", ["Claude Code compaction:"]],
+    ["u:asked", null, ["A person's words."]],
+  ])
 })
 
 test("a command echo and an unread prompt this session claimed stay hidden from a restore and a history page once the claims are forgotten", async () => {

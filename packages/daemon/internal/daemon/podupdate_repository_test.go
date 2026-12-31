@@ -641,6 +641,8 @@ func TestARepositoryCorrectionSettlesItsRecordedTargetAfterRestart(t *testing.T)
 
 	rig.corrects(third, thirdBranch)
 	next := restartedOverIt(rig)
+	// The restarted rig's supervision logs nowhere, and the replacement's outcome is its log line.
+	next.s.log = next.log
 	for _, role := range landedRoles {
 		next.awaitSwept(role, "its round to end as the replacement it was", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}

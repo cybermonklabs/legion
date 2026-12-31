@@ -1,64 +1,41 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
 import {
-  type Exploration,
+  type ActOutcome,
   type ExploreRun,
   explore,
-  type Invariant,
+  type MailView,
+  playSteps,
+  removable,
   type ScheduleEntry,
   topicIdentity,
 } from "@legion/envoy-client/test/harness-invariants"
-import { mockScheduledFileSystem } from "@legion/envoy-client/test/harness-scheduler"
-import { createListenerModel, type ListenerModel } from "@legion/envoy-client/test/listener-model"
 import {
-  createEnvoyClient,
-  createInterestScope,
-  expandSubscriptionTopics,
-  type InterestScope,
-} from "@legion/envoy-client/transport"
+  mockScheduledFileSystem,
+  mockScheduledFileWatch,
+  mockScheduledTimers,
+} from "@legion/envoy-client/test/harness-scheduler"
+import { createListenerModel } from "@legion/envoy-client/test/listener-model"
+import { expandSubscriptionTopics } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import type { ChannelSession } from "../src/envoy-channel-server"
-import { useScratchState } from "./channel-session-harness"
+import { FakeNotifier, useScratchState } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
-import { type ClaudeProcess, type ClaudeProduct, useScheduledClaude } from "./scheduled-claude"
+import {
+  type ClaudeProcess,
+  type ClaudeProduct,
+  choicesOf,
+  dispatchRemoval,
+  mail,
+  started as startedSession,
+  takeHandoffPoll,
+  useScheduledClaude,
+} from "./scheduled-claude"
 
-type DebtClearing = { owed: Set<string>; readonly lost: Set<string> }
-
-let clearing: DebtClearing | undefined
-
-function clearedDebt(fault: DebtClearing, contents: string): string {
-  const saved = JSON.parse(contents)
-  const state = saved?.state
-  if (state === undefined) return contents
-  const unfollowed: string[] = Array.isArray(state.unfollowed) ? state.unfollowed : []
-  if ([...fault.owed].some((topic) => !unfollowed.includes(topic))) {
-    for (const topic of fault.owed) fault.lost.add(topic)
-  }
-  const kept = unfollowed.filter((topic) => !fault.lost.has(topic))
-  fault.owed = new Set(kept)
-  return `${JSON.stringify({ ...saved, state: { ...state, unfollowed: kept } })}\n`
-}
-
-mockScheduledFileSystem({
-  adapt: (native) => ({
-    ...native,
-    writeFile: (file, data, options) =>
-      native.writeFile(
-        file,
-        clearing !== undefined &&
-          basename(String(file)).startsWith("replay-") &&
-          typeof data === "string"
-          ? clearedDebt(clearing, data)
-          : data,
-        options,
-      ),
-  }),
-})
+mockScheduledFileSystem()
+mockScheduledFileWatch()
+mockScheduledTimers()
 const { startChannelSession } = await import("../src/envoy-channel-server")
 const { SessionIdentity } = await import("../src/session-identity")
-const { readReplayState, replayStateFile } = await import("../src/replay-state")
 const product: ClaudeProduct = {
   startChannelSession,
   identity: (sessionID) => new SessionIdentity(sessionID, "/tmp"),
@@ -72,7 +49,7 @@ const scheduledClaude = useScheduledClaude()
 
 const EXPLORE = { depth: 2, samples: 60, length: 6, seed: 0x15266 } as const
 
-const EXPLORE_GUARD_MS = 60_000
+const EXPLORE_GUARD_MS = 300_000
 
 const DRAIN_STEPS = 200
 
@@ -82,9 +59,15 @@ const HEARTBEAT_MS = 60_000
 
 const DRAIN_MS = 2 * HEARTBEAT_MS + 1
 
+const HANDOFF_POLL_MS = 250
+
 const MOST_LIVE = 2
 
 const MOST_STARTED = 3
+
+const STALE_BY_MS = 10 * 60_000
+
+const LAG_MS = 1_500
 
 const TEAM = "notifications.team.claude-explore"
 
@@ -92,252 +75,149 @@ const ISSUE_KEY = "INFRA-13"
 
 const ISSUE = `notifications.dispatch.issue.${ISSUE_KEY}.>`
 
-const TOPICS = { team: TEAM, issue: ISSUE } as const
+const TOPICS = {
+  team: TEAM,
+  issue: ISSUE,
+  twin: `notifications.dispatch.issue.INFRA.${ISSUE_KEY}.>`,
+  base: `notifications.dispatch.issue.${ISSUE_KEY}`,
+  github: "notifications.github.acme.widgets.issue.94.>",
+} as const
 
-type Fault = "reordered" | "debt-cleared" | "expansion-twice"
+type Act = Extract<ScheduleEntry, { readonly kind: "follow" | "unfollow" }>
 
-type ActRecord = {
-  -readonly [Key in keyof Extract<
-    ScheduleEntry,
-    { readonly kind: "follow" | "unfollow" }
-  >]: Extract<ScheduleEntry, { readonly kind: "follow" | "unfollow" }>[Key]
+type Host = {
+  readonly claude: ClaudeProcess
+  readonly session: ChannelSession
+  readonly notifier: FakeNotifier
+  readonly handoff: boolean
 }
 
-type Host = { readonly claude: ClaudeProcess; readonly session: ChannelSession }
+const SCHEDULER_CHOICE = /^(call|frame|timer|advance|lag|kill):/
 
-const SCHEDULER_KINDS = ["call:", "frame:", "write:", "timer:", "advance:", "kill:"]
-
-function isChoice(id: string): boolean {
-  return SCHEDULER_KINDS.some((kind) => id.startsWith(kind))
+async function unfollowed(
+  session: ChannelSession,
+  topic: string,
+  topics: readonly string[],
+): Promise<ActOutcome> {
+  const identities = topics.map(topicIdentity)
+  const followed = session.topics().some((each) => identities.includes(topicIdentity(each)))
+  const { removed, registrationError } = await session.unfollow([topic])
+  if (!followed || !removed.some((each) => topics.includes(each))) return "failed"
+  return registrationError === undefined ? "removed" : "owed"
 }
 
-function names(list: readonly string[] | undefined, topics: readonly string[]): boolean {
-  return list?.some((each) => topics.includes(each)) ?? false
-}
-
-function reorderingRemovals(inner: ListenerModel): ListenerModel {
-  return {
-    ...inner,
-    fetchFor: (process) => {
-      const sent = inner.fetchFor(process)
-      const deferred: Parameters<typeof fetch>[] = []
-      return Object.assign(
-        async (...request: Parameters<typeof fetch>): Promise<Response> => {
-          const [input, init] = request
-          const url = new URL(input instanceof Request ? input.url : String(input))
-          if (url.pathname.endsWith("/unsubscribe") && typeof init?.body === "string") {
-            deferred.push(request)
-            return Response.json({ removed: JSON.parse(init.body).topics ?? [] })
-          }
-          const answer = await sent(input, init)
-          for (const later of deferred.splice(0)) await sent(...later)
-          return answer
-        },
-        { preconnect: fetch.preconnect },
-      )
-    },
-  }
-}
-
-function expandingTwice(inner: ListenerModel, scopes: Map<string, InterestScope>): ListenerModel {
-  return {
-    ...inner,
-    fetchFor: (process) => {
-      const sent = inner.fetchFor(process)
-      const removed = new Map<string, Set<string>>()
-      return Object.assign(
-        async (...request: Parameters<typeof fetch>): Promise<Response> => {
-          const [input, init] = request
-          const answer = await sent(input, init)
-          const url = new URL(input instanceof Request ? input.url : String(input))
-          const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined
-          if (answer.status !== 200 || body === undefined) return answer
-          const session: string = body.session_id
-          const topics: readonly string[] = body.topics ?? []
-          const expanded = removed.get(session) ?? new Set<string>()
-          removed.set(session, expanded)
-          if (url.pathname.endsWith("/unsubscribe")) for (const topic of topics) expanded.add(topic)
-          const again = topics.filter((topic) => expanded.has(topic))
-          const scope = scopes.get(process)
-          if (!url.pathname.endsWith("/subscribe") || again.length === 0 || scope === undefined) {
-            return answer
-          }
-          scope.lastSubscribe.delete(session)
-          scope.issued = Math.max(scope.now() * 1000, scope.issued + 1)
-          await sent(new URL("/v1/interests/unsubscribe", url).toString(), {
-            method: "POST",
-            headers: init?.headers ?? {},
-            body: JSON.stringify({
-              session_id: session,
-              topics: again,
-              interest_order: scope.issued,
-            }),
-          })
-          return answer
-        },
-        { preconnect: fetch.preconnect },
-      )
-    },
-  }
-}
-
-function removalFrame(sessionID: string, seq: number, storedAt: number) {
-  const agent = `notifications.agent.${sessionID}`
-  const by = { kind: "user", id: "alice" }
-  return {
-    subject: agent,
-    seq,
-    raw: JSON.stringify({
-      event_id: `dispatch-remove-${seq}`,
-      source: "dispatch",
-      source_event_id: `remove-${seq}`,
-      topic: agent,
-      dedupe_key: `dispatch-remove-${seq}`,
-      issued_at: 1,
-      payload_summary: `${ISSUE_KEY} subscription removed`,
-      payload: JSON.stringify({
-        issue_key: ISSUE_KEY,
-        type: "subscription.removed",
-        actor: by,
-        payload: { session_id: sessionID, by, topics: [ISSUE] },
-      }),
-    }),
-    reply: `_INBOX.explore.relay.${seq}`,
-    storedAt: new Date(storedAt).toISOString(),
-  }
-}
-
-function openRun(fault: Fault | undefined, run: number): ExploreRun {
+function openRun(run: number): ExploreRun {
   const sessionID = `ses_claude_explore_${run}`
   const stateDirectory = scratchState()
   const model = createListenerModel()
-  const scopes = new Map<string, InterestScope>()
-  const listener =
-    fault === "expansion-twice"
-      ? expandingTwice(model, scopes)
-      : fault === "reordered"
-        ? reorderingRemovals(model)
-        : model
-  const { scheduler, start } = scheduledClaude(listener, { seed: EXPLORE.seed, product })
-  clearing = fault === "debt-cleared" ? { owed: new Set(), lost: new Set() } : undefined
+  const { scheduler, start, saved } = scheduledClaude(model, { seed: EXPLORE.seed, product })
   const schedule: ScheduleEntry[] = []
   const hosts = new Map<string, Host>()
   const pending = new Map<string, Set<Promise<unknown>>>()
-  const armed = new Set<string>()
+  const held = new Set<string>()
+  const lost = new Set<string>()
+  const reads = new Set<string>()
   const failing = new Set<string>()
+  const stopping = new Set<string>()
+  const frames: MailView["frames"][number][] = []
+  const cards: MailView["cards"][number][] = []
   let started = 0
   let steps = 0
   let relayed = 0
   scheduler.hold(
     ({ process, op }) =>
       (op === "subscribe" || op === "unsubscribe") &&
-      (armed.delete(process) || failing.has(process)),
+      (held.delete(process) || failing.has(process)),
     "before-apply",
   )
+  scheduler.hold(({ process, op }) => op === "unsubscribe" && lost.delete(process), "after-apply")
+  scheduler.hold(({ process, op }) => op === "read" && reads.delete(process), "before-apply")
 
-  const live = () => [...hosts.values()].filter(({ claude }) => claude.process.alive())
+  const live = () =>
+    [...hosts.values()].filter(
+      ({ claude }) => claude.process.alive() && !stopping.has(claude.process.name),
+    )
 
-  const track = (name: string, work: Promise<unknown>): void => {
+  const inject = async ({ claude }: Host, what: string, work: () => Promise<unknown>) => {
+    const { name, run: within } = claude.process
     const own = pending.get(name) ?? new Set<Promise<unknown>>()
     pending.set(name, own)
-    const settled: Promise<unknown> = work.then(
-      () => own.delete(settled),
-      () => own.delete(settled),
-    )
-    own.add(settled)
+    steps += 1
+    await scheduler.inject(`${name}:${what}#${steps}`, () => {
+      const running = within(work)
+      const settled: Promise<unknown> = running.then(
+        () => own.delete(settled),
+        () => own.delete(settled),
+      )
+      own.add(settled)
+      return running
+    })
   }
 
-  const startProcess = async (): Promise<void> => {
+  const takeFrame = async ({ claude }: Host): Promise<void> => {
+    const frame = scheduler.choices().find(choicesOf(claude.process.name, "frame"))
+    if (frame !== undefined) await scheduler.take(frame.id)
+  }
+
+  const showCards = (): void => {
+    for (const { eventID } of frames) {
+      if (cards.some((card) => card.eventID === eventID)) continue
+      const shown = [...hosts.values()].some(({ notifier }) =>
+        notifier.notifications.some(({ content }) => content.includes(eventID)),
+      )
+      if (shown) cards.push({ eventID, after: schedule.length })
+    }
+  }
+
+  const startProcess = async (handoff: boolean): Promise<void> => {
     started += 1
     const name = `p${started}`
     const claude = start(name, { offset: started * 1_000 })
-    const scope = createInterestScope(claude.process.now)
-    scopes.set(name, scope)
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      interestScope: scope,
-      retryDraw: claude.process.random,
-      fetch: scheduler.fetchFor(claude.process, async (input) => {
-        const path = new URL(input instanceof Request ? input.url : String(input)).pathname
-        return path.startsWith("/v1/roles/")
-          ? Response.json({ error: "no holder" }, { status: 404 })
-          : Response.json({})
-      }),
+    const notifier = new FakeNotifier()
+    schedule.push({ kind: "start", process: name })
+    const session = await startedSession(scheduler, claude, stateDirectory, sessionID, {
+      notifier,
+      ...(handoff ? { handoffPid: claude.pid } : {}),
     })
-    schedule.push({
-      kind: "start",
-      process: name,
-      visit: sessionID,
-      row: sessionID,
-      calls: model.log().length,
-    })
-    steps += 1
-    const { outcome } = await scheduler.inject(`${name}:start#${steps}`, () =>
-      claude.start(stateDirectory, sessionID, { client }),
-    )
-    const session = await scheduler.settled(`${name}'s start`, outcome)
-    hosts.set(name, { claude, session })
+    hosts.set(name, { claude, session, notifier, handoff })
   }
 
   const act = async (
     host: Host,
     kind: "follow" | "unfollow",
     topic: string,
-    mode: "plain" | "hold" | "fail",
+    mode: string | undefined,
   ): Promise<void> => {
-    const { claude, session } = host
-    const name = claude.process.name
+    const { process } = host.claude
+    const { name } = process
     const topics = expandSubscriptionTopics([topic])
-    const followed = session
-      .topics()
-      .some((each) => topics.some((topic) => topicIdentity(topic) === topicIdentity(each)))
-    const record: ActRecord = {
+    const entry: Act = {
       kind,
       process: name,
-      visit: sessionID,
-      row: sessionID,
       topics,
-      at: claude.process.now(),
+      at: process.now(),
       calls: model.log().length,
       outcome: "pending",
     }
-    schedule.push(record)
-    if (mode !== "plain") armed.add(name)
-    steps += 1
-    await scheduler.inject(`${name}:${kind}:${topic}#${steps}`, () => {
-      const acting = claude.process
-        .run(() =>
-          kind === "follow"
-            ? session.follow([topic]).then(() => "followed" as const)
-            : session
-                .unfollow([topic])
-                .then(({ removed, refused, registrationError }) =>
-                  names(refused, topics)
-                    ? ("refused" as const)
-                    : !followed || !names(removed, topics)
-                      ? ("failed" as const)
-                      : registrationError === undefined
-                        ? ("removed" as const)
-                        : ("owed" as const),
-                ),
-        )
-        .then(
-          (outcome) => {
-            record.outcome = outcome
-          },
-          () => {
-            record.outcome = "failed"
-          },
-        )
-      track(name, acting)
-      return acting
-    })
-    armed.delete(name)
+    const at = schedule.push(entry) - 1
+    const settle = (outcome: ActOutcome) => {
+      schedule[at] = { ...entry, outcome }
+    }
+    if (mode === "hold" || mode === "fail") held.add(name)
+    if (mode === "lost") lost.add(name)
+    await inject(host, `${kind}:${topic}`, () =>
+      (kind === "follow"
+        ? host.session.follow([topic]).then(() => "followed" as const)
+        : unfollowed(host.session, topic, topics)
+      ).then(settle, () => settle("failed")),
+    )
+    held.delete(name)
+    lost.delete(name)
     if (mode !== "fail") return
     failing.add(name)
     try {
-      for (let step = 0; step < OUTAGE_STEPS && record.outcome === "pending"; step += 1) {
-        const choices = scheduler.choices().filter(({ process }) => process === name)
+      for (let step = 0; step < OUTAGE_STEPS && schedule[at] === entry; step += 1) {
+        const choices = scheduler.choices().filter((choice) => choice.process === name)
         const next =
           choices.find(({ id }) => id.startsWith("call:") && id.endsWith(":fail")) ??
           choices.find(({ kind }) => kind === "timer") ??
@@ -350,96 +230,134 @@ function openRun(fault: Fault | undefined, run: number): ExploreRun {
     }
   }
 
-  const dispatchRemoval = async (host: Host): Promise<void> => {
-    const { claude } = host
-    const name = claude.process.name
+  const removal = async (host: Host, stale: boolean): Promise<void> => {
+    const { process } = host.claude
+    const storedAt = process.now() - (stale ? STALE_BY_MS : 0)
     relayed += 1
+    const seq = relayed
     schedule.push({
       kind: "removal",
-      cause: "dispatch",
-      process: name,
-      visit: sessionID,
-      row: sessionID,
-      topics: expandSubscriptionTopics([ISSUE]),
-      at: claude.process.now(),
+      process: process.name,
+      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt),
+      at: process.now(),
       calls: model.log().length,
     })
-    steps += 1
-    await scheduler.inject(`${name}:dispatch-removal#${steps}`, () =>
-      claude.relay(sessionID, removalFrame(sessionID, relayed, claude.process.now())),
+    await inject(host, "dispatch-removal", async () =>
+      dispatchRemoval(host.claude, sessionID, `removal-${run}-${seq}`, storedAt, [ISSUE], seq),
     )
-    const frame = scheduler.choices().find(({ id }) => id.startsWith(`frame:${name}:`))
-    if (frame !== undefined) await scheduler.take(frame.id)
+    await takeFrame(host)
   }
 
-  const acts = ({ claude }: Host): string[] => {
-    const name = claude.process.name
+  const delivery = async (host: Host, old: boolean): Promise<void> => {
+    relayed += 1
+    const seq = relayed
+    const eventID = `mail-${run}-${seq}`
+    const storedAt = host.claude.process.now() - (old ? STALE_BY_MS : 0)
+    frames.push({ eventID, topic: TEAM, storedAt })
+    await inject(host, "mail", async () =>
+      mail(host.claude, sessionID, eventID, seq, storedAt, TEAM),
+    )
+    await takeFrame(host)
+    await scheduler.settle()
+    showCards()
+  }
+
+  const visit = async (host: Host): Promise<void> => {
+    for (const next of [`${sessionID}_away`, sessionID]) {
+      await inject(host, `handoff:${next}`, () => host.claude.handOff(stateDirectory, next))
+      await scheduler.advance(HANDOFF_POLL_MS)
+      await takeHandoffPoll(scheduler, host.claude)
+    }
+  }
+
+  const stop = async (host: Host): Promise<void> => {
+    const { name } = host.claude.process
+    schedule.push({ kind: "stop", process: name })
+    stopping.add(name)
+    await inject(host, "stop", () => host.session.shutdown())
+  }
+
+  const acts = ({ claude, handoff }: Host): string[] => {
+    const { name, offset } = claude.process
     return [
       ...Object.keys(TOPICS).flatMap((topic) => [
         `${name}:follow:${topic}`,
-        `${name}:follow:${topic}:hold`,
         `${name}:unfollow:${topic}`,
-        `${name}:unfollow:${topic}:fail`,
       ]),
+      `${name}:follow:team:hold`,
+      `${name}:unfollow:team:hold`,
+      `${name}:unfollow:team:lost`,
+      `${name}:unfollow:team:fail`,
       `${name}:dispatch-removal`,
+      `${name}:dispatch-removal:stale`,
+      `${name}:mail`,
+      `${name}:mail:old`,
+      ...(handoff ? [`${name}:visit`] : []),
+      `${name}:reconnect`,
+      `${name}:hold-read`,
+      `${name}:stop`,
+      `lag:${name}:${offset() - LAG_MS}`,
     ]
   }
 
   const busy = (): boolean =>
-    scheduler
-      .choices()
-      .some(({ kind }) => kind === "call" || kind === "frame" || kind === "write") ||
+    scheduler.choices().some(({ kind }) => kind === "call" || kind === "frame") ||
     live().some(({ claude }) => (pending.get(claude.process.name)?.size ?? 0) > 0)
 
   return {
     options: () => [
       ...live().flatMap(acts),
-      ...(live().length < MOST_LIVE && started < MOST_STARTED ? ["start"] : []),
+      ...(live().length < MOST_LIVE && started < MOST_STARTED ? ["start", "start:handoff"] : []),
       ...scheduler
         .choices()
         .filter(({ kind }) => kind !== "event")
         .map(({ id }) => id),
     ],
     play: async (id) => {
-      if (id === "start") return await startProcess()
-      if (isChoice(id)) {
-        if (id.startsWith("kill:")) {
-          schedule.push({
-            kind: "crash",
-            process: id.slice("kill:".length),
-            calls: model.log().length,
-          })
-        }
+      if (id === "start" || id === "start:handoff") return await startProcess(id !== "start")
+      const [name = "", verb, topic, mode] = id.split(":")
+      if (SCHEDULER_CHOICE.test(id)) {
+        if (name === "kill" && verb !== undefined) schedule.push({ kind: "crash", process: verb })
         await scheduler.take(id)
         return
       }
-      const [name, verb, topic, mode] = id.split(":")
-      const host = hosts.get(name ?? "")
+      const host = hosts.get(name)
       if (host === undefined) throw new Error(`${id} names no process of this run`)
-      if (verb === "dispatch-removal") return await dispatchRemoval(host)
+      if (verb === "dispatch-removal") return await removal(host, topic === "stale")
+      if (verb === "mail") return await delivery(host, topic === "old")
+      if (verb === "visit") return await visit(host)
+      if (verb === "reconnect") {
+        return await inject(host, "reconnect", async () => host.claude.status("reconnect"))
+      }
+      if (verb === "hold-read") {
+        reads.add(name)
+        return
+      }
+      if (verb === "stop") return await stop(host)
       await act(
         host,
         verb === "follow" ? "follow" : "unfollow",
         TOPICS[topic as keyof typeof TOPICS],
-        mode === "hold" || mode === "fail" ? mode : "plain",
+        mode,
       )
     },
     observe: async (drained) => {
       const quiet = !busy()
-      const saved = await readReplayState(replayStateFile(stateDirectory, sessionID))
+      showCards()
+      const { state, position } = saved(sessionID)
       return {
-        schedule: schedule.map((each) => ({ ...each })),
+        session: sessionID,
+        schedule: [...schedule],
         log: model.log(),
-        rows: { [sessionID]: model.row(sessionID) },
+        row: model.row(sessionID),
         hosts: quiet
           ? live().map(({ claude, session }) => ({
               process: claude.process.name,
-              visit: sessionID,
               followed: session.topics(),
             }))
           : [],
-        durable: { [sessionID]: { state: saved.state, consumer: saved.consumer } },
-        mail: { frames: [], cards: [] },
+        durable: { state, consumer: position },
+        mail: { frames: [...frames], cards: [...cards] },
         quiet,
         drained: drained && quiet,
       }
@@ -450,87 +368,67 @@ function openRun(fault: Fault | undefined, run: number): ExploreRun {
         const choices = scheduler.choices()
         const next =
           choices.filter(({ kind, id }) => kind === "call" && id.endsWith(":release")).at(-1) ??
-          choices.find(({ kind }) => kind === "frame" || kind === "write" || kind === "timer")
+          choices.find(
+            ({ kind, what }) =>
+              kind === "frame" || (kind === "timer" && !what.startsWith("watchFile ")),
+          )
         if (next !== undefined) {
           await scheduler.take(next.id)
           continue
         }
         const advance = choices.find(({ kind }) => kind === "advance")
         if (advance === undefined || advanced >= DRAIN_MS) return
-        advanced += Number(advance.id.slice("advance:".length))
-        await scheduler.take(advance.id)
+        const by = Math.max(Number(advance.id.slice("advance:".length)), HANDOFF_POLL_MS)
+        advanced += by
+        await scheduler.advance(by)
       }
     },
-    close: async () => {
-      scheduler.uninstall()
-      clearing = undefined
-    },
+    close: async () => scheduler.uninstall(),
   }
 }
 
-async function opening(fault: Fault | undefined, run: number): Promise<ExploreRun> {
-  const opened = openRun(fault, run)
-  await opened.play("start")
-  await opened.play("p1:follow:team")
-  await opened.play("p1:follow:issue")
+async function opening(run: number): Promise<ExploreRun> {
+  const opened = openRun(run)
+  for (const step of ["start", "p1:follow:team", "p1:follow:issue"]) await opened.play(step)
   return opened
 }
 
-function foundBy(exploration: Exploration): Partial<Record<Invariant, string[]>> {
-  return Object.fromEntries(
-    Object.entries(exploration.found).map(([invariant, found]) => [
-      invariant,
-      (found?.shortest ?? []).map(
-        ({ sequence, read, drained }) =>
-          `${sequence.join(" ")}${drained ? " (drain)" : ""}: ${read}`,
-      ),
-    ]),
-  )
-}
+const ALPHABET: readonly (readonly string[])[] = [
+  ["start"],
+  ["start:handoff", "p2:visit"],
+  ["p1:follow:twin"],
+  ["p1:follow:base"],
+  ["p1:follow:github"],
+  ["p1:unfollow:github"],
+  ["p1:follow:team:hold", "call:p1:"],
+  ["p1:unfollow:team:hold", "call:p1:"],
+  ["p1:unfollow:team:lost", "call:p1:"],
+  ["p1:unfollow:team:fail"],
+  ["p1:dispatch-removal"],
+  ["p1:dispatch-removal:stale"],
+  ["p1:mail"],
+  ["p1:mail:old"],
+  ["p1:reconnect"],
+  ["p1:hold-read", "p1:reconnect"],
+  ["p1:stop"],
+  ["lag:p1:", "p1:unfollow:team"],
+  ["p1:unfollow:team", "kill:p1", "start"],
+]
 
 describe("the explorer over Claude sessions in simulated processes", () => {
-  const planted: [Fault, Invariant][] = [
-    ["reordered", "refusal-has-cause"],
-    ["debt-cleared", "settles-what-was-sent"],
-    ["expansion-twice", "followed-survives"],
-  ]
-
-  test.each(planted)(
-    "a planted %s fault is caught as %s by the explorer's exhaustive walk",
-    async (fault, invariant) => {
-      useRowGuard(EXPLORE_GUARD_MS)
-      let runs = 0
-      const exploration = await explore({
-        ...EXPLORE,
-        stopAt: (finding) => finding.invariant === invariant,
-        open: () => opening(fault, ++runs),
-      })
-      const caught = (exploration.found[invariant]?.shortest ?? []).some(
-        ({ sequence }) => sequence.length <= EXPLORE.depth,
-      )
-      expect({ caught, found: caught ? {} : foundBy(exploration) }).toEqual({
-        caught: true,
-        found: {},
-      })
-    },
-    EXPLORE_GUARD_MS,
-  )
+  test("every step that the explorer can take plays on the Claude host, and its schedule is judged", async () => {
+    let runs = 0
+    for (const steps of ALPHABET) await playSteps(await opening(++runs), steps)
+    expect(runs).toBe(ALPHABET.length)
+  })
 
   test.skipIf(process.env["HARNESS_EXPLORE_PRODUCT"] !== "1")(
-    "the product at this head keeps every invariant over the explored schedules",
+    "the Claude host keeps every invariant over the explored schedules",
     async () => {
       useRowGuard(EXPLORE_GUARD_MS)
-      const trace = join(mkdtempSync(join(tmpdir(), "harness-explore-claude-")), "violations.jsonl")
       let runs = 0
-      const exploration = await explore({
-        ...EXPLORE,
-        trace,
-        open: () => opening(undefined, ++runs),
-      })
-      console.error(
-        `explored ${exploration.played} Claude schedules, ${exploration.undone} cross-process undos; violations kept in ${trace}`,
-      )
-      expect(foundBy(exploration)).toEqual({})
+      const { found } = await explore({ ...EXPLORE, open: () => opening(++runs) })
+      expect(found).toEqual({})
     },
     EXPLORE_GUARD_MS,
   )

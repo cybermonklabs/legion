@@ -413,21 +413,17 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	wantRead.RepositoryGap = mark
 	want := wantRead
 	want.SelfSubscribed = true
-	if after.WrittenAt != after.UpdatedAt || prior.WrittenAt != prior.UpdatedAt {
-		t.Errorf("a write of this build stamped written_at %d beside updated_at %d (read before it: %d beside %d)",
-			after.WrittenAt, after.UpdatedAt, prior.WrittenAt, prior.UpdatedAt)
-	}
 	if !after.CredentialRecorded() || !prior.CredentialRecorded() {
 		t.Errorf("the refresh left credential_at %d beside updated_at %d (read before it: %d beside %d), want each recorded at its write",
 			after.CredentialAt, after.UpdatedAt, prior.CredentialAt, prior.UpdatedAt)
 	}
 	got := after
-	got.UpdatedAt, got.WrittenAt, got.CredentialAt = 0, 0, 0
+	got.UpdatedAt, got.CredentialAt = 0, 0
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("PutClearingGap over the standing writer's record wrote %+v, want %+v", got, want)
 	}
 	read := prior
-	read.UpdatedAt, read.WrittenAt, read.CredentialAt = 0, 0, 0
+	read.UpdatedAt, read.CredentialAt = 0, 0
 	if !own || !reflect.DeepEqual(read, wantRead) {
 		t.Errorf("PutClearingGap answered %+v (own %t), want the writer's record it read before its write, %+v, and true", read, own, wantRead)
 	}
@@ -488,48 +484,28 @@ func (kv advancingLossKV) Update(key string, value []byte, revision uint64) (uin
 	return kv.losingUpdateKV.Update(key, value, revision)
 }
 
-func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t *testing.T) {
+// TestPutClearingGapThatLosesEveryWriteTakesNoOtherRefreshsTime: a refresh loses each of its writes, and
+// the session's own record already carries the change. It is a conflict, and the caller claims again: with
+// the time of that record two claims would be one to the write of a claim's projects.
+func TestPutClearingGapThatLosesEveryWriteTakesNoOtherRefreshsTime(t *testing.T) {
 	t.Parallel()
-	for name, stale := range map[string]bool{"a record stamped as the call began": false, "a record stamped before the call": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			client := setupNATS(t)
-			now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
-			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
-			ctx, cancel := context.WithCancel(testwait.Context(t))
-			defer cancel()
-			const sessionID = "ses_clear_every_write_lost"
-			_, registered, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", SelfSubscribed: true, Projects: []string{"PRIV"}, ClientInstanceID: "instance-kept"}, nil)
-			if err != nil {
-				t.Fatalf("register %s: %v", sessionID, err)
-			}
-			if stale {
-				now.Advance(time.Second)
-			}
-			var updates atomic.Int64
-			r.callThrough(t, advancingLossKV{losingUpdateKV{KeyValue: r.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}, now})
-			prior, own, answered, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
-			if updates.Load() != entryWriteLosses {
-				t.Fatalf("PutClearingGap(%s) sent %d updates, want %d: the case needs every write lost", sessionID, updates.Load(), entryWriteLosses)
-			}
-			if stale {
-				if !errors.Is(err, ErrWriteConflict) || own || answered != (ClaimRegistration{}) {
-					t.Fatalf("PutClearingGap over a record stamped at %d, before the call at %d, answered own %t, registration %+v, error %v; want ErrWriteConflict: nothing refreshed it",
-						registered, registered+time.Second.Milliseconds(), own, answered, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("PutClearingGap(%s) whose every update loses answered %v, want no error", sessionID, err)
-			}
-			if !own || prior.SessionID != sessionID || prior.ClientInstanceID != "instance-kept" {
-				t.Errorf("PutClearingGap answered %+v (own %t), want the session's own record its last read found, instance-kept, and true", prior, own)
-			}
-			if answered.UpdatedAt != registered || answered.UpdatedAt != prior.UpdatedAt || answered.AdmissionToken != prior.AdmissionToken {
-				t.Errorf("PutClearingGap whose every update lost answered the registration %+v, want time %d and the admission token %q of the record its last read found (the clock reads %d)",
-					answered, registered, prior.AdmissionToken, now.Now().UnixMilli())
-			}
-		})
+	client := setupNATS(t)
+	now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
+	r := openBindingRegistry(t, client, WithSessionClock(now.Now))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	const sessionID = "ses_clear_every_write_lost"
+	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", SelfSubscribed: true, Projects: []string{"PRIV"}, ClientInstanceID: "instance-kept"}, nil); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	var updates atomic.Int64
+	r.callThrough(t, advancingLossKV{losingUpdateKV{KeyValue: r.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}, now})
+	_, own, answered, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
+	if updates.Load() != entryWriteLosses {
+		t.Fatalf("PutClearingGap(%s) sent %d updates, want %d: the case needs every write lost", sessionID, updates.Load(), entryWriteLosses)
+	}
+	if !errors.Is(err, ErrWriteConflict) || own || answered != (ClaimRegistration{}) {
+		t.Fatalf("PutClearingGap whose every write is lost answered own %t, registration %+v, error %v; want ErrWriteConflict", own, answered, err)
 	}
 }
 

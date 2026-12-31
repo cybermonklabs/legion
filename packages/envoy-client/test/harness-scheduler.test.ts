@@ -2,16 +2,19 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as promises from "node:fs/promises";
 import { join } from "node:path";
+import * as timersPromises from "node:timers/promises";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { createEnvoyClient, createInterestScope, type SubscribeInput } from "../src/transport";
+import { createEnvoyClient, type SubscribeInput } from "../src/transport";
 import {
   createScheduler,
   currentProcess,
   type Scheduler,
   scheduledFileSystem,
   scheduledFileWatch,
+  scheduledTimers,
+  seededDraw,
 } from "./harness-scheduler";
-import { createListenerModel } from "./listener-model";
+import { createListenerModel, UNFOLLOW_APPLIED_WITHIN_MS } from "./listener-model";
 
 const RealDate = Date;
 
@@ -34,26 +37,16 @@ const subscription = (topic: string): SubscribeInput => ({
   transcriptSources: { kind: "none" },
 });
 
-const subscribeRequest = (order: number): RequestInit => ({
+const SUBSCRIBE_REQUEST: RequestInit = {
   method: "POST",
-  body: JSON.stringify({ session_id: SESSION, topics: [], interest_order: order }),
-});
+  body: JSON.stringify({ session_id: SESSION, topics: [] }),
+};
 
 const idsOf = (scheduler: Scheduler, kind: string): string[] =>
   scheduler
     .choices()
     .filter((choice) => choice.kind === kind)
     .map(({ id }) => id);
-
-function seeded(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
-  };
-}
 
 describe("the harness scheduler", () => {
   test("a process's timer fires only once virtual time is advanced past it and the timer is taken, and a lagged process's timer reads that process's lagged clock", async () => {
@@ -91,6 +84,48 @@ describe("the harness scheduler", () => {
           ["lagging", 600],
         ],
         clocks: [1_000, 1_000, 600],
+      });
+    } finally {
+      scheduler.uninstall();
+    }
+  });
+
+  test("node:timers/promises in a process waits on that process's virtual time, settle waits for an immediate of its, an abort ends one, and outside every process they stay real", async () => {
+    const scheduler = createScheduler({ seed: 7 });
+    const timers = scheduledTimers({ ...timersPromises });
+    try {
+      const start = scheduler.now();
+      const process = scheduler.start("p");
+      const done: (readonly [string, number])[] = [];
+      const aborted = new AbortController();
+      let abortedWith: unknown;
+      process.run(() => {
+        void timers
+          .setTimeout(1_000, "delay")
+          .then((value) => done.push([value, Date.now() - start]));
+        void timers.setImmediate("turn").then((value) => done.push([value, Date.now() - start]));
+        void timers.setTimeout(500, "never", { signal: aborted.signal }).catch((error: unknown) => {
+          abortedWith = error instanceof Error ? [error.name, error.cause] : error;
+        });
+      });
+      await scheduler.settle();
+      const settled = [...done];
+      aborted.abort("stopped");
+      await scheduler.settle();
+      const pending = idsOf(scheduler, "timer");
+      await scheduler.advance(1_000);
+      for (const id of idsOf(scheduler, "timer")) await scheduler.take(id);
+      const outside = await timers.setImmediate("immediate");
+
+      expect({ settled, abortedWith, pending, done, outside }).toEqual({
+        settled: [["turn", 0]],
+        abortedWith: ["AbortError", "stopped"],
+        pending: [],
+        done: [
+          ["turn", 0],
+          ["delay", 1_000],
+        ],
+        outside: "immediate",
       });
     } finally {
       scheduler.uninstall();
@@ -140,9 +175,7 @@ describe("the harness scheduler", () => {
       const ended: string[] = [];
       let answered = false;
       void process
-        .run(() =>
-          scheduler.fetchFor(process)(`${BASE}/v1/interests/subscribe`, subscribeRequest(1))
-        )
+        .run(() => scheduler.fetchFor(process)(`${BASE}/v1/interests/subscribe`, SUBSCRIBE_REQUEST))
         .then(() => {
           answered = true;
         });
@@ -236,7 +269,6 @@ describe("the harness scheduler", () => {
           const client = createEnvoyClient({
             baseUrl: BASE,
             fetch: scheduler.fetchFor(process),
-            interestScope: createInterestScope(process.now),
             retryDraw: process.random,
             retryDelayMs: 100,
             timeoutMs: 1_000,
@@ -266,7 +298,7 @@ describe("the harness scheduler", () => {
           );
         }
         if (replay === undefined) {
-          const draw = seeded(seed);
+          const draw = seededDraw(seed, "choices");
           for (let step = 0; step < 40; step += 1) {
             const enabled = scheduler.choices().filter(({ kind }) => kind !== "kill");
             const choice = enabled[Math.floor(draw() * enabled.length)];
@@ -319,9 +351,7 @@ describe("the harness scheduler", () => {
         });
       }
       void doomed
-        .run(() =>
-          scheduler.fetchFor(doomed)(`${BASE}/v1/interests/subscribe`, subscribeRequest(1))
-        )
+        .run(() => scheduler.fetchFor(doomed)(`${BASE}/v1/interests/subscribe`, SUBSCRIBE_REQUEST))
         .then(() => ran.push("doomed answer"));
       const refusedBeforeSettle = (() => {
         try {
@@ -350,14 +380,14 @@ describe("the harness scheduler", () => {
         enabled: enabled.map(({ id }) => id),
         ran,
         alive: [doomed.alive(), living.alive()],
-        applied: listener.log().map(({ applied, end }) => [applied, end]),
+        applied: listener.log().map(({ appliedAt, end }) => [appliedAt, end]),
       }).toEqual({
         refusedBeforeSettle:
           "Error: the scheduler refuses to kill doomed: it is not quiescent, since doomed ran after the last settle",
         enabled: ["frame:living:1", "timer:living:1"],
         ran: ["living frame", "living timer"],
         alive: [false, true],
-        applied: [[true, "killed"]],
+        applied: [[1, "killed"]],
       });
     } finally {
       scheduler.uninstall();
@@ -373,9 +403,7 @@ describe("the harness scheduler", () => {
       scheduler.hold(({ op }) => op === "subscribe", "after-apply");
       let answered = false;
       void process
-        .run(() =>
-          scheduler.fetchFor(process)(`${BASE}/v1/interests/subscribe`, subscribeRequest(1))
-        )
+        .run(() => scheduler.fetchFor(process)(`${BASE}/v1/interests/subscribe`, SUBSCRIBE_REQUEST))
         .then(() => {
           answered = true;
         });
@@ -384,7 +412,7 @@ describe("the harness scheduler", () => {
       await scheduler.take("call:p:0:release");
       const atSecondHold = {
         calls: idsOf(scheduler, "call"),
-        held: listener.log().map(({ held, holdEnd, applied }) => [held, holdEnd, applied]),
+        held: listener.log().map(({ held, holdEnd, appliedAt }) => [held, holdEnd, appliedAt]),
         answered,
       };
       await scheduler.take("call:p:0:release");
@@ -398,7 +426,7 @@ describe("the harness scheduler", () => {
         atFirstHold: ["call:p:0:release", "call:p:0:fail", "call:p:0:drop"],
         atSecondHold: {
           calls: ["call:p:0:release", "call:p:0:fail", "call:p:0:drop"],
-          held: [["after-apply", undefined, true]],
+          held: [["after-apply", undefined, 1]],
           answered: false,
         },
         answered: true,
@@ -407,6 +435,51 @@ describe("the harness scheduler", () => {
     } finally {
       scheduler.uninstall();
     }
+  });
+
+  test("an unfollow that its client gave up can still be released, which applies it, until the listener's bound after it arrived and not later", async () => {
+    const at = async (sinceArrival: number) => {
+      const listener = createListenerModel();
+      const scheduler = createScheduler({ seed: 1, listener });
+      try {
+        const topic = "notifications.team.late";
+        listener.seedRow(SESSION, [topic]);
+        const process = scheduler.start("p");
+        scheduler.hold(({ op }) => op === "unsubscribe", "before-apply");
+        let ended: unknown;
+        void process.run(() =>
+          scheduler
+            .fetchFor(process)(`${BASE}/v1/interests/unsubscribe`, {
+              method: "POST",
+              body: JSON.stringify({ session_id: SESSION, topics: [topic] }),
+              signal: AbortSignal.timeout(5_000),
+            })
+            .catch((error: Error) => {
+              ended = error.name;
+            })
+        );
+        await scheduler.advance(5_000);
+        await scheduler.take("timer:p:1");
+        await scheduler.advance(sinceArrival - 5_000);
+        const calls = idsOf(scheduler, "call");
+        for (const id of calls) await scheduler.take(id);
+        return { ended, calls, row: listener.row(SESSION) };
+      } finally {
+        scheduler.uninstall();
+      }
+    };
+
+    expect({
+      atTheBound: await at(UNFOLLOW_APPLIED_WITHIN_MS),
+      after: await at(UNFOLLOW_APPLIED_WITHIN_MS + 1),
+    }).toEqual({
+      atTheBound: { ended: "TimeoutError", calls: ["call:p:0:release"], row: { topics: [] } },
+      after: {
+        ended: "TimeoutError",
+        calls: [],
+        row: { topics: ["notifications.team.late"] },
+      },
+    });
   });
 
   test("an action that is not enabled, a negative advance and a second scheduler are refused, each naming what it needs", async () => {
@@ -541,7 +614,7 @@ describe("the harness scheduler's clock and file polls", () => {
     const listener = createListenerModel();
     const scheduler = createScheduler({ seed: 7, listener });
     try {
-      listener.seedRow(SESSION, { order: 1, topics: [] });
+      listener.seedRow(SESSION, []);
       const process = scheduler.start("p");
       const fetch = scheduler.fetchFor(process, async () => Response.json({ answered: "own" }));
       const answers = await scheduler.settled(

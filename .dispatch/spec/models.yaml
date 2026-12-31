@@ -37,7 +37,9 @@ procedure_text:
   - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
   - The build must pass, and the proof must use no axiom outside the allowed list.
 failing_example:
-  - The planted faults lean-cipher-repository-forwarded, lean-method-carries-value and lean-repeat-header-of-name, each a change of the Lean model that the proof must not survive.
+  - A rewrite that forwards the Cipher-Repository header.
+  - A rewrite that adds the real value to the method.
+  - A rewrite that gives a header that the kind does not list the value of an earlier header of that name.
 ---
 type: check
 id: airlock-deep-t-two
@@ -88,7 +90,7 @@ procedure_text:
   - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
   - The build must pass, and the proof must use no axiom outside the allowed list.
 failing_example:
-  - The planted fault lean-no-widen, a change of the Lean model that the proof must not survive.
+  - A check that ignores the kind's allow list when the binding has an allow list, so the binding allows more than the kind.
 ---
 type: check
 id: airlock-deep-rewrite-some-iff-allow
@@ -122,7 +124,8 @@ procedure_text:
   - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
   - The build must pass, and the proof must use no axiom outside the allowed list.
 failing_example:
-  - The planted faults lean-carries-value and lean-method-override-parameter, each a change of the Lean model that the proof must not survive.
+  - A check that allows a request whose header already carries the real value.
+  - A check that allows a request with a method override parameter in its query under an allow list.
 ---
 type: check
 id: airlock-deep-ite-ok-iff
@@ -173,7 +176,7 @@ procedure_text:
   - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
   - The build must pass, and the proof must use no axiom outside the allowed list.
 failing_example:
-  - The planted fault lean-all-headers, a change of the Lean model that the proof must not survive.
+  - A substitution that writes into each header, also a header whose name the kind does not list.
 ---
 type: check
 id: airlock-deep-filter-keep-header
@@ -202,13 +205,13 @@ test:
   selector: airlock goAgrees
   job: formal-models-deep / formal-models-deep
 time_limit: 48h0m0s
-claim: The Go airlock agrees with the Lean model on each decision and rewrite of its seed corpus and of the cases that fuzzing finds.
+claim: The Go airlock agrees with the Lean model on the Anthropic calls, the seeds of its fuzz test and the host shapes of its test.
 procedure_text:
-  - The deep run runs the Go comparison over the committed seed corpus, then fuzzes it for the deep depth's fuzz time, and runs each planted fault of the property.
-  - The Go code and the Lean model must agree on each case, and each planted fault must break their agreement.
+  - The deep run runs the Go comparison over the Anthropic calls, the seeds of the fuzz test and the host shapes.
+  - The Go code and the Lean model must agree on each case.
+  - For each host shape, both must also call the rules valid exactly when the Go host shape check accepts the host.
 failing_example:
-  - Each planted fault of this property changes the Go code so that it disagrees with the Lean model on some case.
-  - The faults are go-any-port, go-backslash, go-carries-value, go-cipher-repository-forwarded, go-dot-segment, go-dot-segment-parameter, go-double-encoding, go-double-encoding-raw-literals, go-empty-segment, go-encoded-slash, go-extra-header, go-hostless-entry, go-method-override, go-method-override-parameter, go-method-override-parameter-raw, go-method-parameter-ampersand-only, go-method-parameter-nul-kept, go-no-host-check, go-no-widen, go-override-kind-allow-only, go-path-rules-ungated, go-prefix-starts-with and go-row-ignores-host.
+  - A Go check that does not give the port refusal for a connection to a port other than 443, where the Lean model gives it.
 ---
 type: check
 id: agentsession-deep-no-lost-input

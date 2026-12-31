@@ -1,4 +1,6 @@
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import type { HostRecord } from "@legion/envoy-client/host/records";
+import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
   createScheduler,
@@ -9,10 +11,9 @@ import {
 } from "@legion/envoy-client/test/harness-scheduler";
 import type { ListenerModel } from "@legion/envoy-client/test/listener-model";
 import { TEST_STREAM_ID } from "@legion/envoy-client/test/subscribe-answer";
-import { createInterestScope, type InterestScope } from "@legion/envoy-client/transport";
+import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { ENVOY_PLUGIN_INTERFACE_KEY, envoyPluginInterface } from "@legion/pi-shared/interface";
 import type { PiApi } from "@legion/pi-shared/pi-types";
-import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
 import type { EnvoyModule } from "./envoy-module";
 import {
@@ -27,8 +28,128 @@ import { responseWithRegistration, rowFetch, standInFetch } from "./listener-sta
 import { createProcessNats, type ProcessNats } from "./process-nats";
 import type { SessionContext, TestPi, ToolResult } from "./stand-in-host";
 
-export type ProcessEntry = EnvoyModule &
-  Pick<typeof EnvoyEntry, "setTransportScopeForTests" | "resetTransportScopeForTests">;
+export function savedIn(entries: readonly unknown[]): SavedFollows {
+  return savedFollows({
+    records: entries.flatMap((entry) =>
+      ((hostRecordsFromEntry(entry) ?? []) as readonly HostRecord[]).map((record) => ({
+        raw: "",
+        record,
+      }))
+    ),
+  });
+}
+
+function writtenLine(event: unknown): object {
+  const { message } = event as { readonly message: Readonly<Record<string, unknown>> };
+  const { role, ...card } = message;
+  return role === "custom" ? { ...card, type: "custom_message" } : { type: "message", message };
+}
+
+function relay(
+  host: PiHost,
+  label: string,
+  seq: number,
+  storedAt: number,
+  frame: Readonly<Record<string, unknown>>
+): void {
+  const sessionID = host.context.sessionManager.getSessionId();
+  const subscription = host.process.nats.subscription(deliverSubject(sessionID));
+  if (subscription === undefined) throw new Error(`${host.process.name} has no relay`);
+  subscription.push(
+    JSON.stringify({
+      event_id: label,
+      source_event_id: label,
+      issued_at: 1,
+      payload_summary: label,
+      trace_id: `trace-${label}`,
+      ...frame,
+    }),
+    `_INBOX.${label}`,
+    {
+      [RelayHeader.subject]: String(frame.topic),
+      [RelayHeader.streamSeq]: String(seq),
+      [RelayHeader.streamID]: TEST_STREAM_ID,
+      [RelayHeader.delivered]: "1",
+      [RelayHeader.storedAt]: new Date(storedAt).toISOString(),
+    }
+  );
+}
+
+export function dispatchRemoval(
+  host: PiHost,
+  label: string,
+  seq: number,
+  storedAt: number,
+  topics: readonly string[]
+): void {
+  const sessionID = host.context.sessionManager.getSessionId();
+  const by = { kind: "user", id: "alice" };
+  relay(host, label, seq, storedAt, {
+    source: "dispatch",
+    topic: `notifications.agent.${sessionID}`,
+    dedupe_key: `dispatch-${label}`,
+    payload: JSON.stringify({
+      issue_key: `INFRA-${seq}`,
+      type: "subscription.removed",
+      actor: by,
+      notify: true,
+      payload: { session_id: sessionID, by, topics },
+    }),
+  });
+}
+
+export function mail(
+  host: PiHost,
+  label: string,
+  seq: number,
+  storedAt: number,
+  topic: string
+): void {
+  relay(host, label, seq, storedAt, {
+    source: "github",
+    topic,
+    dedupe_key: `github.${label}`,
+  });
+}
+
+export async function act<T>(
+  scheduler: Scheduler,
+  { process }: PiHost,
+  what: string,
+  body: () => Promise<T>
+): Promise<{ readonly pending: Promise<T> }> {
+  const { outcome } = await scheduler.inject(`${process.name}:${what}`, body);
+  return { pending: outcome };
+}
+
+export async function acted<T>(
+  scheduler: Scheduler,
+  host: PiHost,
+  what: string,
+  body: () => Promise<T>
+): Promise<T> {
+  const { pending } = await act(scheduler, host, what, body);
+  return await scheduler.settled(`${host.process.name}'s ${what}`, pending);
+}
+
+export async function takeFrame(scheduler: Scheduler, { process }: PiHost): Promise<void> {
+  const frame = scheduler
+    .choices()
+    .find((choice) => choice.kind === "frame" && choice.process === process.name);
+  await scheduler.take(frame?.id ?? `no queued frame of ${process.name}`);
+}
+
+export async function takeDueTimers(scheduler: Scheduler, process: string): Promise<string[]> {
+  const fired: string[] = [];
+  for (;;) {
+    const due = scheduler
+      .choices()
+      .find((choice) => choice.kind === "timer" && choice.process === process);
+    if (due === undefined) return fired;
+    fired.push(due.what);
+    await scheduler.take(due.id);
+  }
+}
 
 const ROUTED_STORES: readonly symbol[] = [
   ENVOY_PLUGIN_INTERFACE_KEY,
@@ -43,8 +164,7 @@ type Stores = Map<symbol, unknown>;
 
 type GlobalStores = Record<symbol, unknown>;
 
-export interface SimProcess extends ScheduledProcess {
-  readonly scope: InterestScope;
+interface SimProcess extends ScheduledProcess {
   readonly nats: ProcessNats;
 }
 
@@ -57,32 +177,48 @@ export interface PiHost {
   readonly tool: (name: string, params: Record<string, unknown>) => Promise<ToolResult>;
   readonly followed: () => Promise<readonly string[]>;
   readonly visit: (sessionID: string, reason: "new" | "resume") => Promise<unknown>;
-  readonly dispatchRemoval: (issue: string, topic: string) => void;
-  readonly reconnect: () => void;
   readonly shutdown: () => Promise<unknown>;
 }
 
-export interface PiBoot {
+interface PiBoot {
   readonly sessionID: string;
   readonly entries: unknown[];
   readonly controller?: boolean;
-  readonly branch?: readonly unknown[];
   readonly sessionFile?: string;
 }
 
 export interface SimProcesses {
   readonly scheduler: Scheduler;
-  readonly start: (
-    name: string,
-    options?: { readonly offset?: number; readonly draw?: () => number }
-  ) => SimProcess;
+  readonly start: (name: string, options?: { readonly offset?: number }) => SimProcess;
   readonly boot: (process: SimProcess, boot: PiBoot) => Promise<PiHost>;
   readonly kill: (process: SimProcess) => void;
 }
 
+export async function booted(
+  processes: SimProcesses,
+  process: SimProcess,
+  boot: PiBoot
+): Promise<{ readonly host: PiHost; readonly started: Promise<unknown> }> {
+  const host = await processes.boot(process, boot);
+  const { pending } = await act(processes.scheduler, host, "session_start", () =>
+    host.handle("session_start")
+  );
+  return { host, started: pending };
+}
+
+export async function opened(
+  processes: SimProcesses,
+  process: SimProcess,
+  boot: PiBoot
+): Promise<PiHost> {
+  const { host, started } = await booted(processes, process, boot);
+  await processes.scheduler.settled(`${process.name}'s session start`, started);
+  return host;
+}
+
 export function useSimProcesses(
   listener: ListenerModel,
-  entry: ProcessEntry,
+  entry: EnvoyModule,
   options: { readonly seed: number }
 ): SimProcesses {
   const scheduler = createScheduler({ seed: options.seed, listener });
@@ -90,12 +226,7 @@ export function useSimProcesses(
   const outside: Stores = new Map(ROUTED_STORES.map((key) => [key, globals[key]]));
   const simulated = new Map<
     string,
-    {
-      readonly process: SimProcess;
-      readonly stores: Stores;
-      readonly fetch: ProcessFetch;
-      readonly draw: () => number;
-    }
+    { readonly process: SimProcess; readonly stores: Stores; readonly fetch: ProcessFetch }
   >();
   const running = () => {
     const process = currentProcess();
@@ -121,16 +252,9 @@ export function useSimProcesses(
     if (own === undefined) throw new Error("a NATS dial outside every simulated process");
     return own.process.nats.connect(dialing);
   });
-  entry.setTransportScopeForTests(() => {
-    const own = running();
-    return own === undefined
-      ? undefined
-      : { interestScope: own.process.scope, retryDraw: own.draw };
-  });
 
   rowShutdown(() => {
     scheduler.uninstall();
-    entry.resetTransportScopeForTests();
     for (const key of ROUTED_STORES) delete globals[key];
     for (const { stores } of simulated.values()) {
       for (const key of ROUTED_STORES) globals[key] = stores.get(key);
@@ -143,38 +267,44 @@ export function useSimProcesses(
     }
   });
 
-  const start: SimProcesses["start"] = (name, { offset, draw } = {}) => {
-    const scheduled = scheduler.start(name, offset === undefined ? {} : { offset });
-    const process: SimProcess = {
-      ...scheduled,
-      scope: createInterestScope(scheduled.now),
-      nats: createProcessNats(scheduled),
-    };
+  const start: SimProcesses["start"] = (name, started) => {
+    const scheduled = scheduler.start(name, started);
+    const process: SimProcess = { ...scheduled, nats: createProcessNats(scheduled) };
     simulated.set(name, {
       process,
       stores: new Map(),
       fetch: scheduler.fetchFor(scheduled, async (input, init) =>
         responseWithRegistration(input, init, {})
       ),
-      draw: draw ?? scheduled.random,
     });
     return process;
   };
 
   const boot: SimProcesses["boot"] = async (
     process,
-    { sessionID, entries, controller, branch, sessionFile }
+    { sessionID, entries, controller, sessionFile }
   ) => {
     const fixture = createPi();
     const transcripts = new Map<string, unknown[]>([[sessionID, entries]]);
     const contexts = new Map<string, SessionContext>();
     let current = sessionID;
-    let relayed = 0;
+    const write = (entry: object): void => {
+      const own = transcripts.get(current);
+      if (!process.alive() || own === undefined) return;
+      own.push({
+        id: `line-${current}-${own.length}`,
+        timestamp: new Date().toISOString(),
+        ...entry,
+      });
+    };
     const pi: TestPi = {
       ...fixture.pi,
-      appendEntry: (customType, data) => {
-        if (process.alive()) transcripts.get(current)?.push({ type: "custom", customType, data });
-      },
+      on: (event, handler) =>
+        fixture.pi.on(event, async (data, context) => {
+          if ((event as string) === "message_end") write(writtenLine(data));
+          return await handler(data, context);
+        }),
+      appendEntry: (customType, data) => write({ type: "custom", customType, data }),
     };
     const contextOf = (session: string): SessionContext => {
       const known = contexts.get(session);
@@ -187,7 +317,7 @@ export function useSimProcesses(
         sessionManager: {
           ...base.sessionManager,
           getSessionFile: () => (session === sessionID ? sessionFile : undefined),
-          getBranch: () => (session === sessionID ? branch : undefined) ?? own,
+          getBranch: () => own,
           getEntries: () => own,
         },
         setTimeout: (callback, delayMs) => {
@@ -230,48 +360,11 @@ export function useSimProcesses(
           return found.execute("", params, undefined, undefined, contextOf(current));
         }),
       followed: () => process.run(() => followedTopics(fixture.tools, contextOf(current))),
-      visit: (session, reason) => {
+      visit: async (session, reason) => {
+        await handle("session_before_switch", { reason });
         current = session;
-        return handle("session_switch", { reason });
+        return await handle("session_switch", { reason });
       },
-      dispatchRemoval: (issue, topic) => {
-        const subject = deliverSubject(current);
-        const subscription = process.nats.subscription(subject);
-        if (subscription === undefined) {
-          throw new Error(`${process.name} has no relay subscription on ${subject}`);
-        }
-        relayed += 1;
-        const by = { kind: "user", id: "alice" };
-        const agent = `notifications.agent.${current}`;
-        subscription.push(
-          JSON.stringify({
-            event_id: `dispatch-${issue}-${relayed}`,
-            source: "dispatch",
-            source_event_id: issue,
-            topic: agent,
-            dedupe_key: `dispatch-${issue}-${relayed}`,
-            issued_at: 1,
-            payload_summary: `unsubscribed from ${issue}`,
-            trace_id: `trace-dispatch-${issue}-${relayed}`,
-            payload: JSON.stringify({
-              issue_key: issue,
-              type: "subscription.removed",
-              actor: by,
-              notify: true,
-              payload: { session_id: current, by, topics: [topic] },
-            }),
-          }),
-          `_INBOX.${process.name}.relay.${relayed}`,
-          {
-            [RelayHeader.subject]: agent,
-            [RelayHeader.streamSeq]: String(relayed),
-            [RelayHeader.streamID]: TEST_STREAM_ID,
-            [RelayHeader.delivered]: "1",
-            [RelayHeader.storedAt]: new Date(process.now()).toISOString(),
-          }
-        );
-      },
-      reconnect: () => process.nats.status("reconnect"),
       shutdown: () => (process.alive() ? handle("session_shutdown") : Promise.resolve()),
     };
   };

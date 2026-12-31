@@ -1,11 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -19,10 +22,11 @@ type versionPassWaits struct {
 }
 
 func versionPassWaitsOf(boot bootConfig) versionPassWaits {
-	if interval := boot.VersionPassInterval; interval > 0 {
-		return versionPassWaits{first: interval, busy: interval, idle: interval}
+	return versionPassWaits{
+		first: cmp.Or(boot.VersionPassInterval, 30*time.Second),
+		busy:  cmp.Or(boot.VersionPassInterval, 2*time.Second),
+		idle:  cmp.Or(boot.VersionPassInterval, 30*time.Second),
 	}
-	return versionPassWaits{first: 30 * time.Second, busy: 2 * time.Second, idle: 30 * time.Second}
 }
 
 func versionPassGate(ctx context.Context, q dispatchversions.Querier) ([]string, error) {
@@ -52,16 +56,13 @@ func (startup *startupState) startVersionPass() {
 
 func runVersionPass(ctx context.Context, pool *store.Pool, waits versionPassWaits, logger *slog.Logger) {
 	var waiting []string
-	timer := time.NewTimer(waits.first)
-	defer timer.Stop()
+	wait := waits.first
 	for {
-		select {
-		case <-ctx.Done():
+		if clock.Real().Sleep(ctx, wait) != nil {
 			return
-		case <-timer.C:
 		}
-		wait := waits.idle
-		report, err := dispatchversions.Pass(ctx, pool, versionPassGate, dispatchversions.DefaultPassLimits, logger)
+		wait = waits.idle
+		report, err := dispatchversions.Pass(ctx, pool, versionPassGate, store.ExecLockWait, docs.TryLockDocumentRoom, dispatchversions.DefaultPassLimits, logger)
 		switch {
 		case ctx.Err() != nil:
 			return
@@ -94,6 +95,5 @@ func runVersionPass(ctx context.Context, pool *store.Pool, waits versionPassWait
 				}
 			}
 		}
-		timer.Reset(wait)
 	}
 }

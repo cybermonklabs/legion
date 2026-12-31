@@ -4,7 +4,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { consumerSnapshot, REPLAY_NOTICE_ENTRY, REPLAY_STATE_ENTRY } from "../src/missed-messages";
+import { REPLAY_NOTICE_ENTRY } from "../src/missed-messages";
 import {
   bootConsumer,
   type InterestEntry,
@@ -36,6 +36,7 @@ import {
   type SubscriptionControls,
   standInFetch,
 } from "../test/listener-stand-in";
+import { followsIn, positionsIn } from "../test/stored-records";
 
 useExtensionHarness();
 
@@ -164,11 +165,9 @@ describe("consumer delivery", () => {
         rowProbe(() => first.replies(inbox).includes("done"))
       );
 
-      const states = first.fixture.entries
-        .filter((entry) => entry.customType === "envoy-consumer-state")
-        .map((entry) => entry.data as Record<string, unknown>);
+      const states = positionsIn(first.fixture.entries);
       expect(states.filter((state) => "follows" in state)).toHaveLength(1);
-      expect(states.at(-1)).toEqual({ session_id: SESSION, resume: { stream_id: STREAM, seq: 4 } });
+      expect(states.at(-1)).toEqual({ consumer: STREAM, sequence: 4 });
       await first.stop();
 
       const whole = {
@@ -184,12 +183,7 @@ describe("consumer delivery", () => {
       expect(third.registrations[0]?.delivery?.resume).toEqual({ stream_id: STREAM, seq: 4 });
       await third.follow(issueTopic);
       await settle();
-      expect(
-        third.fixture.entries
-          .filter((entry) => entry.customType === "envoy-consumer-state")
-          .map((entry) => entry.data as Record<string, unknown>)
-          .filter((state) => "follows" in state)
-      ).toEqual([]);
+      expect(positionsIn(third.fixture.entries).filter((state) => "follows" in state)).toEqual([]);
     })
   );
 
@@ -201,12 +195,10 @@ describe("consumer delivery", () => {
       const session = await bootConsumer("consumer-state-not-carried", {
         hostSessionID: () => live,
       });
-      const ledgerStates = () =>
-        session.fixture.entries.filter((entry) => entry.customType === REPLAY_STATE_ENTRY);
 
       await session.follow(kept);
       await settle();
-      expect(JSON.stringify(ledgerStates())).toContain(kept);
+      expect(followsIn(session.fixture.entries)?.topics).toContain(kept);
 
       const mark = session.fixture.entries.length;
       live = "ses_after_state";
@@ -215,7 +207,7 @@ describe("consumer delivery", () => {
 
       expect(session.registrations.at(-1)?.topics).toContain("notifications.team.moved-to");
       const appended = session.fixture.entries.slice(mark);
-      expect(appended.filter((entry) => entry.customType === REPLAY_STATE_ENTRY)).toEqual([]);
+      expect(followsIn(appended)).toBeUndefined();
       expect(JSON.stringify(appended)).not.toContain(kept);
       expect(JSON.stringify(appended)).not.toContain("notifications.team.moved-to");
     })
@@ -259,10 +251,7 @@ describe("consumer delivery", () => {
           .filter((published) => published.subject === inbox)
           .map((published) => new TextDecoder().decode(published.data));
       };
-      const consumerStates = () =>
-        JSON.stringify(
-          fixture.entries.filter((entry) => entry.customType === "envoy-consumer-state")
-        );
+      const consumerStates = () => JSON.stringify(positionsIn(fixture.entries));
       const cards = () =>
         fixture.deliveries.filter((delivery) => delivery.customType === "envoy-message");
       const first = "ses_probe_first";
@@ -355,7 +344,10 @@ describe("consumer delivery", () => {
           turn,
           refuseEntry: (customType) => customType === refused,
         });
-        const place = () => consumerSnapshot(session.entries(), SESSION)?.resume;
+        const place = () => {
+          const position = positionsIn(session.entries()).at(-1);
+          return position && { stream_id: position.consumer, seq: position.sequence };
+        };
         const done = (inbox: string) =>
           until(
             "the frame's done",
@@ -403,6 +395,35 @@ describe("consumer delivery", () => {
         rowProbe(() => session.replies(inbox).includes("done"))
       );
       expect(session.cards("evt-after-removal")).toHaveLength(0);
+    })
+  );
+
+  test(
+    "an unsubscribe is reported to Dispatch once the listener took the topic out",
+    inRow(async () => {
+      const issueTopic = legacyDispatchIssueSubject("INFRA-9", ">");
+      const steps: string[] = [];
+      const session = await bootConsumer("consumer-removal-report", {
+        unsubscribe: () => {
+          steps.push("unfollowed");
+          return new Response("{}", { headers: { "Content-Type": "application/json" } });
+        },
+        dispatch: (url) => {
+          const report = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(url.pathname);
+          if (report === null) return undefined;
+          steps.push(`reported ${report[1]}`);
+          return new Response(null, { status: 204 });
+        },
+      });
+      await session.follow(issueTopic);
+      await settle();
+      session.relay(1, removal("INFRA-9", issueTopic));
+      await until(
+        "the report",
+        rowProbe(() => steps.some((step) => step.startsWith("reported")))
+      );
+      expect(steps).toEqual(["unfollowed", "reported dispatch-INFRA-9"]);
+      expect(session.registrations.at(-1)?.topics).not.toContain(issueTopic);
     })
   );
 
@@ -493,10 +514,7 @@ describe("consumer delivery", () => {
       expect(second.registrations.at(-1)?.topics).not.toContain(base);
       expect([...registry.topics]).not.toContain(topic);
       expect([...registry.topics]).not.toContain(base);
-      const states = second.fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_STATE_ENTRY
-      );
-      expect(states.at(-1)?.data).not.toHaveProperty("unfollowed");
+      expect(followsIn(second.fixture.entries)).not.toHaveProperty("unfollowed");
     })
   );
 
@@ -509,20 +527,22 @@ describe("consumer delivery", () => {
       let refusingState = false;
       const first = await bootConsumer("resume-unwritten-a", {
         registry,
-        refuseEntry: (customType) => refusingState && customType === REPLAY_STATE_ENTRY,
+        refuseEntry: (customType, data) =>
+          refusingState && followsIn([{ type: "custom", customType, data }]) !== undefined,
       });
       await first.follow(unfollowed);
       await settle();
       await unfollowRefused(first, registry, [unfollowed]);
       refusingState = true;
-      await first.follow(unwritten);
-      await settle();
-      expect([...registry.topics]).toContain(unwritten);
-      const states = first.fixture.entries.filter(
-        (entry) => entry.customType === REPLAY_STATE_ENTRY
+      const following = first.follow(unwritten);
+      await until(
+        "the listener's row to name the topic",
+        rowProbe(() => registry.topics.has(unwritten))
       );
-      expect(JSON.stringify(states.at(-1)?.data)).not.toContain(unwritten);
+      await settle();
+      expect(followsIn(first.fixture.entries)?.topics).not.toContain(unwritten);
       await first.stop();
+      await following;
 
       const releasesBefore = registry.releases.length;
       const second = await bootConsumer("resume-unwritten-b", {
@@ -568,256 +588,6 @@ describe("consumer delivery", () => {
     })
   );
 
-  const listenerAhead = (): number => Date.now() * 1000 + 60_000_000;
-
-  test(
-    "an unsubscribe the listener refuses as superseded says so in its text, keeps the topic followed, and is sent again when called again",
-    inRow(async () => {
-      const topic = "notifications.team.superseded-unfollow";
-      const registry = interestEntry();
-      const session = await bootConsumer("superseded-unfollow", { registry });
-      await session.follow(topic);
-      await settle();
-      registry.storedOrder = listenerAhead();
-      const refused = await session.unfollow([topic]);
-      await session.tick();
-      const carried = session.registrations.at(-1)?.topics.includes(topic);
-      const again = await session.unfollow([topic]);
-      const text = refused?.content[0]?.text ?? "";
-
-      expect({
-        saysUnsubscribed: text.startsWith(`Unsubscribed: ${topic}`),
-        namesTheRefusal: text.includes("refused") && text.includes(topic),
-        refused: refused?.details,
-        carried,
-        again: again?.details,
-        releases: registry.releases,
-        registered: registry.topics.has(topic),
-      }).toEqual({
-        saysUnsubscribed: false,
-        namesTheRefusal: true,
-        refused: expect.objectContaining({ removed: [], refused: [topic] }),
-        carried: true,
-        again: { removed: [topic] },
-        releases: [[topic], [topic]],
-        registered: false,
-      });
-    })
-  );
-
-  test(
-    "a resume after an unsubscribe the listener refused as superseded releases nothing and carries the topic, and a later unsubscribe sends it",
-    inRow(async () => {
-      const topic = "notifications.team.superseded-resume";
-      const registry = interestEntry();
-      const first = await bootConsumer("superseded-resume-a", { registry });
-      await first.follow(topic);
-      await settle();
-      registry.storedOrder = listenerAhead();
-      await first.unfollow([topic]);
-      await first.stop();
-
-      const releasesBefore = registry.releases.length;
-      const second = await bootConsumer("superseded-resume-b", {
-        registry,
-        entries: first.entries(),
-      });
-      const atResume = registry.releases.slice(releasesBefore);
-      const carried = second.registrations.at(-1)?.topics.includes(topic);
-      const again = await second.unfollow([topic]);
-
-      expect({
-        atResume,
-        carried,
-        again: again?.details,
-        registered: registry.topics.has(topic),
-      }).toEqual({
-        atResume: [],
-        carried: true,
-        again: { removed: [topic] },
-        registered: false,
-      });
-    })
-  );
-
-  test(
-    "a resume whose release of a topic the person unfollowed the listener refuses as superseded follows the topic, and the next resume releases nothing",
-    inRow(async () => {
-      const topic = "notifications.team.superseded-release";
-      const registry = interestEntry();
-      const first = await bootConsumer("superseded-release-a", { registry });
-      await first.follow(topic);
-      await settle();
-      await unfollowRefused(first, registry, [topic]);
-      await first.stop();
-
-      registry.storedOrder = listenerAhead();
-      const second = await bootConsumer("superseded-release-b", {
-        registry,
-        entries: first.entries(),
-      });
-      const carried = second.registrations.at(-1)?.topics.includes(topic);
-      await second.stop();
-      const releasesBefore = registry.releases.length;
-      const third = await bootConsumer("superseded-release-c", {
-        registry,
-        entries: second.entries(),
-      });
-
-      expect({
-        carried,
-        atNextResume: registry.releases.slice(releasesBefore),
-        carriedAgain: third.registrations.at(-1)?.topics.includes(topic),
-      }).toEqual({ carried: true, atNextResume: [], carriedAgain: true });
-    })
-  );
-
-  test(
-    "a resume whose release the listener refuses as superseded while the session file refuses its state still releases nothing at the next resume",
-    inRow(async () => {
-      const topic = "notifications.team.superseded-release-unwritten";
-      const registry = interestEntry();
-      const first = await bootConsumer("superseded-release-unwritten-a", { registry });
-      await first.follow(topic);
-      await settle();
-      await unfollowRefused(first, registry, [topic]);
-      await first.stop();
-
-      registry.storedOrder = listenerAhead();
-      const releasesBefore = registry.releases.length;
-      const second = await bootConsumer("superseded-release-unwritten-b", {
-        registry,
-        entries: first.entries(),
-        refuseEntry: (customType) =>
-          customType === REPLAY_STATE_ENTRY && registry.releases.length > releasesBefore,
-      });
-      const atResume = registry.releases.slice(releasesBefore);
-      await second.stop();
-      const releasesAtStop = registry.releases.length;
-      await bootConsumer("superseded-release-unwritten-c", {
-        registry,
-        entries: second.entries(),
-      });
-
-      expect({
-        atResume,
-        atNextResume: registry.releases.slice(releasesAtStop),
-      }).toEqual({ atResume: [[topic]], atNextResume: [] });
-    })
-  );
-
-  test(
-    "a subscription removal whose release the listener refuses as superseded follows the topic again, and a resume releases nothing",
-    inRow(async () => {
-      const issue = "INFRA-559";
-      const topic = legacyDispatchIssueSubject(issue, ">");
-      const registry = interestEntry();
-      const first = await bootConsumer("superseded-removal-a", { registry });
-      await first.follow(topic);
-      await settle();
-      registry.storedOrder = listenerAhead();
-      const releasesBefore = registry.releases.length;
-      first.relay(1, removal(issue, topic));
-      await until(
-        "the removal's release",
-        rowProbe(() => registry.releases.length > releasesBefore)
-      );
-      await settle();
-      await first.tick();
-      const carried = first.registrations.at(-1)?.topics.includes(topic);
-      await first.stop();
-      const releasesAtStop = registry.releases.length;
-      const second = await bootConsumer("superseded-removal-b", {
-        registry,
-        entries: first.entries(),
-      });
-
-      expect({
-        carried,
-        atResume: registry.releases.slice(releasesAtStop),
-        carriedAgain: second.registrations.at(-1)?.topics.includes(topic),
-      }).toEqual({ carried: true, atResume: [], carriedAgain: true });
-    })
-  );
-
-  test(
-    "a subscription removal naming both spellings of one topic whose release the listener refuses as superseded follows both again, and a resume releases neither",
-    inRow(async () => {
-      const issue = "INFRA-560";
-      const legacy = legacyDispatchIssueSubject(issue, ">");
-      const qualified = `notifications.dispatch.issue.INFRA.${issue}.>`;
-      const registry = interestEntry();
-      const first = await bootConsumer("superseded-twin-removal-a", { registry });
-      await first.follow(qualified);
-      await first.follow(legacy);
-      await settle();
-      registry.storedOrder = listenerAhead();
-      const releasesBefore = registry.releases.length;
-      const named = JSON.parse(removal(issue, qualified));
-      const event = JSON.parse(named.payload);
-      const both = JSON.stringify({
-        ...named,
-        payload: JSON.stringify({
-          ...event,
-          payload: { ...event.payload, topics: [qualified, legacy] },
-        }),
-      });
-      first.relay(1, both);
-      await until(
-        "the removal's release",
-        rowProbe(() => registry.releases.length > releasesBefore)
-      );
-      await settle();
-      await first.tick();
-      const carried = first.registrations.at(-1)?.topics ?? [];
-      await first.stop();
-      const releasesAtStop = registry.releases.length;
-      const second = await bootConsumer("superseded-twin-removal-b", {
-        registry,
-        entries: first.entries(),
-      });
-      const carriedAgain = second.registrations.at(-1)?.topics ?? [];
-
-      expect({
-        carried: [qualified, legacy].filter((topic) => carried.includes(topic)),
-        atResume: registry.releases.slice(releasesAtStop),
-        carriedAgain: [qualified, legacy].filter((topic) => carriedAgain.includes(topic)),
-      }).toEqual({
-        carried: [qualified, legacy],
-        atResume: [],
-        carriedAgain: [qualified, legacy],
-      });
-    })
-  );
-
-  test(
-    "a reconnect's registration the listener refuses as superseded is reported in the log",
-    inRow(async () => {
-      const warned: unknown[] = [];
-      const stopSink = rowLogSink((entry) => {
-        if (entry.level === "warn") warned.push(entry.context);
-      });
-      try {
-        const session = await bootConsumer("superseded-reconnect");
-        session.refuse({
-          status: 409,
-          reason: "interest_order_superseded",
-          error: "envoy: this session's interest record stores a newer interest order",
-        });
-        await session.reconnect();
-        await settle();
-
-        expect(
-          warned.filter((context) =>
-            JSON.stringify(context ?? {}).includes("interest_order_superseded")
-          )
-        ).toHaveLength(1);
-      } finally {
-        stopSink();
-      }
-    })
-  );
-
   test(
     "a frame relayed while the host is on another session is refused as switch, which the next frame the host takes names",
     inRow(async () => {
@@ -836,6 +606,43 @@ describe("consumer delivery", () => {
       });
     })
   );
+
+  for (const [left, point] of [
+    ["the topic of the refused message", 11],
+    ["another topic", 9],
+  ] as const) {
+    test(
+      `once the session leaves ${left}, its saved point is ${point}`,
+      inRow(async () => {
+        const topic = "notifications.team.alpha";
+        const other = "notifications.team.deploys";
+        let live = SESSION;
+        const session = await bootConsumer(`consumer-left-${point}`, { hostSessionID: () => live });
+        await session.follow(topic);
+        await session.follow(other);
+        const saved = () => positionsIn(session.entries()).at(-1)?.sequence;
+        await onPassClock(async (clock) => {
+          live = "ses_elsewhere";
+          const post = JSON.stringify({ ...JSON.parse(peer("refused")), topic });
+          const refused = session.relay(10, post, { subject: topic });
+          await clock.hold("the refused post's nak", () =>
+            session.replies(refused).includes("nak")
+          );
+          live = SESSION;
+          const taken = session.relay(11, peer("taken"));
+          await clock.hold("the next message's done", () =>
+            session.replies(taken).includes("done")
+          );
+        });
+        await settle();
+        expect(saved()).toBe(9);
+
+        await session.unfollow([point === 11 ? topic : other]);
+        await settle();
+        expect(saved()).toBe(point);
+      })
+    );
+  }
 
   // If this test fails because it is brittle, delete it.
   test(

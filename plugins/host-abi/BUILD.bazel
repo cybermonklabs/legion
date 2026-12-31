@@ -32,6 +32,7 @@ bun_test(
     name = "bun_test_host",
     size = "small",
     srcs = _HOST_TESTS,
+    before = "bun run plugins/host-abi/test/fixtures/warm-codex-home.ts \"$TMPDIR/accept-codex-host-warm\"",
     bun_args = _HOST_TESTS,
     data = _HOST_DATA,
     script = None,

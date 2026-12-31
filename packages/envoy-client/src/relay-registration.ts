@@ -2,12 +2,7 @@ import type { ConsumerDelivery } from "./consumer-delivery";
 import { envoyNoticeText } from "./delivery-ledger";
 import type { InboundUnavailable } from "./inbound-outage";
 import { registrationTopics } from "./stream-topics";
-import {
-  type DeliveryRequest,
-  EnvoyApiError,
-  expandSubscriptionTopics,
-  isInterestOrderSuperseded,
-} from "./transport";
+import { type DeliveryRequest, EnvoyApiError, expandSubscriptionTopics } from "./transport";
 
 export type RegisteringRelay = Pick<ConsumerDelivery, "setFollowed" | "unfollow" | "registration">;
 
@@ -56,7 +51,9 @@ function projectRefusedTopics(
   return named.length === 0 ? undefined : { reason, topics: named };
 }
 
-export class NoRelaySubjectError extends Error {}
+export class NoRelaySubjectError extends Error {
+  override readonly name = "NoRelaySubjectError";
+}
 
 export class RegistrationStoppingError extends Error {
   override readonly name = "RegistrationStoppingError";
@@ -101,7 +98,6 @@ export async function registerWithRelay<Result>({
     try {
       result = await send(topics, relay.registration());
     } catch (error) {
-      if (isInterestOrderSuperseded(error)) throw error;
       const refused = projectRefusedTopics(error, topics, ownAgentSubject);
       if (refused === undefined || stopping()) {
         if (counts()) outage.refused(error);

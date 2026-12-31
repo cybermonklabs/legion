@@ -40,17 +40,6 @@ func awaitRegistrationMemory(t *testing.T, rig *causeRig, want int, what string)
 
 var errEntryWritePlanted = errors.New("an entry write the row planted to fail")
 
-func failNextEntryWrite(entries *bucketWriteProbe, sessionID string) *atomic.Bool {
-	var failed atomic.Bool
-	entries.beforeSend = func(kind, key string) error {
-		if kind == "Update" && key == sessionID && failed.CompareAndSwap(false, true) {
-			return errEntryWritePlanted
-		}
-		return nil
-	}
-	return &failed
-}
-
 type memoryRow struct {
 	*causeCase
 	s       *causeSession
@@ -67,6 +56,22 @@ func newMemoryRow(t *testing.T, name string) *memoryRow {
 	c.keep(t, r.s)
 	requireRegistrationMemory(t, c.a, 1, "a full registration answered 200 and the heartbeat after it found it kept")
 	return r
+}
+
+func (r *memoryRow) met() int {
+	registrations := &r.a.deps.consumers.registrations
+	registrations.mu.Lock()
+	defer registrations.mu.Unlock()
+	return len(registrations.met)
+}
+
+func (r *memoryRow) awaitForgotten(t *testing.T, what string) {
+	t.Helper()
+	awaitRegistrationMemory(t, r.a, 0, what)
+	testwait.Until(t, "the listener to hold no session whose consumer it met once "+what, func() (int, bool) {
+		got := r.met()
+		return got, got == 0
+	})
 }
 
 func TestTheRegistrationMemoryDropsEachSessionThatLeaves(t *testing.T) {
@@ -100,7 +105,7 @@ func memoryRowCleanStop(t *testing.T) {
 	if _, err := r.a.harness.sessions.Get(r.s.id); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the plant did not take: after the clean stop the entry of %s reads %v, want none", r.s.id, err)
 	}
-	awaitRegistrationMemory(t, r.a, 0, "the session stopped cleanly")
+	r.awaitForgotten(t, "the session stopped cleanly")
 }
 
 func memoryRowReap(t *testing.T) {
@@ -114,7 +119,7 @@ func memoryRowReap(t *testing.T) {
 	if _, err := r.a.harness.sessions.Get(r.s.id); reaped == 0 || !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the plant did not take: the reaper reaped %d sessions and the entry of %s reads %v, want it reaped", reaped, r.s.id, err)
 	}
-	awaitRegistrationMemory(t, r.a, 0, "the session reaper deleted the session's entry")
+	r.awaitForgotten(t, "the session reaper deleted the session's entry")
 }
 
 func memoryRowLapse(t *testing.T) {
@@ -124,7 +129,7 @@ func memoryRowLapse(t *testing.T) {
 	if _, err := r.a.harness.sessions.Get(r.s.id); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the plant did not take: past the bucket's age the entry of %s reads %v, want it lapsed", r.s.id, err)
 	}
-	awaitRegistrationMemory(t, r.a, 0, "the session's entry lapsed")
+	r.awaitForgotten(t, "the session's entry lapsed")
 }
 
 func memoryRowOtherMachine(t *testing.T) {
@@ -138,7 +143,7 @@ func memoryRowOtherMachine(t *testing.T) {
 		entry, err := r.a.harness.sessions.Get(r.s.id)
 		return err == nil && entry.MachineID == other
 	})
-	awaitRegistrationMemory(t, r.a, 0, "another machine wrote the session's entry")
+	r.awaitForgotten(t, "another machine wrote the session's entry")
 }
 
 func memoryRowBucketReset(t *testing.T) {
@@ -162,7 +167,7 @@ func memoryRowBucketReset(t *testing.T) {
 		_, err := r.a.harness.sessions.Get(r.s.id)
 		return errors.Is(err, natsgo.ErrKeyNotFound)
 	})
-	awaitRegistrationMemory(t, r.a, 0, "the session bucket was reset")
+	r.awaitForgotten(t, "the session bucket was reset")
 }
 
 func memoryRowRefused(t *testing.T) {
@@ -240,7 +245,13 @@ func memoryRowUnanswered(t *testing.T) {
 
 func memoryRowFailed(t *testing.T) {
 	r := newMemoryRow(t, "failed")
-	failed := failNextEntryWrite(r.entries, r.s.id)
+	var failed atomic.Bool
+	r.entries.beforeSend = func(kind, key string) error {
+		if kind == "Update" && key == r.s.id && failed.CompareAndSwap(false, true) {
+			return errEntryWritePlanted
+		}
+		return nil
+	}
 	r.register(t, r.s, "the unchanged heartbeat whose entry write failed", causeWant{path: causeUnchanged, status: http.StatusServiceUnavailable})
 	r.entries.beforeSend = nil
 	if !failed.Load() {
@@ -250,21 +261,27 @@ func memoryRowFailed(t *testing.T) {
 	r.register(t, r.s, "the registration after the failed entry write, which needs the session's lock", wantFullPath)
 	requireRegistrationMemory(t, r.a, 1, "the full registration after the failed entry write")
 	r.register(t, r.s, "the heartbeat after that full registration", wantUnchangedPath)
+
+	fresh := newCauseSession(t, "memory_failed_first", "notifications.team.memory")
+	r.entries.beforeSend = func(_, key string) error {
+		if key == fresh.id {
+			return errEntryWritePlanted
+		}
+		return nil
+	}
+	r.register(t, fresh, "the first registration of another session, whose entry write failed", causeWant{path: causeFull, status: http.StatusServiceUnavailable})
+	r.entries.beforeSend = nil
+	if _, err := r.a.consumers.Info(testwait.Context(t), fresh.id); err != nil {
+		t.Fatalf("the plant did not take: the refused first registration of %s left no consumer: %v", fresh.id, err)
+	}
+	if got := r.met(); got != 1 {
+		t.Errorf("after the refused first registration the listener holds %d sessions whose consumer it met, want 1, the kept session: %s has no entry", got, fresh.id)
+	}
 }
 
 type guardSession struct {
 	*causeSession
 	role string
-}
-
-func newGuardCase(t *testing.T) (*causeCase, *bucketWriteProbe) {
-	t.Helper()
-	entries := &bucketWriteProbe{}
-	began := time.Now()
-	return newHeartbeatCase(t, causeRigConfig{
-		storeOptions:   []store.OpenOption{store.WithClock(func() time.Time { return began })},
-		sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(entries.wrap)},
-	}), entries
 }
 
 func claimFor(t *testing.T, c *causeCase, s guardSession) {
@@ -304,7 +321,22 @@ func ageRoleClaimBy(t *testing.T, client *bus.Client, role string, age time.Dura
 
 func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 	t.Parallel()
-	c, entries := newGuardCase(t)
+	entries := &bucketWriteProbe{}
+	began := time.Now()
+	c := newHeartbeatCase(t, causeRigConfig{
+		storeOptions:   []store.OpenOption{store.WithClock(func() time.Time { return began })},
+		sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(entries.wrap)},
+	})
+	failNext := func(sessionID string) *atomic.Bool {
+		var failed atomic.Bool
+		entries.beforeSend = func(kind, key string) error {
+			if kind == "Update" && key == sessionID && failed.CompareAndSwap(false, true) {
+				return errEntryWritePlanted
+			}
+			return nil
+		}
+		return &failed
+	}
 
 	unchanged := guardSession{newCauseSession(t, "guard_unchanged", "notifications.team.guard"), "guard-unchanged-role"}
 	unchanged.body = unchanged.body.with("client_instance_id", holdingProcess)
@@ -312,7 +344,7 @@ func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 	awaitPulled(t, c.a.consumers, []string{unchanged.id})
 	claimFor(t, c, unchanged)
 	c.fullThenUnchanged(t, unchanged.causeSession, "the session's claim of "+unchanged.role)
-	failed := failNextEntryWrite(entries, unchanged.id)
+	failed := failNext(unchanged.id)
 	c.register(t, unchanged.causeSession, "the unchanged heartbeat whose entry write failed", causeWant{path: causeUnchanged, status: http.StatusServiceUnavailable})
 	entries.beforeSend = nil
 	if !failed.Load() {
@@ -324,7 +356,7 @@ func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 	c.register(t, full.causeSession, "the first registration", wantFullPath)
 	awaitPulled(t, c.a.consumers, []string{full.id})
 	claimFor(t, c, full)
-	failed = failNextEntryWrite(entries, full.id)
+	failed = failNext(full.id)
 	c.register(t, full.causeSession, "the full registration after the claim, whose entry write failed", causeWant{path: causeFull, status: http.StatusServiceUnavailable})
 	entries.beforeSend = nil
 	if !failed.Load() {
