@@ -575,31 +575,34 @@ func hubFileOfADeployThatEndsBeforeTheServers(t *testing.T) {
 	}
 }
 
-// A deploy to a file B that is killed after it has written the StatefulSet leaves a record of Pulumi that
-// says A. The way back to A then writes no StatefulSet, and the servers finish the roll to B. So Gate fails
-// that deploy, with the names that the hub gives it. After a refresh of the StatefulSet, a deploy gives the
-// StatefulSet A, and Gate passes. B has other accounts, or another user's right alone, or A has no accounts.
+// A deploy to a file B that is killed or cancelled after it has written the StatefulSet leaves a record of
+// Pulumi that says A. The way back to A then writes no StatefulSet, and the servers finish the roll to B. So
+// Gate fails that deploy, with the names that the hub gives it. After a refresh of the StatefulSet, a deploy
+// gives the StatefulSet A, and Gate passes. B has other accounts, or another user's right alone, or A has no
+// accounts.
 func TestAccountGateCompareRefusesTheWayBackFromAKilledDeploy(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	containment := accountsHub("example.a")
 	containment.AccountLayout = string(natslayout.StepContainment)
 	for name, row := range map[string]struct {
-		back, killed *gcp.ClusteredNatsHubArgs
+		back, ended  *gcp.ClusteredNatsHubArgs
 		sameAccounts bool
+		signal       syscall.Signal
 	}{
-		"other accounts":          {accountsHub("example.a"), containment, false},
-		"another right of a user": {accountsHub("example.a"), accountsHub("example.b"), true},
-		"no accounts":             {flatHub(), accountsHub("example.a"), false},
+		"other accounts":                 {accountsHub("example.a"), containment, false, syscall.SIGKILL},
+		"another right of a user":        {accountsHub("example.a"), accountsHub("example.b"), true, syscall.SIGKILL},
+		"no accounts":                    {flatHub(), accountsHub("example.a"), false, syscall.SIGKILL},
+		"other accounts, after a cancel": {accountsHub("example.a"), containment, false, syscall.SIGINT},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, row.sameAccounts, accountsOf(t, row.killed) == accountsOf(t, row.back))
+			require.Equal(t, row.sameAccounts, accountsOf(t, row.ended) == accountsOf(t, row.back))
 			h := newHubStack(t)
 			h.args = row.back
 			require.NoError(t, h.up())
 			wanted := h.api.held(statefulSetPath)
 
-			h.killAfterItWrote(statefulSetPath, row.killed)
+			h.endAfterItWrote(row.signal, statefulSetPath, row.ended)
 			require.NotEqual(t, wanted, h.api.held(statefulSetPath))
 			h.args = row.back
 			require.NotContains(t, h.api.writesOf(func() { require.NoError(t, h.up()) }), "WRITE "+statefulSetPath, "Pulumi does not know the file of now")
@@ -622,7 +625,7 @@ func accountsOf(t *testing.T, args *gcp.ClusteredNatsHubArgs) string {
 	return accounts
 }
 
-func (h *hubStack) killAfterItWrote(at string, args *gcp.ClusteredNatsHubArgs) {
+func (h *hubStack) endAfterItWrote(signal syscall.Signal, at string, args *gcp.ClusteredNatsHubArgs) {
 	h.t.Helper()
 	written := h.api.answersNoWriteOf(at)
 	h.args = args
@@ -640,11 +643,19 @@ func (h *hubStack) killAfterItWrote(at string, args *gcp.ClusteredNatsHubArgs) {
 		if err != nil || !slices.Contains(strings.Split(string(held), "\x00"), "PULUMI_HOME="+h.home) {
 			continue
 		}
+		name, err := os.ReadFile(filepath.Join(filepath.Dir(process), "comm"))
+		if err != nil || signal == syscall.SIGINT && strings.TrimSpace(string(name)) != "pulumi" {
+			continue
+		}
 		pid, err := strconv.Atoi(filepath.Base(filepath.Dir(process)))
 		require.NoError(h.t, err)
-		if err := syscall.Kill(pid, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
+		if err := syscall.Kill(pid, signal); !errors.Is(err, syscall.ESRCH) {
 			require.NoError(h.t, err)
 		}
+	}
+	if signal == syscall.SIGINT {
+		require.ErrorContains(h.t, <-ended, "cancel")
+		return
 	}
 	require.ErrorContains(h.t, <-ended, "killed")
 	require.NoError(h.t, h.stack.Cancel(h.t.Context()))
