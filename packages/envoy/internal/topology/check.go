@@ -116,16 +116,22 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 }
 
 func compareStream(store topology.Store, held rawConfig) (comparison[nats.StreamConfig], error) {
-	declared := store.Config()
 	deployed, err := legacyConfig[nats.StreamConfig](held)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
+	declared := declaredFor(store, deployed)
 	keys, err := keyDifferences(streamRules, held, declared.Metadata)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: streamFields(declared, deployed), keys: keys}, nil
+	fields := streamFields(declared, deployed)
+	for i := range fields {
+		if store.CarriesStreamID() && fields[i].name == metadataPrefix+bus.StreamIDMetadataKey {
+			fields[i].declared = "a fresh identity"
+		}
+	}
+	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: fields, keys: keys}, nil
 }
 
 func compareConsumer(consumer topology.Consumer, held rawConfig, streamReplicas int) (comparison[nats.ConsumerConfig], error) {
