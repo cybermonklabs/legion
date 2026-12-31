@@ -1,6 +1,7 @@
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
 import { drawnSources } from "./drawn-sources";
+import { nodeCount } from "./node-count";
 import { writeReferenceText } from "./reference-punctuation";
 
 export type SliceYield = "page" | undefined;
@@ -85,14 +86,6 @@ function* identify(
   ids.set(node, id);
   yield;
   return id;
-}
-
-export function nodeCount(node: Node, limit: number): number {
-  let count = 1;
-  for (let child = node.firstChild; child !== null && count < limit; child = child.nextSibling) {
-    count += nodeCount(child, limit - count);
-  }
-  return count;
 }
 
 function kind(node: Node, outlets: PaintOutlets | undefined): string {

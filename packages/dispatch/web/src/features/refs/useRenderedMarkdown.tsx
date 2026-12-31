@@ -58,12 +58,7 @@ import {
   type ReferenceLinking,
   RefLink,
 } from "./RefLink";
-import {
-  type PaintOutlet,
-  type PaintOutlets,
-  reconcileMarkdown,
-  type SliceYield,
-} from "./reconcile-markdown";
+import type { PaintOutlet, PaintOutlets, SliceYield } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
@@ -1073,7 +1068,7 @@ export function useRenderedMarkdown(
         yield;
         reconciling = true;
         markSource(false);
-        const kept = yield* reconcileMarkdown(
+        const kept = yield* engine.reconcile(
           element,
           draft,
           previous?.outlets,
