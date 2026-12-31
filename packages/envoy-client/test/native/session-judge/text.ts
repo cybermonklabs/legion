@@ -217,6 +217,7 @@ export function textOf(
     droppedThrough: facts.droppedThrough > 0 && newerThan(facts.droppedThrough - 1),
     forgottenThrough: undefined,
     gaps: [...facts.gaps].sort(byName),
+    namedGaps: [...facts.namedGaps].sort(),
     sent: [...facts.sent]
       .filter(
         ([, sent]) =>

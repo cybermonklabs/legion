@@ -471,6 +471,7 @@ The wait that a page names belongs to its mailbox: of two, the later end counts,
 The last message that the host finished is kept for each log and outlives its mailbox, because a receipt names it to a session record that has lost its own.
 A receipt confirms a gap only where no page has named that gap since the receipt went out, or a loss that was noted anew would be confirmed unheard.
 A gap that is confirmed stays known, so a page that still brings it is confirmed once more and the host hears nothing of it.
+After an answer with a lower place that repeat waits with the place, and only a gap that no receipt of this program has named goes at once: a service that forgets both would else get a receipt for each of its pages.
 A gap is known by its `gap_id` alone, and a receipt names it by the session and that id.
 So the host hears of a new id however like an older gap it is, and the receipt of a gap that was joined with a later loss ends nothing of the joined one.
 A page with `gaps_full` has no room for a gap that belongs to it, so it can end below the number that its read named and still be the page of that read: it is taken in, another read stays owed, and it never counts as the page past the gaps.
@@ -570,6 +571,7 @@ Each kind of call has one lane with its own wait, and an answer ends only the tr
 A definite answer to a list is the exception: it ends every try of that list, also where a sign-in has to take its place, so that the sign-in goes at once and not after the pause of the newest try (`lastTry`).
 Where an older try ends without an answer while a newer one is out, the lane keeps both its running pause and the wait that the older try heard, so the newer try has its time.
 A new connection, an answer and the next regular heartbeat end a pause of the library's own, and never a wait that the service named.
+The session's own heartbeat goes once on each new connection at once, and only its next try waits out what the service named.
 A wait that the service named holds for the service; a wait that a page named ends with that page's mailbox.
 The pause after a "not now" belongs to the mailbox of the copy that was put off, so it holds neither the first read of another mailbox nor a read that asks which mailbox is the present one.
 In the row that pause belongs to the copy: what stands before it goes to the host at once, a gap too, and what stands behind it waits with it.
