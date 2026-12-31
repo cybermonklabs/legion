@@ -1233,17 +1233,25 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	if starting.Err() != nil {
 		return err
 	}
-	var missing runtime.MissingCheckout
-	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
+	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) {
 		m.claim.State = StateQueued
 		if unwritten := m.persist(starting); unwritten != nil {
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
 		}
 		return err
 	}
+	var missing runtime.MissingCheckout
+	checkoutUnavailable := errors.As(err, &missing)
+	if checkoutUnavailable && missing.CheckoutMismatchRevision() == "" {
+		m.claim.State = StateQueued
+		return errors.Join(err, m.persist(ctx))
+	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
 		return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+	}
+	if checkoutUnavailable {
+		m.claim.State = StateQueued
 	}
 	return errors.Join(err, m.persist(ctx))
 }
@@ -3442,13 +3450,15 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 
 func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind) error {
 	m.finishTaskProcessEnd()
-	if m.claim.DeathCharged || cause == runtime.DeathMissingCheckout {
+	if cause == runtime.DeathMissingCheckout {
+		return m.finishTaskLaunchFailure(ctx, runtime.OutcomeLaunchFailed)
+	}
+	if m.claim.DeathCharged {
 		return m.queueEndedTaskProcess(ctx)
 	}
 	m.claim.DeathCharged = true
 	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
 	if m.claim.State != StateQueued && slices.Contains(unready, m.claim.State) {
-		// A process that ended before it was ready failed its launch, as a role's does (died).
 		if Charges(o) {
 			m.claim.PendingCause = ""
 		}
