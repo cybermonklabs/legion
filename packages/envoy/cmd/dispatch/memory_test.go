@@ -153,7 +153,7 @@ func storeColdReadCopies(t *testing.T, memory *memoryHarness, update []byte, cou
 		}
 		copied, err := tx.Exec(ctx, `
 			insert into doc_updates (artifact_id, version, update, content_changed)
-			select copy.id::uuid, 1, seed.update, true
+			select copy.id::uuid, 1, seed.update || decode('00', 'hex'), true
 			from doc_updates seed, unnest($2::text[]) as copy(id)
 			where seed.artifact_id = $1 and seed.version = 1
 		`, ids[0], ids[1:])
