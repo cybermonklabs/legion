@@ -210,7 +210,7 @@ func TestRootStallRecoveryFailureOnlyReachesTheDaemonLog(t *testing.T) {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{
 			"claimToken": token, "sessionId": session, "secret": secret,
-			"activity": map[string]any{"at": time.Now().UTC(), "backgroundWork": map[string]any{"running": false, "kinds": []string{}}, "phase": map[string]any{"nextReminderAt": nil}},
+			"activity":      map[string]any{"at": time.Now().UTC(), "backgroundWork": map[string]any{"running": false, "kinds": []string{}}, "phase": map[string]any{"nextReminderAt": nil}},
 			"stallRecovery": map[string]any{"generation": generation, "toolCallId": "native-recovery-stuck", "tool": "bash", "deadlineMs": 1000, "graceMs": 100, "openMs": 2000},
 		})
 		if err != nil {

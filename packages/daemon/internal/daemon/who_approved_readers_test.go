@@ -27,8 +27,8 @@ import (
 )
 
 const (
-	whoRoot      = "LEGION-900"
-	whoDoc       = "artifact-900"
+	whoRoot = "LEGION-900"
+	whoDoc  = "artifact-900"
 )
 
 type whoMaker struct {
