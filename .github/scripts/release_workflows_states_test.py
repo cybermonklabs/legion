@@ -8,7 +8,6 @@ import yaml
 
 from release_workflows_test import (
     CLAUDE_GROUPS,
-    CLI_NPM,
     CLI_PUBLISHED_SUMS,
     CLI_TARGETS,
     ENVOY_PLUGINS,
@@ -21,6 +20,7 @@ from release_workflows_test import (
     ReleaseWorkflowTestCase,
     WorkflowRun,
     cli_attestation,
+    cli_npm,
     oci_bytes,
     packed,
 )
@@ -113,7 +113,7 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                         if package.rsplit("/", 1)[-1] in ENVOY_PLUGINS:
                             self.assertGreater(next(i for i, row in enumerate(rows) if row[:2] == ("npm", package)), released)
                     self.assertCountEqual([row[1] for row in rows[:released] if row[0] == "npm" and row[1].startswith("@sjawhar/legion-cli-")],
-                                          CLI_NPM)
+                                          cli_npm())
 
     def test_cli_carry_uses_only_a_resolved_public_release_on_skip(self):
         others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")

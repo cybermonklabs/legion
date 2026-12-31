@@ -36,8 +36,6 @@ CLI_TARGETS = {
     "darwin/amd64": "macos-15-intel",
     "darwin/arm64": "macos-15",
 }
-# The platform packages, as the publisher reads them: from release-version-args.json.
-CLI_NPM = tuple(json.loads((SCRIPTS.parent / "release-version-args.json").read_text())["legion_cli"]["npm"])
 CLI_PUBLISHED_SUMS = "".join(f"{'a' * 64}  legion-cli-{target.replace('/', '-')}.tar.gz\n" for target in CLI_TARGETS)
 ENVOY_PLUGINS = ("pi-envoy", "claude-envoy", "codex-envoy")
 IMAGE_DIGEST = "sha256:" + "9" * 64
@@ -67,6 +65,11 @@ def load_workflow(name):
 @lru_cache(maxsize=None)
 def load_version_args():
     return json.loads((WORKFLOWS.parent / "release-version-args.json").read_text())
+
+
+def cli_npm():
+    """The platform packages, as the publisher reads them: from release-version-args.json."""
+    return tuple(load_version_args()["legion_cli"]["npm"])
 
 
 def version_args(family):
@@ -978,7 +981,7 @@ class ReleaseWorld:
 
 def expected_effects(sha):
     return {
-        "legion_cli": [*(("npm", package, CLI_FAMILY[1]) for package in CLI_NPM),
+        "legion_cli": [*(("npm", package, CLI_FAMILY[1]) for package in cli_npm()),
                        ("release", "legion-cli-v88.9.10")],
         "pi_envoy": [("npm", "@sjawhar/pi-envoy", "33.4.5"), ("release", "pi-envoy-v33.4.5")],
         "pi_legion": [("npm", "@sjawhar/pi-legion", "44.5.6"), ("release", "pi-legion-v44.5.6")],
