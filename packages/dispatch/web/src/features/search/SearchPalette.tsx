@@ -1,6 +1,7 @@
 import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
@@ -14,6 +15,7 @@ import {
   type ReactNode,
   Suspense,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -76,7 +78,8 @@ import {
   useKeymap,
 } from "../shell/keymap";
 import { OPEN_NEW_TAB_ACTION, openInNewTab } from "../shell/new-tab";
-import { KeyHints } from "../shell/ShortcutHelp";
+import { type EarlyWords, useTakeCaret } from "../shell/early-words";
+import { KeyHints } from "../shell/KeyHints";
 import {
   PHONE_VIEWPORT_QUERY,
   useCloseOnNavigation,
@@ -239,6 +242,7 @@ function PaletteOption({
 }): ReactNode {
   return (
     <ReferenceHostIs host="control">
+      {/* biome-ignore lint/plugin/native-control: a base-ui ComboboxItem needs its own Combobox input, which would replace the search box's aria-activedescendant keyboard model. */}
       <div
         aria-selected={active}
         className={`relative isolate min-h-11 cursor-pointer px-3 ${spacing} ${layout}`}
@@ -347,7 +351,8 @@ function HitOption({
     textSourceKind(result.kind),
     result.id,
     result.owner.kind === "issue" ? result.owner.key : undefined,
-    result.question_document
+    result.question_document,
+    result.author?.kind
   );
   const deleted = postDeletion(result);
   const cut = snippetCut(result.snippet_tree);
@@ -427,14 +432,14 @@ function CommandLabel({ label }: { label: string }): ReactNode {
 
 function CommandOption({
   active,
-  hint,
+  children,
   id,
   label,
   onSelect,
   step,
 }: {
   active: boolean;
-  hint: ReactNode;
+  children: ReactNode;
   id: string;
   label: string;
   onSelect: (press: Press) => void;
@@ -461,24 +466,38 @@ function CommandOption({
   );
 }
 
+type CommandRow = ActionRow | OfferRow | ProjectRow | RecentRow;
+
+function CommandHint({ row }: { row: CommandRow }): ReactNode {
+  if (row.kind === "action") {
+    return <KeyHints keys={row.action.keys} />;
+  }
+  if (row.kind === "project") {
+    return (
+      <span className={`shrink-0 font-mono text-xs ${textMutedOnSurface}`}>{row.project.key}</span>
+    );
+  }
+  return null;
+}
+
 interface CommandSection {
   bare?: boolean;
   id: string;
   label: string;
-  options: readonly {
-    hint: ReactNode;
-    label: string;
-    row: ActionRow | OfferRow | ProjectRow | RecentRow;
-  }[];
+  options: readonly { label: string; row: CommandRow }[];
 }
 
-function offerSection(id: string, label: string, offer: Offer | undefined): CommandSection {
+function offerSection(
+  id: string,
+  label: string,
+  offer: Offer<unknown> | undefined
+): CommandSection {
   const row = offer?.row;
   return {
     bare: row?.step !== undefined,
     id,
     label,
-    options: row === undefined ? [] : [{ hint: null, label: row.label, row }],
+    options: row === undefined ? [] : [{ label: row.label, row }],
   };
 }
 
@@ -602,12 +621,9 @@ function useSearchNarrowing({
             typed={{ accepts: "text", label: (text) => `Use ${text}` }}
           />
         ) : null}
-        {}
         {filters.updatedSince === undefined ? (
-          <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
-            Updated since
-            <input
-              className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
+          <Field label="Updated since">
+            <Input
               onChange={(event) => {
                 const { value } = event.target;
                 if (Number(value.slice(0, 4)) >= 1000) {
@@ -616,7 +632,7 @@ function useSearchNarrowing({
               }}
               type="date"
             />
-          </label>
+          </Field>
         ) : null}
       </>
     ),
@@ -624,9 +640,11 @@ function useSearchNarrowing({
 }
 
 export function SearchPalette({
+  early,
   onClose,
   open,
 }: {
+  early?: EarlyWords;
   onClose: () => void;
   open: boolean;
 }): ReactNode {
@@ -645,6 +663,7 @@ export function SearchPalette({
   }
   return (
     <PaletteDialog
+      early={early}
       onAction={(run) => {
         pendingAction.current = run;
       }}
@@ -654,13 +673,15 @@ export function SearchPalette({
 }
 
 function PaletteDialog({
+  early,
   onAction,
   onClose,
 }: {
+  early: EarlyWords | undefined;
   onAction: (run: () => void) => void;
   onClose: () => void;
 }): ReactNode {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(early?.text ?? "");
   const [active, setActive] = useState<{
     readonly hits: string;
     readonly id: string | null;
@@ -672,10 +693,10 @@ function PaletteDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<SearchBarFilters>({});
-  const scope = useBarScope();
+  const scope = useBarScope(early?.openedAt);
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
-  const [actions] = useState(() => appKeymap.actions());
+  const [actions] = useState(() => early?.openedAt?.actions ?? appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   const runView = useRunView();
   useEffect(() => {
@@ -685,14 +706,6 @@ function PaletteDialog({
   const [allHits, setAllHits] = useState(false);
   const compact = phone && !allHits;
   useKeymap(DIALOG_SCOPE, [
-    {
-      effect: "moves the reader",
-      id: "search-close",
-      inEditable: true,
-      keys: "$mod+k",
-      label: "Close search",
-      run: onClose,
-    },
     {
       effect: "moves nothing",
       id: "search-keep-at-side",
@@ -704,6 +717,7 @@ function PaletteDialog({
       },
     },
   ]);
+  useTakeCaret(early, inputRef);
   const searchText = query.trim();
   const needle = searchText.toLowerCase();
   const tooShort = searchText.length < 2;
@@ -720,7 +734,7 @@ function PaletteDialog({
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   const projects = useQuery(projectsQuery());
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
-  const results = search.data?.results ?? emptyResults;
+  const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
@@ -743,7 +757,6 @@ function PaletteDialog({
         kind: "action",
       };
       return {
-        hint: <KeyHints keys={action.keys} />,
         label: action.label,
         leads: action.label.toLowerCase().startsWith(needle),
         row,
@@ -894,11 +907,7 @@ function PaletteDialog({
     {
       id: RECENT_GROUP_ID,
       label: "Recent",
-      options: recentRows.map((row) => ({
-        hint: null,
-        label: row.item.label,
-        row,
-      })),
+      options: recentRows.map((row) => ({ label: row.item.label, row })),
     },
     {
       id: ACTIONS_GROUP_ID,
@@ -1064,6 +1073,13 @@ function PaletteDialog({
     }
     onClose();
   };
+  const entered = useRef(early?.entered);
+  const openEntered = useEffectEvent(() => {
+    if (entered.current !== true) return;
+    entered.current = false;
+    if (activeRow?.kind === "recent" || activeRow?.kind === "project") selectRow(activeRow);
+  });
+  useEffect(() => openEntered(), []);
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1249,9 +1265,11 @@ function PaletteDialog({
   );
   return (
     <>
+      {/* biome-ignore lint/plugin/literal-style: the backdrop stays under the palette's filter panel, which AnchoredPanel portals to the body at z-index 300, below every layer variable. */}
       <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
-      {}
+      {/* biome-ignore lint/plugin/literal-style: the palette stays under its own filter panel, which AnchoredPanel portals to the body at z-index 300, below every layer variable. */}
       <div className="pointer-events-none fixed inset-x-0 top-12 bottom-0 z-50 flex items-start justify-center xl:top-20 xl:bottom-4 xl:px-4">
+        {/* biome-ignore lint/plugin/native-control: a base-ui Dialog would trap focus out of the filter panel that AnchoredPanel portals to the body, and close on a press in it. */}
         <div
           aria-label="Search"
           aria-modal="true"

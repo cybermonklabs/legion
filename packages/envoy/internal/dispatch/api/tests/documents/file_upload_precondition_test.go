@@ -105,7 +105,19 @@ func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 		for _, content := range [][]byte{c.File.Second, c.File.Third} {
 			go func() { answers <- c.Upload(t, content, firstToken) }()
 		}
-		storetest.WaitForLockWaiters(t, holder, 2)
+		testwait.Until(t, "one upload to wait in memory behind the other at the lock (how many writes last waited at the lock and in memory)", func() ([2]int, bool) {
+			select {
+			case response := <-answers:
+				t.Fatalf("an upload answered while the lock was held: status=%d body=%s", response.Code, response.Body.String())
+			default:
+			}
+			atLock, err := storetest.LockWaiters(ctx, holder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inMemory := c.Database.Pool.WritersInMemoryForTest()
+			return [2]int{atLock, inMemory}, atLock > 0 && inMemory > 0
+		})
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("release the lock: %v", err)
 		}

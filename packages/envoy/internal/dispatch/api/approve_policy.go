@@ -22,7 +22,7 @@ import (
 func approveOnlyRefusalFor(routes []core.ApiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
-		if !route.ApproveOnly || route.TestHook {
+		if !route.ApproveOnly || route.TestHook.Marked() {
 			continue
 		}
 		name := route.Method + " " + route.Pattern

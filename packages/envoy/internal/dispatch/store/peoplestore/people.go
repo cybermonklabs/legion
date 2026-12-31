@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -130,7 +131,7 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 	if stored != nil && !strings.HasPrefix(*stored, sealedRefreshTokenPrefix) {
 		switch err := s.retire(ctx, email, *stored); {
 		case errors.Is(err, errNotRevoked):
-			slog.Error("dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool", "email", email, "error", err)
+			slog.Error("dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 		case err != nil:
 			return err
 		}

@@ -20,6 +20,7 @@ A text line with a repeated field name is refused whole, including a repeated `m
 `dispatch-live-stop.ts` reads the stop lines of the three Dispatch processes of its rig, each this checkout's build, through `dispatchJsonLogLine`.
 `dispatch-live-stop.sh` copies this file beside the driver into the archived head.
 `dispatchLogLine` reads the line of any build.
+`textFields` gives the fields of a slog text line in their order, and `damagedJsonMembers` the members left in a JSON line that lost its front or its end; [`dispatch-request-line.ts`](dispatch-request-line.md) reads its requests through both.
 `dispatchLogLineRefusal` says whether a line records a refusal: an error, a warning that names an agent, a frame or a stream, or a request answered 4xx or 5xx.
 It also looks for these in a damaged line that `dispatchLogLine` cannot read, as JSON members and as text fields whatever the line begins with, so it reports a line that lost its front or stands behind another writer's partial line; an escaped member inside another value is none of the line's, and neither is a text field inside a whole JSON string.
 `live-conversation-check.ts` reads each line of the log that is no whole request line through it, so an error in front of a request in the JSON form is reported whatever the request's status.

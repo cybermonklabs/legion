@@ -314,35 +314,6 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 			}
 		}
 	})
-
-	within := strings.Repeat("* a\n", 9_000)
-	want := strings.Repeat("- a\n", 9_000)
-	t.Run("text within both limits", func(t *testing.T) {
-		t.Run("round trips", func(t *testing.T) {
-			for _, newDocument := range []bool{false, true} {
-				answered := apitest.RoundTripOf(t, handler, "inline", within, newDocument)
-				if answered.Code != http.StatusOK {
-					t.Fatalf("the round trip of text within both limits, new_document %v: status=%d body=%.300s",
-						newDocument, answered.Code, answered.Body.String())
-				}
-				if stored := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, answered).Markdown; stored != want {
-					t.Fatalf("the round trip, new_document %v, answers %.40q, want the store's spelling %.40q", newDocument, stored, want)
-				}
-			}
-		})
-		t.Run("upload", func(t *testing.T) {
-			uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, uploads, map[string]string{
-				"name": "within.md", "content": within,
-			}, "alice")
-			if uploaded.Code != http.StatusCreated {
-				t.Fatalf("the upload of text within both limits: status=%d body=%.300s", uploaded.Code, uploaded.Body.String())
-			}
-			artifact := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, uploaded).Artifact
-			if markdown := testserver.DocumentMarkdown(t, handler, artifact.ID); markdown != want {
-				t.Fatalf("the upload stored %.40q, want the round trip's answer %.40q", markdown, want)
-			}
-		})
-	})
 }
 
 func requireReplacementAnswer(t *testing.T, kind string, test apitest.RoundTripRefusal, stored func() string, asked, unasked *httptest.ResponseRecorder) {

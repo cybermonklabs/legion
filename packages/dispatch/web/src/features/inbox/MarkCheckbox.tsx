@@ -35,7 +35,8 @@ export function MarkCheckbox({
   if (!pressSquare) return box;
   return (
     <label
-      className="relative -mt-3 -mr-3 -mb-4 -ml-4 flex shrink-0 pt-3 pr-3 pb-4 pl-4"
+      // biome-ignore lint/plugin/literal-style: a press area of 44 px around the box, not a gap; in the first row it goes down instead of up, so at every width it stays inside that row, and the press areas of a bar over the list end where the row begins
+      className="relative -mt-3 -mr-3 -mb-4 -ml-4 flex shrink-0 pt-3 pr-3 pb-4 pl-4 group-first:-mt-1 group-first:-mr-2 group-first:-mb-6 group-first:-ml-5 group-first:pt-1 group-first:pr-2 group-first:pb-6 group-first:pl-5"
       htmlFor={inputId}
     >
       {box}

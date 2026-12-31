@@ -15,6 +15,13 @@ func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
 			where named.key = substring(`+keyExpr+` from '^(.*)-[^-]*$') and not `+ProjectClause("named.key", viewerParam)+`) end)`)
 }
 
+// ProjectKeyHiddenClause is true of a key that names a project which the viewer may not read. A key that no project
+// holds, or null, hides nothing.
+func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
+	return clause("ProjectKeyHiddenClause", `exists (select 1 from projects named
+		where named.key = `+keyExpr+` and not `+ProjectClause("named.key", viewerParam)+`)`)
+}
+
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 	project := `coalesce(` + issueProjectSQL(issueExpr) + `,
 		(select item_document.project_key from artifacts item_document where item_document.id = ` + artifactExpr + `))`
@@ -64,15 +71,25 @@ func ResultClause(resultExpr, viewerParam string) string {
 		` and (`+resultExpr+`.check_issue_key is null or `+IssueProjectClause(resultExpr+`.check_issue_key`, viewerParam)+`)`)
 }
 
-// StoreNodeClause passes a node the graph store holds alone, by its graph_nodes row's project and
-// parties: by the project where the row names one, else by its conversation's party rule where it
-// names parties, else to every reader. Null and empty parties alike name none (a scope write can
-// store either), so a node of neither, such as a command-bar run asked of every project, passes for
-// every reader.
-func StoreNodeClause(projectExpr, partiesExpr, viewerParam string) string {
-	return clause("StoreNodeClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
-		when coalesce(cardinality(`+partiesExpr+`), 0) > 0 then `+PartyClause(partiesExpr, viewerParam)+`
+// StoreNodeClause passes a node the graph store holds alone, the graph_nodes row at alias: by the project where the row
+// names one, else by its conversation's party rule where it names parties. Null and empty parties alike name none (a
+// scope write can store either). A node of neither passes for every reader, except a question that was asked of the command
+// bar: it can hold a private project's words, and nobody can tell from its row. So once a project is private, it passes
+// a person at their own sign-in and the session that asked it, and no other agent or token of the person. The caller of
+// the clause holds such a question to its author.
+func StoreNodeClause(alias, viewerParam string) string {
+	return clause("StoreNodeClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+`
+		when coalesce(cardinality(`+alias+`.parties), 0) > 0 then `+PartyClause(alias+`.parties`, viewerParam)+`
+		when `+alias+`.kind = 'interaction' then `+unplacedQuestionClause(alias, viewerParam)+`
 		else true end)`)
+}
+
+// The first test isn't "not ViewerFlag(private)", which would also pass a viewer that doesn't say whether a project is
+// private. A run that a person started names their login as its maker, and a session can carry the same name, so the
+// maker's kind counts too.
+func unplacedQuestionClause(alias, viewerParam string) string {
+	return `(` + viewerParam + `::jsonb->>'private' = 'false' or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
+			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session')`
 }
 
 func issueProjectSQL(keyExpr string) string {

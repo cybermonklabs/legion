@@ -7,6 +7,9 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 )
 
+// RunNewIssue is the kind of a run that files the words of the bar as a new issue.
+const RunNewIssue = "new_issue"
+
 const Version = "agent/v1"
 
 const SecretSize = 32
@@ -221,6 +224,9 @@ func (e *Error) Error() string {
 	return e.Code + ": " + e.Message
 }
 
+// RefusalLogFields names the refusal's code for a log line that holds no refusal's words.
+func (e *Error) RefusalLogFields() []any { return []any{"refusal_code", e.Code} }
+
 type HelloRequest struct {
 	Instance string `json:"instance"`
 }
@@ -321,10 +327,6 @@ const (
 )
 
 const EarlierTurns = 8
-
-const RunNewIssue = "new_issue"
-
-var RunKinds = []string{RunNewIssue}
 
 type Turn struct {
 	Run   string   `json:"run"`

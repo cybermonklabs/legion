@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -37,7 +36,8 @@ type ListAnswerBytes []byte
 
 type ListAnswerCache struct {
 	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
-	writes atomic.Uint64
+
+	listAnswersTestHooks
 }
 
 func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
@@ -49,7 +49,7 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 		return false
 	}
 	writeListAnswerBytes(w, key.gzip, kept)
-	c.writes.Add(1)
+	c.afterKeptAnswer()
 	return true
 }
 
@@ -65,13 +65,6 @@ func listAnswerEntrySize(key ListAnswerKey, body ListAnswerBytes) int64 {
 	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.Etag)+len(key.Sight)) + listAnswerEntryBytes
 }
 
-func (c *ListAnswerCache) answered() uint64 {
-	if c == nil {
-		return 0
-	}
-	return c.writes.Load()
-}
-
 func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBytes) {
 	w.Header().Set("Content-Type", "application/json")
 	if gzipped {
@@ -81,6 +74,32 @@ func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBy
 	if _, err := w.Write(body); err != nil {
 		slog.Warn("dispatch: write list answer failed", "error", err)
 	}
+}
+
+// AnswerCommentListV2 answers a list of comments that etag names: with 304 to a request that holds it,
+// else with the answer kept for it, else with the list that read gives, which is kept where basis
+// allows it. route and owner are the kept answer's. read reads for the request's own viewer, whose
+// sight etag names: a list for a later one would be kept under a sight that is not its own.
+func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, route, owner, etag string, basis CommentListBasis, read func() (any, error)) {
+	if AnswerNotModified(w, r, etag) {
+		return
+	}
+	kept := ListAnswerKeyFor(r, route, owner, etag)
+	if s.ListAnswers.Answer(w, kept) {
+		return
+	}
+	list, err := read()
+	if err != nil {
+		w.Header().Del("ETag")
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	encoded, err := EncodeListAnswer(list)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
 }
 
 func (s *Server) WriteListAnswer(w http.ResponseWriter, key ListAnswerKey, encoded ListAnswerBytes, ownerHeld bool) {
@@ -135,13 +154,17 @@ func gzipListAnswer(encoded ListAnswerBytes) (ListAnswerBytes, error) {
 	return compressed.Bytes(), nil
 }
 
+// ListAnswerKeyFor is the key of a kept list answer. The answer of a caller from whom rows are
+// hidden is kept and written plain, since the route's layers still take the origins of hidden
+// agents out of it.
 func ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey {
+	sight := listAnswerSight(r.Context())
 	return ListAnswerKey{
 		route: route,
 		owner: owner,
 		Etag:  etag,
-		Sight: listAnswerSight(r.Context()),
-		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
+		Sight: sight,
+		gzip:  sight == "" && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
 }
 
@@ -161,6 +184,16 @@ func listAnswerSight(ctx context.Context) string {
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
+// SightedTag is etag for a reader who sees every row, and for any other reader a tag that also names what they see, so
+// that an answer from before something was hidden from them is sent again.
+func SightedTag(ctx context.Context, etag string) string {
+	if !ViewerHidesRows(ctx) {
+		return etag
+	}
+	sum := sha256.Sum256([]byte(etag + listAnswerSight(ctx)))
+	return QuotedTag(sum[:])
+}
+
 func (s *Server) ListETag(hash hash.Hash, trees bool) string {
 	_, _ = fmt.Fprintf(hash, "trees=%t\nparser=%d\nschema=%q\nbuild=%q\n",
 		trees, pmdoc.DisplayTreeVersionNow(), pmdoc.ServedSchema().Digest(), s.Deps.BuildCommit)
@@ -168,6 +201,12 @@ func (s *Server) ListETag(hash hash.Hash, trees bool) string {
 }
 
 func AnswerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
+	return AnswerTagNotModified(w, r, SightedTag(r.Context(), etag))
+}
+
+// AnswerTagNotModified is AnswerNotModified for a tag that a write takes back in If-Match, so that
+// each reader is sent the tag itself.
+func AnswerTagNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
 	var matches bool
 	if RequestAPIVersion(r) == ApiV1 {

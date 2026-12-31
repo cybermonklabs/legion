@@ -8,13 +8,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var issueChecksAtRefusal = apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery}
+var (
+	issueChecksAtRefusal    = apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery}
+	issueChecksFormsRefusal = apicode.Refusal{Condition: apicode.IssueChecksFormsConflict, Code: apicode.InvalidQuery}
+)
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/results"),
+		Read:  core.ReadNoHistoryNoted(core.IssueResultsWriteNote),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
@@ -172,7 +175,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or where the commit is none of its heads no_result for the case " +
 			"not_derived_at, whose commit is that commit and whose detail names each head the check is derived at " +
 			"and no other, and where the check's pull requests hold no open or merged head at all no_result for the " +
-			"case no_head: either way Dispatch reads no check run at that commit. limit 1 to 200 (default 50) and offset; " +
+			"case no_head: either way Dispatch reads no check run at that commit. " +
+			"results=standing keeps each check's newest result and the evidence its state uses, with result_count, the " +
+			"number of all its results. check=<block id> answers just that check with all its results, or no checks when " +
+			"the document holds no check of that id. comparisons=none, which needs results=standing, empties compared_with " +
+			"and leaves out the subjects of pass_stands, and changes neither pass_stands.answer nor ci_unread. results and " +
+			"check together, an empty check, and comparisons without results are 400 INVALID_QUERY. at goes with each of " +
+			"these forms. limit 1 to 200 (default 50) and offset; " +
 			"an issue with no Verification document answers no checks. A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +
@@ -186,7 +195,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "checks", Kind: core.KindCollectionForAPI,
 		Query:       issueChecksV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals:    core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(core.IssueMissingRefusal, issueChecksAtRefusal)...)...),
+		Refusals:    core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(core.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal)...)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

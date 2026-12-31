@@ -124,8 +124,10 @@ const inFlight = new WeakMap<Har, ReadsInFlight>();
  * written. Playwright's own HAR recording filters on the URL alone and writes each request it
  * takes to a raw file before `normalise` reads it.
  */
-export async function captureReads(page: Pick<Page, "route">): Promise<Har> {
-  const har: Har = { log: { entries: [], version: "1.2" } };
+export async function captureReads(
+  page: Pick<Page, "route">,
+  har: Har = { log: { entries: [], version: "1.2" } }
+): Promise<Har> {
   const reads: ReadsInFlight = { pending: new Set(), sent: 0 };
   inFlight.set(har, reads);
   await page.route(REPLAYED_ROUTES, async (route) => {

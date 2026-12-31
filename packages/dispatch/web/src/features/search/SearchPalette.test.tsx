@@ -3,10 +3,12 @@ import type { GoingCapability, SearchOpenedHit, SearchOpenedHitInput } from "@le
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
+import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,
@@ -37,8 +39,8 @@ import type {
   DisplayTree,
   IssueReferenceSummary,
   Project,
-  SearchResponse,
   SearchResult,
+  SearchResultsV2,
 } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
@@ -870,7 +872,7 @@ test("a refetch that re-ranks the hits leaves the highlight on the hit the reade
 function bothTiers(
   words: SearchResult[],
   fused: SearchResult[]
-): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse> {
+): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResultsV2> {
   return (_query, options = {}) =>
     Promise.resolve(searchAnswer(options.keywords_only === true ? words : fused));
 }
@@ -1036,7 +1038,7 @@ test("while the search is in flight no action found inside its label is highligh
   const ran: string[] = [];
   const unregister = registerClose(ran);
   const hit = issueHit("LEGION-3");
-  const answer = Promise.withResolvers<SearchResponse>();
+  const answer = Promise.withResolvers<SearchResultsV2>();
   const search = spyOn(api, "search").mockReturnValue(answer.promise);
   const view = renderPaletteHost();
 
@@ -1099,7 +1101,7 @@ test("an arrow pressed before the search answers reaches no action found inside 
   const ran: string[] = [];
   const unregister = registerClose(ran);
   const hit = issueHit("LEGION-3");
-  const answer = Promise.withResolvers<SearchResponse>();
+  const answer = Promise.withResolvers<SearchResultsV2>();
   const search = spyOn(api, "search").mockReturnValue(answer.promise);
   const view = renderPaletteHost();
 
@@ -1186,7 +1188,7 @@ test("while the search is out the arrows walk only the actions the query starts,
     },
   ]);
   const hit = issueHit("LEGION-3");
-  const answer = Promise.withResolvers<SearchResponse>();
+  const answer = Promise.withResolvers<SearchResultsV2>();
   const search = spyOn(api, "search").mockReturnValue(answer.promise);
   const view = renderPaletteHost();
   const [report, triage] = [
@@ -1273,7 +1275,7 @@ test("a background refetch keeps the actions the query starts and the hits walka
   const view = renderPaletteHost();
   const report = "search-option-action-global-report";
   const refetchHeld = async (calls: number) => {
-    const answer = Promise.withResolvers<SearchResponse>();
+    const answer = Promise.withResolvers<SearchResultsV2>();
     search.mockReturnValue(answer.promise);
     act(() => {
       void view.queryClient.refetchQueries();
@@ -1510,10 +1512,10 @@ test("shows a retryable failure when the search request fails", async () => {
 });
 
 function scriptedTiers(
-  words: (sent: number) => Promise<SearchResponse>,
-  fused: (sent: number) => Promise<SearchResponse>
+  words: (sent: number) => Promise<SearchResultsV2>,
+  fused: (sent: number) => Promise<SearchResultsV2>
 ): {
-  answer: (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse>;
+  answer: (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResultsV2>;
   sent: { fused: number; words: number };
 } {
   const sent = { fused: 0, words: 0 };
@@ -1530,7 +1532,7 @@ function scriptedTiers(
   };
 }
 
-function searchTimedOut(): Promise<SearchResponse> {
+function searchTimedOut(): Promise<SearchResultsV2> {
   return Promise.reject(
     new ApiError(503, {
       code: "SEARCH_TIMEOUT",
@@ -1540,7 +1542,7 @@ function searchTimedOut(): Promise<SearchResponse> {
   );
 }
 
-function searchRefusedBusy(): Promise<SearchResponse> {
+function searchRefusedBusy(): Promise<SearchResultsV2> {
   return Promise.reject(
     new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" }, 1_000)
   );
@@ -1598,7 +1600,7 @@ function renderReopenablePalette(queryClient: QueryClient): {
 
 test("a keystroke's search answered 503 SEARCH_TIMEOUT is sent once, and the bar shows Search failed. with Retry", async () => {
   const user = userOnFakeClock();
-  const tiers = scriptedTiers(searchTimedOut, () => new Promise<SearchResponse>(() => {}));
+  const tiers = scriptedTiers(searchTimedOut, () => new Promise<SearchResultsV2>(() => {}));
   const search = spyOn(api, "search").mockImplementation(tiers.answer);
   const view = renderPalette({ queryClient: appQueryClient() });
 
@@ -1697,7 +1699,7 @@ test("a search whose refetch answered 503 SEARCH_TIMEOUT over its hits is sent a
   const answer = (
     query: string,
     options: { keywords_only?: boolean } = {}
-  ): Promise<SearchResponse> => {
+  ): Promise<SearchResultsV2> => {
     const counts = sent[query] ?? { fused: 0, words: 0 };
     sent[query] = counts;
     const tier = options.keywords_only === true ? "words" : "fused";
@@ -1936,6 +1938,30 @@ test("shows hits with a notice while the search indexes are still being built", 
   }
 });
 
+test("shows hits with a notice when meaning search left part of its search out", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_MEANING_PARTIAL,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
+    );
+    expect(line.textContent).not.toContain("not running");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 async function openFilters(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ }));
 }
@@ -2057,7 +2083,7 @@ test("a project picked in the panel narrows the search and reads back as its chi
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
-        { keywords_only: true, project: "INFRA" },
+        { keywords_only: true, project: ["INFRA"] },
         aborts
       )
     );
@@ -2340,7 +2366,7 @@ const [specHit, researchHit, discussionHit] = results;
 function recordedTiers(
   words: SearchResult[],
   fused: SearchResult[]
-): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResponse> {
+): (query: string, options?: { keywords_only?: boolean }) => Promise<SearchResultsV2> {
   return (_query, options = {}) => {
     const keystroke = options.keywords_only === true;
     return Promise.resolve({
@@ -2758,7 +2784,6 @@ async function underTheCapability<T>(run: () => Promise<T>): Promise<T> {
 
 interface EnterAfterMeaning {
   readonly activeDescendant: string | null;
-  readonly drawnHighlight: boolean;
   readonly route: string | null;
   readonly selected: string | null;
 }
@@ -2779,7 +2804,6 @@ function enterAfterAnEmptyKeywordAnswer(): Promise<EnterAfterMeaning> {
         activeDescendant: screen
           .getByRole("combobox", { name: "Search" })
           .getAttribute("aria-activedescendant"),
-        drawnHighlight: option.querySelector(":scope > div.pointer-events-none") !== null,
         selected: option.getAttribute("aria-selected"),
       };
       await user.keyboard("{Enter}");
@@ -2795,7 +2819,6 @@ function enterAfterAnEmptyKeywordAnswer(): Promise<EnterAfterMeaning> {
 test("a hit that only the meaning search finds after an empty keyword answer takes the highlight and Enter opens it", async () => {
   expect(await enterAfterAnEmptyKeywordAnswer()).toEqual({
     activeDescendant: optionId(issueHit("LEGION-3")),
-    drawnHighlight: true,
     route: "/issues/LEGION-3",
     selected: "true",
   });

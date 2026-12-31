@@ -249,8 +249,7 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, atCommit store.BeforeCommit) (goingplan.Undo, error) {
 	out := goingplan.Undo{Run: id, Lines: []goingplan.UndoLine{}}
 	pool := s.Deps.Store.Pool
-	login := model.CanonicalLogin(person.ID)
-	run, err := goingrun.Read(ctx, pool, id, login)
+	run, err := goingrun.Read(ctx, pool, id, person)
 	if err != nil {
 		return out, err
 	}
@@ -410,7 +409,6 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		return nil
 	}
-	login := model.CanonicalLogin(person.ID)
 	for range 2 {
 		line.Fields = line.Fields[:0]
 		reader, err := s.GoingPlanReader(ctx, pool, person)
@@ -434,7 +432,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		mutation.BeforeIssue = prepare
 		mutation.Keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
-			state, err := goingrun.LockOwned(ctx, tx, id, login)
+			state, err := goingrun.LockOwned(ctx, tx, id, person)
 			if err != nil {
 				return err
 			}
@@ -493,8 +491,12 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return line, false, err
 			}
 			switch {
+			case code == apicode.DocServiceUnavailable:
+				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", core.GoingAnswerMessage(answer))
 			case code == apicode.WriteConflict:
 				refused = core.WriteConflictRefusal()
+			case code == apicode.IssueChecksChanged:
+				refused = s.WriteConflict(ctx, "the checks of an issue that it reverses changed at each attempt", "row", l.Row)
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
 			case code == apicode.KeyInFlight:

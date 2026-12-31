@@ -61,7 +61,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
 		Authorities: []core.AuthorityRuleForAPI{askAnsweredAuthority, askDeclinedAuthority},
-		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
+		ApproveOnly: true, ApproveStates: []string{"answered"}, ApproveApprovalAsks: true,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
@@ -82,7 +83,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.SpecFormBrokenRefusal,
 			apicode.Refusal{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
 		)...),
-		RefusalForm: core.RefusalProblem,
 		Going: goingapi.Declared{
 			Arms: []goingapi.Arm{
 				{Value: "answered", Example: "my answer to the hosting question is AWS", Own: goingapi.OwnAnswer, Row: "Answer"}, {Value: "declined", Example: "I will not answer the ask about vendor pricing", Own: goingapi.OwnAnswer, Row: "Decline"},

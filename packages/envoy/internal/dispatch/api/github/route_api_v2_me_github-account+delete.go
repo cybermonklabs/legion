@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: core.CallerRule{Kind: core.CallerBrowserForAPI},
+		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: core.CallerRule{Kind: core.CallerBrowserForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI,
 		Description: "Disconnect the GitHub account of the caller's verified browser principal. " +
 			"Ends that connection generation, clears its sealed tokens and deletes its reader proofs. " +
@@ -20,10 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"are refused 403 BROWSER_SIGN_IN_REQUIRED, as GET /me/github-account refuses them.",
 		Handler:  (&Server{Server: s}).disconnectGitHubAccount,
 		Resource: "github-account", Kind: core.KindSingletonForAPI,
-		Scope:       core.ScopeSessionForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
-		RefusalForm: core.RefusalProblem,
-		Going:       goingapi.Declared{LeftOut: "it ends a credential: the person's own link to a GitHub account"},
+		Scope:    core.ScopeSessionForAPI,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
+		Going:    goingapi.Declared{LeftOut: "it ends a credential: the person's own link to a GitHub account"},
 	}
 })

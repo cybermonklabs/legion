@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -105,8 +106,8 @@ var ServerReadFirstLineForTest = func(apiMoveServer *server, arg0 context.Contex
 	return apigoing.ServerReadFirstLineForTest(&apigoing.Server{Server: apiMoveServer.Server}, arg0, arg1, arg2)
 }
 
-var ServerReadGoingRequestForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string) (apigoing.GoingRequest, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingRequest(arg0, arg1)
+var ServerReadGoingRequestForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string, arg2 model.Actor) (apigoing.GoingRequest, error) {
+	return (&apigoing.Server{Server: apiMoveServer.Server}).ReadGoingRequest(arg0, arg1, arg2)
 }
 
 var ServerReadGoingStreamAtForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string, arg2 int, arg3 *time.Time) ([]apiMoveCore.GoingEvent, apigoing.GoingRunState, error) {

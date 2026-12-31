@@ -17,7 +17,6 @@ import (
 )
 
 const runtimeEnvoyPath = "packages/envoy/"
-const runtimeAPIPath = runtimeEnvoyPath + "internal/dispatch/api/"
 
 type runtimeSourceEdit struct {
 	path     ast.Expr
@@ -28,8 +27,9 @@ type runtimeSourceEdit struct {
 func (rw *rewriter) rewriteRuntimeSourceEdits(root, moduleDir string, out fileChanges) error {
 	sources := map[string]*file{}
 	for _, source := range rw.p.files {
-		if _, changed := out[filepath.Join(root, source.name)]; changed {
-			sources[runtimeAPIPath+source.name] = source
+		filename := filepath.Join(packageDir(root, rw.p.home()), source.name)
+		if _, changed := out[filename]; changed {
+			sources[runtimePath(moduleDir, filename)] = source
 		}
 	}
 	if len(sources) == 0 {
@@ -161,11 +161,13 @@ func runtimeSourcePath(expr ast.Expr, allowConst bool) (string, error) {
 	return "", fmt.Errorf("expected a string literal or path constant, got %T", expr)
 }
 
+// runtimePath is how the runtime tests name a file of the module.
+func runtimePath(moduleDir, filename string) string {
+	return runtimeEnvoyPath + filepath.ToSlash(strings.TrimPrefix(filename, moduleDir+string(filepath.Separator)))
+}
+
 func (rw *rewriter) relocateRuntimeSourceEdit(root, moduleDir string, out fileChanges, path string, source *file, edit runtimeSourceEdit, replace func(ast.Expr, string)) (string, error) {
-	targetPath := func(filename string) string {
-		relative := strings.TrimPrefix(filename, moduleDir+string(filepath.Separator))
-		return runtimeEnvoyPath + filepath.ToSlash(relative)
-	}
+	targetPath := func(filename string) string { return runtimePath(moduleDir, filename) }
 	files := map[string][]byte{}
 	for _, d := range rw.p.decls {
 		if d.file != source {
@@ -212,7 +214,7 @@ func (rw *rewriter) relocateRuntimeSourceEdit(root, moduleDir string, out fileCh
 	filename := filepath.Join(packageDir(root, rw.dest[owner]), source.name)
 	target := targetPath(filename)
 	targets = []string{target}
-	part, err := rw.fragment(owner)
+	part, err := rw.fragment(owner, rw.dest[owner])
 	if err != nil {
 		return fail("render anchor %q: %v", old, err)
 	}
@@ -234,7 +236,7 @@ func (rw *rewriter) relocateRuntimeSourceEdit(root, moduleDir string, out fileCh
 		return fail("rewritten anchor %q occurs %d times in the target", newOld, count)
 	}
 	if target != path || newOld != old {
-		if err := rw.rewriteRuntimeReplacement(owner, start, end, edit.new, replace); err != nil {
+		if err := rw.rewriteRuntimeReplacement(owner, start, end, files[target], edit.new, replace); err != nil {
 			return fail("rewrite replacement for %q: %v", old, err)
 		}
 	}
@@ -274,7 +276,9 @@ func runtimeReplacementText(expr ast.Expr, text *strings.Builder, literals *[]ru
 	return fmt.Errorf("expected replacement made of string literals and concatenation, got %T", expr)
 }
 
-func (rw *rewriter) rewriteRuntimeReplacement(owner *decl, start, end int, expr ast.Expr, replace func(ast.Expr, string)) error {
+// rewriteRuntimeReplacement gives the names in a replacement the form that they have in moved, the
+// file that holds the owner after the move.
+func (rw *rewriter) rewriteRuntimeReplacement(owner *decl, start, end int, moved []byte, expr ast.Expr, replace func(ast.Expr, string)) error {
 	var text strings.Builder
 	var literals []runtimeTextLiteral
 	if err := runtimeReplacementText(expr, &text, &literals); err != nil {
@@ -299,16 +303,25 @@ func (rw *rewriter) rewriteRuntimeReplacement(owner *decl, start, end int, expr 
 	}
 	var edits []textEdit
 	var unresolved error
-	rewrite := func(id *ast.Ident, obj types.Object) {
+	rewrite := func(id *ast.Ident, obj types.Object, selected bool) {
 		d := rw.p.declOf(obj)
 		if id.Pos() < from || id.End() > to || d == nil {
 			return
 		}
-		if !isField(obj) && rw.dest[d] != rw.dest[owner] {
-			unresolved = fmt.Errorf("%s belongs to %s, but the replacement belongs to %s", id.Name, rw.dest[d], rw.dest[owner])
-			return
+		name := rw.renamed(obj)
+		// Each Server embeds the one of core, so a selection finds a method of core with no package.
+		if !isField(obj) && rw.dest[d] != rw.dest[owner] && !(selected && rw.dest[d] == "core") {
+			pkg := ""
+			if !selected {
+				pkg = importedAs(moved, rw.packagePath(rw.dest[d]))
+			}
+			if pkg == "" {
+				unresolved = fmt.Errorf("%s goes to %s, which the file of the replacement in %s does not name", id.Name, rw.dest[d], rw.dest[owner])
+				return
+			}
+			name = qualified(pkg, name)
 		}
-		if name := rw.renamed(obj); name != id.Name {
+		if name != id.Name {
 			edits = append(edits, textEdit{pos.Offset(id.Pos()) - start, pos.Offset(id.End()) - start, name})
 		}
 	}
@@ -321,7 +334,7 @@ func (rw *rewriter) rewriteRuntimeReplacement(owner *decl, start, end int, expr 
 			if id, ok := ast.Unparen(n.X).(*ast.Ident); ok && receiver != nil && id.Obj != nil &&
 				pos.Offset(id.Obj.Pos()) == rw.fset.PositionFor(receiver.Pos(), false).Offset {
 				obj, _, _ := types.LookupFieldOrMethod(receiver.Type(), true, rw.p.types, n.Sel.Name)
-				rewrite(n.Sel, obj)
+				rewrite(n.Sel, obj, true)
 			}
 		case *ast.Ident:
 			switch parent := stack[len(stack)-1].(type) {
@@ -333,14 +346,21 @@ func (rw *rewriter) rewriteRuntimeReplacement(owner *decl, start, end int, expr 
 				if parent.Key == n {
 					return true
 				}
+			case *ast.StarExpr:
+				if isReceiver(stack) && n.Name == rw.p.serverName() {
+					if from <= n.Pos() && n.Name != "Server" && rw.dest[owner] != rw.p.home() {
+						edits = append(edits, textEdit{pos.Offset(n.Pos()) - start, pos.Offset(n.End()) - start, "Server"})
+					}
+					return true // the package that takes the method declares its own Server
+				}
 			case *ast.FuncDecl:
 				if parent.Name == n && originalFunc != nil && pos.Offset(parent.Pos()) == rw.fset.PositionFor(originalFunc.Pos(), false).Offset {
-					rewrite(n, rw.p.info.Defs[originalFunc.Name])
+					rewrite(n, rw.p.info.Defs[originalFunc.Name], true)
 					return true
 				}
 			}
 			if n.Obj == nil || n.Obj == parsed.Scope.Lookup(n.Name) {
-				rewrite(n, rw.p.types.Scope().Lookup(n.Name))
+				rewrite(n, rw.p.types.Scope().Lookup(n.Name), false)
 			}
 		}
 		return true
@@ -370,6 +390,32 @@ func (rw *rewriter) rewriteRuntimeReplacement(owner *decl, start, end int, expr 
 		return fmt.Errorf("a rewritten name crosses a replacement string boundary")
 	}
 	return nil
+}
+
+// isReceiver says whether the innermost field on the stack is the receiver of a method.
+func isReceiver(stack []ast.Node) bool {
+	i := slices.IndexFunc(stack, func(node ast.Node) bool { _, ok := node.(*ast.FuncDecl); return ok })
+	if i < 0 || i+1 >= len(stack) {
+		return false
+	}
+	return stack[i+1] == ast.Node(stack[i].(*ast.FuncDecl).Recv)
+}
+
+// importedAs is the name by which a file imports a package, or "" where it does not import it.
+func importedAs(src []byte, path string) string {
+	parsed, err := parser.ParseFile(token.NewFileSet(), "", src, parser.ImportsOnly)
+	if err != nil {
+		return ""
+	}
+	for _, spec := range parsed.Imports {
+		if imported, err := strconv.Unquote(spec.Path.Value); err == nil && imported == path {
+			if spec.Name != nil {
+				return spec.Name.Name
+			}
+			return path[strings.LastIndexByte(path, '/')+1:]
+		}
+	}
+	return ""
 }
 
 func quoteRuntimeSourceEdit(expr ast.Expr, value string) string {

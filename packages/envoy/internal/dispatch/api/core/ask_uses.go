@@ -58,7 +58,11 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 }
 
 func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
-	responds, err := readRespondsTo(ctx, tx, under.Reader, issue, under.RespondsTo, "the ask")
+	return placeAskUnder(ctx, tx, issue, under, askID, at)
+}
+
+func placeAskUnder(ctx context.Context, q store.Queryer, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
+	responds, err := readRespondsTo(ctx, q, under.Reader, issue, under.RespondsTo, "the ask")
 	if err != nil {
 		return nil, err
 	}
@@ -68,11 +72,11 @@ func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, unde
 	} else if err := responds.refuseUnder(address); err != nil {
 		return nil, err
 	}
-	place, err := askUnderPlace(ctx, tx, under.Reader, issue, &address)
+	place, err := askUnderPlace(ctx, q, under.Reader, issue, &address)
 	if err != nil || place == nil {
 		return nil, err
 	}
-	rank, err := treePlaceKey(ctx, tx, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
+	rank, err := treePlaceKey(ctx, q, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
 	if err != nil {
 		return nil, err
 	}

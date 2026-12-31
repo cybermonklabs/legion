@@ -16,7 +16,7 @@ func TestConversationsListTheOwnersNewestFirst(t *testing.T) {
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	first := createTestRun(t, pool, "alice")
-	if err := Stop(ctx, pool, first.ID, "alice", "stopped by its person"); err != nil {
+	if err := Stop(ctx, pool, first.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 		t.Fatal(err)
 	}
 	followUp, err := createRun(ctx, pool, "alice", &first.ID)
@@ -73,7 +73,7 @@ func TestTheWaitingConversationsAreOneForEachWaitingPlanAndReadInTwoStatements(t
 	}
 	first := createTestRun(t, pool, "alice")
 	plan(first, "rejected", "skipped", "ALPHA-1")
-	if err := Stop(ctx, pool, first.ID, "alice", "turned down by its person"); err != nil {
+	if err := Stop(ctx, pool, first.ID, atSignIn("alice"), "turned down by its person"); err != nil {
 		t.Fatal(err)
 	}
 	followUp, err := createRun(ctx, pool, "alice", &first.ID)
@@ -128,11 +128,11 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	run := createTestRun(t, pool, "alice")
-	if err := Stop(ctx, pool, run.ID, "alice", "stopped by its person"); err != nil {
+	if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 		t.Fatal(err)
 	}
 	execTest(t, pool, `update going_runs set created_at = now() - interval '8 days', finished_at = now() - interval '6 days' where id = $1`, run.ID)
-	if _, err := Read(ctx, pool, run.ID, "alice"); err != nil {
+	if _, err := Read(ctx, pool, run.ID, atSignIn("alice")); err != nil {
 		t.Fatalf("read a run whose result was saved six days ago: %v", err)
 	}
 	if listed, _, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 1 {
@@ -146,7 +146,7 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	}
 
 	execTest(t, pool, `update going_runs set finished_at = now() - interval '7 days 1 minute' where id = $1`, run.ID)
-	if _, err := Read(ctx, pool, run.ID, "alice"); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := Read(ctx, pool, run.ID, atSignIn("alice")); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a run whose last turn was saved over seven days ago: %v; want none", err)
 	}
 	if listed, total, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 0 || total != 0 {
@@ -200,7 +200,7 @@ func TestAConversationReadsItsTurnsWithTheirStepsAndFrames(t *testing.T) {
 		t.Fatalf("the queued follow-up = %+v; want no steps or frames", turns[1])
 	}
 
-	if err := Stop(ctx, pool, followUp.ID, "alice", "stopped by its person"); err != nil {
+	if err := Stop(ctx, pool, followUp.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 		t.Fatal(err)
 	}
 	execTest(t, pool, `update going_run_events set data = data || '{"offers":["continue"]}' where run_id = $1 and name = 'end'`, followUp.ID)

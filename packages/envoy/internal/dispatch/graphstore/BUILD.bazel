@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "graphstore",
     srcs = [
@@ -8,6 +10,7 @@ go_library(
         "ask.go",
         "attribute_values.go",
         "attributes.go",
+        "attributes_testhooks.go",
         "author.go",
         "changed_by_run.go",
         "comment.go",

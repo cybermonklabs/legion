@@ -114,9 +114,6 @@ func (d *gatePublishDispatch) ProjectEvent(_ context.Context, project string, id
 func (d *gatePublishDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *gatePublishDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *gatePublishDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
@@ -306,7 +303,11 @@ func TestApprovalPublishesGateOpening(t *testing.T) {
 		gatePublished{Issue: child, Gates: wire(), Open: new(true)})
 	r.apply("new-version", intake.DispatchArtifact{Key: root, ArtifactID: spec,
 		Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 9}})
-	r.wantPublished("new version", r.published(),
+	r.wantPublished("new version", r.published())
+	r.apply("withdraw-approval", intake.DispatchArtifact{Key: root, ArtifactID: spec,
+		Kind: intake.DispatchArtifactChangesRequested, Version: 1, Mark: record.EventMark{Seq: 10},
+		Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
+	r.wantPublished("withdrawn approval", r.published(),
 		gatePublished{Issue: root, Gates: wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: spec, Holds: new(true)}), Open: new(false)},
 		gatePublished{Issue: child, Gates: wire(), Open: new(false)})
 }

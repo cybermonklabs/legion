@@ -531,8 +531,8 @@ test("Board column heads draw each full column's status pill, its rings icon hid
   }
 });
 
-// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads five pages.
-test("The tables, the board, the Inbox's rows and an issue's status draw the card's corner and their words as typed", async ({
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads four pages.
+test("The tables, the board and the Inbox's rows draw the card's corner, and the lanes' headings and an issue's status their words as typed", async ({
   browser,
 }) => {
   const seeded = await seedMatrix();
@@ -562,8 +562,11 @@ test("The tables, the board, the Inbox's rows and an issue's status draw the car
     ).toEqual([]);
 
     await page.goto(`/issues/${seeded.issues.own.key}`);
-    const status = page.locator('[data-list-part="status"]').filter({ hasText: "In progress" });
-    await expect(status.first()).toBeVisible();
+    const status = page.locator('[data-list-form="select-pill"] button');
+    await expect(status).toHaveText("In progress");
+    await expect(status, "the issue's status").toHaveCSS("letter-spacing", "normal");
+    const statuses = page.locator('[data-list-part="status"]');
+    for (const drawn of await statuses.all()) await expect(drawn).toBeVisible();
     expect(
       await designFindings(page, '[data-list-part="status"]', "type"),
       "the issue's status"

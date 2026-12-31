@@ -56,6 +56,8 @@ var forwarders = []helper{
 	{pkg: busPackage, name: "readStreamServed"},
 	{pkg: busPackage, name: "updateStreamAllowingBatches"},
 	{pkg: busPackage, recv: "KeyReader", name: "Get"},
+	{pkg: busPackage, recv: "KeyValue", name: "leaderMessage"},
+	{pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver", recv: "bucket", name: "Get"},
 }
 
 const eventlinePackage = "github.com/sjawhar/envoy/eventline"

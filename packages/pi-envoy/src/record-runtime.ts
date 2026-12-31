@@ -4,13 +4,13 @@ import {
   type KeyedGapNotice,
 } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
-import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
 import { messageFor } from "@legion/envoy-client/errors";
 import { deliveryTarget } from "@legion/envoy-client/host/frame-identity";
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
   createDeliveryCoordinator,
   createStoreHold,
+  createStoreSilence,
   type DeliveryRequest,
 } from "@legion/envoy-client/host/record-delivery";
 import type {
@@ -27,7 +27,12 @@ import type {
 } from "@legion/envoy-client/host/records";
 import { hostRecord } from "@legion/envoy-client/host/records";
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage";
-import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
+import {
+  createFollowWriter,
+  type FollowWriter,
+  type Removal,
+} from "@legion/envoy-client/host/removals";
+import { relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host-records";
@@ -42,6 +47,9 @@ const FIRST_ENTRY = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const
 const RECORDS_PLACE = "Oh My Pi's session journal";
 
 type RuntimeDelivery = Omit<DeliveryRequest<HandledOutcome>, "binding">;
+
+const timesIn = (position: ConsumerDeliverySnapshot): string =>
+  JSON.stringify({ ...position, resume: undefined });
 
 const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
   JSON.stringify([stream_id, sequence]);
@@ -98,8 +106,11 @@ export interface RecordRuntime {
     notice: KeyedGapNotice,
     show: (identity: HandledIdentity, content: string) => Promise<HandledOutcome>
   ): Promise<void>;
-  saveFollows(state: LedgerState): Promise<void>;
+  readonly saveFollows: FollowWriter["save"];
+  readonly claimRemoval: FollowWriter["claim"];
+  saveRemoval(removal: Removal): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
+  timesSaving(): Promise<void> | undefined;
   confirmLateRows(): Promise<void>;
   branchMoved(): void;
   close(): void;
@@ -149,30 +160,13 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     await pause(STORE_RETRY_MS);
   };
-  const silentPeriods: { readonly from: number; readonly until: number }[] = [];
-  let silentFrom: number | undefined;
-  const silentMs = (since: number): number =>
-    silentPeriods.reduce(
-      (total, { from, until }) => total + Math.max(0, until - Math.max(since, from)),
-      0
-    ) + (silentFrom === undefined ? 0 : Math.max(0, Date.now() - Math.max(since, silentFrom)));
+  const silence = createStoreSilence();
   const hold = createStoreHold({
     awaitRetry: waitOut,
-    refused: (answer, askedAt) => {
-      silentFrom = Math.min(silentFrom ?? askedAt, askedAt);
-      for (
-        let previous = silentPeriods.at(-1);
-        previous !== undefined && previous.until >= silentFrom;
-        previous = silentPeriods.at(-1)
-      ) {
-        silentFrom = Math.min(silentFrom, previous.from);
-        silentPeriods.pop();
-      }
-      options.outage.refused(answer, RECORDS_PLACE, silentFrom);
-    },
+    refused: (answer, askedAt) =>
+      options.outage.refused(answer, RECORDS_PLACE, silence.refused(askedAt)),
     answered: () => {
-      if (silentFrom !== undefined) silentPeriods.push({ from: silentFrom, until: Date.now() });
-      silentFrom = undefined;
+      silence.answered();
       options.outage.answered();
     },
   });
@@ -243,15 +237,41 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     hold,
   });
 
+  let isEmptyTopicTold = false;
+  const emptyTopicLeftOut = (): void => {
+    if (isEmptyTopicTold) return;
+    isEmptyTopicTold = true;
+    log("envoy: this session's older Envoy state follows an empty topic; it is left out", {
+      sessionID: binding.sessionId,
+    });
+  };
+
   let stateWrites: Promise<void> = Promise.resolve();
-  const inOrder = (write: () => Promise<void>): Promise<void> => {
+  const inOrder = <T>(write: () => Promise<T>): Promise<T> => {
     const run = stateWrites.then(write);
-    stateWrites = run.catch(() => undefined);
+    stateWrites = run.then(
+      () => undefined,
+      () => undefined
+    );
     return run;
   };
   let position: ConsumerDeliverySnapshot | undefined;
   let savedTimes = "";
-  let follows: LedgerState | undefined;
+  let givenTimes = "";
+  let timesSaving: Promise<void> | undefined;
+  const follows = createFollowWriter({
+    binding,
+    now: Date.now,
+    inOrder,
+    saved: async () => savedFollows(await view()).state,
+    append: (change) => save("follow-change", change),
+    async appendIf(batch, may) {
+      const { kind } = await settled<{ readonly kind: string }>(() =>
+        store.appendIf(binding, batch, may)
+      );
+      return kind === "refused" ? await view() : undefined;
+    },
+  });
 
   return {
     binding,
@@ -259,7 +279,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     async open() {
       try {
         const opened = await opening.ask(
-          () => takeOverRecords(records, Date.now()),
+          () => takeOverRecords(records, Date.now(), emptyTopicLeftOut),
           (work) => untilClosed(work)
         );
         options.outage.answered();
@@ -274,7 +294,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     save,
     complete,
     answering: () => !hold.waiting(),
-    silentMs,
+    silentMs: silence.msSince,
     untilAnswering,
     deliver(request) {
       const closing =
@@ -331,32 +351,37 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       }
       await save("gap", { gapId, effect: outcome.effect, detail: notice.message });
     },
-    saveFollows: (state) =>
-      inOrder(async () => {
-        const change = followChange(follows ?? savedFollows(await view()).state, state);
-        if (change !== undefined) await save("follow-change", change);
-        follows = state;
-      }),
+    saveFollows: follows.save,
+    claimRemoval: follows.claim,
+    saveRemoval: (removal) => inOrder(() => save("removal", removal)),
     savePosition(next) {
       position = next;
-      inOrder(async () => {
+      const saving: Promise<void> = inOrder(async () => {
         const newest = position;
         if (newest === undefined) return;
         position = undefined;
-        const { resume, ...times } = newest;
-        const serialized = JSON.stringify(times);
+        const times = timesIn(newest);
         const { consumer, sequence, ...rest } = relayPosition(newest);
-        const unchanged = resume !== undefined && serialized === savedTimes;
+        const unchanged = newest.resume !== undefined && times === savedTimes;
         await save("relay-position", { consumer, sequence, ...(unchanged ? {} : rest) });
-        savedTimes = serialized;
-      }).catch((error: unknown) => {
-        if (signal.aborted) return;
-        log("envoy: the relay position was not saved", {
-          error: messageFor(error),
-          sessionID: binding.sessionId,
+        savedTimes = times;
+      })
+        .catch((error: unknown) => {
+          if (signal.aborted) return;
+          log("envoy: the relay position was not saved", {
+            error: messageFor(error),
+            sessionID: binding.sessionId,
+          });
+        })
+        .then(() => {
+          if (timesSaving === saving) timesSaving = undefined;
         });
-      });
+      const times = timesIn(next);
+      if (times === givenTimes) return;
+      givenTimes = times;
+      timesSaving = saving;
     },
+    timesSaving: () => timesSaving,
     async confirmLateRows() {
       for (const saved of (await view()).completions) {
         if (saved.outcome.kind !== "stop-not-known" || saved.displayEffect !== undefined) continue;

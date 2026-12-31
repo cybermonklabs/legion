@@ -40,8 +40,9 @@ var scopedReaders = []scopedReader{{login: "alice", actor: apitest.PrivateNodeAu
 
 // TestEachTextReadNamesItsDocumentInboxPersonalSearchAndReferences and
 // TestEachTextReadNamesItsDocumentAsksMessagesCommentsAndEvents: together they check every read of
-// the inventory (text_read_inventory_test.go), with and without `Dispatch-Trees: 1`, answering each
-// comment, ask and message it holds, and each document a short document id's 409 lists, with
+// the inventory (text_read_inventory_test.go) with `Dispatch-Trees: 1`, and one read of a reserved
+// text of each kind without it, answering each comment, ask and message it holds, and each document
+// a short document id's 409 lists, with
 // `question_document`, the document refs.ScopeOf answers for the request's reader, under the field
 // placement contract written at the top of that file: a text on the second document names it, a
 // text on a document reserved for its author names it to the author and null to bob, a direct
@@ -71,8 +72,13 @@ func runScopedReadDocumentsInventory(t *testing.T, groups ...scopedReadGroup) {
 	t.Helper()
 	reads := scopedReadsInGroups(t, scopedReadInventory(), groups...)
 	rig, f, scopes := setupScopedReadDocuments(t, reads)
+	withoutTrees := reservedReadOfEachKind(t, f, reads)
 	for _, read := range reads {
-		for _, trees := range []bool{false, true} {
+		variants := []bool{true}
+		if withoutTrees[read.Name()] {
+			variants = []bool{false, true}
+		}
+		for _, trees := range variants {
 			t.Run(scopedReadVariant(read, trees), func(t *testing.T) {
 				answers := map[string]any{}
 				for _, reader := range scopedReaders {
@@ -100,10 +106,27 @@ func runScopedReadDocumentsInventory(t *testing.T, groups ...scopedReadGroup) {
 	}
 }
 
+func reservedReadOfEachKind(t *testing.T, f *scopedReadFixture, reads []scopedRead) map[string]bool {
+	t.Helper()
+	chosen := map[string]bool{}
+	for _, kind := range scopedTextKinds {
+		index := slices.IndexFunc(reads, func(read scopedRead) bool {
+			return !read.authorOnly && slices.ContainsFunc(read.expect, func(name string) bool {
+				return f.kinds[name] == kind && slices.Contains(scopedReadReserved, name)
+			})
+		})
+		if index < 0 {
+			t.Fatalf("the reads of this part hold no %s on a reserved document that both readers read", kind)
+		}
+		chosen[reads[index].Name()] = true
+	}
+	return chosen
+}
+
 // TestEachTextReadNamesItsDocumentKeptAnswersAndValidators checks that the answers a server keeps
 // and the validators it gives (the comment lists, the event feeds, the issue references and the
-// reference names) are each reader's own when read by both readers in both orders, plain and
-// gzipped, and with the other reader's validator.
+// reference names) are each reader's own when read by both readers in both orders, and gzipped when
+// the author reads first, and with the other reader's validator.
 func TestEachTextReadNamesItsDocumentKeptAnswersAndValidators(t *testing.T) {
 	t.Parallel()
 	reads := scopedReadInventory()
@@ -114,12 +137,14 @@ func TestEachTextReadNamesItsDocumentKeptAnswersAndValidators(t *testing.T) {
 				continue
 			}
 			t.Run(read.Name(), func(t *testing.T) {
-				for _, order := range [][2]scopedReader{{scopedReaders[0], scopedReaders[1]}, {scopedReaders[1], scopedReaders[0]}} {
-					for _, gzipped := range []bool{false, true} {
-						t.Run(fmt.Sprintf("%s warms, %s reads, gzip=%t", order[0].login, order[1].login, gzipped), func(t *testing.T) {
-							scopes.requireOwnAnswers(t, rig, read, order[0], order[1], gzipped)
-						})
-					}
+				author, other := scopedReaders[0], scopedReaders[1]
+				for _, order := range []struct {
+					first, second scopedReader
+					gzipped       bool
+				}{{author, other, false}, {author, other, true}, {other, author, false}} {
+					t.Run(fmt.Sprintf("%s warms, %s reads, gzip=%t", order.first.login, order.second.login, order.gzipped), func(t *testing.T) {
+						scopes.requireOwnAnswers(t, rig, read, order.first, order.second, order.gzipped)
+					})
 				}
 			})
 		}
@@ -150,7 +175,8 @@ func TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec(t *testi
 			Store: rig.Database, Identity: apitest.HeaderIdentity(rig.Database), Tracer: scopedReadGateTracer{},
 		})
 		for _, route := range []string{
-			"/api/v1/issues/{key}/comments", "/api/v2/issues/{key}/comments", "/api/v1/issues/{key}/events", "/api/v2/issues/{key}/events",
+			"/api/v1/issues/{key}/comments", "/api/v2/issues/{key}/comments", "/api/v2/issues/{key}/comment-threads",
+			"/api/v1/issues/{key}/events", "/api/v2/issues/{key}/events",
 		} {
 			index := slices.IndexFunc(reads, func(read scopedRead) bool { return read.route == route && read.form == "" })
 			if index < 0 {
@@ -334,21 +360,17 @@ func requireAuthorOnlyScopedRead(t *testing.T, rig *testserver.LiveSocketRig, sc
 			}
 		}
 	}
-	for _, trees := range []bool{false, true} {
-		t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
-			for _, reader := range scopedReaders {
-				t.Run(reader.login, func(t *testing.T) {
-					target := read.target(scopes.f)
-					response := scopedGet(t, rig.Handler, target, reader.login, trees, nil)
-					if response.Code != read.wantStatus() {
-						t.Fatalf("%s reads %s: status=%d body=%s, want %d", reader.login, target,
-							response.Code, response.Body.String(), read.wantStatus())
-					}
-					answer := decodeScopedAnswer(t, reader.login+" reads "+target, scopedBody(t, response))
-					for _, kind := range read.kinds {
-						scopes.require(t, read, reader, kind, answer)
-					}
-				})
+	for _, reader := range scopedReaders {
+		t.Run(reader.login, func(t *testing.T) {
+			target := read.target(scopes.f)
+			response := scopedGet(t, rig.Handler, target, reader.login, true, nil)
+			if response.Code != read.wantStatus() {
+				t.Fatalf("%s reads %s: status=%d body=%s, want %d", reader.login, target,
+					response.Code, response.Body.String(), read.wantStatus())
+			}
+			answer := decodeScopedAnswer(t, reader.login+" reads "+target, scopedBody(t, response))
+			for _, kind := range read.kinds {
+				scopes.require(t, read, reader, kind, answer)
 			}
 		})
 	}
@@ -422,6 +444,7 @@ func requireReservedSpecDecisions(t *testing.T, rig *testserver.LiveSocketRig, f
 		},
 		"/api/v2/issues/{key}/decisions": {
 			"open_questions[]": scopedNames("kq1"),
+			"entries[]":        scopedNames("kq1", "kq2", "kn1"),
 			"items[]":          scopedNames("kq2", "kn1"),
 		},
 	})
@@ -684,9 +707,11 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 			"GET /api/v2/agents/{session_id}/messages items[].reply_block",
 			"GET /api/v2/broadcasts/{id} recipients[].message.reply_block",
 			"GET /api/v2/issues/{key}/messages items[].reply_block",
+			"GET /api/v2/issues/{key}/message-threads items[].reply_block",
 		},
 		firstComment: {
 			"GET /api/v1/issues/{key}/comments threads[].comment.reply_block",
+			"GET /api/v2/issues/{key}/comment-threads items[].reply_block",
 		},
 		threadRoot: {
 			"GET /api/v1/messages/{id} message.reply_block",

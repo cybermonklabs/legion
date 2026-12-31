@@ -451,6 +451,25 @@ func TestStateEventsGolden(t *testing.T) {
 					ApprovedMark: record.EventMark{Seq: 3, At: r.now}})
 			})
 		}},
+		{"the root starts a step of a role its plan defines", func(t *testing.T) {
+			root.Awaiting = nil
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				version := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 1, ArtifactID: "artifact-legion-1-plan",
+					Source: record.PlanSourceOwner, GivenBy: architect.Token, GivenAt: r.now}
+				task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: version.Version,
+					BlockText: "Check the widget.", State: record.TaskWaiting}
+				step := record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: task.Task, Position: 1, Role: string(stepChecker), Type: "testing"}
+				if err := r.scoped.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, []record.PlanStep{step})); err != nil {
+					return err
+				}
+				if err := r.scoped.PutPlanRoles(ctx, tx, root.Key, root.Generation, version.Version, []record.PlanRole{{Issue: root.Key,
+					Generation: root.Generation, PlanVersion: version.Version, Role: step.Role, Type: step.Type, Prompt: "# Checker"}}); err != nil {
+					return err
+				}
+				_, err := seedIssueAt(ctx, tx, r.scoped, root, phase.Step)
+				return err
+			})
+		}},
 	}
 	var golden stateEventsGolden
 	for i, step := range steps {

@@ -75,6 +75,13 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				}
 			},
 		},
+		"ENVOY_MESSAGE_ID_KEY_FILE": {
+			inMode: signInEnvironment,
+			outOfMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(map[string]string{"DISPATCH_NATS_DISABLED": "1"}, o))
+			},
+			alwaysRead: true,
+		},
 		"NATS_SERVICE_TOKEN_FILE": {
 			inMode: signInEnvironment,
 			outOfMode: func(o map[string]string) map[string]string {

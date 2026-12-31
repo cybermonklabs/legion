@@ -40,9 +40,11 @@ type SearchParameters struct {
 	KeywordsOnly   bool        `json:"-" dispatch:"private"`
 	WaitForMeaning bool        `json:"-" dispatch:"private"`
 	Trees          bool        `json:"-" dispatch:"private"`
+	VectorArms     bool        `json:"-" dispatch:"private"`
 	Display        bool        `json:"-" dispatch:"private"`
 	ownKeys        []string
 	stopWordsOnly  bool
+	hiddenProject  bool
 	Reading        *searchReading      `json:"-" dispatch:"private"`
 	Engine         *searchEngine       `json:"-" dispatch:"private"`
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`

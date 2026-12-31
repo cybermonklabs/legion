@@ -85,7 +85,8 @@ Each does these steps, in order:
    The digest is the SHA-256 of the control's JSON: its op, generation, id and evidence.
    It refuses, and publishes nothing, where generation `<N>` is recorded with another digest, where `<N>` is not the latest generation plus one, where the op does not follow the latest control, or where another control holds the id.
 
-3. It publishes the control under the message id `lane-control:<N>:<id>`.
+3. It publishes the control under the logical id `lane-control:<N>:<id>`.
+   With `ENVOY_MESSAGE_ID_KEY_FILE` set, the stored `Nats-Msg-Id` is derived from that logical id with the shared key.
 
 4. It waits, for up to `--wait` (2 minutes when not given), for the intake's verdict, which it reads from `ci_lane_controls` and `ci_event_parked`.
    Generation `<N>` recorded with this request's digest exits 0.

@@ -96,10 +96,7 @@ func (r *runner) took(id string) {
 		r.work = t
 	}
 	t.took = append(t.took, id)
-	if t.message != "" && !t.looking {
-		t.looking = true
-		r.watchers.Go(func() { r.watchPrompt(t) })
-	}
+	r.watchForPrompt(t)
 }
 
 func (r *runner) prompted() *turn {
@@ -144,7 +141,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEarly(t)
-	t.ending = r.ending(t, response, failure)
+	t.ending, t.reason = r.ending(t, response, failure), response.StopReason
 	if !t.resulted && t.ending.Reason != launcherwire.EndReasonInterrupted {
 		r.calls = nil
 	}
@@ -266,6 +263,10 @@ func (r *runner) saveNext() (more bool, err error) {
 	}
 	t := r.turn
 	over := t != nil && t.ending != nil
+	if over && !t.told {
+		t.told = true
+		r.hub.TurnEnded(t.id, t.messageID(), t.stopReason())
+	}
 	r.mu.Unlock()
 	if !over {
 		return false, nil
@@ -281,6 +282,7 @@ func (r *runner) saveStart(t *turn) error {
 	}
 	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
 	r.turn = t
+	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()
 	return nil
 }
@@ -293,7 +295,7 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	ending := *t.ending
 	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
-		ending.NextTry = r.nextTry(ending.Error)
+		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {

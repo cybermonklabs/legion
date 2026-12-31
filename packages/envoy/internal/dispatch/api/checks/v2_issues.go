@@ -27,7 +27,10 @@ const (
 
 type issueChecksV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	At             string `query:"at"`
+	At             string  `query:"at"`
+	Results        string  `query:"results" enum:"standing"`
+	Comparisons    string  `query:"comparisons" enum:"none"`
+	Check          *string `query:"check"`
 }
 
 type checkV2 struct {
@@ -57,12 +60,24 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueChecksV2Query](r)
+	view := core.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true}
+	if query.Check != nil {
+		view.Check = *query.Check
+		if view.Standing || view.Check == "" {
+			core.WriteError(w, r, apicode.InvalidQuery, "give either results=standing or one nonempty check")
+			return
+		}
+	}
+	if view.NoComparisons && !view.Standing {
+		core.WriteError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
+		return
+	}
 	if query.At != core.NoCommitNamed && !commitid.Valid(query.At) {
 		core.WriteError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, core.ResultsView{QueueWriters: true})
+	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

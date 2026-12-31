@@ -51,6 +51,7 @@ go_test(
         "ci_store_first_test.go",
         "config_test.go",
         "github_body_copy_test.go",
+        "github_body_cut_test.go",
         "github_body_projection_test.go",
         "github_body_test.go",
         "github_delivery_key_test.go",

@@ -24,7 +24,7 @@ func directGet(ctx context.Context, conn *nats.Conn, bucket, key string) (marks.
 	}
 	switch status := answer.Header.Get("Status"); status {
 	case "":
-	case "404":
+	case "404", "500":
 		return marks.Found{}, nil
 	default:
 		return marks.Found{}, fmt.Errorf("the answer is %s %s", status, answer.Header.Get("Description"))

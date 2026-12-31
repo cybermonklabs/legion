@@ -320,7 +320,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("message", event.payload.id, event.issue_key, event.question_document)
+            textSourceOf(
+              "message",
+              event.payload.id,
+              event.issue_key,
+              event.question_document,
+              event.actor.kind
+            )
           ),
         ]
       );

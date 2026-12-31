@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -19,6 +20,26 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
+
+const roomSyncMembersStatement = `
+	select application_name from pg_stat_activity
+	where datname = current_database() and application_name like '` + ListenerApplicationPrefix + `%'
+	order by application_name`
+
+func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
+	rows, err := q.Query(ctx, roomSyncMembersStatement)
+	if err != nil {
+		return nil, fmt.Errorf("read the room-sync members: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the room-sync members: %w", err)
+	}
+	for index, name := range names {
+		names[index] = strings.TrimPrefix(name, ListenerApplicationPrefix)
+	}
+	return names, nil
+}
 
 func newListenerHub(service *Service) *pglisten.Hub {
 	return &pglisten.Hub{

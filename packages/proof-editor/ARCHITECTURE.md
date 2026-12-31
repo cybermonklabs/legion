@@ -76,7 +76,18 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols` and `@milkdown/*`) use one range per package from the root `package.json`'s `catalog`.
   Every workspace declares those packages with `catalog:`.
 
+- The host can request a reconnect when a document's window gains focus, so a waiting retry or a socket that stopped answering cannot leave a rebuilt document stale.
+  The transport keeps ownership of the socket and pending edits: with no socket open or handshaking it dials at once while retries are wanted.
+  A focus replaces a socket at once where its time is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
+  A handshake has ten seconds from its dial.
+  The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to eighty seconds, until an admission puts ten seconds back.
+  A socket that opened has five seconds from then to send its first message, and any message ends that limit.
+  The server sends its `SyncStep1` as it accepts the socket, ahead of the document, so this limit cuts off no document on its way, and a focus leaves an admitted socket alone until its document is there.
+  It asks an admitted and synced socket one question, and replaces it only when nothing arrives in two seconds, because each needless redial makes the server settle the document of its last page and hides the reader's cursor from others.
+  A replacement keeps the document, awareness and pending edits, takes the old socket's listeners off first, ignores what that socket still reports, and leaves the random retry as fallback.
+
 - No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
+  A copy of the whole document that shares no client with the document is set aside, since it would add the old text a second time (`ofAnotherHistory`, `src/parking.ts`).
   Rows are keyed by the document's id behind `"\u0001"`, out of the reach of an older build's tab, which deletes rows in `[id] .. [id, []]`; this build reads both forms.
   A row records the count of the document's deletes and the signed-in login, and a row of another login is neither restored nor counted.
   A store keeps the count it reports after every stored and acknowledged row in memory (`src/pending-count.ts`), from one read of the document's rows, and changes it with its own records and clears, so a keystroke reads no row.
@@ -87,6 +98,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - A page that waits for its document gives up a connection that brought no whole message for 30 seconds, and waits twice as long on each one after that, up to five minutes (`src/transport.ts`).
   What a page missed comes in one message, so the longest wait stays above the time that the server allows for one message (`peerWriteTimeout` in `packages/envoy/internal/dispatch/docs/write_queue.go`).
   The first wait stays short, because a connection that died without a close looks the same as a slow one.
+  A connection that a focus replaced lengthens no later wait.
 
 - The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
   a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
@@ -109,6 +121,15 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   A browser with no IndexedDB holds each such edit in the page's memory instead, as a row of its document beside the rows the page types (`keepUnloadRowInMemory`):
   the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
   An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
+
+- A host that builds an editor again takes the cursor's place from the old construction (`cursorPlace`) before that goes, and gives it to the new one with each batch that it draws (`onBatch`), or to its handle (`returnCursor`).
+  The answer says that the cursor is back, that its place is gone, or that the text does not take it yet, because its block is still to be drawn or the text is only read.
+  While the text is being drawn there is no binding of y-prosemirror's own, so the place is read and found by the mapping that the build keeps of the blocks that it has drawn (`src/progressive-build.ts`).
+  The place is a pair of Yjs relative positions with the id of the block at each (`src/cursor-place.ts`): a number would point elsewhere once others have written, and an upload writes other blocks into the elements that are there, so that a position alone can stand in another block.
+  For a selected node the place names the node itself, because the position before a picture that follows a word names the end of that word, which stays where the picture is deleted.
+  A selection comes back only as what it was, a block as that block, cells as cells and the whole document while nothing stands before or after what was selected.
+  Else, and where its block is deleted or never reached the new copy, the place is gone, and the editor takes no focus.
+  The editor takes the focus before the selection, because ProseMirror scrolls to no selection in an editor without it.
 
 ## Build and deploy
 

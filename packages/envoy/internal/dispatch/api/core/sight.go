@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -95,6 +96,14 @@ func ListedCredential(ctx context.Context, caller string) access.Credential {
 func ViewerHidesRows(ctx context.Context) bool {
 	viewer, held := ViewerFrom(ctx)
 	return held && !access.SeesEveryRow(viewer)
+}
+
+func HeldStatement(ctx context.Context, every, held string, args ...any) (string, []any) {
+	viewer, named := ViewerFrom(ctx)
+	if !named || access.SeesEveryRow(viewer) {
+		return every, args
+	}
+	return held, append(args, access.VisibilityArgument(viewer))
 }
 
 func ProjectSeen(ctx context.Context) func(project string) bool {
@@ -213,6 +222,15 @@ func MissesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (b
 		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
 	}
 	return !every, nil
+}
+
+// CallerMissesProject is MissesProject of the request's caller.
+func CallerMissesProject(ctx context.Context, q store.Queryer) (bool, error) {
+	if !ViewerHidesRows(ctx) {
+		return false, nil
+	}
+	viewer, _ := ViewerFrom(ctx)
+	return MissesProject(ctx, q, viewer)
 }
 
 func SpecFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []SpecFormFinding, list SpecFormList) (*string, []SpecFormFinding, SpecFormList, error) {
@@ -485,4 +503,15 @@ func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pat
 		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
 	}
 	return ScanSeen(row, "the "+read.noun+" "+value)
+}
+
+// ReadsRow reports whether the request's viewer may read the row that path names. While no project
+// is private, a full member may, whether or not the row exists.
+func (s *Server) ReadsRow(ctx context.Context, of ProjectPathForAPI, path PathValues) (bool, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || access.SeesEveryRow(viewer) {
+		return err == nil, err
+	}
+	_, reads, err := ReadSightRow(asof.WithoutCut(ctx), s.Deps.Store.Pool, of, path, viewer)
+	return reads, err
 }

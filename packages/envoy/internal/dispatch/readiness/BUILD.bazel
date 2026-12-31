@@ -1,8 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "readiness",
-    srcs = ["readiness.go"],
+    srcs = [
+        "nohooks.go",
+        "readiness.go",
+        "testhooks.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/readiness",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

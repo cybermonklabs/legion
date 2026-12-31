@@ -258,7 +258,7 @@ func TestThePublishPathReadsEachTextItsEventsCarryOnce(t *testing.T) {
 	reader := api.ServerReadDisplayTreesForTest(served, context.Background(), true)
 	core.AttachEventTreesForTest(events, reader)
 	reader.Resolve()
-	wantTree := pmdoc.DisplayJSON(body, pmdoc.DisplayBody)
+	wantTree := pmdoc.DisplayJSONWithout(body, pmdoc.DisplayBody, nil)
 	for _, event := range events[1:3] {
 		if tree := event.Trees["payload.body"]; !bytes.Equal(tree, wantTree) {
 			t.Errorf("%s carries the body tree\n\t%s\nwant\n\t%s", event.Type, tree, wantTree)

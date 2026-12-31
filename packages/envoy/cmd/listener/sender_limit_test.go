@@ -427,6 +427,7 @@ type limitedAnswer struct {
 	Burst             int    `json:"burst"`
 	EventID           string `json:"event_id"`
 	Holder            string `json:"holder"`
+	Recipient         string `json:"recipient"`
 	Kept              bool   `json:"kept"`
 	Duplicate         bool   `json:"duplicate"`
 }

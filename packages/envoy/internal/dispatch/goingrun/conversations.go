@@ -60,7 +60,7 @@ const WaitingPlansOf = `
 		select n.run_id, n.plan, n.version from going_plans n where n.run_id = r.id order by n.plan desc limit 1
 	) p
 	where r.author_login = $1 and r.state = 'waiting'
-	  and ` + keptRun + `$2)`
+	  and ` + keptWindow + `$2)`
 
 const (
 	planChanges = `(select count(*)::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan)`

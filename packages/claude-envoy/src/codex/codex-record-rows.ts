@@ -78,6 +78,7 @@ interface ReadRollout {
   readonly inputs: ShownInput[]
   readonly turn: CodexTurn | undefined
   readonly calls: Set<string>
+  readonly begunTurn: unknown
   readonly endedTurns: Set<unknown>
 }
 
@@ -168,7 +169,7 @@ export function createCodexRecordRows(options: {
     const grown =
       known !== undefined &&
       known.firstUnread === undefined &&
-      stamp.size >= known.complete &&
+      stamp.size > known.stamp.size &&
       (await readExactly(file, known.complete - known.anchor.length, known.anchor.length)).equals(
         known.anchor,
       )
@@ -184,6 +185,7 @@ export function createCodexRecordRows(options: {
     const endedTurns = grown?.endedTurns ?? new Set<unknown>()
     let head = grown?.head
     let turn = grown?.turn
+    let begunTurn = grown?.begunTurn
     let firstUnread: number | undefined
     let start = 0
     for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, start)) {
@@ -197,9 +199,15 @@ export function createCodexRecordRows(options: {
         if (from + start === 0) head = rolloutHead(row)
         const at = Date.parse(String(row["timestamp"]))
         const state = turnState(row)
-        if (state !== undefined) turn = { state, at: Number.isFinite(at) ? at : 0 }
-        if (state === "ended" || state === "interrupted")
-          endedTurns.add(jsonObject(row["payload"])?.["turn_id"])
+        if (state !== undefined) {
+          turn = { state, at: Number.isFinite(at) ? at : 0 }
+          const turnId = jsonObject(row["payload"])?.["turn_id"]
+          if (state !== "running") endedTurns.add(turnId)
+          else if (begunTurn !== turnId) {
+            endedTurns.add(begunTurn)
+            begunTurn = turnId
+          }
+        }
         const call = callId(row)
         if (call !== undefined) calls.add(call)
         for (const shown of shownInputs(row)) {
@@ -243,6 +251,7 @@ export function createCodexRecordRows(options: {
       inputs,
       turn,
       calls,
+      begunTurn,
       endedTurns,
     }
     rollout.content = content
@@ -341,8 +350,14 @@ export function createCodexRecordRows(options: {
       const end = base?.endByteOffset ?? content.complete
       through.set(rollout, Math.max(end, through.get(rollout) ?? 0))
       const next = content.head?.base
-      if (next === undefined) {
-        if (content.firstUnread === 0) isCut = true
+      if (next === "unreadable" && rollout.owner === options.thread) {
+        throw new Error("a Codex rollout names a history it cannot go on from")
+      }
+      if (next === undefined || next === "unreadable") {
+        if (next === "unreadable" || content.firstUnread === 0) {
+          isCut = true
+          sourceReads.tellDamaged(rollout.path)
+        }
         return
       }
       const [latest = rollout] = successors
@@ -396,7 +411,10 @@ export function createCodexRecordRows(options: {
     const isOnlyThread = options.thread === binding.sessionId
     const lost = missing.find((row) => {
       const file = rolloutFile(row)
-      return isRolloutOf(file, options.thread) || (!isCut && (isOnlyThread || present.has(file)))
+      if (isRolloutOf(file, options.thread)) return true
+      if (!isCut && isOnlyThread) return true
+      const isBehindTheCut = isCut && !options.threads().some((thread) => isRolloutOf(file, thread))
+      return present.has(file) && !isBehindTheCut
     })
     if (lost === undefined) return shown
     const path = present.get(rolloutFile(lost))
@@ -440,13 +458,15 @@ export function createCodexRecordRows(options: {
     return new Map([...shown].map(([key, { at }]) => [key, at]))
   }
 
+  const rolloutsOf = (thread: string): readonly HeldRollout[] =>
+    [...held.values()]
+      .filter(({ owner }) => owner === thread)
+      .sort((left, right) => (basename(left.path) < basename(right.path) ? -1 : 1))
+
   async function latestTurn(thread: string): Promise<CodexTurn | undefined> {
     if (closed) throw new Error("the Codex session has let go of its rollouts")
     await placeOwn()
-    const newest = [...held.values()]
-      .filter(({ owner, placed }) => placed && owner === thread)
-      .sort((left, right) => (basename(left.path) < basename(right.path) ? -1 : 1))
-      .at(-1)
+    const newest = rolloutsOf(thread).findLast(({ placed }) => placed)
     return newest === undefined ? undefined : (await contentOf(newest)).turn
   }
 
@@ -456,10 +476,13 @@ export function createCodexRecordRows(options: {
   ): Promise<ReadonlySet<string> | undefined> {
     if (closed) throw new Error("the Codex session has let go of its rollouts")
     await placeOwn()
-    for (const rollout of held.values()) {
-      if (rollout.owner !== thread) continue
-      const { calls, endedTurns } = await contentOf(rollout)
+    let begun: ReadRollout | undefined
+    for (const rollout of rolloutsOf(thread)) {
+      const content = await contentOf(rollout)
+      const { begunTurn, calls, endedTurns } = content
       if (endedTurns.has(turnId)) return calls
+      if (begunTurn === turnId) begun = content
+      else if (begunTurn !== undefined && begun !== undefined) return begun.calls
     }
     return undefined
   }

@@ -55,6 +55,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.AskListSourceMalformed, Code: apicode.InvalidQuery},
 		),
-		RefusalForm: core.RefusalProblem,
 	}
 })

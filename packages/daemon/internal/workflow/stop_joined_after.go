@@ -167,25 +167,27 @@ type stopPlace struct {
 func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, error) {
 	var place stopPlace
 	for i, raw := range log {
-		var event struct {
-			ID      int64  `json:"id"`
-			Type    string `json:"type"`
-			Payload struct {
-				Changed []string        `json:"changed"`
-				Parent  json.RawMessage `json:"parent"`
-			} `json:"payload"`
-		}
+		var event dispatch.Event
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return stopPlace{}, fmt.Errorf("read event %d of %d of %s for its place at a stop: %w", i+1, len(log), key, err)
 		}
+		if !intake.IsIssueEvent(event.Type) {
+			continue
+		}
+		var issue struct {
+			Changed []string        `json:"changed"`
+			Parent  json.RawMessage `json:"parent"`
+		}
+		if err := json.Unmarshal(event.Payload, &issue); err != nil {
+			return stopPlace{}, fmt.Errorf("read event %d of %d of %s for its place at a stop: %w", i+1, len(log), key, err)
+		}
 		switch {
-		case !intake.IsIssueEvent(event.Type):
 		case event.ID > move:
 			place.createdAfter = place.createdAfter || event.Type == "issue.created"
-			place.movedAfter = place.movedAfter || slices.Contains(event.Payload.Changed, "parent")
-		case event.ID > place.at && len(event.Payload.Parent) != 0:
+			place.movedAfter = place.movedAfter || slices.Contains(issue.Changed, "parent")
+		case event.ID > place.at && len(issue.Parent) != 0:
 			var parent *string
-			if err := json.Unmarshal(event.Payload.Parent, &parent); err != nil {
+			if err := json.Unmarshal(issue.Parent, &parent); err != nil {
 				return stopPlace{}, fmt.Errorf("read the parent in event %d of %d of %s for its place at a stop: %w", i+1, len(log), key, err)
 			}
 			place.known, place.at, place.parent = true, event.ID, ""

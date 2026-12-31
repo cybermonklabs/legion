@@ -309,7 +309,10 @@ go_tagged_test(
     env = {"LEGION_TEST_NATS_HUB_IMAGE": IMAGE_TAGS[_HUB_IMAGE]},
     images = [_HUB_IMAGE],
     tag = "natslive",
-    tags = ["requires-docker"],
+    tags = [
+        "exclusive",
+        "requires-docker",
+    ],
 )
 
 # keep

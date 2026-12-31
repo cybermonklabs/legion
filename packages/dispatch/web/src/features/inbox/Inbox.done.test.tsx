@@ -7,6 +7,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressWithoutConnection } from "../../__tests__/held-press";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAgreements,
@@ -61,6 +63,8 @@ import {
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
 import { answeredReferenceRoute } from "./list-row";
 import { clearReplyDraft } from "./reply-drafts";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1401,6 +1405,47 @@ test("Show more reads the next page of answers and draws it", async () => {
   }
 });
 
+test("Show more pressed without a connection hands the focus on once the last page is in", async () => {
+  const widthWas = widenToReadingPane();
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  const firstPage = Array.from({ length: 50 }, (_, index) =>
+    answerEntry({
+      ask_id: `ask-${index}`,
+      at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
+      event_id: 1000 + index,
+    })
+  );
+  const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
+  listMyAnswers.mockImplementation(async ({ offset }) =>
+    offset === 0
+      ? answersPage(firstPage, 51, 0)
+      : answersPage(
+          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+          51,
+          50
+        )
+  );
+  const { unmount } = renderInbox("/?show=done", { main: true });
+  try {
+    const more = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-inbox-show-more="done"]');
+      if (found === null) throw new Error("no Show more");
+      return found;
+    });
+    await pressWithoutConnection(userEvent.setup(), more, "Show more");
+    await waitFor(() => expect(more).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("separator", { name: "Resize the list" })).toHaveFocus();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 test("Done with nothing in it says what comes here", async () => {
   doneReads({ answers: () => answersPage([]) });
   const { unmount } = renderInbox("/?show=done");
@@ -1653,6 +1698,97 @@ test.each(
     } finally {
       onlineManager.setOnline(true);
       unmount();
+      widthWas();
+    }
+  }
+);
+
+test.each(["answers", "dismissed threads"] as const)(
+  "Retry of the %s in Done, pressed without a connection, can be pressed again when its read fails too",
+  async (list) => {
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
+    try {
+      await waitFor(() => expect(pages.listed()).toBe("51"));
+      pages.state.first = "down";
+      await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
+      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      const retry = within(pages.line() as HTMLElement).getByRole("button", { name: "Retry" });
+      act(() => {
+        onlineManager.setOnline(false);
+        retry.focus();
+      });
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
+      expect(pages.line()).toHaveTextContent("Dispatch is down");
+      expect(document.activeElement).toBe(retry);
+
+      pages.state.first = "loads";
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => expect(pages.line()).toBeNull());
+    } finally {
+      onlineManager.setOnline(true);
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test("Done narrowed to one agent says nothing of a failed refresh of the answers, their Agree marks and the dismissed threads, which it does not list", async () => {
+  const widthWas = widenToReadingPane();
+  const pages = donePages("answers");
+  let shown = renderInbox("/?show=done");
+  const client = shown.queryClient;
+  const lines = () =>
+    document.querySelectorAll(
+      "[data-done-answers-failed], [data-done-dismissed-failed], [data-done-marks-failed]"
+    ).length;
+  try {
+    await waitFor(() => expect(pages.listed()).toBe("51"));
+    spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+      if (input?.state !== "dismissed") return dismissedPage([]);
+      throw new Error("Dispatch is down");
+    });
+    spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
+    pages.state.first = "down";
+    await act(() => client.invalidateQueries());
+    await waitFor(() => expect(lines()).toBe(3));
+    shown.unmount();
+
+    shown = renderInbox("/?show=done&agent=session-1", { client });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(document.querySelector("[data-inbox-row]")).toBeNull();
+    expect(lines()).toBe(0);
+  } finally {
+    shown.unmount();
+    widthWas();
+  }
+});
+
+test.each(["answers", "dismissed threads"] as const)(
+  "Done narrowed to one agent offers no next page of the %s, which it does not list",
+  async (list) => {
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    let shown = renderInbox("/?show=done");
+    const client = shown.queryClient;
+    try {
+      await waitFor(() => expect(pages.listed()).toBe("51"));
+      expect(screen.getByRole("button", { name: "Show more" })).toBeVisible();
+      shown.unmount();
+
+      shown = renderInbox("/?show=done&agent=session-1", { client });
+      const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+      expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+      expect(emptyState).toHaveTextContent("Nothing matches these filters");
+      expect(within(emptyState).getByRole("button", { name: "Clear filters" })).toBeVisible();
+    } finally {
+      shown.unmount();
       widthWas();
     }
   }

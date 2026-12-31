@@ -335,12 +335,12 @@ func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 	marker := func(identity string) string { return "\n\n" + intake.AnswerMarker + ids[identity] + " -->" }
 	agent := map[string]any{"kind": "session", "id": "ses_tester"}
 	want := []request{
-		{"POST", "/api/v1/messages/m-1/reply", map[string]any{"actor": agent, "attempt": float64(1), "body": "Plum, from Why?" + marker("dispatch:m-1")}},
-		{"POST", "/api/v1/messages/m-page/reply", map[string]any{"actor": agent, "attempt": float64(3), "body": "Plum, from Hi?" + marker("dispatch:m-page")}},
-		{"POST", "/api/v1/comments/c-1/reply", map[string]any{"actor": agent, "attempt": float64(2), "target": "role:" + string(testerToken),
+		{"POST", "/api/v2/messages/m-1/replies", map[string]any{"actor": agent, "attempt": float64(1), "body": "Plum, from Why?" + marker("dispatch:m-1")}},
+		{"POST", "/api/v2/messages/m-page/replies", map[string]any{"actor": agent, "attempt": float64(3), "body": "Plum, from Hi?" + marker("dispatch:m-page")}},
+		{"POST", "/api/v2/comments/c-1/replies", map[string]any{"actor": agent, "attempt": float64(2), "target": "role:" + string(testerToken),
 			"body": "Plum, from @tester why?" + marker("dispatch:c-1")}},
-		{"POST", "/api/v1/issues/LEGION-9/comments", map[string]any{"actor": agent, "ask_id": askID, "body": "Plum, from Why A?" + marker("dispatch:c-2")}},
-		{"POST", "/api/v1/issues/LEGION-9/comments", map[string]any{"actor": agent, "reply_to": "c-3", "body": "Plum, from Why B?" + marker("dispatch:c-3")}},
+		{"POST", "/api/v2/issues/LEGION-9/comments", map[string]any{"actor": agent, "ask_id": askID, "body": "Plum, from Why A?" + marker("dispatch:c-2")}},
+		{"POST", "/api/v2/issues/LEGION-9/comments", map[string]any{"actor": agent, "reply_to": "c-3", "body": "Plum, from Why B?" + marker("dispatch:c-3")}},
 	}
 	if got := r.dispatch.posts(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Dispatch posts:\n%s\nwant:\n%s", describe(got), describe(want))
@@ -399,7 +399,7 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
 	directRoute := regexp.MustCompile(`^/api/v2/comments/([^/]+)/direct-replies$`)
-	replyRoute := regexp.MustCompile(`^/api/v1/(comments|messages)/[^/]+/reply$`)
+	replyRoute := regexp.MustCompile(`^/api/v2/(comments|messages)/[^/]+/replies$`)
 	var mu sync.Mutex
 	stored := map[string]string{}
 	r.dispatch = newStandIn(t, func(w http.ResponseWriter, req request) {
@@ -499,10 +499,10 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 			t.Errorf("%s: its question = %+v (found %t), the reply stored for its attempt %q; want the question posted and its answer stored", row.name, q, ok, kept)
 		}
 	}
-	if comment, direct := postsTo(r, "/api/v1/comments/c-doc/reply"), postsTo(r, "/api/v2/comments/c-doc/direct-replies"); comment != 1 || direct != 0 {
+	if comment, direct := postsTo(r, "/api/v2/comments/c-doc/replies"), postsTo(r, "/api/v2/comments/c-doc/direct-replies"); comment != 1 || direct != 0 {
 		t.Errorf("the document mention's answer went %d times to the comment reply route and %d times to the direct-reply route; want once to the comment reply route", comment, direct)
 	}
-	if posts := postsTo(r, "/api/v1/messages/m-1/reply"); posts != 1 {
+	if posts := postsTo(r, "/api/v2/messages/m-1/replies"); posts != 1 {
 		t.Errorf("the message's answer went %d times to the message reply route; want once", posts)
 	}
 	r.dispatch.mu.Lock()
@@ -533,8 +533,8 @@ func TestAnAskThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionReceived); err != nil {
 		t.Fatal(err)
 	}
-	r.ask["replies"] = []any{map[string]any{"id": "c-3", "author": map[string]any{"kind": "session", "id": "ses_tester"},
-		"body": "Because B.\n\n" + intake.AnswerMarker + q.ID + " -->"}}
+	r.ask["thread"] = map[string]any{"replies": []any{map[string]any{"id": "c-3", "author": map[string]any{"kind": "session", "id": "ses_tester"},
+		"body": "Because B.\n\n" + intake.AnswerMarker + q.ID + " -->"}}}
 	r.restart()
 	r.drain()
 	if posts := r.dispatch.posts(); len(posts) != 0 {
@@ -609,7 +609,7 @@ func TestAnAnswerThatAlsoAsksIsADecisionAndItsQuestionIsAnswered(t *testing.T) {
 		t.Fatalf("model asked %q, may ask nothing %t; want the answer, allowed to ask nothing", req.Question.Text, req.MayAskNothing)
 	}
 	agent := map[string]any{"kind": "session", "id": "ses_tester"}
-	want := []request{{"POST", "/api/v1/issues/LEGION-9/comments", map[string]any{"actor": agent, "ask_id": askID,
+	want := []request{{"POST", "/api/v2/issues/LEGION-9/comments", map[string]any{"actor": agent, "ask_id": askID,
 		"body": "Plum, from Selected: B\n\nUse B. Why did you test A?\n\n" + intake.AnswerMarker + q.ID + " -->"}}}
 	if got := r.dispatch.posts(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Dispatch posts:\n%s\nwant:\n%s", describe(got), describe(want))
@@ -1580,7 +1580,7 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 func issueMention(id string) (intake.Handoff, string) {
 	return dispatchHandoff("ses_tester", frame("comment.created", person, new("LEGION-9"),
 		map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why " + id + "?"},
-		map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": "role:" + string(testerToken)})), "/api/v1/comments/" + id + "/reply"
+		map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": "role:" + string(testerToken)})), "/api/v2/comments/" + id + "/replies"
 }
 
 func noRouteAsked(id string) (intake.Handoff, string) {
@@ -1645,10 +1645,10 @@ func TestAnAnswerThatMeetsNoRouteThroughTheScheduleIsPassedOn(t *testing.T) {
 	}{
 		{"a direct post", directRoute, "Why c-1?", direct},
 		{"a comment mentioning the agent", mentionRoute, "@tester why c-1?", mention},
-		{"a message", "/api/v1/messages/m-1/reply", "Why m-1?", messageHandoff("ses_tester", "m-1", 1, "Why m-1?")},
-		{"a reply on the agent's ask", "/api/v1/issues/LEGION-9/comments", "Why on the ask?", dispatchHandoff("ses_tester",
+		{"a message", "/api/v2/messages/m-1/replies", "Why m-1?", messageHandoff("ses_tester", "m-1", 1, "Why m-1?")},
+		{"a reply on the agent's ask", "/api/v2/issues/LEGION-9/comments", "Why on the ask?", dispatchHandoff("ses_tester",
 			bare("comment.created", person, new("LEGION-9"), map[string]any{"id": "c-1", "issue_key": "LEGION-9", "body": "Why on the ask?", "ask_id": askID}))},
-		{"a reply in the agent's thread", "/api/v1/issues/LEGION-9/comments", "Why B?", threadReplyHandoff("ses_tester", "c-3", "Why B?")},
+		{"a reply in the agent's thread", "/api/v2/issues/LEGION-9/comments", "Why B?", threadReplyHandoff("ses_tester", "c-3", "Why B?")},
 	} {
 		for _, released := range []bool{false, true} {
 			for _, end := range jitterEnds {
@@ -1866,7 +1866,7 @@ func TestAReplyIsCutSoItsMarkerFitsInTheDispatchEvent(t *testing.T) {
 		{"m-1", whole, whole},
 		{"m-2", split, strings.Repeat("a", room-1) + "…"},
 	} {
-		got, want := posted["/api/v1/messages/"+tc.message+"/reply"], tc.text+markOf(tc.message)
+		got, want := posted["/api/v2/messages/"+tc.message+"/replies"], tc.text+markOf(tc.message)
 		if got != want {
 			t.Errorf("the reply to %s was posted as %d units ending %q; want %d units ending %q",
 				tc.message, dispatchtool.Units16(got), got[max(0, len(got)-60):], dispatchtool.Units16(want), want[len(want)-60:])

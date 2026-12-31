@@ -25,8 +25,10 @@ questions, approve the spec, and review the pull request. Everything happens in
 ## Hand an issue to Legion
 
 1. Open the issue in Dispatch and add the label **`legion`** from the issue header.
-2. For a new issue (status `triage`), that is the whole handover: your label is queued by the
-   daemon, and the issue moves to `todo` itself. For a parked issue (`backlog` or `icebox`), set
+2. For a new issue (status `triage`) with no parent or a parent of another project, that is the
+   whole handover: your label is queued by the daemon, and the issue moves to `todo` itself. A new
+   child under a parent of its own project needs the label and an explicit move to **`todo`** as
+   well. For a parked issue (`backlog` or `icebox`), set
    its status to **`todo`**, or approve its spec: your approval queues it the same way when the
    issue has no parent or a parent of another project. An approval that Dispatch carries in your
    name from an earlier one does
@@ -46,9 +48,10 @@ that slot there until the merge moves it out of `merging` or until it leaves the
 that approval it holds none there. In `verifying`, after its merge, it holds no slot at all. A step
 after `accepting` whose phase keeps a slot waits for one again
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-A label an agent session set on an issue in `triage` goes to the controller instead: the controller
-decides whether to admit it or leave it for you, and parks it only when a person asked for that or
-its work is done, folded into another issue or no longer needed.
+A label an agent session set on an issue in `triage` with no parent or a parent of another project
+goes to the controller instead: the controller decides whether to admit it or leave it for you, and
+parks it only when a person asked for that or its work is done, folded into another issue or no
+longer needed.
 
 The controller never takes an issue on its own, whatever slots are free: Legion works what a person
 hands it, and the clear defects its own agents report. You can also ask the
@@ -62,9 +65,9 @@ window or work much larger than the agent's own, the agent asks you in a Dispatc
 file one, rather than filing it. Answer with `File it for Legion` and the controller files it
 labelled `legion`.
 
-Do not label a child issue under a parent of its own project: it runs under its tree once the root
-is admitted. An issue under a parent of another project is the top of a tree of its own, and runs
-only with its own `legion` label, in its own project. The children do
+Give a child issue the `legion` label too, whatever project its parent is in: a child in `todo`
+without the label is not admitted, even under an admitted root. An issue under a parent of another
+project is the top of a tree of its own, and runs in its own project. The children do
 the work first: an issue starts no phase of its own while Dispatch shows an open child under it,
 so a parent's own pull request is built and merged after its children's. A child filed under an
 issue already at work stops that issue's phase. The issue waits, shown `in_progress`, and goes on
@@ -205,10 +208,10 @@ move to another status in the workflow leaves verification paused.
 
 | Status | Set by | What it means for a Legion issue |
 | --- | --- | --- |
-| `triage` | whoever files the issue | New. A person's `legion` label is queued by the daemon: the issue moves to `todo` itself. A label a session set goes to the controller, which decides whether to admit it now or leave it to you, and parks it only when a person asked for that or its work is done, folded into another issue or no longer needed. |
+| `triage` | whoever files the issue | New. A person's `legion` label on an issue with no parent or a parent of another project is queued by the daemon: the issue moves to `todo` itself. A label a session set on such an issue goes to the controller, which decides whether to admit it now or leave it to you, and parks it only when a person asked for that or its work is done, folded into another issue or no longer needed. A child under a parent of its own project stays in `triage` until an explicit move to `todo`. |
 | `icebox` | a person or the controller | Parked for the long term. Legion does not run it. |
 | `backlog` | a person or the controller | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. Legion does not run it. |
-| `todo` | a person, the controller, the architect that manages a child that was never set to `todo`, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
+| `todo` | a person, the controller, the architect that manages a child that was never set to `todo`, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A labelled child in `todo` waits in the same line for a slot of its own, and admission moves it to `in_progress`. |
 | `in_progress` | Legion on admission, or an authorized status writer | The architect or one or more of the issue's tasks can be working. |
 | `testing` | an authorized status writer | Testing or verification. Read the task records for current work. |
 | `needs_review` | an authorized status writer | Review or acceptance. Read the task records for current work. |

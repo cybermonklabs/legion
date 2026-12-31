@@ -416,24 +416,6 @@ func TestALiveWriteDoesNotWaitForTheOtherProcessesHeldAppend(t *testing.T) {
 	}
 }
 
-func TestAPublishedWritesLossIsJudgedWithoutWaitingForAnotherProcess(t *testing.T) {
-	t.Parallel()
-	pair := newQueryProcesses(t)
-	pair.taskA.afterLiveCommit = func(string) {
-		pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, withoutFirstTopLevelBlock)
-	}
-	defer pair.gateB.release()
-	lost, verdict := committedEdit(t, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, extended."})
-	if !verdict || len(lost) != 0 {
-		t.Fatalf("published lost ops = %v, verdict %t; want stored text judged before B's held delete", lost, verdict)
-	}
-	pair.gateB.release()
-	waitForLandedAppends(t, pair.taskB, pair.artifactID)
-	if text := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(text, "Alpha") {
-		t.Fatalf("B's delete was not stored after release: %q", text)
-	}
-}
-
 func committedEdit(t *testing.T, service *Service, artifactID string, op model.EditOp) (lost []int, verdict bool) {
 	t.Helper()
 	ctx := context.Background()

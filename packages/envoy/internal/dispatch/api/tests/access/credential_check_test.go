@@ -164,11 +164,18 @@ func TestALiveSocketWhoseUpgradeReadOutlastsACheckStillOpens(t *testing.T) {
 	apitest.WaitUntil(t, "the socket's checks to wait for the upgrade's resolution, or its first check armed for "+first.Format(time.RFC3339Nano), func() bool {
 		return api.ServerLiveChecksAwaitingUpgradeForTest(pair.B.Served).Load() > awaiting || slices.ContainsFunc(pair.B.Clock.Armed(), first.Equal)
 	})
-	pair.B.Clock.Set(first)
+	if armed, moved := pair.B.Clock.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+		return first, !slices.ContainsFunc(armed, first.Equal)
+	}); !moved {
+		t.Fatalf("a check of the socket is armed (%v) while its upgrade's read of the sign-in waits on the lock: past its bound it cancels the upgrade it is there to keep", armed)
+	}
+	if waiting := apitest.LockWaiters(t, pair.Database); waiting == 0 {
+		t.Fatal("the upgrade's read of the sign-in left the lock's queue before the lock went")
+	}
 	select {
 	case <-upgrade.answered:
 		t.Fatalf("the upgrade answered %s (%v) while its read of the sign-in still waited on the lock: a check cancelled the upgrade it was there to keep", upgrade.Answer(), upgrade.err)
-	case <-time.After(10 * bound):
+	default:
 	}
 	if err := lock.Rollback(context.Background()); err != nil {
 		t.Fatalf("let the lock go: %v", err)
@@ -502,7 +509,7 @@ func TestTheSocketCheckSpendsNoAddressBucket(t *testing.T) {
 }
 
 func socketCheckWaitsOnAFlight() bool {
-	return goroutinesParkedIn("select", "ciphertoken.(*Verifier).LiveKeptUntil(", "core.(*Server).CallerStillResolves(") > 0
+	return len(goroutinetest.ParkedIn("select", "ciphertoken.(*Verifier).LiveKeptUntil(", "core.(*Server).CallerStillResolves(")) > 0
 }
 
 //nolint:paralleltest // the row reads every goroutine of the process (socketCheckWaitsOnAFlight), and another test's socket check waiting on a flight would read as this one's.
@@ -1029,16 +1036,16 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 			apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)))
 		testwait.Receive(t, "the upgrade's introspection to enter the slow broker stand-in", started)
 
-		testwait.Span(t, 300*time.Millisecond, "the socket's check goroutine starts before the upgrade's handler, and nothing "+
-			"orders the moment it would arm its first check against the stand-in's signal: it sets no state before "+
-			"that arm, no later action of the server follows it, and synctest does not reach the server's real "+
-			"sockets. The span gives a check armed while the upgrade waits the time to arm, and its absence is "+
-			"then read from the server's clock")
 		answeredAt := opened.Add(2*check + check/2)
-		if armed := fake.Armed(); slices.ContainsFunc(armed, func(at time.Time) bool { return !at.After(answeredAt) }) {
+		dueByThen := func(at time.Time) bool { return !at.After(answeredAt) }
+		apitest.WaitUntil(t, "the socket's checks to wait for the upgrade's resolution, or a check armed before it", func() bool {
+			return api.ServerLiveChecksAwaitingUpgradeForTest(rig.Served).Load() > 0 || slices.ContainsFunc(fake.Armed(), dueByThen)
+		})
+		if armed, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+			return answeredAt, !slices.ContainsFunc(armed, dueByThen)
+		}); !moved {
 			t.Fatalf("a check of the socket is armed (%v) while its upgrade's verification still waits for the broker, want none before the upgrade is answered", armed)
 		}
-		fake.Set(answeredAt)
 
 		release()
 		testwait.Receive(t, "the server's answer to the upgrade once the broker answers", upgrade.answered)

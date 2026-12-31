@@ -80,7 +80,7 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 	}
 	apitest.RequireAnsweredTree(t, response, "0.body_tree", commentBody)
 	apitest.RequireAnsweredTree(t, again, "0.body_tree", commentBody)
-	if want := pmdoc.DisplayJSON(commentBody, pmdoc.DisplayBody); !bytes.Equal(stored, want) {
+	if want := pmdoc.DisplayJSONWithout(commentBody, pmdoc.DisplayBody, nil); !bytes.Equal(stored, want) {
 		t.Errorf("the tree the read stored is\n\t%s\nwant the one it answered\n\t%s", stored, want)
 	}
 }
@@ -257,7 +257,7 @@ func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	if !held {
 		t.Fatalf("the first read of the version stored no tree of %q", version.Markdown)
 	}
-	if want := apitest.SameShape(t, pmdoc.DisplayJSON(version.Markdown, pmdoc.DisplayVersion)); !bytes.Equal(apitest.SameShape(t, stored), want) {
+	if want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(version.Markdown, pmdoc.DisplayVersion, nil)); !bytes.Equal(apitest.SameShape(t, stored), want) {
 		t.Errorf("the stored version tree is\n\t%s\nwant the version mode's reading\n\t%s", stored, want)
 	}
 }

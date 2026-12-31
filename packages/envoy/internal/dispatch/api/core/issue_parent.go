@@ -513,9 +513,7 @@ func deliveriesOf(issues []string) []workflowstore.DependencyNode {
 	return nodes
 }
 
-// WalkBlockers is the walk of a write that makes an issue wait on targets: it reads what
-// assertBlockersLeaveNoWaitPath reads.
-func WalkBlockers(targets []string) func(context.Context, pgx.Tx, treelocks.Holder) error {
+func walkBlockers(targets []string) func(context.Context, pgx.Tx, treelocks.Holder) error {
 	return func(ctx context.Context, tx pgx.Tx, holder treelocks.Holder) error {
 		return workflowstore.NewDependencyGraph(tx, holder).ReadAll(ctx, deliveriesOf(targets), ParentDepthCap)
 	}

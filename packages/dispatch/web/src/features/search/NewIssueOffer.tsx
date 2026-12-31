@@ -53,7 +53,7 @@ export function useNewIssueOffer({
   readonly onPlan?: (run: string) => void;
   readonly project: string | undefined;
   readonly words: string;
-}): Offer | undefined {
+}): Offer<NewIssueSaidProps> | undefined {
   const queryClient = useQueryClient();
   const [here, setState] = useWordsState<OfferState>(words);
   const run = here?.kind === "filing" ? here.run : undefined;

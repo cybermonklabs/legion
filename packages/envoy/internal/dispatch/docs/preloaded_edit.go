@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type preloadedEdit struct {
@@ -16,39 +21,62 @@ type preloadedEdit struct {
 
 type preloadedEditKey struct{}
 
-// LoadBeforeLock takes artifactID's edit turn and loads the stored document before the request
-// opens its transaction. Conditional edits count toward the shared queue; unconditional edits
-// wait without a queue place. A resident room needs no preload. Where the stored history leaves no
-// document an edit can own, the locked load folds that history without trying the edit's load again.
-// On success the caller owns the turn: it calls the returned release immediately
-// after CommitReading succeeds, which has already published the edit and judged its loss, and on
-// each path that ends without that commit. Release is idempotent. A load that fails or panics
-// releases the turn before its error returns or its panic goes on.
-func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
-	release, err := s.acquireEditTurn(ctx, artifactID, conditional)
-	if err != nil {
-		return nil, nil, err
-	}
-	callerOwns := false
-	defer func() {
-		if !callerOwns {
-			release()
-		}
-	}()
-	defer s.hooks.parkBeforeLock(s.logger, artifactID)
-	if s.srv.GetDoc(artifactID) == nil {
-		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
-		if err != nil {
-			err = clientEndedLoad(ctx, err)
-			if blamesDocument(err) {
-				s.log().Warn("dispatch: the load before a document edit's lock failed", "room", artifactID, "error", roomFailureClass(err), roomFailureSQLState(err))
+// LoadBeforeLock is the load that an edit of artifactID makes in its turn, before its transaction
+// (store.Pool.BeginInTurnLoading), and the context in which the edit's ApplyOps finds the loaded
+// document. The edit locks owner. A document that is open in this process has nothing to load. Where
+// the stored history leaves no document that an edit can own, the locked load folds that history
+// without trying the edit's load again.
+//
+// An opening that runs again keeps the loaded document, and ApplyOps applies the rows that came
+// since. ApplyOps writes into that document, so a second run of the edit itself loads its own.
+func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad) {
+	edit := &preloadedEdit{artifactID: artifactID}
+	return context.WithValue(ctx, preloadedEditKey{}, edit), store.TurnLoad{
+		Owner: owner,
+		Key:   artifactID,
+		Needed: func() bool {
+			return s.noteDocumentOpen(ctx, artifactID) == nil
+		},
+		Load: func(ctx context.Context) error {
+			defer s.hooks.parkBeforeLock(s.logger, artifactID)
+			if s.srv.GetDoc(artifactID) != nil {
+				return nil
 			}
-			return nil, nil, editLoadError(err)
-		}
-		ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded, foldFirst: loaded.Doc == nil})
+			loaded, err := func() (LoadedDocument, error) {
+				defer accesslog.EditOf(ctx).Load()()
+				return s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
+			}()
+			if err != nil {
+				err = clientEndedLoad(ctx, err)
+				if blamesDocument(err) {
+					s.log().Warn("dispatch: the load before a document edit's lock failed", "room", artifactID, "error", roomFailureClass(err), roomFailureSQLState(err))
+				}
+				return editLoadError(err)
+			}
+			edit.loaded, edit.foldFirst = loaded, loaded.Doc == nil
+			return nil
+		},
 	}
-	callerOwns = true
-	return ctx, release, nil
+}
+
+const (
+	historySizeLimit   = 250 * time.Millisecond
+	storedHistoryBytes = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
+)
+
+// StoredHistoryBytes answers the size of artifactID's stored history, for the request line of an
+// edit. It reads on pool in a transaction of its own, and PostgreSQL ends the read after 250 ms, so
+// a slow read holds up no edit for longer. The wait for a connection of pool, and the preparation of
+// the statement on a connection that has not run it yet, come before that limit.
+func (s *Service) StoredHistoryBytes(ctx context.Context, pool *store.Pool, artifactID string) (int64, error) {
+	var bytes int64
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, s.historySizeLimit)
+	batch.Queue(storedHistoryBytes, artifactID).QueryRow(func(row pgx.Row) error { return row.Scan(&bytes) })
+	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
+		return 0, fmt.Errorf("read the size of a stored history: %w", err)
+	}
+	return bytes, nil
 }
 
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocument, error) {

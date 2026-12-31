@@ -28,6 +28,7 @@ import (
 
 type scopeDependencyRoute struct {
 	route    string
+	form     string
 	target   func(f *scopeDependencyFixture) string
 	texts    []scopedTextAt
 	artifact bool
@@ -36,16 +37,13 @@ type scopeDependencyRoute struct {
 }
 
 func (route scopeDependencyRoute) Name() string {
-	if route.threads {
-		return http.MethodGet + " " + route.route + "?order=activity"
-	}
-	return http.MethodGet + " " + route.route
+	return http.MethodGet + " " + route.route + route.form
 }
 
 var scopeDependencyRoutes = []scopeDependencyRoute{
 	{route: "/api/v1/issues/{key}/comments", texts: scopedArrayOfComments,
 		target: func(f *scopeDependencyFixture) string { return "/api/v1/issues/" + f.issue + "/comments" }},
-	{route: "/api/v1/issues/{key}/comments", texts: scopedCommentPage, threads: true,
+	{route: "/api/v1/issues/{key}/comments", form: "?order=activity", texts: scopedCommentPage, threads: true,
 		target: func(f *scopeDependencyFixture) string {
 			return "/api/v1/issues/" + f.issue + "/comments?order=activity&limit=100"
 		}},
@@ -53,6 +51,10 @@ var scopeDependencyRoutes = []scopeDependencyRoute{
 		target: func(f *scopeDependencyFixture) string { return "/api/v1/artifacts/" + f.project + "/comments" }},
 	{route: "/api/v2/issues/{key}/comments", texts: scopedItemsOfComments,
 		target: func(f *scopeDependencyFixture) string { return "/api/v2/issues/" + f.issue + "/comments?limit=200" }},
+	{route: "/api/v2/issues/{key}/comment-threads", texts: scopedCommentThreadItems, threads: true,
+		target: func(f *scopeDependencyFixture) string {
+			return "/api/v2/issues/" + f.issue + "/comment-threads?limit=100"
+		}},
 	{route: "/api/v2/artifacts/{id}/comments", texts: scopedItemsOfComments, artifact: true,
 		target: func(f *scopeDependencyFixture) string {
 			return "/api/v2/artifacts/" + f.project + "/comments?limit=200"
@@ -457,7 +459,15 @@ type scopePageProbe struct {
 var (
 	scopedItemComments   = []scopedTextAt{{path: "items[]", kind: "comment"}}
 	scopedThreadComments = []scopedTextAt{{path: "threads[].comment", kind: "comment"}, {path: "threads[].replies[]", kind: "comment"}}
+	scopedLoggedComments = []scopedTextAt{{path: "items[]", kind: "comment"}, {path: "items[].replies[]", kind: "comment"}}
 )
+
+var secondThreadProbes = []scopePageProbe{
+	{what: "a reply the page answers", node: "tI1", moves: true},
+	{what: "the root the page answers", node: "tI", moves: true},
+	{what: "the thread at the page's cursor, which the first page answers", node: "tN"},
+	{what: "a thread past the page's limit", node: "tC"},
+}
 
 var scopePageBounds = []scopePageBound{
 	{
@@ -506,12 +516,29 @@ var scopePageBounds = []scopePageBound{
 			}
 			return list + "&limit=1&before=" + url.QueryEscape(*before), list + "&limit=100"
 		},
-		probes: []scopePageProbe{
-			{what: "a reply the page answers", node: "tI1", moves: true},
-			{what: "the root the page answers", node: "tI", moves: true},
-			{what: "the thread at the page's cursor, which the first page answers", node: "tN"},
-			{what: "a thread past the page's limit", node: "tC"},
+		probes: secondThreadProbes,
+	},
+	{
+		name: "GET /api/v2/issues/{key}/comment-threads, one thread below the first page's", texts: scopedLoggedComments,
+		holds: []string{"tI", "tI1"},
+		targets: func(t *testing.T, handler http.Handler, f *scopeDependencyFixture) (string, string) {
+			log := "/api/v2/issues/" + f.issue + "/comment-threads"
+			first := scopedGet(t, handler, log+"?limit=1", "bob", false, nil)
+			if first.Code != http.StatusOK {
+				t.Fatalf("bob's read of %s?limit=1: status=%d body=%s", log, first.Code, first.Body.String())
+			}
+			items := apitest.DecodeBody[struct {
+				Items []struct {
+					ID             string `json:"id"`
+					LastActivityAt string `json:"last_activity_at"`
+				} `json:"items"`
+			}](t, first).Items
+			if len(items) != 1 {
+				t.Fatalf("%s?limit=1 answers %d threads, want 1", log, len(items))
+			}
+			return log + "?limit=1&before=" + url.QueryEscape(items[0].LastActivityAt+","+items[0].ID), log + "?limit=100"
 		},
+		probes: secondThreadProbes,
 	},
 }
 

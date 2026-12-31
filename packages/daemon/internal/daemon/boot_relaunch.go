@@ -107,7 +107,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 }
 
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
-	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m); exact || err != nil {
+	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m, true); exact || err != nil {
 		if err != nil {
 			s.log.Warn("recover the task process", "claim", token, "error", err)
 			return releaseRefused
@@ -130,7 +130,17 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 	return releaseQueued
 }
 
-func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine) (bool, error) {
+// unprovedEnd is the error of a look at a start of which the runtime did not prove that nothing is left.
+type unprovedEnd struct {
+	error
+	launch store.SavedTaskLaunch
+}
+
+func (e unprovedEnd) Unwrap() error { return e.error }
+
+// recoverUnfinishedTaskProcess settles a start of a task that the claim did not finish. With ask it also
+// asks the launcher for the end of the start, which can take as long as a stop.
+func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine, ask bool) (bool, error) {
 	st := s.supervisor.store
 	if st == nil {
 		return false, nil
@@ -144,7 +154,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if err != nil {
 		return true, err
 	}
-	recovering := !c.UnfinishedLaunch() && (c.State != supervise.StateFailed || c.Locator != nil)
+	recovering := !c.UnfinishedLaunch() && (!supervise.IsGone(c.State) || c.Locator != nil)
 	if recovering && !taskProcessSearchOwed(c, launches) {
 		return true, nil
 	}
@@ -181,7 +191,19 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		if reader, ok := s.runtime.(runtime.TaskScopeEndReader); ok {
 			ended, err := reader.TaskScopeEnd(ctx, expected, c.Generation)
 			if err != nil {
-				return true, errors.Join(readErr, err)
+				return true, unprovedEnd{errors.Join(readErr, err), launch}
+			}
+			if stopper, ok := s.runtime.(runtime.TaskScopeStopper); ok && ask && !ended && readErr == nil && !found {
+				// The launcher keeps no exit of a start that it refused, so only its answer to a stop says
+				// that nothing of it is left. The claim's view can show a launch that still goes on. A launch
+				// holds the claim until it is over, so this waits for that and stops no good start.
+				if held := m.Claim(); held.Generation != c.Generation || held.Locator != nil {
+					return true, nil
+				}
+				if err := stopper.StopTaskScope(ctx, expected, c.Generation); err != nil {
+					return true, unprovedEnd{err, launch}
+				}
+				ended = true
 			}
 			if ended {
 				if err := st.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
@@ -193,7 +215,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 				return true, err
 			}
 		}
-		return true, errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation))
+		return true, unprovedEnd{errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation)), launch}
 	}
 	if readErr != nil {
 		return true, readErr

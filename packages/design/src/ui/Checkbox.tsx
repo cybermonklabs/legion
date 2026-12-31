@@ -1,6 +1,7 @@
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
 import { useId } from "react";
 import { CHOICE } from "./control-size";
+import { isHeld } from "./held";
 import { usePaletteMark } from "./PaletteScope";
 import { passSendKey } from "./send-key";
 
@@ -17,6 +18,7 @@ export function Checkbox({
   label,
   labelHidden = false,
   id,
+  onClick,
   onKeyDown,
   weight = "normal",
   ...props
@@ -24,6 +26,7 @@ export function Checkbox({
   const ownId = useId();
   const controlId = id ?? ownId;
   const palette = usePaletteMark();
+  const held = isHeld(props);
   const box = (
     <BaseCheckbox.Root
       {...props}
@@ -35,7 +38,13 @@ export function Checkbox({
       data-design-focus=""
       id={controlId}
       nativeButton
-      onKeyDown={passSendKey(onKeyDown)}
+      onClick={held ? undefined : onClick}
+      onKeyDown={passSendKey<Parameters<NonNullable<typeof onKeyDown>>[0]>((event) => {
+        onKeyDown?.(event);
+        if (!held || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
+        event.preventDefault();
+      })}
+      readOnly={held}
       render={<button type="button" />}
     >
       <BaseCheckbox.Indicator className="absolute">

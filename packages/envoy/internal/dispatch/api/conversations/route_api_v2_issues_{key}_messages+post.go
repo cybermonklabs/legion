@@ -25,11 +25,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /issues/{key}/messages", "target": "GET /agents"},
 			Prefix: map[string]string{"target": "session:"}, Fills: []string{"target"}, Choices: goingDelivery, Row: "Post a message on", Words: goingMessageWords, Example: "tell whoever works on this to rebase on main"},
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay:      core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
-		Refusals:    core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal),
-		RefusalForm: core.RefusalProblem,
+		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
+		Shape:      core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
+		Delegation: core.DelegationIssueMessageForAPI,
+		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Replay:   core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
+		Refusals: core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal),
 	}
 })

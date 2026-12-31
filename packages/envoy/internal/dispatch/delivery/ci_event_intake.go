@@ -133,16 +133,6 @@ type CIIntake struct {
 	pending map[uint64][]func(cievents.HeldMessage)
 }
 
-func newCIIntake(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
-	if met == nil {
-		met = metrics.New()
-	}
-	intake := newCILane(tuning, client, pool, leases, registry, bus.Stream, ciIntakeDurable, ciIntakeDurable)
-	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, intake.replayer.Attempts)
-	intake.windowFailures = ciIntakeWindowFailures(met)
-	return intake
-}
-
 func newCILane(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, stream, durable, positionKey string) *CIIntake {
 	intake := &CIIntake{
 		tuning: tuning, nats: client, pool: pool, leases: leases, registry: registry, holder: uuid.New(),
@@ -336,10 +326,8 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
 		want.OptStartSeq = max(start, stream.FirstSeq)
 	}
-	if hook := c.tuning.beforeCreate.Load(); hook != nil {
-		if err := (*hook)(); err != nil {
-			return err
-		}
+	if err := c.tuning.runBeforeCreate(); err != nil {
+		return err
 	}
 	if err := c.nats.CreateCIDurable(ctx, want); err != nil {
 		// Another creator can win even though we own this process's hold.
@@ -432,9 +420,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
-		if hook := c.tuning.afterFetch.Load(); hook != nil {
-			(*hook)(delivering, len(messages), err)
-		}
+		c.tuning.runAfterFetch(delivering, len(messages), err)
 		if delivering.Err() != nil {
 			c.handBack(messages)
 			return
@@ -483,9 +469,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		if c.replaying && delivering.Err() == nil && !c.tuning.now().Before(c.replayAfter) {
 			c.replayBatch(delivering)
 		}
-		if hook := c.tuning.fetched.Load(); hook != nil {
-			(*hook)(len(messages))
-		}
+		c.tuning.runAfterBatch(len(messages))
 		if failed {
 			return
 		}
@@ -579,10 +563,8 @@ func (c *CIIntake) replayBatch(ctx context.Context) {
 }
 
 func (c *CIIntake) publishReplay(ctx context.Context, item contracts.Envelope) error {
-	if hook := c.tuning.beforePublish.Load(); hook != nil {
-		if err := (*hook)(); err != nil {
-			return err
-		}
+	if err := c.tuning.runBeforePublish(); err != nil {
+		return err
 	}
 	_, err := c.nats.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
 	return err
@@ -637,10 +619,8 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 }
 
 func (c *CIIntake) recordFetch(ctx context.Context, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	if hook := c.tuning.beforeFetchRecord.Load(); hook != nil {
-		if err := (*hook)(); err != nil {
-			return err
-		}
+	if err := c.tuning.runBeforeFetchRecord(); err != nil {
+		return err
 	}
 	return recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest)
 }
@@ -707,10 +687,8 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
 		return nil, err
 	}
-	if hook := c.tuning.beforeCommit.Load(); hook != nil {
-		if err := (*hook)(); err != nil {
-			return nil, err
-		}
+	if err := c.tuning.runBeforeCommit(); err != nil {
+		return nil, err
 	}
 	// Receipt readiness and the backfill's repair barrier need contiguous positions.
 	// Their watchers record the broker's ACK floor after committed messages are acknowledged.

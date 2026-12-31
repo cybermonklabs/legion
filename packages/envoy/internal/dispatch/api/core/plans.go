@@ -3,7 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
-
+	"fmt"
 	"io"
 	"net/http"
 
@@ -220,6 +220,18 @@ func RedactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*
 		changed = task.FilterReferenceIssues(sees) || changed
 	}
 	return changed, nil
+}
+
+// ProjectKeptPlan is a kept answer that is a plan, less the references to an issue that the request's viewer cannot see.
+func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte, error) {
+	plan, err := decodeStoredPlan(body)
+	if err != nil {
+		return nil, fmt.Errorf("decode a kept plan: %w", err)
+	}
+	if changed, err := RedactVisiblePlanReferences(ctx, q, plan.references()); err != nil || !changed {
+		return body, err
+	}
+	return plan.projected()
 }
 
 // RedactVisiblePlanVersions takes out of each version, in place, the references to an issue that the

@@ -33,7 +33,7 @@ func (s *Server) resumeStoppedDefinitions(ctx context.Context) {
 		if core.SweepStopped(ctx) {
 			return
 		}
-		if err := s.ResumeDefinition(ctx, row.ID, row.Person); err != nil {
+		if err := core.SweepPassError(ctx, s.ResumeDefinition(ctx, row.ID, row.Person)); err != nil {
 			slog.Warn("dispatch: resume a stopped Define", append([]any{"definition", row.ID}, apirefusal.LogFields(err)...)...)
 		}
 	}

@@ -523,7 +523,7 @@ func (r *statesProof) appAccept(issue *statesIssue, pulls ...*statesApplicablePu
 	if err != nil {
 		r.fail("acceptance-fixture", "authenticate the daemon to scratch Dispatch: %v", err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	const generation = 1
 	plan := dispatch.PlanWrite{
 		Generation: generation, Source: "default",

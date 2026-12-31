@@ -174,6 +174,11 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
+	seedTickIssue(t, pool, record.Issue{
+		Key: pinned, Tree: pinned, Project: "LEGION", Title: "pinned", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true,
+		Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
+	})
 
 	run, cancel := context.WithCancel(ctx)
 	consumed := make(chan error, 1)
@@ -612,9 +617,6 @@ func (d *pilotDispatch) ProjectEvent(_ context.Context, project string, id int64
 func (d *pilotDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *pilotDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *pilotDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
 func (d *pilotDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
@@ -692,9 +694,6 @@ func (d *filteringDispatch) ProjectEvent(_ context.Context, project string, id i
 }
 func (d *filteringDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
-}
-func (d *filteringDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
 }
 func (d *filteringDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil

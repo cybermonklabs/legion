@@ -112,7 +112,8 @@ export function pressFaults(control: Locator, neighbours: string): Promise<strin
           `its press area is ${size} round a face of ${Math.round(face.width)} by ${Math.round(face.height)} px`
         );
       }
-      for (const x of [own.left + 1, own.left + own.width / 2, own.right - 1]) {
+      const edge = element.clientLeft + 1;
+      for (const x of [own.left + edge, own.left + own.width / 2, own.right - edge]) {
         for (const y of [own.top + 1, own.top + own.height / 2, own.bottom - 1]) {
           const hit = document.elementFromPoint(x, y);
           if (hit === null || !element.contains(hit)) {

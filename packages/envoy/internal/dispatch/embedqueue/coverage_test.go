@@ -100,7 +100,7 @@ func withTablesTriggersOff(t *testing.T, database *store.Store, tables []string,
 	}
 }
 
-func mustExec(t *testing.T, q querier, sql string, args ...any) {
+func mustExec(t testing.TB, q querier, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), sql, args...); err != nil {
 		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
@@ -245,7 +245,7 @@ func cover(t *testing.T, deps Deps) {
 	}
 }
 
-func coverage(t *testing.T, database *store.Store, identity string) (items, current, lacking, failed int64, oldest *int64) {
+func coverage(t testing.TB, database *store.Store, identity string) (items, current, lacking, failed int64, oldest *int64) {
 	t.Helper()
 	report, err := Coverage(context.Background(), database, identity)
 	if err != nil {
@@ -414,12 +414,17 @@ func TestARepairThatSettlesAnIssueEmbedsItsTextUnderTheNextIdentity(t *testing.T
 			}
 			activateTestQueue(t, database)
 			clearFixtureIssueMarks(t, database)
-			deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
+			held := newPlaceEmbedder(foreignIdentity)
+			deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: held})
 			if err := Cover(t.Context(), deps); err != nil {
 				t.Fatal(err)
 			}
+			if settled, failed, _, _, err := ProcessBatch(t.Context(), deps); err != nil || settled != 1 || failed != 0 || len(held.calls) != 0 {
+				t.Fatalf("after the repair the queue settled %d and failed %d in %d model calls: %v; want the issue settled in none",
+					settled, failed, len(held.calls), err)
+			}
 			if n := pendingCount(t, database); n != 0 {
-				t.Fatalf("%d rows wait after the repair, want none: the vector holds the issue's text", n)
+				t.Fatalf("%d rows wait after the settling, want none: the vector holds the issue's text", n)
 			}
 			var restored bool
 			if err := database.Pool.QueryRow(t.Context(), `select text_snapshot = $1 and content_hash = `+contentHash("$1::text")+`

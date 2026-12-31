@@ -16,13 +16,17 @@ import (
 )
 
 func (c *Client) callbacks() connectCallbacks {
-	return connectCallbacks{
+	callbacks := connectCallbacks{
 		reconnected:  c.queueReconnect,
 		disconnected: c.onDisconnect,
 		closed:       c.onClosed,
 		asyncErr:     c.onAsyncError,
 		state:        c.noteConnection,
 	}
+	if c.observer != nil {
+		callbacks.tryFailed = c.observer.tryFailed
+	}
+	return callbacks
 }
 
 func (c *Client) queueReconnect(nc *nats.Conn) {

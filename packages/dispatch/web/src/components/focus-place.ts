@@ -1,3 +1,4 @@
+import { isPopupStop } from "@legion/design/ui";
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
@@ -8,7 +9,7 @@ import {
   thePagesOwnScrollCount,
   watchPageScroll,
 } from "../features/doc/readers-place";
-import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
+import { commitsOnBlur, MODIFIER_KEYS, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
@@ -137,7 +138,7 @@ function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | 
   return document.activeElement === region ? region : null;
 }
 
-export function returnFromPlaceOf(opener: HTMLElement): () => void {
+export function returnFromPlaceOf(opener: HTMLElement): (within?: Element | null) => boolean {
   const places: RegionPlace[] = [];
   for (
     let element: HTMLElement | null = opener.parentElement;
@@ -148,12 +149,11 @@ export function returnFromPlaceOf(opener: HTMLElement): () => void {
     const place = regionPlaceOf(element, opener);
     if (place !== null) places.push(place);
   }
-  return () => {
-    for (const place of places) {
-      if (!present(place.region)) continue;
-      walkBackInRegion(opener, place);
-      return;
-    }
+  return (within = null) => {
+    const place = places.find(
+      ({ region }) => present(region) && (within === null || within.contains(region))
+    );
+    return place !== undefined && walkBackInRegion(opener, place) !== null;
   };
 }
 
@@ -508,6 +508,11 @@ export function keepFocusThroughRedraw(press: WritePress, target: HTMLElement): 
   if (armed !== null && pressOf(press) === armed) armed.keepRedraw(target);
 }
 
+export function focusPanelOnPress(panel: HTMLElement | null, target: EventTarget): void {
+  if (panel === null || panel.contains(document.activeElement)) return;
+  if (target instanceof Node && panel.contains(target)) focusNoScroll(panel);
+}
+
 export function focusOnPressLandingFrom(dialog: HTMLElement): boolean {
   const press = armed;
   const landing = press?.redraw;
@@ -842,13 +847,6 @@ function isHeld(element: Element): boolean {
 }
 
 export const ACTION_BOUND_MS = SEND_DEADLINE_MS + REQUEST_DEADLINE_MS;
-
-export const LONE_MODIFIERS: Readonly<Record<string, true>> = {
-  Alt: true,
-  Control: true,
-  Meta: true,
-  Shift: true,
-};
 
 interface ArmedPress {
   readonly addRoot: (root: Element, rows?: () => readonly Element[]) => void;
@@ -1386,7 +1384,7 @@ function armPress(
   };
   const onKey = (event: KeyboardEvent) => {
     pointed = null;
-    if (!isPress(event) || LONE_MODIFIERS[event.key] === true) return;
+    if (!isPress(event) || MODIFIER_KEYS[event.key] === true) return;
     const { key, target } = event;
     if (key === "Tab") {
       if (madeIn !== null && writeOut()) tabbing = true;
@@ -1628,11 +1626,18 @@ interface Spot {
   readonly previous: Node | null;
 }
 
+function besideNode(node: Node, side: "nextSibling" | "previousSibling"): Node | null {
+  let beside = node[side];
+  while (beside instanceof Element && isPopupStop(beside)) beside = beside[side];
+  return beside;
+}
+
 function spotsOf(element: Element, within: Element): Spot[] {
   const spots: Spot[] = [];
   let node: Node = element;
   for (let parent = node.parentNode; parent !== null && node !== within; parent = node.parentNode) {
-    spots.push({ next: node.nextSibling, node, parent, previous: node.previousSibling });
+    const next = besideNode(node, "nextSibling");
+    spots.push({ next, node, parent, previous: besideNode(node, "previousSibling") });
     node = parent;
   }
   return spots;

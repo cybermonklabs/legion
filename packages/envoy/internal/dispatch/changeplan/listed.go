@@ -19,7 +19,7 @@ const (
 
 type entry struct {
 	id, slug, called, shownAs, about string
-	names                      []string
+	names                            []string
 }
 
 type finding struct {

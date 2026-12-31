@@ -128,8 +128,6 @@ type GoingAnswerItemsFieldsForTest struct {
 	Sees   []byte
 }
 
-var GoingBarCallerForTest = GoingBarCaller
-
 const GoingCallTimeForTest = GoingCallTime
 
 var GoingEndReasonForTest = GoingEndReason

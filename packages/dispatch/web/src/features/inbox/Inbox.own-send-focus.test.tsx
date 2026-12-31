@@ -17,8 +17,10 @@ import {
 } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import { watchMoves } from "../../__tests__/laid-out-rows";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
+  type AskSnoozeMark,
   answerAskAnswers,
   answerAskHandOns,
   answerAskSnoozes,
@@ -29,7 +31,7 @@ import {
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { AskSnooze, Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
+import type { Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
 import { focusLost, pressMadeIn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -58,6 +60,8 @@ import {
   soon,
   widenToReadingPane,
 } from "./inbox-page-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1149,7 +1153,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
   },
   "a refused Snooze": (ys) => {
     const x = askX();
-    const snoozed = Promise.withResolvers<AskSnooze>();
+    const snoozed = Promise.withResolvers<AskSnoozeMark>();
     const snoozeAsk = answerAskSnoozes().mockReturnValue(snoozed.promise);
     const getAsk = mockAskReads([x, ...ys]);
     return {

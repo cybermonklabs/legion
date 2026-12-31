@@ -110,9 +110,18 @@ It ends each user of the role service and of the read service at most 600 second
 The auth service works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 A service login draws its length anew, evenly between 70 and 100 percent of the smaller of its maximum and the rest of its token, so copies that sign in together need not end together.
 With less than two minutes left it gets all that is left, without a draw, and the auth service logs a warning that the token needs renewal.
+A request in which the hub names no time keeps a reserve of two minutes, so a token with no more than that left is refused there.
 `operator` and `topology`, sessions and ClickHouse get no draw.
 Every wait for an old login to end still counts from its maximum.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+
+The OAuth provider defaults to the library's wall-time access-token lifecycle.
+Tests can opt into `oauth.Config.AccessTokenNow` and use the same source for `IntrospectionNow`, `ExchangeConfig.Clock.Now`, a constructed hold gate's `Now` and its project client's `UseClock`.
+The opt-in covers access tokens from device, refresh and exchange grants, their stored expiry and advertised lifetime, and their validation.
+It retains the existing lifetime, admission and subject bounds, signature validation and expiry errors.
+Device-code and refresh-token lifetimes, DPoP proof time, database maintenance and I/O cancellation remain on their own clocks.
+A fixture that also controls a listener's lifecycle time advances only after its signed calls and socket checks have completed; a timed-out or abandoned check ends further advancement.
+No broker deployment setting selects this clock.
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
 The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
@@ -2321,6 +2330,13 @@ held name, whether or not Dispatch can be asked); every token the rule minted un
 name answers held at introspection, which the NATS auth service and the Envoy listener refuse as
 they refuse the person's own tokens; and the enrollment's own session routes refuse the held
 person.
+Where a machine holds the name, the trade and those tokens are held to the Dispatch hold of the
+person that machine acts for: the person its exchange entry names or, for a name it took in a pane's
+trade, the person of the pane's registration, whatever becomes of the entry.
+Where that is nobody, the broker asks Dispatch nothing, and no hold reaches the trade or its tokens.
+All this keeps the name only for as long as its binding stands, which is until 90 days after the last
+token minted under the name has expired; then the next claim takes the name, also while the person is
+held.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
 Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
 person's own token minted before a hold can; it writes nothing there.
@@ -2329,9 +2345,10 @@ alike, so a hold that ends finds the box still enrolled; what the key admits is 
 instead, and each use refuses a held person, and one the hold cannot decide.
 The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
 and declared handovers keep the rules above.
-A name whose holder's hold has run out while that holder's enrollment of it is still live is
-renewed for the holder by such a trade, not taken by the trader, until the sweep deletes the
-lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim takes it.
+A name whose binding has run out while its holder's enrollment of it is still live is renewed for the
+holder by such a trade, not taken by the trader, unless Dispatch holds the person, until the sweep
+deletes the lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim
+takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
 lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
@@ -2790,7 +2807,7 @@ Dispatch admits that token on the approve routes in both API versions and on cal
 Among asks it may answer only approval requests.
 Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
-/api/v1/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
+/api/v2/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
 that is no approve route, a document's comment or an ask's decline among them, reaches Dispatch,
 and Dispatch refuses it; a request under no prefix, an issue's comment or any `GET`, is refused at
 the proxy before any token is minted for it.

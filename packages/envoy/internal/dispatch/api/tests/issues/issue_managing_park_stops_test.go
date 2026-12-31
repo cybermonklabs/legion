@@ -242,7 +242,6 @@ func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 	issuePatch := source.RequireMounted(t, http.MethodPatch, "/issues/{key}")
 	launchConfirm := source.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/launches/{number}")
 	launchRead := source.RequireMounted(t, http.MethodGet, "/issues/{key}/runs/{run}/launches/{number}")
-	workflowRead := source.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow")
 	parent := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the ancestor in the source project",
 		apitest.DispatchRequest(t, source.Handler, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": core.LegionProjectOfForTest(source.Issue.Key), "title": "Parent of the task source", "labels": []string{"legion"}, "force": true}, "alice"),
@@ -268,12 +267,9 @@ func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 	if notice.By != parent.Key || notice.Cause != contracts.DispatchStopCauseBacklog {
 		t.Fatalf("the source did not receive its ancestor's backlog stop: %+v", notice)
 	}
-	read := apitest.WantStatus(t, "read the source's workflow after the inherited stop",
-		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
-	contract.Hold(t, workflowRead, read)
-	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, read)
-	slot := apitest.TaskSlotIn(t, *workflow.TaskWorkflow, "work")
-	held := apitest.TaskAttemptIn(t, *workflow.TaskWorkflow, attempt)
+	workflow := source.HeldWorkflow(t, contract)
+	slot := apitest.TaskSlotIn(t, workflow, "work")
+	held := apitest.TaskAttemptIn(t, workflow, attempt)
 	if slot.Attempt != attempt || slot.TeamRun != team || slot.ClosedAt != nil || slot.ReleaseRequired ||
 		!held.Current || held.TeamIssue != taker.Issue.Key || held.LatestLaunch() == nil || held.LatestLaunch().Session != worker.Token {
 		t.Fatalf("the ancestor stop changed the other team's task or launch: slot=%+v attempt=%+v", slot, held)

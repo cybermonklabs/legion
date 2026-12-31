@@ -21,6 +21,9 @@ import { inboxPane, selectRow } from "./inbox-pane";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { sessionIds } from "./session-ids";
+import { holdReadMarks } from "./stub/held-writes";
+
+export { holdReadMarks };
 
 export const THREAD_SESSION: FakeSession = {
   capabilities: ["aside", "btw", "steer"],
@@ -236,20 +239,6 @@ export function agentRowId(messageId: string): string {
 
 export function isThreadRow(rowId: string): boolean {
   return Object.values(THREAD_ROW_PREFIX).some((prefix) => rowId.startsWith(prefix));
-}
-
-export async function holdReadMarks(page: Page): Promise<void> {
-  for (const pattern of ["**/api/v1/me/threads/*/read", "**/api/v1/me/agents/*/state"]) {
-    await page.route(pattern, (route) =>
-      route.request().method() === "GET"
-        ? route.fallback()
-        : route.fulfill({
-            body: '{"code":"TEST_REFUSED","error":"test refusal"}',
-            contentType: "application/json",
-            status: 503,
-          })
-    );
-  }
 }
 
 export async function openThread(page: Page, threadId: string): Promise<Locator> {

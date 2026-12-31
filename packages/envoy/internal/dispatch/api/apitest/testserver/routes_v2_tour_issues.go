@@ -222,7 +222,7 @@ func issuesTourSteps() []TourStep {
 				tour.Ask(t, issue)
 				return TourRequest{
 					Path:  map[string]string{"key": issue.Key},
-					Query: url.Values{"include": {"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"}}, As: alice,
+					Query: url.Values{"include": {"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,pull_request,approval_gate,conversation_nodes"}}, As: alice,
 				}
 			},
 			Missing: issueMissing,
@@ -314,6 +314,15 @@ func issuesTourSteps() []TourStep {
 			Setup: onIssue(url.Values{"include": {"open_questions"}}, nil), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Name: "with the entries that shaped the spec", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.Decision(t, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{"include": {"entries"}, "view": {"spec-marks"}}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
@@ -354,6 +363,10 @@ func issuesTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/checks", Name: "compared with the commit at names", Status: http.StatusOK,
 			Setup: withChecks(url.Values{"at": {apitest.HeadCommit}}), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/checks", Name: "with the standing results alone", Status: http.StatusOK,
+			Setup: withChecks(url.Values{"results": {"standing"}, "comparisons": {"none"}}), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Status: http.StatusCreated,

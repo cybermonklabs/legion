@@ -6,6 +6,7 @@ package goingagent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"runtime/debug"
 	"runtime/metrics"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -188,7 +190,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err != nil || claim.Run == nil {
 			<-gate
 			if err != nil && ctx.Err() == nil {
-				a.log().Warn("dispatch: claim a command-bar run", "error", err)
+				a.log().Warn("dispatch: claim a command-bar run", apirefusal.LogFields(err)...)
 			}
 			if pauseFor(ctx, claimPause) != nil {
 				break
@@ -217,7 +219,7 @@ func (a *Agent) claim(ctx context.Context) (claim agentwire.ClaimAnswer, err err
 
 func (a *Agent) survive(doing, run string, then func()) {
 	if recovered := recover(); recovered != nil {
-		a.log().Error("dispatch: "+doing+" panicked", "run", run, "panic", recovered, "stack", string(debug.Stack()))
+		a.log().Error("dispatch: "+doing+" panicked", "run", run, "panic_type", fmt.Sprintf("%T", recovered), "stack", string(debug.Stack()))
 		then()
 	}
 }

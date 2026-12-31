@@ -25,7 +25,6 @@ test-hook|tried|session|pid=27724|advisory|1213157195|27724|2|ExclusiveLock
 dashboard-assets|shared|transaction||advisory|4294967295|4083964795|1|ShareLock
 dashboard-assets|exclusive|transaction||advisory|4294967295|4083964795|1|ExclusiveLock
 delivery-session-groups|exclusive|transaction||advisory|4294967295|4073764988|1|ExclusiveLock
-conditional-edit-queue|exclusive|transaction|artifact=00000000-0000-4000-8000-000000000001|advisory|1364542805|3631464925|2|ExclusiveLock
 project-copies|exclusive|transaction|project=ACME|advisory|1129271385|3154950384|2|ExclusiveLock
 decision-step|exclusive|session||advisory|1145324867|1230196307|1|ExclusiveLock
 decision-step|tried|session||advisory|1145324867|1230196307|1|ExclusiveLock
@@ -166,3 +165,5 @@ dependency-tree|exclusive|transaction|root=ACME-2|advisory|1414677829|4070100349
 dependency-tree|shared|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ShareLock
 # captured at 75581d57f00 (internal/dispatch/store/workflow_task_attempt_keys_fill.go:40)
 workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|ExclusiveLock
+# captured at 6a84389c867c (source: internal/dispatch/delivery/change_mover.go:23; standalone SQL capture on an isolated database)
+delivery-change-log|tried|transaction||advisory|6900|0|2|ExclusiveLock

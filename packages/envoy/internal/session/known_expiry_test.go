@@ -135,7 +135,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 					Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"INFRA"}})}
 			}
 			claim := ClaimRegistration{AdmissionToken: "admission-a", UpdatedAt: 7}
-			entry := SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, Projects: []string{"PRIV"}, BrokerToken: true}
+			entry := SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, ClaimedAt: claim.UpdatedAt, Projects: []string{"PRIV"}, BrokerToken: true}
 			for _, writer := range []struct {
 				name, sessionID string
 				write           func(sessionID string) error

@@ -12,6 +12,7 @@ import { resetReachability } from "../api/reachability";
 import { resetTimestampTick } from "../components/list/age";
 import { loadPanelParts } from "../components/panel-parts-store";
 import { resetSendTakes } from "../features/agent-view/send-takes";
+import { resetTreeLineStores } from "../features/conversation-tree/tree-line-store";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { loadRunView } from "../features/going/plan-card/run-view-store";
@@ -22,6 +23,7 @@ import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
+import { loadDialogParts } from "../features/shell/dialog-parts-store";
 import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
@@ -41,6 +43,7 @@ expect.extend(reportableJestDomMatchers());
 
 await loadPanelParts();
 await loadRunView();
+await loadDialogParts();
 
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 
@@ -145,6 +148,7 @@ afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
 afterEach(resetSendTakes);
 afterEach(resetFormRefusals);
+afterEach(resetTreeLineStores);
 
 const madeStores = new Set<Writes>();
 watchWriteStores((store) => madeStores.add(store));

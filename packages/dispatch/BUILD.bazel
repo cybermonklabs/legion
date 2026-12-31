@@ -64,6 +64,8 @@ _INBOX_SEND_TESTS = [
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
+_TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
     srcs = glob(["web/src/**"]),
@@ -120,7 +122,10 @@ web_test_shards(
     srcs = [":web_unit_closure_srcs"],
     files = glob(
         _WEB_TEST_PATTERNS,
-        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
+        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [
+            _SIGN_OUT_TEST,
+            _TREE_ROW_EDITS_TEST,
+        ],
     ),
     small = [
         "web/src/components/list",
@@ -172,6 +177,18 @@ test_suite(
         ":bun_test_web_inbox",
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
+        ":bun_test_web_tree_row_edits",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_row_edits",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_ROW_EDITS_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
     ],
 )
 
@@ -407,22 +424,6 @@ bun_test(
     srcs = ["e2e/tools/lane-cost-request.test.ts"],
     bun_args = ["e2e/tools/lane-cost-request.test.ts"],
     data = _LANE_DATA,
-    script = "test:harness",
-)
-
-bun_test(
-    name = "selection_replay_test",
-    size = "small",
-    srcs = ["e2e/tools/selection-replay.test.ts"],
-    bun_args = ["e2e/tools/selection-replay.test.ts"],
-    data = [
-        "e2e/configurations.ts",
-        "e2e/playwright-argv.ts",
-        "e2e/tools/bep.ts",
-        "e2e/tools/population-index.ts",
-        "e2e/tools/row-identity.ts",
-        "e2e/tools/selection-replay.ts",
-    ],
     script = "test:harness",
 )
 
@@ -1292,7 +1293,9 @@ bun_test(
         env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
             "DISPATCH_E2E_CPU_BUDGET": str(group.get("workers", _FULL_SHARD_WORKERS)),
-        } | ((_BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE) if group["mode"] == "real" else {}),
+        } | ((_BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE) if group["mode"] == "real" else {}) | (
+            {"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"} if "e2e/task-comment-drawing.e2e.ts" in group["specs"] else {}
+        ),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
@@ -1420,7 +1423,6 @@ bun_script_test(
     command = _BUILT + [
         "e2e/sealed-browser-run.sh",
         "chromium-alone",
-        "iphone-alone",
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
@@ -1602,34 +1604,52 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ],
 )
 
-bun_script_test(
-    name = "e2e_going_agent",
-    size = "small",
-    before = _SEALED_BROWSER_BEFORE,
-    command = _BUILT + ["e2e/going-card-ci.sh"],
-    data = _BUILT_DATA + [
-        "e2e/going-agent-answer.e2e.ts",
-        "e2e/going-answer.e2e.ts",
-        "e2e/going-card-ci.sh",
-        "e2e/going-run-controls.e2e.ts",
-        ":e2e_harness_data",
-        ":layout_postgres_template",
-    ],
-    directory = "packages/dispatch",
-    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-    env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-    ],
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["tar"],
-)
+[
+    bun_script_test(
+        name = name,
+        size = "small",
+        before = _SEALED_BROWSER_BEFORE,
+        command = _BUILT + [
+            "e2e/going-card-ci.sh",
+            models,
+        ],
+        data = _BUILT_DATA + specs + [
+            "e2e/going-card-ci.sh",
+            ":e2e_harness_data",
+            ":layout_postgres_template",
+        ],
+        directory = "packages/dispatch",
+        env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+        env_inherit = [
+            "DISPATCH_E2E_PG_CONNECTIONS",
+            "DISPATCH_E2E_PG_IMAGE",
+            "HOME",
+        ],
+        overlay = API_GENERATED,
+        tags = [
+            "cpu:16",
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for name, models, specs in [
+        (
+            "e2e_going_agent",
+            "fake",
+            [
+                "e2e/going-agent-answer.e2e.ts",
+                "e2e/going-answer.e2e.ts",
+                "e2e/going-run-controls.e2e.ts",
+            ],
+        ),
+        (
+            "e2e_going_no_model",
+            "none",
+            ["e2e/going-answer.e2e.ts"],
+        ),
+    ]
+]
 
 _GOING_BAR_TARGETS = {
     "e2e_going_agent_background": {

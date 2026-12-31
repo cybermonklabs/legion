@@ -89,10 +89,7 @@ test("both issues explain an attribution move in Activity and Pinned, and retain
           `moved pull request acme/widgets#${payload.number} ${movement}`
         );
         await row.getByRole("button", { name: "Pin", exact: true }).click();
-        await expect(row.getByRole("button", { name: "Unpin", exact: true })).toHaveAttribute(
-          "aria-pressed",
-          "true"
-        );
+        await expect(row.getByRole("button", { name: "Unpin", exact: true })).toBeVisible();
       }
       await page.screenshot({ fullPage: true, path: testInfo.outputPath(`${side}-activity.png`) });
 

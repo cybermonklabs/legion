@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -314,15 +315,25 @@ type RefusedRoleRelease struct {
 	ScanCause error
 }
 
-func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID string, holds RoleRule, weighed []string) ([]string, error) {
+func (r *Registry) scanRefusedRoleClaims(ctx context.Context, sessionID string, holds RoleRule) ([]scannedRoleClaim, error) {
 	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
 	if !answered || err != nil {
 		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims of roles it may not hold: %w", sessionID, err)
 	}
+	return slices.DeleteFunc(claims, func(scanned scannedRoleClaim) bool {
+		return scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || !holds.refuses(scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil
+	}), nil
+}
+
+func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID string, holds RoleRule, weighed []string) ([]string, error) {
+	claims, err := r.scanRefusedRoleClaims(ctx, sessionID, holds)
+	if err != nil {
+		return nil, err
+	}
 	var released []string
 	var failures []error
 	for _, scanned := range claims {
-		if scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || slices.Contains(weighed, scanned.Role) || !holds.refuses(scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil {
+		if slices.Contains(weighed, scanned.Role) {
 			continue
 		}
 		stands, err := r.releaseReadRoleClaim(ctx, sessionID, scanned.Role, scanned.Claim, RoleReleaseAuthority{Force: true}, roleEpochStatement{})
@@ -335,6 +346,95 @@ func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID
 		}
 	}
 	return released, errors.Join(failures...)
+}
+
+// RefusedRoleClaims reads from the bucket's stream leader the claims that ReleaseRefusedRoleClaims
+// would free, by role, and frees none. cmd/listener reads them as it judges a registration, and frees
+// them once it refused that registration (ReleaseUnrenewedRoleClaims). The row it takes the roles
+// from is the leader's too, since a claim that another listener stored a moment ago can be in neither
+// of this registry's copies, and one it leaves out is not released. A row that is missing there, or
+// that this build cannot decode, it takes from its copy. It answers those it read beside an error.
+func (r *Registry) RefusedRoleClaims(ctx context.Context, sessionID string, holds RoleRule) (map[string]RoleClaim, error) {
+	if holds == nil {
+		return nil, nil
+	}
+	var failures []error
+	row, _, err := r.FromLeader(ctx, sessionID)
+	if err != nil {
+		row, _ = r.Cached(sessionID)
+		if !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
+			failures = append(failures, fmt.Errorf("read the interests of session %s from the bucket's stream leader: %w", sessionID, err))
+		}
+	}
+	roles, viewErr := r.weighedRoles(sessionID, row.Topics)
+	claims := map[string]RoleClaim{}
+	for _, role := range roles {
+		if !holds.refuses(role) {
+			continue
+		}
+		claim, err := r.RoleClaimFromLeader(ctx, role)
+		if err != nil {
+			failures = append(failures, err)
+		} else if claim.HolderSessionID == sessionID {
+			claims[role] = claim
+		}
+	}
+	if viewErr != nil {
+		scanned, err := r.scanRefusedRoleClaims(ctx, sessionID, holds)
+		failures = append(failures, err)
+		for _, found := range scanned {
+			claims[found.Role] = found.Claim
+		}
+	}
+	return claims, errors.Join(failures...)
+}
+
+// ReleaseUnrenewedRoleClaims frees each of claims that still stands at the revision it was read at,
+// and answers the roles it freed, sorted. A claim written since, by a renewal or by another claim of
+// the role, is left standing: that write is of a newer registration or role claim.
+func (r *Registry) ReleaseUnrenewedRoleClaims(ctx context.Context, claims map[string]RoleClaim) (released []string, err error) {
+	var failures []error
+	for _, role := range slices.Sorted(maps.Keys(claims)) {
+		read := claims[role]
+		outcome, _, err := r.deleteRoleClaim(ctx, role, read, roleEpochStatement{}, func(claim RoleClaim) bool { return claim.Revision == read.Revision })
+		if err != nil {
+			failures = append(failures, fmt.Errorf("release role %s's claim held by %s: %w", role, read.HolderSessionID, err))
+		} else if outcome == roleClaimWriteLanded {
+			released = append(released, role)
+		}
+	}
+	return released, errors.Join(failures...)
+}
+
+// RestoreRoleClaim writes claim, which ReleaseUnrenewedRoleClaims freed, back as it stood, with its
+// grant and holder epoch, and answers the claim that then stands: the zero one where the role has
+// been claimed since, by a session that holds it or has released it again.
+func (r *Registry) RestoreRoleClaim(ctx context.Context, role string, claim RoleClaim) (RoleClaim, error) {
+	fail := func(err error) (RoleClaim, error) {
+		return RoleClaim{}, fmt.Errorf("give role %s's claim back to %s: %w", role, claim.HolderSessionID, err)
+	}
+	standing, revision, epoch, err := r.readRoleRecordFromLeader(ctx, role)
+	if err != nil {
+		return fail(err)
+	}
+	if standing.Revision != 0 || epoch > claim.epochFloor() {
+		return RoleClaim{}, nil
+	}
+	data, err := encodeRoleClaim(claim)
+	if err != nil {
+		return fail(err)
+	}
+	view := r.roleViewEpoch()
+	written, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return r.roles().UpdateWithin(ctx, role, data, revision) })
+	switch {
+	case answered && bus.IsCASConflict(err):
+		return RoleClaim{}, nil
+	case err != nil:
+		return fail(err)
+	}
+	r.setOwnRoleHolder(role, claim.HolderSessionID, written, view)
+	claim.Revision = written
+	return claim, nil
 }
 
 func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role string) (bool, error) {
@@ -384,6 +484,13 @@ func rolesOfTopics(topics []string) []string {
 	}
 	slices.Sort(roles)
 	return slices.Compact(roles)
+}
+
+// TopicOfRole reports whether topic is one role's lane, whose removal hands back the session's claim
+// of that role (Remove).
+func TopicOfRole(topic string) bool {
+	_, ok := roleOfTopic(topic)
+	return ok
 }
 
 func roleOfTopic(topic string) (string, bool) {

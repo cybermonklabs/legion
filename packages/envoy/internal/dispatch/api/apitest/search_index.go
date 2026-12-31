@@ -127,6 +127,9 @@ func NewSearchPlanTree(t testing.TB, plan json.RawMessage) SearchPlanTree {
 func (tree SearchPlanTree) RelationOf(t *testing.T, at int, catalog *PlanIndexCatalog) string {
 	t.Helper()
 	node := tree.Nodes[at]
+	if node.FunctionName == SearchTextsNearest {
+		return "embeddings"
+	}
 	if node.Relation == "" && node.Index != "" {
 		table, _ := catalog.Of(t, node.Index)
 		return table
@@ -173,7 +176,9 @@ func (tree SearchPlanTree) kindsArms() ([]int, bool) {
 	return nil, false
 }
 
-var embeddingsKind = regexp.MustCompile(`kind = '([a-z_]+)'`)
+const SearchTextsNearest = "search_texts_nearest"
+
+var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?` + SearchTextsNearest + `\(.*?)'([a-z_]+)'`)
 
 func (tree SearchPlanTree) MeaningArms(t *testing.T, catalog *PlanIndexCatalog) (map[string][]int, bool) {
 	t.Helper()
@@ -186,11 +191,11 @@ func (tree SearchPlanTree) MeaningArms(t *testing.T, catalog *PlanIndexCatalog) 
 		nodes := tree.throughCTEs(arm)
 		for _, at := range nodes {
 			relation := tree.RelationOf(t, at, catalog)
-			if relation != "embeddings" {
+			if relation != "embeddings" && relation != "meaning_vectors" && !WalkTwinPartition.MatchString(relation) {
 				continue
 			}
 			node := tree.Nodes[at]
-			tested := node.IndexCond + " " + node.RecheckCond + " " + node.Filter
+			tested := node.FunctionCall + node.IndexCond + " " + node.RecheckCond + " " + node.Filter
 			if node.Index != "" {
 				tested += " " + catalog.Predicate(t, node.Index)
 			}
@@ -245,19 +250,24 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 		SeedExec(t, database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
-	unread := []struct{ table, triggers string }{
-		{"issues", "issues_embeddings_enqueue search_coverage_issues_rows meaning_vectors_issue_insert"},
-		{"artifacts", "artifacts_question_revisions_inserted search_coverage_artifacts_rows meaning_vectors_artifact_insert"},
-		{"artifact_versions", "artifact_versions_issue_embeddings_enqueue artifact_versions_question_revisions_written search_coverage_artifact_versions_rows"},
+	unread := []struct{ table, on, triggers string }{
+		{"issues", "enable", "issues_embeddings_enqueue issues_issue_resolved_insert search_coverage_issues_rows meaning_vectors_issue_insert"},
+		{"artifacts", "enable always", "artifacts_scope_marks"},
+		{"artifacts", "enable", "artifacts_question_revisions_inserted search_coverage_artifacts_rows meaning_vectors_artifact_insert"},
+		{"artifact_versions", "enable", "artifact_versions_issue_embeddings_enqueue artifact_versions_question_revisions_written search_coverage_artifact_versions_rows"},
 	}
-	turn := func(way string) {
-		for _, on := range unread {
-			for _, trigger := range strings.Fields(on.triggers) {
-				SeedExec(t, database, way+" "+trigger, "alter table "+on.table+" "+way+" trigger "+trigger)
+	turn := func(on bool) {
+		for _, group := range unread {
+			way := "disable"
+			if on {
+				way = group.on
+			}
+			for _, trigger := range strings.Fields(group.triggers) {
+				SeedExec(t, database, way+" "+trigger, "alter table "+group.table+" "+way+" trigger "+trigger)
 			}
 		}
 	}
-	turn("disable")
+	turn(false)
 	word := nearCopyPlanWordSQL
 	for _, step := range []struct{ what, statement string }{
 		{"the projects", `insert into projects (key, name, default_assignee)
@@ -275,10 +285,11 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 			select a.id, 1, 'Notes on ' || ` + word("i.number * 7 % 60") + ` || ' and ' || ` + word("(i.number * 11 + 3) % 60") + ` || '. ' ||
 			       (select string_agg('h' || substr(md5(i.key || ':' || f), 1, 10), ' ') from generate_series(1, ` + strconv.Itoa(filler) + `) f) || chr(10), '[]'
 			  from artifacts a join issues i on i.key = a.issue_key where a.slug like 'spec-%'`},
+		{"the queue with each item's first row alone", `delete from search_items_queue where id not in (select min(id) from search_items_queue group by kind, item_id)`},
 	} {
 		SeedExec(t, database, step.what, step.statement)
 	}
-	turn("enable")
+	turn(true)
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
 }
 
@@ -391,3 +402,22 @@ func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 			what, probes, core.SearchBM25CountIndexForTest, len(others), others, explaintest.Outline(t, plan))
 	}
 }
+
+func FillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill
+		set kind = '', id = '', done = false, paused = false, requires_backup = false, backup_ref = null`); err != nil {
+		t.Fatalf("start the fill of meaning_vectors from the first row of embeddings: %v", err)
+	}
+	for {
+		batch, err := database.FillMeaningVectorsBatch(ctx)
+		if err != nil {
+			t.Fatalf("fill meaning_vectors: %v", err)
+		}
+		if batch.Done {
+			return
+		}
+	}
+}
+
+var WalkTwinPartition = regexp.MustCompile(`^meaning_vectors_p_([a-z0-9_]+)$`)

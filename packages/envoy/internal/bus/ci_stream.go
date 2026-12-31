@@ -208,7 +208,7 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 			eventline.APIErrorCode("Client.FirstStoredAfter", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		}
 		switch {
-		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+		case response.Error != nil && LeaderReturnedNoMessage(response.Error):
 		case response.Error != nil:
 			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, response.Error)
 		case response.Message == nil || response.Message.Time.IsZero():

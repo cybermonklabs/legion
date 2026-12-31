@@ -211,7 +211,7 @@ func (w questionWork) GetEach(ctx context.Context, labels, paths []string) ([]qu
 }
 
 func (w questionWork) notSent(label, path string, refused *agentwire.Error) question.Read {
-	w.a.log().Warn("dispatch: a question's read was not sent", "run", w.run.ID, "label", label, "path", path, "error", refused)
+	w.a.log().Warn("dispatch: a question's read was not sent", "run", w.run.ID, "label", label, "path", path, "refusal_code", refused.Code)
 	return question.Read{Unread: readRefusals[apicode.AgentBadRequest.FrameName()]}
 }
 
@@ -221,7 +221,7 @@ func (w questionWork) answered(ctx context.Context, read heldRead, answer agentw
 		return question.Read{}, ctx.Err()
 	case refusal != nil && readRefusals[refusal.Code] != "":
 		if wrongCalls[refusal.Code] {
-			w.a.log().Warn("dispatch: the server refused a question's read", "run", w.run.ID, "label", read.label, "error", refusal)
+			w.a.log().Warn("dispatch: the server refused a question's read", "run", w.run.ID, "label", read.label, "refusal_code", refusal.Code)
 		}
 		return w.unread(ctx, read, refusalAnswer(refusal), readRefusals[refusal.Code])
 	case refusal != nil:

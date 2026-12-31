@@ -124,12 +124,12 @@ func TestEveryCommentWriteMovesTheCommentListsValidator(t *testing.T) {
 	apitest.RequireEdit(t, "edit the comment", apitest.EditCommentAs(t, handler, comment.ID, "The second wording of this comment.", nil, nil))
 	etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was edited")
 
-	for _, action := range []string{"resolve", "reopen"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/"+action, map[string]any{}, "alice")
+	for _, state := range []string{"resolved", "open"} {
+		response := apitest.PutCommentState(t, handler, comment.ID, state, "alice")
 		if response.Code != http.StatusOK {
-			t.Fatalf("%s the comment: status=%d body=%s", action, response.Code, response.Body.String())
+			t.Fatalf("make the comment %s: status=%d body=%s", state, response.Code, response.Body.String())
 		}
-		etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was "+action+"d")
+		etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was made "+state)
 	}
 
 	if _, err := database.Pool.Exec(context.Background(), `delete from comments where id = $1`, comment.ID); err != nil {
@@ -228,7 +228,7 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 			requireReplyBlockText(t, first, reply.ID, older, "before the block index")
 			lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
 
-			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
+			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
 				t.Fatalf("the block index indexed %s %s = %v (%v), want it indexed", post.kind, id, indexed, err)
 			}
 			if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {

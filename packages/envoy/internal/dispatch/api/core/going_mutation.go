@@ -13,15 +13,20 @@ import (
 type goingMutationKey struct{}
 
 type GoingRouteMutation struct {
-	Item        string                                                      `json:"-" dispatch:"private"`
-	Fields      []string                                                    `json:"-" dispatch:"private"`
-	Sequence    *int                                                        `json:"-" dispatch:"private"`
-	Rank        *string                                                     `json:"-" dispatch:"private"`
-	BeforeIssue func(context.Context, pgx.Tx) error                         `json:"-" dispatch:"private"`
-	Keep        func(context.Context, pgx.Tx, *goingplan.Effect, int) error `json:"-" dispatch:"private"`
-	made        []string
-	withdrawn   []string
-	stopped     int
+	Item          string   `json:"-" dispatch:"private"`
+	Fields        []string `json:"-" dispatch:"private"`
+	Sequence      *int     `json:"-" dispatch:"private"`
+	session       string
+	following     *bool
+	Rank          *string                                                     `json:"-" dispatch:"private"`
+	BeforeIssue   func(context.Context, pgx.Tx) error                         `json:"-" dispatch:"private"`
+	Keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error `json:"-" dispatch:"private"`
+	Reject        *goingplan.Effect                                           `json:"-" dispatch:"private"`
+	MarkRejection func(kept bool)                                             `json:"-" dispatch:"private"`
+	answerBody    json.RawMessage
+	made          []string
+	withdrawn     []string
+	stopped       int
 }
 
 func withGoingMutation(ctx context.Context, m *GoingRouteMutation) context.Context {

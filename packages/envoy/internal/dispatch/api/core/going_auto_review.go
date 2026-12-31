@@ -851,7 +851,7 @@ func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRe
 	if err != nil {
 		return nil, err
 	}
-	run, err := goingrun.Read(ctx, pool, request.Run, lease.Login)
+	run, err := goingrun.ReadLeased(ctx, pool, request.Run, lease.Login)
 	if err != nil {
 		return nil, err
 	}

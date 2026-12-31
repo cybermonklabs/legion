@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/pmdoc",

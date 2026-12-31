@@ -21,12 +21,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A plan, row or end frame whose reason names one keeps its state and loses the reason. " +
 			"An end event's reason is Dispatch's own words for a code, or a sentence that says Dispatch does not know the reason. " +
 			"A read's call frame comes when the read starts, with state running, and again when it ends, with state done and the same step and call; a read that Dispatch holds until it knows that the question needs it shows only its end. " +
-			"The stream closes after the run ends, after five minutes with no frame, or, with no end frame, once the credential that opened it no longer resolves.",
+			"The stream closes after the run ends, after five minutes with no frame, or, with no end frame, once the credential that opened it no longer resolves or may no longer read the run (GET /api/v2/going-runs/{id}).",
 		Handler: (&Server{Server: s}).streamGoingRunEvents, Resource: "events", Kind: core.KindStreamForAPI,
 		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Opaque: "server-sent events with an id, name and JSON data per frame", OpaqueContentTypes: []string{"text/event-stream"}},
 		IDs: &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull}},
-		RefusalForm: core.RefusalProblem,
 	}
 })

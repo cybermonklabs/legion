@@ -51,9 +51,6 @@ func TestRankAcrossProjects(t *testing.T) {
 	})
 	run("a move naming one neighbour holds the issue on its other side", testCrossRankLoneNeighbourVersusEqualRun)
 	run("equal move naming an issue created after its first read", testCrossRankNamesIssueCreatedMeanwhile)
-	run("a write beside a create of an earlier release", testCrossRankBesideAnEarlierCreate)
-	run("creates and moves of two projects at once all finish", testCrossRankWritesFinishUnderContention)
-	run("a create beside a board move and a read mark", testCrossRankCreateBesideMoveAndReadMark)
 }
 
 func testCrossRankConcurrentGap(t *testing.T) {

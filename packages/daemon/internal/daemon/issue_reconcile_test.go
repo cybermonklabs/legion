@@ -191,6 +191,60 @@ func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 	}
 }
 
+type slowListDispatch struct {
+	dispatch.Client
+	page  time.Duration
+	pages int
+}
+
+func (d *slowListDispatch) ListIssues(ctx context.Context, project string, labels []string) ([]dispatch.IssueSummary, error) {
+	end := time.Now().Add(time.Duration(d.pages) * d.page)
+	if deadline, bounded := ctx.Deadline(); bounded && deadline.Before(end) {
+		return nil, &dispatch.TransientError{Err: fmt.Errorf("a list of %d pages: %w", d.pages, context.DeadlineExceeded)}
+	}
+	return d.Client.ListIssues(ctx, project, labels)
+}
+
+func TestAnIssueListMayTakeLongerThanOneCallOfItsReader(t *testing.T) {
+	t.Parallel()
+	const repository = "acme/widgets"
+	for _, tc := range []struct {
+		name string
+		read func(ctx context.Context, w *workflowRuntime) any
+		want any
+	}{
+		{"the issue reconcile", func(ctx context.Context, w *workflowRuntime) any {
+			return w.reconcileIssues(ctx, issueReconcileOnGap, nil).all
+		}, false},
+		{"the recovery of a repository", func(ctx context.Context, w *workflowRuntime) any {
+			w.recovering = map[string]bool{repository: true}
+			w.recoverRepositories(ctx)
+			return len(w.recoveringReasons())
+		}, 0},
+		{"the follow of Dispatch's resolution", func(ctx context.Context, w *workflowRuntime) any {
+			_, err := w.followListing(ctx, nil)
+			return err
+		}, nil},
+		{"the retry of the issues a listing left out", func(ctx context.Context, w *workflowRuntime) any {
+			w.oweListedWrites(map[string]listedWriteOwed{reconcileRunning: {seq: 1}})
+			w.retryListedWritesOnce(ctx)
+			return w.owesListedWrites()
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueReconcileRig(t)
+			rig.w.dispatch = &slowListDispatch{Client: rig.client, page: rig.w.callBounds().attempt / 3, pages: 4}
+			if got := tc.read(t.Context(), rig.w); got != tc.want {
+				t.Errorf("after a list whose 4 pages each take a third of one call's bound, it answers %v; want %v: %s", got, tc.want, rig.logs)
+			}
+			if listings, _, _ := rig.client.reads(); listings != 1 {
+				t.Errorf("it read %d whole lists, want 1", listings)
+			}
+		})
+	}
+}
+
 type issueReconcileRig struct {
 	w      *workflowRuntime
 	client *droppingDispatch

@@ -573,7 +573,7 @@ func TestAutoReviewJudgesOnlyThePersonsOwnWords(t *testing.T) {
 	if err != nil || len(turns) != 1 || turns[0].Reply != reply {
 		t.Fatalf("the conversation's earlier turns are %+v (%v), want the first run with the assistant's reply", turns, err)
 	}
-	run, err := goingrun.Read(t.Context(), w.Db.Pool, follow.ID, apitest.CommandWitnessAlice)
+	run, err := goingrun.ReadLeased(t.Context(), w.Db.Pool, follow.ID, apitest.CommandWitnessAlice)
 	if err != nil {
 		t.Fatal(err)
 	}

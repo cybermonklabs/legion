@@ -32,22 +32,12 @@ func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) contex
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
 
-var undeclaredRuleObserver func(ctx context.Context, route string, rule OwnerRule)
-
-// ObserveUndeclaredRulesForTest has observe hear each refusal of a rule that a route does not declare. A
-// test binary sets it before its tests run.
-func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route string, rule OwnerRule)) {
-	undeclaredRuleObserver = observe
-}
-
 func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules)
 	if declared == nil || slices.Contains(declared.rules, rule) {
 		return nil
 	}
-	if undeclaredRuleObserver != nil {
-		undeclaredRuleObserver(ctx, declared.route, rule)
-	}
+	afterUndeclaredRule(ctx, declared.route, rule)
 	return fmt.Errorf("%s: owner rule %q: %w", declared.route, rule, ErrOwnerRuleNotDeclared)
 }
 
@@ -154,14 +144,11 @@ type WrappedTx interface {
 
 func unwrapped(tx pgx.Tx) pgx.Tx {
 	for {
-		switch wrapped := tx.(type) {
-		case WrappedTx:
-			tx = wrapped.Unwrapped()
-		case *trackedTx:
-			tx = wrapped.Tx
-		default:
+		wrapped, ok := tx.(WrappedTx)
+		if !ok {
 			return tx
 		}
+		tx = wrapped.Unwrapped()
 	}
 }
 

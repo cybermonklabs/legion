@@ -34,6 +34,9 @@ func (s *Server) eventFeedV2ETag(who model.Actor, basis EventFeedBasis, read cor
 	for _, id := range read.Ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
+	for _, kind := range read.ExcludeTypes {
+		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
+	}
 	writeReaderScopes(hash, who, basis.scopes)
 	return s.ListETag(hash, trees)
 }

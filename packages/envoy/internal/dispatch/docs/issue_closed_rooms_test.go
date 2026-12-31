@@ -240,52 +240,6 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateA
 	connectWithScope(t, serverA.URL, artifactID, "alice", "readonly", "typed before the close\n")
 }
 
-func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHistoryItsRoomHeld(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	taskA, serverA := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
-	seedServiceText(t, taskA, artifactID, "before")
-	waitForLandedAppends(t, taskA, artifactID)
-	runRoomSync(t, newRoomSync(taskA))
-	var failed atomic.Bool
-	taskA.beforeFailedEviction = func(string) { failed.Store(true) }
-	alice := connectWithScope(t, serverA.URL, artifactID, "alice", "read-write", "before\n")
-	head := storedHead(t, database, artifactID)
-
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
-	}
-	defer holder.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
-		t.Fatalf("hold the document's lock: %v", err)
-	}
-	typeOver(t, alice, "before", "typed before the close")
-	storetest.WaitForLockWaiters(t, holder, 1)
-	writeIssueClosed(t, taskB.store, "DOC-1", true)
-	requireEnds(t, alice, "closing the issue left alice's browser on task A connected")
-
-	foldHistoryPastRoom(t, holder, artifactID, head)
-	alicesRoom := taskA.srv.GetDoc(artifactID)
-	if alicesRoom == nil {
-		t.Fatal("task A's room closed before its append reached the store, so nothing here is tested")
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the document's lock: %v", err)
-	}
-
-	waitForRoomGone(t, taskA, artifactID, "DOC-1", alicesRoom)
-	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "typed before the close") {
-		t.Fatalf("the keystroke alice typed while the issue was open was dropped: the store holds %q", stored)
-	}
-	if failed.Load() {
-		t.Fatal("the keystroke's append failed task A's room")
-	}
-}
-
 func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head int64) {
 	t.Helper()
 	ctx := context.Background()

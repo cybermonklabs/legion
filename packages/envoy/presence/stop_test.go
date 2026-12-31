@@ -176,6 +176,20 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	})
 }
 
+func TestAStopWhoseLookupFailedIsAnOutageAndNotANewerWrite(t *testing.T) {
+	first, _, _ := instanceVectors(t)
+	s := startStandIn(t)
+	s.serve(t, infoPage(1, 0, subjectsPerPage, "n1", first.Key))
+	testnats.RespondOn(t, s.api, "$KV."+native.PresenceBucket+"."+first.Key, testnats.LookupFailedAnswer)
+	outcome, err := presence.StopIf(testnats.Context(t), s.client, "ses_a", presence.StopConditions{
+		ClientInstanceID: first.record(t).ClientInstanceID, Revision: 7, EndedAt: time.Now().Add(time.Minute),
+	})
+	var outage *presence.Outage
+	require.ErrorAs(t, err, &outage, "the stop whose lookup failed answered %+v", outcome)
+	require.ErrorContains(t, err, testnats.LookupFailed)
+	require.Zero(t, outcome)
+}
+
 func TestStopIfNeedsTheStoppedProcessesOwnRecordAlone(t *testing.T) {
 	first, second, _ := instanceVectors(t)
 	both := infoPage(2, 0, subjectsPerPage, "n1", first.Key, second.Key)

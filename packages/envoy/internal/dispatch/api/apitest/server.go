@@ -479,6 +479,13 @@ func (FailingLoadStore) LoadForEdit(context.Context, string, crdt.ClientID) (doc
 
 func AgentRequest(t *testing.T, handler http.Handler, method, target string, body any, token string) *httptest.ResponseRecorder {
 	t.Helper()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, NewAgentRequest(t, method, target, body, token))
+	return response
+}
+
+func NewAgentRequest(t testing.TB, method, target string, body any, token string) *http.Request {
+	t.Helper()
 	data, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("encode agent request body: %v", err)
@@ -486,9 +493,7 @@ func AgentRequest(t *testing.T, handler http.Handler, method, target string, bod
 	request := httptest.NewRequest(method, target, bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+token)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
+	return request
 }
 
 type SocketStandIn func(http.ResponseWriter, *http.Request)

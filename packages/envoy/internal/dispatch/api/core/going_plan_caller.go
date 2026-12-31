@@ -293,7 +293,11 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	resolved, err := goingplan.ResolveCreates(row, created)
 	if err != nil {
-		return skip(err.Error())
+		words, failed := a.planWords(request.Run, err)
+		if failed != nil {
+			return none, failed
+		}
+		return skip(words)
 	}
 	before, err := backend.Observe(ctx, row.Change())
 	if err != nil {
@@ -365,7 +369,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return err
 		}
 		current, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused != nil && refused.Code == apicode.AgentSignInUnavailable.FrameName() {
+		if refused.HasCode(apicode.AgentSignInUnavailable) {
 			return identity.ErrSignInUnavailable
 		}
 		if refused != nil {
@@ -405,9 +409,10 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		landing.Answer = goingLandedAnswer(status, effect)
-		landing.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
+		kept := landing
+		kept.Answer = goingLandedAnswer(status, effect)
+		kept.Effect = effect
+		return goingplan.KeepLanding(ctx, tx, request.Run, kept, "done")
 	}
 	writing, written := goingWriteTime(WithoutAuthTime(writeCtx), try)
 	defer written()

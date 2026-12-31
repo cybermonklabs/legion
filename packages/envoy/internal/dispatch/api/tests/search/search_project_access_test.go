@@ -246,7 +246,7 @@ func TestHiddenNumericIssueKeysChangeNoPublishedRank(t *testing.T) {
 	for index, target := range targets {
 		before[index] = fixture.Search(t, target, "bob")
 		if !slices.Equal(before[index].Hits, []string{"issue " + visible.Key}) ||
-			!slices.Equal(before[index].Ranks, []string{"issue 1.500000000"}) ||
+			!slices.Equal(before[index].Ranks, []string{"issue " + visible.Key + " 1.500000000"}) ||
 			before[index].Total != 1 || before[index].Reachable != 1 {
 			t.Fatalf("%s before the hidden issue: %+v; want only %s at rank 1.5, total 1, reachable 1",
 				target, before[index], visible.Key)
@@ -273,7 +273,7 @@ func TestHiddenNumericIssueKeysChangeNoPublishedRank(t *testing.T) {
 		}
 		owner := fixture.Search(t, target, "alice")
 		if !slices.Equal(owner.Hits, []string{"issue " + hidden.Key, "issue " + visible.Key}) ||
-			!slices.Equal(owner.Ranks, []string{"issue 1.333333333", "issue 1.500000000"}) ||
+			!slices.Equal(owner.Ranks, []string{"issue " + hidden.Key + " 1.500000000", "issue " + visible.Key + " 1.333333333"}) ||
 			owner.Total != 2 || owner.Reachable != 2 {
 			t.Errorf("%s as the owner: %+v; want %s then %s at ranks 1.5 and 1.333333333, total 2, reachable 2",
 				target, owner, hidden.Key, visible.Key)
@@ -393,14 +393,116 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 	})
 }
 
+func TestASearchOfAProjectItsCallerMayNotReadComparesNoTextOfIt(t *testing.T) {
+	t.Parallel()
+	held := testserver.SeedProjectAccess(t, true)
+	embedder := api.ServerDepsForTest(held.Served).Embedder.(*apitest.FakeEmbedder)
+	target := "/api/v1/search/results?q=" + apitest.ProjectAccessWord + "&project=VAULT"
+	for _, at := range []struct{ name, target string }{{"now", target}, {"at the cut", testserver.WithAsOf(t, target, held.Cut)}} {
+		for login, want := range map[string]int{"bob": 0, "alice": queryEmbeddingCalls} {
+			before := embedderCalls(embedder)
+			found := held.Search(t, at.target, login)
+			if made := embedderCalls(embedder) - before; made != want {
+				t.Errorf("%s, as %s: the search embedded its query %d times, want %d", at.name, login, made, want)
+			}
+			if (len(found.Hits) > 0) != (want > 0) || found.Degraded != "" {
+				t.Errorf("%s, as %s: the search found %v, degraded %q", at.name, login, found.Hits, found.Degraded)
+			}
+		}
+	}
+}
+
+type vaultRead struct {
+	name           string
+	target         string
+	absentTarget   string
+	everyVaultItem bool
+	excludesVault  bool
+	public         bool
+}
+
+func vaultReads(t *testing.T, held, absent testserver.ProjectAccessFixture) []vaultRead {
+	t.Helper()
+	word := url.QueryEscape(apitest.ProjectAccessWord)
+	reads := []vaultRead{
+		{name: "/api/v1/search the word", target: "/api/v1/search?q=" + word, everyVaultItem: true, public: true},
+		{name: "/api/v1/search conditions alone, keywords only", target: "/api/v1/search?q=the+-ferryboat&keywords_only=true", everyVaultItem: true, public: true},
+		{name: "/api/v1/search the word, keywords only", target: "/api/v1/search?q=" + word + "&keywords_only=true", public: true},
+		{name: "/api/v1/search within VAULT", target: "/api/v1/search?q=" + word + "&project=VAULT"},
+		{name: "/api/v1/search within VAULT, keywords only", target: "/api/v1/search?q=" + word + "&project=VAULT&keywords_only=true"},
+		{name: "/api/v1/search within OPEN", target: "/api/v1/search?q=" + word + "&project=OPEN", excludesVault: true, public: true},
+		{name: "/api/v1/search the word in triage", target: "/api/v1/search?q=" + word + "&status=triage", public: true},
+		{name: "/api/v1/search asks and messages alone", target: "/api/v1/search?q=" + word + "&kind=ask&kind=message", public: true},
+		{name: "/api/v1/search VAULT's issue key", target: "/api/v1/search?q=VAULT-1"},
+		{name: "/api/v1/search a bare number", target: "/api/v1/search?q=1", public: true},
+		{name: "/api/v1/search/results the word", target: "/api/v1/search/results?q=" + word, public: true},
+		{name: "/api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true", public: true},
+		{name: "/api/v2/search-results the word", target: "/api/v2/search-results?q=" + word, everyVaultItem: true, public: true},
+		{name: "/api/v2/search-results the word, keywords only", target: "/api/v2/search-results?q=" + word + "&keywords_only=true", public: true},
+		{name: "/api/v2/search-results within VAULT", target: "/api/v2/search-results?q=" + word + "&project=VAULT"},
+		{name: "/api/v2/search-results within OPEN and VAULT", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT", public: true},
+		{name: "/api/v2/search-results within OPEN and VAULT, keywords only", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true", public: true},
+		{name: "/api/v2/search-results in a window of time", target: "/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z", public: true},
+	}
+	for index := range reads {
+		reads[index].absentTarget = reads[index].target
+	}
+	past := []vaultRead{
+		{name: "at the cut: /api/v1/search/results the word", target: "/api/v1/search/results?q=" + word, everyVaultItem: true, public: true},
+		{name: "at the cut: /api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true", public: true},
+		{name: "at the cut: /api/v1/search/results within VAULT", target: "/api/v1/search/results?q=" + word + "&project=VAULT"},
+		{name: "at the cut: /api/v1/search/results the word in triage", target: "/api/v1/search/results?q=" + word + "&status=triage", public: true},
+		{name: "at the cut: /api/v1/search/results VAULT's issue key", target: "/api/v1/search/results?q=VAULT-1"},
+	}
+	for _, read := range past {
+		read.absentTarget = testserver.WithAsOf(t, read.target, absent.Cut)
+		read.target = testserver.WithAsOf(t, read.target, held.Cut)
+		reads = append(reads, read)
+	}
+	return reads
+}
+
+func requireNoReadAnswersVault(t *testing.T, held, absent testserver.ProjectAccessFixture, readers ...string) {
+	t.Helper()
+	for _, read := range vaultReads(t, held, absent) {
+		// Not parallel: a parallel read waits behind the binary's other tests, and the time of this test counts the wait.
+		t.Run(read.name, func(t *testing.T) {
+			never := absent.Search(t, read.absentTarget, "bob")
+			for _, reader := range readers {
+				got := held.Search(t, read.target, reader)
+				requireAsNeverWritten(t, held, reader, read.target, "bob where VAULT was never written", got, never)
+				if read.public {
+					requirePublicHit(t, reader, read.target, got)
+				}
+			}
+			if read.excludesVault {
+				return
+			}
+			alice := held.Search(t, read.target, "alice")
+			if alice.Total <= never.Total || alice.Degraded != "" || !namesVault(alice.Named) {
+				t.Errorf("alice reads %v, a total of %d, degraded %q, and bob %d: want VAULT's items found and counted in a full read for the person who may read them",
+					alice.Hits, alice.Total, alice.Degraded, never.Total)
+			}
+			if read.everyVaultItem {
+				for _, item := range held.Items["VAULT"] {
+					if !slices.Contains(alice.Hits, item) {
+						t.Errorf("alice reads %v, want VAULT's %s among them", alice.Hits, item)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the
 // related-item check and the answerer hold every item to the projects their caller may read now
 // (access.Resolve over the request's credential), before any candidate limit, count or rank.
 // VAULT is private and alice's, and each of its items matches every search below. bob, a full
-// member, reads no VAULT item in any route form or statement shape, no hit names VAULT, and every
-// count he reads is the count he reads where VAULT was never written; alice reads VAULT's items,
-// which is what shows each read can see them. alice's personal token, whose list names no
-// project, reads as bob does.
+// member, reads no VAULT item in any route form or statement shape, no hit names VAULT, every
+// count he reads, and each hit with its rank and snippet, is what he reads where VAULT was never
+// written, in a full read, with a hit of OPEN where the search finds one; alice reads VAULT's items
+// in a full read, which is what shows each read can see them. alice's personal token, whose list
+// names no project, reads each search and past-time search as bob does.
 // If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
@@ -408,93 +510,9 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	absent := testserver.SeedProjectAccess(t, false)
 	vault := held.Items["VAULT"]
 	requireVaultWalkCrowd(t, held.Database)
-	word := url.QueryEscape(apitest.ProjectAccessWord)
 
-	type targetCase struct {
-		name           string
-		target         string
-		everyVaultItem bool
-		excludesVault  bool
-	}
-	present := []targetCase{
-		{name: "/api/v1/search the word", target: "/api/v1/search?q=" + word, everyVaultItem: true},
-		{name: "/api/v1/search conditions alone, keywords only", target: "/api/v1/search?q=the+-ferryboat&keywords_only=true", everyVaultItem: true},
-		{name: "/api/v1/search the word, keywords only", target: "/api/v1/search?q=" + word + "&keywords_only=true"},
-		{name: "/api/v1/search within VAULT", target: "/api/v1/search?q=" + word + "&project=VAULT"},
-		{name: "/api/v1/search within VAULT, keywords only", target: "/api/v1/search?q=" + word + "&project=VAULT&keywords_only=true"},
-		{name: "/api/v1/search within OPEN", target: "/api/v1/search?q=" + word + "&project=OPEN", excludesVault: true},
-		{name: "/api/v1/search the word in triage", target: "/api/v1/search?q=" + word + "&status=triage"},
-		{name: "/api/v1/search asks and messages alone", target: "/api/v1/search?q=" + word + "&kind=ask&kind=message"},
-		{name: "/api/v1/search VAULT's issue key", target: "/api/v1/search?q=VAULT-1"},
-		{name: "/api/v1/search a bare number", target: "/api/v1/search?q=1"},
-		{name: "/api/v1/search/results the word", target: "/api/v1/search/results?q=" + word},
-		{name: "/api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
-		{name: "/api/v2/search-results the word", target: "/api/v2/search-results?q=" + word, everyVaultItem: true},
-		{name: "/api/v2/search-results the word, keywords only", target: "/api/v2/search-results?q=" + word + "&keywords_only=true"},
-		{name: "/api/v2/search-results within VAULT", target: "/api/v2/search-results?q=" + word + "&project=VAULT"},
-		{name: "/api/v2/search-results within OPEN and VAULT", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT"},
-		{name: "/api/v2/search-results within OPEN and VAULT, keywords only", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true"},
-		{name: "/api/v2/search-results in a window of time", target: "/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z"},
-	}
-	past := []targetCase{
-		{name: "at the cut: /api/v1/search/results the word", target: "/api/v1/search/results?q=" + word, everyVaultItem: true},
-		{name: "at the cut: /api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
-		{name: "at the cut: /api/v1/search/results within VAULT", target: "/api/v1/search/results?q=" + word + "&project=VAULT"},
-		{name: "at the cut: /api/v1/search/results the word in triage", target: "/api/v1/search/results?q=" + word + "&status=triage"},
-		{name: "at the cut: /api/v1/search/results VAULT's issue key", target: "/api/v1/search/results?q=VAULT-1"},
-	}
-	type read struct {
-		targetCase
-		absentTarget string
-	}
-	var reads []read
-	for _, target := range present {
-		reads = append(reads, read{targetCase: target, absentTarget: target.target})
-	}
-	for _, target := range past {
-		absentTarget := testserver.WithAsOf(t, target.target, absent.Cut)
-		target.target = testserver.WithAsOf(t, target.target, held.Cut)
-		reads = append(reads, read{targetCase: target, absentTarget: absentTarget})
-	}
 	t.Run("reads", func(t *testing.T) {
-		for _, read := range reads {
-			// Not parallel: a parallel read waits behind the binary's other tests, and the time of this test counts the wait.
-			t.Run(read.name, func(t *testing.T) {
-				never := absent.Search(t, read.absentTarget, "bob")
-				for _, reader := range []string{"bob", "token"} {
-					got := held.Search(t, read.target, reader)
-					for _, hit := range got.Hits {
-						if slices.Contains(vault, hit) {
-							t.Errorf("%s reads VAULT's %s", reader, hit)
-						}
-					}
-					if namesVault(got.Named) {
-						t.Errorf("%s reads hits that name VAULT: %v", reader, got.Named)
-					}
-					if got.Total != never.Total || got.Reachable != never.Reachable || len(got.Hits) != len(never.Hits) || got.Degraded != never.Degraded {
-						t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q; where VAULT was never written %d, %d, %d, %q",
-							reader, len(got.Hits), got.Total, got.Reachable, got.Degraded, len(never.Hits), never.Total, never.Reachable, never.Degraded)
-					}
-					if !slices.Equal(got.Ranks, never.Ranks) {
-						t.Errorf("%s reads hits ranked %v; where VAULT was never written %v", reader, got.Ranks, never.Ranks)
-					}
-				}
-				if read.excludesVault {
-					return
-				}
-				alice := held.Search(t, read.target, "alice")
-				if alice.Total <= never.Total {
-					t.Errorf("alice reads a total of %d, and bob %d: VAULT's items are not counted for the person who may read them", alice.Total, never.Total)
-				}
-				if read.everyVaultItem {
-					for _, item := range vault {
-						if !slices.Contains(alice.Hits, item) {
-							t.Errorf("alice reads %v, want VAULT's %s among them", alice.Hits, item)
-						}
-					}
-				}
-			})
-		}
+		requireNoReadAnswersVault(t, held, absent, "bob", "token")
 	})
 
 	t.Run("the filtered branch no route sends", func(t *testing.T) {

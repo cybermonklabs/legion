@@ -653,7 +653,7 @@ func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 		apitest.RequireTaken(t, put.name, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(put.issue),
 			map[string]any{"state": "done"}, "alice"), put.status)
 		if taken := statements.Containing(since, "dispatch-issue-dependencies-deployment"); taken != 1 {
-			t.Errorf("%s took the lock that closes of every project wait on %d times, want once", put.name, taken)
+			t.Errorf("%s took the deployment's dependency lock %d times, want once", put.name, taken)
 		}
 	}
 }

@@ -55,6 +55,10 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     give: (item) => {
       const l = letterOf(item.role);
       if (l === undefined) return;
+      if (item.kind === "unreadable") {
+        item.answer(outside.unreadable(l, item.copy) ? "handled-before" : "handled");
+        return;
+      }
       const answer = item.answer as (word: HostWord) => void;
       const say = (word: Answer) => {
         if (word === "not now") putOffs[l] += 1;
@@ -143,7 +147,6 @@ function toldOf(notice: RoleNotice): Told | undefined {
     case "silent":
       return "no answer";
     case "answers":
-    case "unreadable":
       return undefined;
     default:
       return notice.kind;

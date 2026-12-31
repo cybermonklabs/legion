@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -43,6 +44,53 @@ func (panickingRenewals) Renew(context.Context, agentwire.RenewRequest) (agentwi
 	panic("the renewal of the command-bar leases panicked")
 }
 
+type failingTitles struct{ err error }
+
+func (f failingTitles) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
+	if f.err == nil {
+		panic(apitest.PlantedCanary())
+	}
+	return changeplan.Written{}, f.err
+}
+
+func TestAPlannersFaultReachesItsLogWithoutItsText(t *testing.T) {
+	t.Parallel()
+	canary := apitest.PlantedCanary()
+	for _, tc := range []struct {
+		name, reason, line string
+		fault              error
+	}{
+		{"a failed write of the words", "CALL_FAILED", "reason=CALL_FAILED error_types=", errors.New(canary)},
+		{"a model's fault", "MODEL_REFUSED: refusal", `model_fault=refusal`, changeplan.ModelFault{Fault: agentloop.FaultRefusal, Detail: canary}},
+		{"a panic", "AGENT_KILLED: planning the change panicked", "refusal_code=CALL_PANICKED", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			var logs logtest.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:create"},
+				Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}})
+			api.ServerDepsForTest(w.Server).ChangeWriter = failingTitles{tc.fault}
+			api.ServerDepsForTest(w.Server).Logger = logger
+			testserver.RunPlanner(t, w.Server, func(agent *goingagent.Agent, _ *core.AgentListener) { agent.Log = logger })
+			path := w.Ask(t, going.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do"})
+			if run := w.Reaches(t, path, "failed"); run.StopReason == nil || *run.StopReason != tc.reason {
+				t.Fatalf("the run stops with %v, want %s", run.StopReason, tc.reason)
+			}
+			logged := logs.String()
+			if strings.Contains(logged, canary) {
+				t.Fatalf("the planner's log holds the fault's text:\n%s", logged)
+			}
+			for _, want := range []string{`msg="dispatch: a command-bar change did not finish"`, tc.line} {
+				if !strings.Contains(logged, want) {
+					t.Fatalf("the planner's log holds no %s:\n%s", want, logged)
+				}
+			}
+		})
+	}
+}
+
 func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	t.Parallel()
 	broken := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}})
@@ -63,7 +111,7 @@ func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	renewing, release := context.WithCancel(t.Context())
 	defer release()
 	holder, _ := testserver.AgentOf(broken, renewing)
-	holder.Log = slog.New(slog.DiscardHandler)
+	holder.Log = slog.New(slog.NewTextHandler(logs, nil))
 	holder.Wire = panickingRenewals{Wire: holder.Wire}
 	held := make(chan error, 1)
 	go func() { held <- holder.Run(renewing) }()
@@ -72,6 +120,9 @@ func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	}
 	if renewing.Err() != nil {
 		t.Fatal("the agent stopped because its own context ended, not because the renewal panicked")
+	}
+	if logged := logs.String(); strings.Count(logged, " panicked\"") != 2 || strings.Count(logged, " panic_type=runtime.") != 2 {
+		t.Fatalf("the two panics log no line each with the type of its value:\n%s", logged)
 	}
 }
 

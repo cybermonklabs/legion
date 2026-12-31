@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -37,14 +38,14 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 	}
 	notReader, unseen := refusal{http.StatusForbidden, apicode.ServiceCallerRequired}, refusal{http.StatusNotFound, apicode.ProjectNotFound}
 	for visibility, unlisted := range map[string]refusal{"public": notReader, "private": unseen} {
-		apitest.SeedExec(t, rig.Database, "make ACME "+visibility, `update projects set visibility = $1 where key = 'ACME'`, visibility)
+		apitest.SeedExec(t, rig.Database, "make both projects "+visibility, `update projects set visibility = $1 where key in ('ACME', 'OTHER')`, visibility)
 		for _, tc := range []struct {
 			name, path, service, session string
 			want                         int
 			code                         apicode.Code
 		}{
 			{"listed reader", target, service, service, http.StatusOK, apicode.Code{}},
-			{"other project", "/api/v2/projects/OTHER/exclusion-roster", service, service, http.StatusForbidden, apicode.ServiceCallerRequired},
+			{"other project", "/api/v2/projects/OTHER/exclusion-roster", service, service, unlisted.status, unlisted.code},
 			{"other service", target, "other-worker", service, unlisted.status, unlisted.code},
 			{"other session", target, service, "other-session", unlisted.status, unlisted.code},
 			{"wrong requested session", target + "?session=other-session", service, service, http.StatusForbidden, apicode.ActorSessionMismatch},
@@ -76,6 +77,29 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 			got := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, person)
 			if code, _ := testserver.RefusalOf(t, got); got.Code != want.status || code != want.code.Name() || strings.Contains(got.Body.String(), "Acme Work") {
 				t.Errorf("%s reads the %s project's roster: %d %s, want %d %s", person, visibility, got.Code, got.Body, want.status, want.code.Name())
+			}
+		}
+		caller := testserver.NewBrokerCaller(t)
+		agent := apitest.PersonScopedTokenAnswer(caller.Jkt)
+		agent.Person, agent.Projects = "group@example.org", []string{"OTHER"}
+		token := "return-agent-of-another-project-while-" + visibility
+		rig.Broker.Says(token, agent)
+		for who, read := range map[string]func(path string) *httptest.ResponseRecorder{
+			"a full member who is not on the list": func(path string) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "bystander@example.org")
+			},
+			"a listed member's agent whose token names another project": func(path string) *httptest.ResponseRecorder {
+				return rig.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
+			},
+		} {
+			got, missing := read(target), read("/api/v2/projects/NONE/exclusion-roster")
+			code, text := testserver.RefusalOf(t, got)
+			missingCode, missingText := testserver.RefusalOf(t, missing)
+			if got.Code != unlisted.status || code != unlisted.code.Name() || strings.Contains(got.Body.String(), "Acme Work") {
+				t.Errorf("%s reads the %s project's roster: %d %s, want %d %s", who, visibility, got.Code, got.Body, unlisted.status, unlisted.code.Name())
+			}
+			if got.Code != missing.Code || code != missingCode || text != missingText {
+				t.Errorf("%s reads the %s project's roster as %d %s: %s, want what a missing project answers, %d %s: %s", who, visibility, got.Code, code, text, missing.Code, missingCode, missingText)
 			}
 		}
 	}

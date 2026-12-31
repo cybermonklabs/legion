@@ -154,15 +154,28 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 	}
 }
 
-// A search by a broker token names the person it acts for and, beside them, the session it proved.
+// A search by a broker token names the person it acts for and, beside them, the session it proved,
+// also where a delegated token's request is charged to the daemon that sends it.
 // The origin of a stored answer run holds what the run stored of its asker, which names no session.
 func TestAnOriginNamesTheSessionOfABrokerTokenBesideItsPerson(t *testing.T) {
 	origin := served(request(http.MethodGet, "/api/v1/search", "pi-envoy/1.4.0"), "", "", func(r *http.Request) searchorigin.Origin {
-		accesslog.NoteBrokerToken(r.Context(), "ada@example.com", "ses_b1c2d3e4f5a6")
+		accesslog.NoteBrokerToken(r.Context(), "ada@example.com", "ses_b1c2d3e4f5a6", "ses_b1c2d3e4f5a6")
 		return searchorigin.FromRoute(r, searchorigin.V1Search)
 	})
 	if got, want := fieldsOf(origin), (fields{"/api/v1/search", "broker-token", "ada@example.com", "ses_b1c2d3e4f5a6", "pi-envoy/1.4.0"}); got != want {
 		t.Errorf("a broker token's search has the origin %+v, want %+v", got, want)
+	}
+	var charged string
+	delegated := served(request(http.MethodGet, "/api/v2/search-results", "legion-daemon/1.4.0"), "", "", func(r *http.Request) searchorigin.Origin {
+		accesslog.NoteBrokerToken(r.Context(), "ada@example.com", "ses_b1c2d3e4f5a6", "legion-daemon:ACME")
+		charged = accesslog.ChargedSession(r.Context())
+		return searchorigin.FromRoute(r, searchorigin.V2SearchResults)
+	})
+	if got, want := fieldsOf(delegated), (fields{"/api/v2/search-results", "broker-token", "ada@example.com", "ses_b1c2d3e4f5a6", "legion-daemon/1.4.0"}); got != want {
+		t.Errorf("a delegated token's search has the origin %+v, want %+v: the session the token proved, not the daemon's", got, want)
+	}
+	if charged != "legion-daemon:ACME" {
+		t.Errorf("a delegated token's request is charged to %q, want the daemon that sends it", charged)
 	}
 	stored := searchorigin.ForStoredRun(accesslog.KindBrokerToken, "ada@example.com", "pi-envoy/1.4.0")
 	if got, want := fieldsOf(stored), (fields{"answerer", "broker-token", "ada@example.com", "", "pi-envoy/1.4.0"}); got != want {

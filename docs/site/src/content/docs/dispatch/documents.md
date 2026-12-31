@@ -23,6 +23,9 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+If a document stops taking text while you type, as when its connection closes or Dispatch is updated, the keys you press do nothing, and a line at the cursor says why.
+When the document takes text again, the cursor and the selection are back where they were, unless you have clicked or moved elsewhere; if their place is gone, the line asks you to click into the text.
+
 A list item in a priority description can start with a heading, also a heading that holds a line
 break. When Dispatch saves the description, the heading stays in its item.
 
@@ -216,9 +219,14 @@ and that the exact effect shows only against the live document. An entry whose e
 shows that text as **Position unknown**, with **Copy text**. Where the entry's edits fit the
 document and add to it, the entry also offers **Apply to this document**: your browser saves the
 edits again as edits of the document as it is now, and sends them. **Discard** removes
-that entry alone. **Discard** and **Apply to this document** are the only ways an entry goes;
+that entry alone. **Discard** and **Apply to this document** are the only ways a saved entry goes;
 signing in or out removes none. A document whose page you have open shows the same line beside its
 connection.
+
+An entry can hold a copy of the whole document as it was before a rebuild. It says so, and it offers
+no **Apply to this document**, since that would add the old text beside the new: copy only what is
+missing. Where your browser could not save an edit, its entry says that only this tab holds it, and
+closing or reloading the tab loses it.
 
 Edits saved while you were signed in show only to you, also when Dispatch does not let you read
 their document. Edits saved by an older version of Dispatch name no person, so they show to whoever
@@ -266,7 +274,10 @@ under **Closed**.
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
 A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
-A document stores a new picture without the link around it for now, and keeps the link of each picture that it holds with one.
+A picture that a document holds with a link keeps it.
+But where a change fits into the document only without the links around its pictures, Dispatch stores the change and takes all of those links out.
+For now, the document editor stores a new picture without the link around it, and so does an upload or an edit of a document that holds no picture with a link.
+In a document that holds one, an upload or an edit keeps the link of a new picture too.
 
 ### Suggestions
 
@@ -321,9 +332,18 @@ with the approval state:
 
 Choose the chip to see the review history. Beside it:
 
-- **Approve** approves the latest version. When the approved version is out of date, the button
-  names the latest one, for example **Approve v13**.
-- **Request changes** asks you for a reason, which goes back to the agent.
+- **Approve** names the version your page shows. When the approved version is out of date, the
+  button says which one that is, for example **Approve v13**.
+- **Request changes** names that version too. It asks you for a reason, which goes back to the agent.
+
+If a new version is saved before Dispatch gets your review, Dispatch records nothing. The page says
+so, and the review stays in **Pending changes** with the reason you wrote, until you review the
+document again beside its title or choose **Discard**. Read the new version, then choose **Approve**
+or **Request changes** again. The same holds for a **Retry** of a review that Dispatch did not
+confirm. When a request covers several documents, this check is for the document whose header you
+used.
+
+On the page of an old version both buttons are unavailable. Open the current version to review it.
 
 The request also reaches your Inbox as an **Approval request** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts
@@ -332,9 +352,8 @@ shows what changed between that version and the one you are asked to approve, wi
 block left out of both, so you read what changed outside the questions you already answered; the
 agent's summary names it in a sentence.
 
-An approval stands at the version it names. Except for a parent architect's approval, Dispatch
-carries it forward to a later version when that version restores the approved text or when every
-change since that version is one of these:
+An approval stands at the version it names. Dispatch carries it forward to a later version when
+that version restores the approved text or when every change since that version is one of these:
 
 - An answer to an ask block that version holds, or the block's resolve or decline, whoever gave it.
   Such a change writes one version, which changes only the block's `state`, who answered and when,
@@ -345,18 +364,27 @@ change since that version is one of these:
   `## Decisions` part.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
+- The `run` of a check block that version holds, which says how the check is run, such as the name
+  of the test it runs. Its words, `negative_control`, `when`, `serves`, `surface` and every other
+  attribute stay what was approved, and a check added or removed is no such change.
+- Prose outside the blocks, such as queue instructions, moved to another place with its words
+  unchanged. Prose added, removed or reworded is no such change.
+
+A parent architect's approval carries forward only over the last two: a changed `run` or moved
+prose. Editing only execution instructions needs no new approval.
 
 Dispatch then records an approval in the approver's name at the new version, with a reason that
 begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
 and the review history shows it carried, so nobody asks anyone to approve again what was only
-decided or marked. An answer carries an approval that already stands; it never approves a document
-nobody approved. After a carry, the approval stands at the version it was carried to, and the next
-version is compared with that one: a check can gain one mark in an edit and the other in a later
-edit, carrying the approval each time.
+decided, marked or moved, or how a check runs. An answer carries an approval that already stands;
+it never approves a document nobody approved. After a carry, the approval stands at the version it
+was carried to, and the next version is compared with that one: a check can gain one mark in an
+edit and the other in a later edit, carrying the approval each time.
 Any other change leaves the document `changed since`, and the next request shows you the diff:
 other text, a mark a block already held changed or removed, a check's words or other attributes
-changed beside its marks, an ask block added or removed, a decided ask block whose question or
-options were changed, or a request for changes newer than the approval.
+changed beside its marks and its `run`, prose added, removed or reworded, an ask block added or
+removed, a decided ask block whose question or options were changed, or a request for changes newer
+than the approval.
 
 When the architect adds an ask block to a document you approved, that version leaves the document
 `changed since`. Your own answer to that block, given in the browser or under a credential with the
@@ -375,7 +403,8 @@ Give the child's issue key and the current version of its spec, its test plan (V
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 
 Dispatch records the parent issue, the architect, and the exact approved versions in review
-history. A newer draft does not inherit this approval. The standing approval read excludes
+history. A newer draft does not inherit this approval, except over a changed `run` or moved prose
+(above). The standing approval read excludes
 a review from a former parent.
 Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
 A person must also approve changes to term definitions in the child's spec or Verification.

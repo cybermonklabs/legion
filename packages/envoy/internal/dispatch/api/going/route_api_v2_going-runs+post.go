@@ -35,6 +35,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.GoingRunPredecessorNotEnded, Code: apicode.GoingRunNotEnded},
 			{Condition: apicode.GoingRunQueueAtLimit, Code: apicode.GoingRunQueueFull},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

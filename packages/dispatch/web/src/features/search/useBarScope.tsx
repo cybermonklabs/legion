@@ -5,6 +5,7 @@ import { useThreadsHere } from "../conversation-tree/tree-here";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import type { RunContext, RunPlace } from "../going/plan-card/run-api";
 import { documentRouteOf, parseAgentLivePath } from "../refs/page-routes";
+import type { Opening } from "../shell/early-words";
 import {
   type BarScopeLevel,
   type BarScopeName,
@@ -35,13 +36,16 @@ export interface BarScope {
   readonly widens: boolean;
 }
 
-export function useBarScope(): BarScope {
+export function useBarScope(openedAt?: Opening): BarScope {
   const address = usePageAddress();
   const [opened] = useState(() => address);
   const { unknownToShell } = useThreadsHere(opened.pathname, opened.search);
   const pageProject = projectOfPage(opened.pathname, unknownToShell);
   const page = `${address.pathname}${address.search}`;
-  const [cursor] = useState(() => ({ at: page, scope: scopeAtCursor() }));
+  const [cursor] = useState(() => ({
+    at: page,
+    scope: openedAt === undefined ? scopeAtCursor() : openedAt.block,
+  }));
   const selected = cursor.at === page ? cursor.scope : undefined;
   const blockScope = selected?.name;
   const projectScope = scopeOfProject(opened.pathname, unknownToShell);

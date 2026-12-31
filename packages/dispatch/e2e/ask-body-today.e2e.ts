@@ -69,10 +69,6 @@ const inventoryMode = recording || inventoryFile !== undefined;
 
 test.use({ signedIn: READER });
 
-async function seed(): Promise<AskTodaySeed> {
-  return seedAskToday();
-}
-
 function button(scope: Locator, name: string): Locator {
   return scope.getByRole("button", { exact: true, name });
 }
@@ -499,7 +495,7 @@ async function expectOrdered(parts: readonly Locator[]): Promise<void> {
 test("each surface draws the ask with the one ask body", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   test.setTimeout(120_000);
-  const data = await seed();
+  const data = await seedAskToday();
   for (const surface of SURFACES) {
     await test.step(surface.name, async () => {
       const card = await surface.open(page, data);
@@ -718,7 +714,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
 // SLOW(>=2s): seed the real records and read the first line on each surface R1 names.
 test("the first line stands above the question on every surface @phone", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   const long = await askAsCarol(data.key);
   for (const surface of LINE_SURFACES) {
     await test.step(surface.name, async () => {
@@ -748,7 +744,7 @@ test("the first line of an answered ask stands above it in change mode @phone", 
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   if (!isPhone(page)) await wide(page);
   await page.goto(DONE);
   const card = await openChangeAnswer(page, data.records.changed);
@@ -761,7 +757,7 @@ test("the first line of an answered ask stands above it in change mode @phone", 
 // SLOW(>=2s): seed the real records and read the untouched answer field on each surface.
 test("the answer box stands in place on every surface", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   for (const surface of [...SURFACES.slice(5), ...SURFACES.slice(0, 5)]) {
     const card = await surface.open(page, data);
     await expect(card.locator(ANSWER), surface.name).toBeVisible();
@@ -837,8 +833,7 @@ test("in today's comments margin an agent's decision keeps each word of its head
   });
   const shaped = specBlockRef(issue.key, "r1");
   await writeDecision(
-    issue.key,
-    { spec: issue.primary_artifact_id ?? "" },
+    issue.primary_artifact_id ?? "",
     { heading, id: "d-whole", shaped, words: `${why} Shapes ${shaped}.` },
     WHOLE_WORDS_AGENT
   );
@@ -866,7 +861,7 @@ test("the reading pane keeps its approval view, and a decision's block in its do
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   await wide(page);
   await page.goto(inboxAt(data.asks.approval.id));
   const pane = inboxPane(page);
@@ -940,7 +935,7 @@ test("in the Inbox digits pick the visible choices and the first Enter reaches t
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   await wide(page);
   await page.goto(inboxAt(data.records.block));
   const row = selectedRow(page);
@@ -990,7 +985,7 @@ test("a question-shaped answer offers Ask back instead, and a settled ask draws 
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   await wide(page);
   await page.goto(conversation(data));
   const open = turn(page, data.records.questionShaped).locator(BODY);
@@ -1013,7 +1008,7 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   const id = data.records.block;
   const answer = "Begin with one small batch.";
   const label = ASK_TODAY.options[0].label;
@@ -1169,7 +1164,7 @@ test("today's Decisions tab and the margin draw every decision with the one card
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   await wide(page);
   await page.goto(`/issues/${data.key}/decisions`);
   const panel = page.locator("#issue-decisions-panel");
@@ -1214,7 +1209,7 @@ async function readKept(seed: AskTodaySeed): Promise<boolean> {
 // SLOW(>=2s): two decision writes from the margin and server reads of both effects.
 test("Keep and Change in the margin write as DecisionActions writes", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   await wide(page);
   await page.goto(spec(data));
   const first = margin(page).getByRole("article", {
@@ -1276,7 +1271,7 @@ function shapedStatements(data: AskTodaySeed): string[] {
 test("surfaces batch statement reads and defer Change reads until sending", async ({ context }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   test.setTimeout(120_000);
-  const data = await seed();
+  const data = await seedAskToday();
   for (const surface of SURFACES) {
     const page = await context.newPage();
     try {
@@ -1364,7 +1359,7 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
   context,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   const entries = (await getIssueDecisions(data.key)).entries ?? [];
   const unnamed = entries.flatMap((entry) => (entry.shaped ?? []).filter((link) => !link.to.text));
   expect(
@@ -1886,7 +1881,7 @@ test("the inventory preserves each surface's words and controls", async ({ page 
   test.skip(!inventoryMode, "Set ASK_INVENTORY_FILE to record or compare the inventory");
   test.setTimeout(240_000);
   if (!inventoryFile) throw new Error("ASK_INVENTORY=record requires ASK_INVENTORY_FILE");
-  const data = await seed();
+  const data = await seedAskToday();
   const inventory = await collectInventory(page, data);
   const json = `${JSON.stringify(inventory, null, 2)}\n`;
   await testInfo.attach("ask inventory", { body: json, contentType: "application/json" });
@@ -1899,7 +1894,7 @@ test("the first line's shape holds when the Conversation marks the issue read be
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
+  const data = await seedAskToday();
   const surface = SURFACES.find((one) => one.name === "Conversation tab");
   if (surface === undefined) throw new Error("SURFACES has no Conversation tab");
   await page.route("**/api/v1/me/issues/*/state", async (route) => {

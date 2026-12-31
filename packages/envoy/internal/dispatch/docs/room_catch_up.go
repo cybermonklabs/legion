@@ -476,10 +476,6 @@ const (
 	catchUpSwept    catchUpCause = 1 << 1
 )
 
-func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
-	c.catchUpFor(ctx, room, catchUpAsked)
-}
-
 func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchUpCause) {
 	service := c.service
 	cause |= service.hooks.takeCatchUpCauses(room)
