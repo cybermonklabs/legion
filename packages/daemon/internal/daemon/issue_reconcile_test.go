@@ -942,18 +942,19 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 		resume := func(name, key string, read bool) (stopped, got *record.Issue) {
 			t.Helper()
 			if !runOrSkip(t, name, "there is no record of "+key+" to hold this test to", func(t *testing.T) {
-				rig := newIssueReconcileRig(t)
-				rig.w.handlers = admit.Handlers(rig.w.records, "CAPTURE", rig.w.engine, rig.w.admission)
+				rig := newNativeIssueReconcileRig(t)
 				putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: reconcileRunning, Parent: new(reconcileRunning), Project: "CAPTURE",
 					Title: child, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C",
 					LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+				summary := dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: child,
+					Status: "in_progress", Rank: "C", Parent: new(reconcileRunning), LastSeq: 1}
 				rig.client.mu.Lock()
-				rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: child,
-					Status: "in_progress", Rank: "C", Parent: new(reconcileRunning), LastSeq: 1})
+				rig.client.listed = append(rig.client.listed, summary)
+				rig.client.seedHistory(summary)
 				rig.client.mu.Unlock()
-				rig.deliver(t, "root-backlog", rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }))
+				rig.consume(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }))
 				if key == child {
-					rig.deliver(t, "root-todo", rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }))
+					rig.consume(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }))
 				}
 				stopped = readIssue(t, rig.w.pool, key)
 				if stopped.StoppedBy != reconcileRunning {
@@ -971,9 +972,10 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 				edited := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" })
 				if read {
 					rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
+					rig.settleNativeAdmission(t)
 				}
-				rig.deliver(t, "controller-todo", todo)
-				rig.deliver(t, "person-in-progress", edited)
+				rig.consume(t, todo)
+				rig.consume(t, edited)
 				got = readIssue(t, rig.w.pool, key)
 			}) {
 				t.FailNow()
