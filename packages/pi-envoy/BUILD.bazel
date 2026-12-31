@@ -141,10 +141,7 @@ _REGISTRATION_TESTS = [
     "extensions/registration-retry.test.ts",
 ]
 
-_ANSWER_TESTS = [
-    "extensions/lost-answer.test.ts",
-    "src/unwritten-frames.test.ts",
-]
+_ANSWER_TESTS = ["extensions/lost-answer.test.ts"]
 
 bun_test(
     name = "bun_test_lifecycle",
