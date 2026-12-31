@@ -570,10 +570,11 @@ def test_what_other_code_asks_after_a_call_that_python_announced_is_in_the_recor
 def test_a_list_of_a_name_that_is_no_text_hides_no_later_list(
     function: str, root: pathlib.Path, library: str
 ) -> None:
-    """The library can't read such a name, and a list by the number of a directory has none either."""
-    imports = f"{MARK}lists = c.fdopendir\nlists.restype = ctypes.c_void_p\n"
-    line = f"tried(lambda: os.{function}('no\\udcff')), lists(os.open('notes', 0))"
-    record = record_of(Case("_ctypes", line, [], "", imports), root, library)
+    """The library can't read such a name, and a list by the number of a directory has none either.
+    A hook refuses the first list, so nothing is asked for it."""
+    lists = f"lambda lists, at: (tried(lambda: os.{function}('no\\udcff')), lists(at))"
+    line = f"finds(), hears('os.{function}', refuses), ({lists})(c.fdopendir, os.open('notes', 0))"
+    record = record_of(Case("_ctypes", line, [], "", MARK), root, library)
     assert "notes" in record["dirs"]
 
 
