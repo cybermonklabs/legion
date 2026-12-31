@@ -42,6 +42,16 @@ func SeedProjectAccess(t *testing.T, vault bool) ProjectAccessFixture {
 
 func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answerer) ProjectAccessFixture {
 	t.Helper()
+	return seedProjectAccess(t, vault, custom, nil)
+}
+
+func SeedTracedProjectAccess(t *testing.T, vault bool, tracer pgx.QueryTracer) ProjectAccessFixture {
+	t.Helper()
+	return seedProjectAccess(t, vault, nil, tracer)
+}
+
+func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, tracer pgx.QueryTracer) ProjectAccessFixture {
+	t.Helper()
 	ctx := context.Background()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{apitest.ProjectAccessWord: apitest.QueryVector()}}
 	answerer := &ScriptedAnswerer{Searches: map[string][]string{apitest.ProjectAccessQuestion: {apitest.ProjectAccessWord}}}
@@ -50,6 +60,7 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 		answering = custom
 	}
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
+		Tracer:   tracer,
 		Embedder: embedder, Answerer: answering, SlotWait: apitest.PastTheRun, RelatedBound: apitest.MeaningVerdictBound(t),
 	})
 	(*api.ServerSearchBoundForTest(served)) = apitest.PastTheRun

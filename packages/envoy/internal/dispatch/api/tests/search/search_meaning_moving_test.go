@@ -3,9 +3,12 @@
 package search_test
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +41,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	}
 	const alice, bob, rita = "alice", "bob", "rita@example.com"
 	finishSetup := phase("fixture_setup")
-	f := testserver.SeedProjectAccess(t, true)
+	f := testserver.SeedTracedProjectAccess(t, true, expertPressTracer{})
 	deps := api.ServerDepsForTest(f.Served)
 	testserver.SeedMember(t, f.Database, *deps, rita, "restricted", "OPEN")
 	apitest.SeedExec(t, f.Database, "the meaning vector fill done",
@@ -68,12 +71,20 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	}
 	took := regexp.MustCompile(`"took_ms":[0-9]+`)
 	type answer struct{ body, degraded string }
+	traces := make([]moveSearchTrace, 0, 180)
+	defer func() { logMoveSearchTraces(t, traces) }()
 	read := func(login string, readsVault bool) []answer {
 		t.Helper()
 		answers := make([]answer, len(forms))
 		for index, form := range forms {
 			finishRequest := phase("walk_request")
-			response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, form.target, nil, login)
+			request := apitest.NewDispatchRequest(t, http.MethodGet, form.target, nil, login)
+			trace := &expertPressRequestTrace{}
+			request = request.WithContext(context.WithValue(request.Context(), expertPressTraceKey{}, trace))
+			response := httptest.NewRecorder()
+			started := time.Now()
+			f.Handler.ServeHTTP(response, request)
+			elapsed := time.Since(started)
 			finishRequest()
 			id := apitest.SearchIDOf(t, form.target+" as "+login, response)
 			body := took.ReplaceAllString(response.Body.String(), `"took_ms":0`)
@@ -84,6 +95,10 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 			finishWait := phase("detached_wait")
 			api.ServerDetachedForTest(f.Served).Wait()
 			finishWait()
+			trace.mu.Lock()
+			events := slices.Clone(trace.events)
+			trace.mu.Unlock()
+			traces = append(traces, moveSearchTrace{login, form.target, started, elapsed, events})
 			finishRecord := phase("search_record")
 			shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
 			finishRecord()
@@ -178,4 +193,29 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	unchanged("moved out", bob)
 	unchanged("moved out", rita)
 	marked("moved out", alice, false)
+}
+
+type moveSearchTrace struct {
+	caller, target string
+	started        time.Time
+	elapsed        time.Duration
+	events         []expertPressEvent
+}
+
+func logMoveSearchTraces(t *testing.T, traces []moveSearchTrace) {
+	t.Helper()
+	statements := make(map[string]int)
+	for index, trace := range traces {
+		t.Logf("move-search-request number=%d caller=%s target=%q elapsed_ns=%d events=%d",
+			index+1, trace.caller, trace.target, trace.elapsed.Nanoseconds(), len(trace.events))
+		for _, event := range trace.events {
+			if _, found := statements[event.sql]; !found {
+				statements[event.sql] = len(statements)
+				t.Logf("move-search-statement number=%d text=%q", statements[event.sql], event.sql)
+			}
+			t.Logf("move-search-span request=%d statement=%d kind=%s offset_ns=%d elapsed_ns=%d pid=%d failed=%t",
+				index+1, statements[event.sql], event.kind, event.start.Sub(trace.started).Nanoseconds(),
+				event.elapsed.Nanoseconds(), event.pid, event.failed)
+		}
+	}
 }
