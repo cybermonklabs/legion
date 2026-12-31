@@ -78,15 +78,18 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 	}
 	var written []model.Event
 	for _, row := range []struct {
-		name    string
-		leader  int
-		stops   bool
-		covered int
-		want    error
+		name   string
+		leader int
+		stops  bool
+		least  int
+		most   int
+		want   error
 	}{
-		{"the leader steps down", 1, false, sends, nil},
-		{"the leader stops after a message was lost", 2, true, copied, envoybustest.ErrBatchStopped},
-		{"the leader stops with the outbox's connection", 0, true, 0, envoybustest.ErrUnavailable},
+		{"the leader steps down", 1, false, sends, sends, nil},
+		{"the leader stops after a message was lost", 2, true, copied, copied, envoybustest.ErrBatchStopped},
+		// The batch's first message and its flow answers are answered on their own, and an answer
+		// can arrive just before the connection ends. So from none to all of the copied messages count.
+		{"the leader stops with the outbox's connection", 0, true, 0, copied, envoybustest.ErrUnavailable},
 	} {
 		if !t.Run(row.name, func(t *testing.T) {
 			cluster.MoveStreamLeader(t, testnatsstream.NotificationsStream, row.leader)
@@ -129,8 +132,8 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 			}
 			scene.sendTheRest(t)
 			scene.assertStored(t, written, "")
-			if call.outcome.Sent != sends || call.outcome.Stored != row.covered || !errors.Is(call.outcome.Err, row.want) {
-				t.Fatalf("the batch ended %+v, want %d sent, %d covered and %v", call.outcome, sends, row.covered, row.want)
+			if call.outcome.Sent != sends || call.outcome.Stored < row.least || call.outcome.Stored > row.most || !errors.Is(call.outcome.Err, row.want) {
+				t.Fatalf("the batch ended %+v, want %d sent, %d to %d covered and %v", call.outcome, sends, row.least, row.most, row.want)
 			}
 		}) {
 			return
