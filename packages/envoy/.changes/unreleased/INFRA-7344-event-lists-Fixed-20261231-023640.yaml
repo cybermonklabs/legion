@@ -5,7 +5,7 @@ body: |-
   An issue's own list gives a row for each event that tells of a hidden child, so its numbers have no gap: the row has the type `event.withheld`, an empty payload and the actor `system`/`dispatch`. `exclude_types` takes `event.withheld`, and never drops such a row for the type of the event behind it.
   An issue's own list also keeps the events of a result that a hidden issue recorded for its check, and tells the check and the results' ids alone: `issue`, `verdict`, `role`, `commit_sha` and `reason` are gone, there and on the live socket. An `issue.pull_request_attribution_changed` loses its `reason` when that text names a hidden issue, in these lists and in what the listener delivers.
   An agent of the project stays named as an event's author. Where an event names it as a follower, a holder of a role or the session of a step, its id is blank or gone. A delivery to it keeps its state and its two ids, and loses the agent's title and the words of an error.
-  `PUT /api/v2/results/{id}/supersession` answers for an earlier result that the caller may not see as for one that does not exist. While every project is public, no answer changes.
+  `PUT /api/v2/results/{id}/supersession` answers for an earlier result that the caller may not see as for one that does not exist. While every project is public, no answer changes. An answer that a reader kept from before shows what it showed, such as an agent's title, until the issue's next event.
 time: 2026-12-31T02:36:40Z
 custom:
   Issue: INFRA-7344

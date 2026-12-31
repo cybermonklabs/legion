@@ -42,6 +42,8 @@ func TestTaskResultRetractionUsesExactIdentityAndRefusesMissingHistory(t *testin
 	const commit = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
 	other := json.RawMessage(`{"id":117,"seq":17,"type":"result.retracted","issue_key":"ACME-1","created_at":"2026-12-10T12:01:00Z","payload":{"result_id":"other-result","check_block_id":"doc","commit_sha":"` + commit + `"}}`)
 	target := json.RawMessage(`{"id":118,"seq":18,"type":"result.retracted","issue_key":"ACME-1","created_at":"2026-12-10T12:02:00Z","payload":{"result_id":"our-result","check_block_id":"doc","commit_sha":"` + commit + `"}}`)
+	const without = `{"id":118,"seq":18,"type":"result.retracted","issue_key":"ACME-1","created_at":"2026-12-10T12:02:00Z","payload":{"check_issue":"ACME-1","result_id":"our-result","check_block_id":"doc"`
+	unseen, elsewhere := json.RawMessage(without+`}}`), json.RawMessage(without+`,"commit_sha":"0db27b98c1f2a3d4e5f60718293a4b5c6d7e8f90"}}`)
 	failed := DispatchResultChanged{Key: issue, Seq: 16, ResultID: "our-result", Check: "doc", Commit: commit, Verdict: "fail"}
 	for _, tc := range []struct {
 		name    string
@@ -52,6 +54,8 @@ func TestTaskResultRetractionUsesExactIdentityAndRefusesMissingHistory(t *testin
 	}{
 		{name: "different result on the same check", page: []json.RawMessage{other}, through: 17},
 		{name: "exact result in later canonical history", page: []json.RawMessage{other, target}, through: 18, wantID: 118},
+		{name: "as a reader gets it who does not see the issue that recorded it", page: []json.RawMessage{other, unseen}, through: 18, wantID: 118},
+		{name: "our result at another commit", page: []json.RawMessage{other, elsewhere}, through: 18},
 		{name: "history ends before the snapshot", page: []json.RawMessage{other}, through: 18, missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

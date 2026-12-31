@@ -737,7 +737,7 @@ func taskRetractionOf(event dispatchEvent) (TaskCloseObservation, error) {
 
 func retractsCheckResult(retraction, failure DispatchResultChanged) bool {
 	return retraction.Retracted && retraction.Key == failure.Key && retraction.ResultID == failure.ResultID &&
-		retraction.Check == failure.Check && retraction.Commit == failure.Commit
+		retraction.Check == failure.Check && (retraction.Commit == "" || retraction.Commit == failure.Commit)
 }
 
 func removeRetractedTaskFailure(facts []TaskCloseObservation, retraction DispatchResultChanged) []TaskCloseObservation {

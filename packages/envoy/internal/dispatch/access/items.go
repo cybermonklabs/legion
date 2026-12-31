@@ -52,6 +52,13 @@ func MessagePartiesSQL(idExpr string) string {
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
 }
 
+// DirectPostPartiesSQL is the parties of the post of a direct conversation with the id of idExpr, which is kept as a message or as a
+// comment. It is null for a post that has no node.
+func DirectPostPartiesSQL(idExpr string) string {
+	return `coalesce(` + MessagePartiesSQL(idExpr) + `, (select comment_node.parties from graph_nodes comment_node
+		where comment_node.kind = 'comment' and comment_node.id = ` + idExpr + `)::text[])`
+}
+
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
 		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
