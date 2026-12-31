@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
@@ -24,7 +23,7 @@ import (
 
 const (
 	comparedTopic = "notifications.role.ACME.reviewer"
-	otherSession  = "ses_somebody_else"
+	otherSession  = deliveryFrameOther
 )
 
 type comparedEvent struct {
@@ -151,7 +150,7 @@ func heardFromTheRoleService(t *testing.T, data []byte, sight rolelease.Caller, 
 		t.Fatalf("the role is not held: %+v", held)
 	}
 	dispatch := rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch-1", SeesAll: true}
-	later := routed(t, issueEvent("ACME", "comment.created", json.RawMessage(`{"id":"c-9","body":"later"}`)), comparedTopic, "later")
+	later := dispatchEventFrame(t, "ACME", "comment.created", json.RawMessage(`{"id":"c-9","body":"later"}`), comparedTopic, "later")
 	for _, sent := range []struct {
 		id   string
 		body []byte
@@ -181,11 +180,9 @@ func heardFromTheRoleService(t *testing.T, data []byte, sight rolelease.Caller, 
 func comparedEvents(t *testing.T) []comparedEvent {
 	t.Helper()
 	var events []comparedEvent
-	add := func(name, kind, payload string, actor model.Actor, keys ...string) {
-		event := issueEvent("ACME", kind, json.RawMessage(payload))
-		event.Actor = actor
+	add := func(name, kind, payload string, actor dispatchActor, keys ...string) {
 		var item contracts.Envelope
-		if err := json.Unmarshal(routed(t, event, comparedTopic, ""), &item); err != nil {
+		if err := json.Unmarshal(withActor(t, dispatchEventFrame(t, "ACME", kind, json.RawMessage(payload), comparedTopic, ""), actor), &item); err != nil {
 			t.Fatal(err)
 		}
 		for _, key := range keys {
@@ -196,8 +193,10 @@ func comparedEvents(t *testing.T) []comparedEvent {
 		}
 		events = append(events, comparedEvent{name, []byte(payloadJSON(t, item))})
 	}
-	acme := "ACME"
-	otherAgent := model.Actor{Kind: "session", ID: otherSession}
+	person := dispatchActor{Kind: "user", ID: "alice", written: personJSON}
+	otherAgent := actorNamed(t, otherSession+" of no project")
+	ofTheProject := actorNamed(t, "private-copied-follower of PRIV")
+	ofTheProject.written = strings.Replace(ofTheProject.written, "PRIV", "ACME", 1)
 	for _, row := range [][3]string{
 		{"plain", "comment.created", `{"id":"c-1","body":"one"}`},
 		{"a quote of an unknown source", "comment.created", `{"id":"c-1","body":"one","reply_block":{"node":"comment/c-0#b1","block_id":"b1","text":"quoted"}}`},
@@ -229,18 +228,18 @@ func comparedEvents(t *testing.T) []comparedEvent {
 		{"a session that is a number", "step.recorded", `{"step":"spec","session":7}`},
 		{"followers that are a number", "comment.created", `{"id":"c-1","ask_sessions":7}`},
 	} {
-		add("made/"+row[0], row[1], row[2], payloadPerson)
+		add("made/"+row[0], row[1], row[2], person)
 	}
-	for name, actor := range map[string]model.Actor{
+	for name, actor := range map[string]dispatchActor{
 		"another agent without a project": otherAgent,
-		"an agent of the project":         {Kind: "session", ID: otherSession, Project: &acme},
-		"a person through another agent":  personThroughAgent(otherSession),
-		"a person through the reader":     personThroughAgent(payloadSession),
+		"an agent of the project":         ofTheProject,
+		"a person through another agent":  actorNamed(t, "alice, through ses_asks_other"),
+		"a person through the reader":     actorNamed(t, "alice, through "+payloadSession),
 	} {
 		add("written by "+name, "comment.created", `{"id":"c-1","body":"one"}`, actor)
 	}
-	add("with the key of another session too", "comment.created", `{"id":"c-1","body":"one"}`, payloadPerson, payloadSession, otherSession)
-	add("with the reader's own key", "comment.created", `{"id":"c-1","body":"one"}`, payloadPerson, payloadSession)
+	add("with the key of another session too", "comment.created", `{"id":"c-1","body":"one"}`, person, payloadSession, otherSession)
+	add("with the reader's own key", "comment.created", `{"id":"c-1","body":"one"}`, person, payloadSession)
 	for _, frame := range deliveryFrames() {
 		for _, holder := range []string{payloadSession, otherSession} {
 			_, _, data := frame.frameFor(t, holder)
@@ -269,7 +268,7 @@ func comparedEvents(t *testing.T) []comparedEvent {
 			t.Fatalf("%s holds no event: %v", file, err)
 		}
 		name := "recorded/" + strings.TrimSuffix(filepath.Base(file), ".json")
-		add(name, recorded.Type, string(recorded.Payload), payloadPerson)
+		add(name, recorded.Type, string(recorded.Payload), person)
 		add(name+" by an agent", recorded.Type, string(recorded.Payload), otherAgent)
 	}
 	return events

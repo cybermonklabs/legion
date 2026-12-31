@@ -48,6 +48,8 @@ worker_stream_port: <the port advertise_host or bind serves it on>
 daemon_url: http://<the address pods reach the daemon at>:<the daemon's own port>
 capabilities:                   # optional: the deployment capabilities decided by name, with the reason (docs/kubernetes/the-deployments-capability-report.md); a gap is reported, never refused
   decided: { secrets: "<reason>", model-fallback: "<reason>", resource-limits: "<reason>", pool-capacity: "<reason>", repository-cache-room: "<reason>" }
+caller_records:                 # optional: the project's caller record, which the model gateway reads for a call's class (Caller records, below)
+  issuer: https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>   # required: the exact iss of the pods' projected ServiceAccount tokens
 ```
 
 `kubeconfig` names the kubeconfig the runtime reaches its cluster through, and `context` the context in it.
@@ -688,8 +690,8 @@ The daemon's own NATS connection can present the daemon's projected ServiceAccou
 `nats_daemon_service_token_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_SERVICE_TOKEN_FILE` in the daemon's environment (its path taken as given), names the token's file, and every connect then presents user `service` with that token as its password.
 Mount it into the daemon's pod as a projected ServiceAccount token whose `audience` is the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of 3600:
 the auth service refuses a token that lives longer than an hour from its issue (`longestServiceToken`, `packages/envoy/internal/cipher/natscallout/decide.go`: a token login's hour, beside a minute of clock skew).
-The kubelet replaces a token when 80 percent of its life is over, so a token that lives less than 50 minutes is replaced with less than 10 minutes left, and the daemon waits for the later one.
-The shorter a token lives, the longer that wait, and a hub that draws the length of each login can then end one before the later token comes.
+The kubelet replaces a token when 80 percent of its life is over, so a token that lives less than 50 minutes is replaced with less than 10 minutes left, and the daemon may have to wait for the later one.
+The shorter a token lives, the longer that wait can be, and a hub that draws the length of each login can then end one before the later token comes.
 With `daemon/-/*=system:serviceaccount:<namespace>:<name>` in `BROKER_NATS_SERVICES`, the broker gives the daemon its full grant.
 For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<name>` and set `scoped_nats_intake: true` in the daemon's `legion.yaml`.
 The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
@@ -758,7 +760,7 @@ A daemon still on `*` can read other clients' replies through `_INBOX.>`.
 The listener family retains that access until its account is separate.
 
 The broker also requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` while its auth service runs.
-Set the former to every project key on the hub and the latter to every configured listener machine id, including each listener, webhook-listener, dispatch and edge-listener service entry's id.
+Set the former to every project key on the hub and the latter to every configured listener machine id, including each listener, webhook-listener, dispatch, dispatch-listener and edge-listener service entry's id.
 Both are nonempty lists separated by spaces or commas; use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
 The project list includes each proof-frontier entry's projects.
 Missing, malformed, repeated or inconsistent entries refuse broker startup.
@@ -866,3 +868,113 @@ the check before the pane seed is written also has each daemon consume a Dispatc
 A line naming `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` is the earlier release's delete above: that user's grant lacks it, so add the delete for the project, with the denies, as above.
 `legion-pane` is never granted the daemon's subjects above.
 Reversed, a daemon holding only the `legion-pane` seed connects as `legion-pane`, and each refused subject logs the error line above (a refused consumer or subscription never delivers).
+
+## Caller records
+
+```yaml
+caller_records:                 # optional: the project's caller record, which the model gateway reads for a call's class (below)
+  issuer: https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>   # required: the exact iss of the pods' projected ServiceAccount tokens
+  kubeconfig: <optional: the kubeconfig that reaches the record's cluster, relative to legion.yaml's directory; the daemon's in-cluster credentials otherwise>
+  context: <optional, with kubeconfig: its context; required when the kubeconfig sets no current context>
+```
+
+`caller_records` is a top-level block: it names no runtime.
+With it, the daemon writes the caller record of its project.
+The model gateway reads the class of a model call from this record.
+
+The record is one ConfigMap for each project:
+
+- Name: `<project>-callers`.
+  `<project>` is the project key in lower case, as the `legion.dev/project` label of the project's Sandboxes holds it (for example, `legion-callers`).
+
+- Namespace: `model-gateway-callers`.
+
+- Labels: `model-gateway.theorem.dev/caller-record: v1` and `legion.dev/project: <project>`.
+
+- Data: exactly two keys, `callers` and `writtenAt`.
+
+The name and the namespace are fixed, because the gateway reads that object alone.
+The block has no key to change them.
+The deployment makes the object (agent-infra cluster-grants), with `callers: []` and no `writtenAt`.
+The daemon does not make the object, and it does not delete it.
+
+`callers` is a JSON array, sorted by issuer and then by UID.
+It has one entry for each caller that the daemon runs: each issue pod, each warm pod that an issue adopted, and the controller's pod.
+Each entry has these fields:
+
+- `issuer`: the `iss` of the caller's token, which is the value of `caller_records.issuer`;
+
+- `uid`: the `metadata.uid` of the pod;
+
+- `class`: `high` for the controller and for an issue that is P0 (its own priority or a parent's), and `normal` for all other issues;
+
+- `issue`: the issue key.
+  The entry of the controller has no `issue`.
+
+`writtenAt` is the time of the last write of the daemon, in RFC 3339 format and in UTC.
+
+The daemon takes the issue of a pod from the issue that the pod was started for, never from a later label of its Sandbox.
+A warm pod gets an entry only after the adoption of an issue binds that issue to the Sandbox of the pod.
+A probe pod, a repository cache pod and a warm pod that no issue adopted get no entry.
+A pod that ended or was replaced has no entry in the next write.
+The Sandbox template's gateway-class mark is still written beside the record ([The gateway-class mark](anatomy-of-a-sandbox-pod.md#the-gateway-class-mark)).
+
+The daemon writes the full record at each pass, also when no entry changed.
+A pass starts at boot, when a pod starts, is replaced or ends, when the class of an issue changes, and once each minute.
+The pass reads the object, lists the callers, reads their classes, and updates the object at the `resourceVersion` that it read.
+If the update gets a conflict, the pass starts again from a new read and a new list of the callers.
+It does not send the same object again.
+After a failed pass, the next pass starts after 5 seconds.
+Each failed pass in a sequence doubles this time, up to one minute.
+A pass that has not ended one minute after it started fails, and counts as a failed pass.
+Thus a request that hangs cannot hold back the writes for as long as the 3 minutes for which the gateway counts the record ([Removing the block, and rolling back](#removing-the-block-and-rolling-back)).
+The pass reads the callers from the runtime's watch cache.
+After a watch breaks, the cache keeps its last state until a new list returns.
+While that list runs, a pass writes that state: a caller that ended stays in the record, and a new caller has no entry until then.
+If the list or the watch call fails, the pass fails and writes nothing.
+No running caller gets a class that it should not have: each pass reads the classes from the store, and the UID of a pod that ended is not used again.
+
+The grant that the daemon needs is get and update on `configmaps`, with `resourceNames: [<project>-callers]`, in the namespace `model-gateway-callers`, in the cluster where the gateway reads the record ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
+The grant has no create, no delete, no list and no watch.
+The daemon makes these requests as its own in-cluster ServiceAccount, unless `caller_records.kubeconfig` and `caller_records.context` name another identity.
+The user of that kubeconfig must give a token, a token file or a client certificate.
+The daemon refuses a user that runs a credential command (`exec` or `auth-provider`), because client-go does not end that command when a request ends, so a pass could last longer than one minute.
+Without the object or the grant, the daemon still boots and runs its pods.
+It writes nothing, logs one warning, and tries again each minute.
+When a pass writes the record again, the daemon logs one line.
+Where `legion.yaml` sets no `caller_records` block, the daemon needs no grant, and it does not read or write the record.
+
+The loader refuses the file, and names the key, on any of these (`readCallerRecords`, `packages/daemon/internal/config/caller_records.go`):
+
+- a block with no `issuer`;
+
+- an `issuer` that is not an `https` URL with a host, or that has leading or trailing whitespace;
+
+- an `issuer` with a user, a query or a fragment;
+
+- a `context` without a `kubeconfig`;
+
+- a key that the block does not know, `namespace` included;
+
+- the block under `runtime.kubernetes` (`runtime.kubernetes.caller_records`);
+
+- a block that is not a mapping, or one that names a member two times.
+
+The daemon refuses to boot with the block when its runtime tells it no callers (`runtime: tmux`).
+At boot, the daemon makes the client of the block from `kubeconfig` and `context`, or from its in-cluster credentials.
+It refuses to boot when it cannot, for example when the `kubeconfig` file is missing.
+`legion config check` and `legion probe-boot` make the same client, and refuse the same files.
+Thus, these refusals show before you stop the daemon that runs now.
+
+### Removing the block, and rolling back
+
+The gateway counts the entries of a record only for 3 minutes after its `writtenAt`.
+Thus, when the daemon stops writing the record, its entries stop counting within 3 minutes.
+
+To remove the block, remove it from `legion.yaml` and restart the daemon.
+No other step is necessary.
+Without the block, the daemon does not read or write the record, and the gateway stops counting the record within 3 minutes.
+
+A release before this block refuses the key `caller_records`.
+Before you roll back to such a release, remove the block from `legion.yaml`.
+The record needs no step.

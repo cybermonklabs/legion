@@ -73,10 +73,28 @@ DISPATCH = 'packages/envoy/internal/dispatch'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
-# stub_recordings_test reads the Dispatch document in packages/contracts and the GitHub proxy's contract in githubapi.
-STUB_RECORDINGS = 'packages/dispatch'
-STUB_RECORDINGS_INPUTS = {DISPATCH + '/githubapi'}
-STUB_RECORDINGS_INPUT_TREES = ('packages/contracts',)
+DISPATCH_WEB = 'packages/dispatch'
+DISPATCH_TEST_INPUTS = {
+    'bazel/sh': {'browser_cover_pod_test'},
+    'packages/contracts': {
+        'e2e_cross_build_roster', 'expert_path_access_test', 'fake_broker_pane_sessions_test', 'harness_restart_test',
+        'heavy_bodies_digests_test', 'hookless_reset_test', 'local_instance_support_test', 'preview_copy_test',
+        'preview_first_word_timing_test', 'preview_links_seed_test', 'referenced_by_reading_test',
+        'stub_recordings_test',
+    },
+    DISPATCH + '/githubapi': {'stub_recordings_test'},
+    DISPATCH + '/pmdoc': {'preview_links_seed_test', 'referenced_by_reading_test'},
+    DISPATCH + '/pmdoc/heavybodies': {'heavy_bodies_digests_test'},
+    DISPATCH + '/refs': {'preview_links_seed_test', 'referenced_by_reading_test'},
+    'packages/design': {'route_budget_test'},
+    'packages/envoy/scripts': {'pg_url_test', 'release_smoke_test'},
+    'packages/test-fixtures': {
+        'fake_broker_pane_sessions_test', 'fake_github_pull_ids_test', 'harness_restart_test',
+        'hookless_reset_test', 'listening_addr_test', 'preview_links_seed_test', 'release_smoke_test',
+        'run_server_test', 'stub_recordings_test',
+    },
+    'scripts/e2e/lib': {'harness_restart_test', 'hookless_reset_test'},
+}
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -101,7 +119,7 @@ RELATED_TESTS = {
     **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
-    STUB_RECORDINGS: {'stub_recordings_test'},
+    DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
@@ -344,11 +362,10 @@ def related_targets(changed, definitions, script_tests):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
-    if changed & STUB_RECORDINGS_INPUTS or any(
-            name == tree or name.startswith(tree + '/') for name in changed for tree in STUB_RECORDINGS_INPUT_TREES):
-        targets[STUB_RECORDINGS] = RELATED_TESTS[STUB_RECORDINGS]
-    if unnamed := sorted(f'//{package}:{name}' for package, names in targets.items()
-                         for name in names - RELATED_TESTS.get(package, set())):
+    if dispatch_tests := {name for tree, names in DISPATCH_TEST_INPUTS.items()
+                          if any(within(package, tree) for package in changed) for name in names}:
+        targets[DISPATCH_WEB] = dispatch_tests
+    if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
         sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
                  'guards them.')
     return labels_in(targets, definitions)
