@@ -531,6 +531,9 @@ func TestAWorldWhoseDrivesFailedSaysSoAsItEnds(t *testing.T) {
 	if code, verdict := found.verdict(); code != 2 || !strings.Contains(verdict, "2 drives that failed on the recorder") {
 		t.Errorf("a run with no difference and two failed drives ends %d, %q; want 2 and their number", code, verdict)
 	}
+	if said := found.markdown(); strings.Contains(said, "**No difference.**") || !strings.Contains(said, "**Exit 2: ") {
+		t.Errorf("the report of a run that ends 2 with no difference does not say so in its headline:\n%s", said)
+	}
 }
 
 // Two empty lists that agree show nothing where the recorder's held items, whatever emptied them, so
@@ -612,15 +615,18 @@ func TestATimeADriveReadFromTheRecordersClockMovesToTheSidesOwn(t *testing.T) {
 }
 
 // A drive's Setup stored a reservation of 15 minutes. The sides replay it later than that, and theirs
-// ends 15 minutes from then; the time it was made, which lies behind the recorder's clock, stays.
+// ends 15 minutes from then; the time it was made, which lies behind the recorder's clock, stays, and so do
+// a text that reads as a later time and a date past every clock.
 func TestAReplayedRowsDeadlineLiesAsFarAheadOfTheRun(t *testing.T) {
 	t.Parallel()
-	const made, ends = "2026-12-20T09:00:00.25+00:00", "2026-12-20T09:15:00.25+00:00"
+	const made, ends, titled, never = "2026-12-20T09:00:00.25+00:00", "2026-12-20T09:15:00.25+00:00", "2026-12-20T09:30:00+00:00", "9999-12-31T00:00:00+00:00"
 	recorded := time.Date(2026, 12, 20, 9, 0, 1, 0, time.UTC)
 	row := func(op string) sidebyside.Change {
-		return sidebyside.Change{Table: "reservations", Op: op, Depth: 1, New: json.RawMessage(`{"id":"r","created_at":"` + made + `","expires_at":"` + ends + `"}`)}
+		return sidebyside.Change{Table: "reservations", Op: op, Depth: 1, New: json.RawMessage(`{"id":"r","title":"` + titled + `","created_at":"` + made +
+			`","expires_at":"` + ends + `","kept_until":"` + never + `"}`)}
 	}
-	deadlines, err := sidebyside.DeadlinesOf([]sidebyside.Change{row("INSERT"), {Table: "reservations", Op: "DELETE", Depth: 1, Old: row("").New}}, recorded)
+	times := map[string]bool{"reservations.created_at": true, "reservations.expires_at": true, "reservations.kept_until": true}
+	deadlines, err := sidebyside.DeadlinesOf([]sidebyside.Change{row("INSERT"), {Table: "reservations", Op: "DELETE", Depth: 1, Old: row("").New}}, times, recorded)
 	if err != nil {
 		t.Fatal(err)
 	}
