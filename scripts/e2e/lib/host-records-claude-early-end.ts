@@ -3665,7 +3665,8 @@ function serverStanding(pid: number): Standing | null {
 }
 const serverStandings = (host: Host): Standing[] => serversOf(host).flatMap(({ pid }) => serverStanding(pid) ?? []);
 
-type Moved = "a-clear" | "a-resume" | "two-clears";
+type Moved = "a-clear" | "a-resume" | "two-clears" | "a-branch";
+const SWITCHES = "session-switches.jsonl";
 
 /** The person asks Claude Code for its MCP servers again, unless it has started the plugin's by itself. */
 async function serverStartedAgain(host: Host): Promise<{ cameByItself: boolean; isStarted: boolean }> {
@@ -3692,12 +3693,20 @@ async function terminalThatMoved(
 ): Promise<{ host: Host; next: Host; first: Standing[]; tookMailBetween: boolean | null }> {
   const host = scenarios.host(dir, true);
   host.pluginData = PLUGIN_DIR_DATA;
+  // Claude Code's own word on each start and each end of a session.
+  const report = `input=$(cat); printf '%s\\n' "$input" >> '${join(dir, SWITCHES)}'`;
+  const hooks = [{ hooks: [{ type: "command", command: "sh", args: ["-c", report], timeout: 20 }] }];
+  host.files["cwd/.claude/settings.json"] = JSON.stringify({ hooks: { SessionStart: hooks, SessionEnd: hooks } });
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const first = serverStandings(host);
-  const next = await sessionAfterClear(scenarios, host);
+  const next = await sessionAfterClear(
+    scenarios,
+    host,
+    moved === "a-branch" ? `/branch host-records-${randomUUID().slice(0, 8)}` : "/clear"
+  );
   await orRefuse("The session after the /clear stays busy", async () => !(await isBusy(host)));
-  if (moved === "a-clear") return { host, next, first, tookMailBetween: null };
+  if (moved === "a-clear" || moved === "a-branch") return { host, next, first, tookMailBetween: null };
   if (moved === "two-clears") {
     const killed = (await registered(scenarios, next.id))?.client_instance_id;
     await killServers(host);
@@ -3731,11 +3740,8 @@ async function terminalThatMoved(
  */
 async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Moved, awayMs: number): Promise<void> {
   const { model, relay } = scenarios;
-  const { host, next, first, tookMailBetween } = await terminalThatMoved(
-    scenarios,
-    join(dir, `${moved}-away-for-${awayMs / 1_000}-seconds`),
-    moved
-  );
+  const own = join(dir, `${moved}-away-for-${awayMs / 1_000}-seconds`);
+  const { host, next, first, tookMailBetween } = await terminalThatMoved(scenarios, own, moved);
   const asked = model.requests.length;
   const hasIt = (which: string): boolean => {
     const { itself, quotes } = whatTheAgentHad(scenarios, which, asked);
@@ -3801,6 +3807,11 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   const inTheSession = await look();
   const seen: Json = {
     moved,
+    switches: jsonl(readFileSync(join(own, SWITCHES), "utf8")).map(({ hook_event_name, source, reason, session_id }) => ({
+      event: hook_event_name,
+      why: source ?? reason,
+      session: session_id,
+    })),
     tookMailBetween,
     awayMs: backAt - killedAt,
     cameByItself,
@@ -4114,15 +4125,19 @@ export async function claudeServerAwayAfterAClear(
   isTerminal: boolean
 ): Promise<void> {
   onlyInATerminal(isTerminal);
+  const only = process.env.HOST_RECORDS_MOVED;
+  const ways = (
+    [
+      ["a-clear", 10_000],
+      ["a-clear", FIRST_SEARCH_MS],
+      ["a-resume", 10_000],
+      ["two-clears", 10_000],
+      ["a-branch", 10_000],
+    ] as const
+  ).filter(([moved]) => only === undefined || only === moved);
+  if (ways.length === 0) throw new Refusal(`HOST_RECORDS_MOVED names no way of this row: ${only}`);
   await sideBySide(
-    (
-      [
-        ["a-clear", 10_000],
-        ["a-clear", FIRST_SEARCH_MS],
-        ["a-resume", 10_000],
-        ["two-clears", 10_000],
-      ] as const
-    ).map(([moved, awayMs]) => () => serverAwayAfterAMove(scenarios, dir, moved, awayMs)),
+    ways.map(([moved, awayMs]) => () => serverAwayAfterAMove(scenarios, dir, moved, awayMs)),
     2
   );
 }

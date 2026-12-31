@@ -35,10 +35,10 @@ async function rows(host: Host, words: string): Promise<number> {
   return matching(await host.stored("transcript"), host.id, words).length;
 }
 
-/** Types `/clear` into the running terminal, and gives the session that Claude Code starts after it. */
-export async function sessionAfterClear(scenarios: Scenarios, host: Host): Promise<Host> {
+/** Types `/clear`, or another command that starts a session, into the running terminal, and gives the session that Claude Code starts. */
+export async function sessionAfterClear(scenarios: Scenarios, host: Host, command = "/clear"): Promise<Host> {
   const known = new Set(sessionsUnder(host.root));
-  await host.prompt("/clear");
+  await host.prompt(command);
   await Bun.sleep(CLEAR_MS);
   await host.prompt(tag("typed-after-the-clear"));
   const nextId = await until("a session of its own after /clear", () =>
