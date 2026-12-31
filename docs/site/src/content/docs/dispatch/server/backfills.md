@@ -12,7 +12,7 @@ An operator changes them with one SQL statement, `update key_fill_control set du
 Where `watched_until` of that row holds a time, a program watches the fill and moves the time on.
 Once the time has passed, the job stops on purpose, and it goes on by itself after that program is repaired or restarted.
 Empty, the default, asks for no watch.
-Before each commit the job checks that the batch changed nothing but keys.
+Before each commit the job checks that the batch changed nothing but keys; the counts that the server's triggers add to `embeddings_write_counts` for each write of `embeddings` are no fault.
 A batch that would change anything else is rolled back, and the job pauses itself with the reason in `stopped_because` of that row, until somebody has repaired the cause and cleared the stop with `envoy-dispatch key-fill clear-stop`.
 A step whose statement fails at every try stops the job in the same way.
 The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.

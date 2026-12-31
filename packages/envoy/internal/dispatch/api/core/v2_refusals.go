@@ -16,6 +16,7 @@ var (
 	anchorInvalidRefusal         = apicode.Refusal{Condition: apicode.AnchorInvalid, Code: apicode.InvalidAnchor}
 	EnvoyUnreachableRefusal      = apicode.Refusal{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable}
 	envoyRefillingRefusal        = apicode.Refusal{Condition: apicode.EnvoyListRefilling, Code: apicode.EnvoyRefilling}
+	BearerNamesNoSessionRefusal  = apicode.Refusal{Condition: apicode.BearerNamesNoSession, Code: apicode.ActorKind}
 	ActingSessionMismatchRefusal = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}
 	AssigneeNotSignedInRefusal   = apicode.Refusal{Condition: apicode.AssigneeNotSignedIn, Code: apicode.AssigneeNotAllowed}
 	GitHubReadFailedRefusal      = apicode.Refusal{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable}
@@ -46,6 +47,7 @@ var (
 	DocumentServiceDownRefusal   = apicode.Refusal{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable}
 	documentUnloadableRefusal    = apicode.Refusal{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable}
 	DocumentNewerContentRefusal  = apicode.Refusal{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent}
+	DocumentPointerBrokenRefusal = apicode.Refusal{Condition: apicode.DocumentPointerBroken, Code: apicode.InvalidMarkdown}
 	DocumentOutsideSchemaRefusal = apicode.Refusal{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema}
 )
 
@@ -57,6 +59,11 @@ func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.SelectedPlanVersionMissing, Code: apicode.NotFound},
 		apicode.Refusal{Condition: apicode.SelectedPlanMalformed, Code: apicode.InvalidMarkdown},
 	)
+}
+
+// StoredVersionRefusals adds the refusals of a read that renders a stored version of a document.
+func StoredVersionRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, DocumentNewerContentRefusal, DocumentOutsideSchemaRefusal, DocumentPointerBrokenRefusal)
 }
 
 var FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}

@@ -21,7 +21,7 @@ type priorityIssue struct {
 func TestIssuePriorityCreatePatchClearAndEvent(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -84,7 +84,7 @@ func TestIssuePriorityCreatePatchClearAndEvent(t *testing.T) {
 func TestIssuePriorityRejectsInvalidInputsOnCreateAndPatch(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -117,7 +117,7 @@ func TestIssuePriorityRejectsInvalidInputsOnCreateAndPatch(t *testing.T) {
 func TestListIssuesOrdersByRankRegardlessOfPriority(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -179,7 +179,7 @@ func TestListIssuesFiltersByPriority(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	for _, project := range []string{"CORE", "OTHER"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project,
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
@@ -235,7 +235,7 @@ func TestListIssuesFiltersByPriority(t *testing.T) {
 func TestInboxOrdersOpenAsksByIssuePriority(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

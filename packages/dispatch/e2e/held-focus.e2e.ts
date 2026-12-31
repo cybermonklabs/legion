@@ -246,10 +246,15 @@ function pendingMachineLogin(): RecordResponse {
   };
 }
 
-for (const [label, busy] of [
-  ["Look up", /Looking up/],
-  ["Approve", /Approving/],
-  ["Deny", /Denying/],
+for (const [label, busy, method, url] of [
+  ["Look up", /Looking up/, "POST", /\/api\/v2\/machine-login-lookups$/],
+  [
+    "Approve",
+    /Approving/,
+    "POST",
+    new RegExp(`/api/v1/credential-requests/${machineRecord}/approve$`),
+  ],
+  ["Deny", /Denying/, "PUT", new RegExp(`/api/v2/credential-requests/${machineRecord}/state$`)],
 ] as const) {
   test(`Machine login ${label} keeps keyboard focus during its request`, async ({ page }) => {
     await setMachineLogins([{ code: "WXYZ-4321", record: pendingMachineLogin() }]);
@@ -258,11 +263,7 @@ for (const [label, busy] of [
     await code.fill("wxyz4321");
     await expect(code, `${label}: machine code is normalized`).toHaveValue("WXYZ-4321");
     if (label !== "Look up") await button(page, "Look up").press("Enter");
-    const url =
-      label === "Look up"
-        ? /\/api\/v1\/credential-requests\/machine-lookup$/
-        : new RegExp(`/api/v1/credential-requests/${machineRecord}/${label.toLowerCase()}$`);
-    await checkPress(button(page, label), `Machine login ${label}`, busy, "POST", url);
+    await checkPress(button(page, label), `Machine login ${label}`, busy, method, url);
   });
 }
 
@@ -289,8 +290,8 @@ test("Expired credential Dismiss keeps keyboard focus during dismissal", async (
     button(page, "Dismiss expired secret request RETIRED_API_KEY"),
     "Expired credential Dismiss",
     /Dismissing/,
-    "POST",
-    new RegExp(`/api/v1/credential-requests/${record}/dismiss$`)
+    "PUT",
+    new RegExp(`/api/v2/credential-requests/${record}/state$`)
   );
 });
 

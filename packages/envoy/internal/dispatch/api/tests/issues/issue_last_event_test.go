@@ -29,7 +29,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 	ctx := t.Context()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 
-	if resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "PA", "name": "Project A",
 	}, "alice"); resp.Code != http.StatusCreated {
 		t.Fatalf("create project PA: status=%d body=%s", resp.Code, resp.Body.String())

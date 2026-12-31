@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -29,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -777,8 +780,8 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	apitest.CloseIssue(t, world.Handler, twice)
 	reopen(twice)
 	apitest.CloseIssue(t, world.Handler, late)
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOP", "name": "One closed ask"}, "alice")
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOP", "name": "One closed ask"}, "alice")
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
 	setAuthor := func(ask, session string) {
 		t.Helper()
 		exec(`update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
@@ -886,7 +889,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	t.Parallel()
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
@@ -912,19 +915,36 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 		return took
 	}
 	const added = 1000
-	lengthen := func() {
+	vacuum := func(tables string) {
 		t.Helper()
-		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
-					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
-				from generate_series(1, $2::int) g`, world.Issue, added, from)
-			exec(deliveredPosts, other, added, from, "another-agent", true)
-		}
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`+tables); err != nil {
 			t.Fatal(err)
 		}
 	}
+	lengthen := func() {
+		t.Helper()
+		if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
+				if _, err := tx.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+					select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
+						jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
+					from generate_series(1, $2::int) g`, world.Issue, added, from); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(t.Context(), deliveredPosts, other, added, from, "another-agent", true); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("lengthen the log: %v", err)
+		}
+		vacuum(" events, comments, comment_deliveries, messages, message_deliveries")
+	}
+	vacuum("")
 	lengthen()
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 }
@@ -948,7 +968,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
 	issues := map[string]string{}
 	for _, project := range []string{"BUSY", "QUIET", "OTHER"} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Asks at a cut"}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Asks at a cut"}, "alice")
 		issues[project] = apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Asks at a cut"}).Key
 	}
 	cut := apitest.DatabaseCut(t, database)

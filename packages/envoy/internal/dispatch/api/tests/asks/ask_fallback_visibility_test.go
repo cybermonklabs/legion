@@ -29,8 +29,8 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 	f.MakePrivate(t, "FALLBACK")
 	setDefault := func(login string) {
 		t.Helper()
-		apitest.NamedPersonStatus(t, "set project default", f.Send(t, http.MethodPut, "/api/v1/projects/FALLBACK/default-assignee",
-			map[string]string{"assignee": login}, apitest.AccessOwner), http.StatusOK)
+		apitest.NamedPersonStatus(t, "set project default", f.Send(t, http.MethodPatch, "/api/v2/projects/FALLBACK",
+			map[string]string{"default_assignee": login}, apitest.AccessOwner), http.StatusOK)
 	}
 	setDefault(previous)
 	issue := apitest.CreatedIssue(t, "create unassigned issue", f.Send(t, http.MethodPost, "/api/v1/issues",

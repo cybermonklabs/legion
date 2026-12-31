@@ -7,6 +7,7 @@ Give each migration's own `.up.sql` a header that describes it, as `0129_documen
 
 Where two open pull requests each add a migration, T1 below T2, and T2 deploys before T1 merges, a deployed database applies T2 then T1, but a fresh database usually applies T1 then T2.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
+A file that replaces a function of `onePlanFunctions` names both of its settings in its text (`TestNoLaterFileTakesTheSettingsOfAKeyFunction`), because `create or replace` drops the settings that the text leaves out. A file with a lower number than `20261231060000_one_plan` would drop them in production alone: a fresh database runs `one_plan` after it and has them again.
 Where an open pull request already adds the index that you need, carry its migration file with the same name and the same bytes: whichever merges second then adds nothing, and a copy that gives the index another name would build a second index on the same rows.
 
 Two runs at once on an empty database that each ran `create table if not exists schema_migrations` outside the runner's advisory lock would race on the catalog, and the loser would fail on `pg_type`'s unique index.
@@ -187,28 +188,34 @@ The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.dow
 A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
 
 **A cold migration of the whole set stays under 20 s.**
-`//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads, and fails above `coldMigrationBound`; it times nothing, and its result is cached on its inputs.
-The bound is the 20 s figure of a calibration, rounded down to a thousand.
-A calibration is `coldmigration --calibrate`, race-built and run against Bazel's PostgreSQL 18 in three CI jobs, each on an `ubuntu-24.04-arm` runner of its own, by pushing a branch whose name ends in `-cold-migration-calibration` and whose one extra commit copies `cmd/coldmigration/calibration.workflow.yaml` into `.github/workflows/`; the job with the lowest 20 s figure sets the figures.
-The bound stands on the calibration of `44d6183d` ([run 52492620068](https://github.com/cybermonklabs/legion/actions/runs/52492620068), job 162394294075): T 2.826302242 s and B 760,299 blocks for the 74 migrations of the set as built, T_r 14.811826300 s and B_r 917,643 blocks for the whole set's 955 files without its baselines, T_t 5.937797400 s and B_t 363,259 blocks for their newest 300 files, and c 1.634590581 × 10⁻⁵ s a block, the dearer of T_r / B_r and T_t / B_t.
-The n s figure is the lower of B × n / T and B + (n − T) / c: 1,321,521 blocks for 12 s and 1,810,941 for 20 s, so the bound is 1,810,000.
-A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes the target `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
+`//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads; it times nothing, and its result is cached on its inputs.
+It fails above the bound, which is the 20 s figure of the recorded calibration (`cmd/coldmigration/calibration/calibration.json`), rounded down to a thousand.
+It fails too while that calibration measured another baseline than the newest of the set, because a block of a baseline takes less time than a block of the files that it replaces.
+`store_calibration_test` refuses such a set too, because the required check `ci` runs only the small tests of the packages that a change touches, and a new baseline touches this package and not that of `coldmigration_test`.
+`calibration_test` makes the same check for a change of `calibration.json` alone, which touches the package of the calibration and not this one.
+`ci` does not run `coldmigration_test` for a new migration, because a count above the bound would then stop every author of one.
+A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests; the job with the lowest 20 s figure counts.
+The n s figure is the lower of B × n / T and B + (n − T) / c: the set as built takes B blocks in T s, and c is the time that one more block takes, from a replay of the whole set without its baselines, or of its newest 300 files where those cost more.
+A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
-The next cut (`baseline cut`, below) is due when the count reaches the 12 s figure: at `fe63758e`, on 2026-12-30, it was 1,115,883 blocks for 235 migrations.
-The set adds about 28,130 blocks on an ordinary day, and at that rate the count reaches the figure on 2027-01-06.
-The count decides, not that date: one change can add a week of blocks.
-That rate is 23.24 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 955 at `34d30140` on 2026-12-29, times 1,210.86 blocks a file, B_t / 300.
-The newest baseline alone takes about 683,000 of those blocks, so a cut gains little until many files stand after the baseline.
-Its blocks take less time than those of the files that it replaces: about 195,000 of them come from its grants, one for each column, which touch blocks that memory already holds.
+A cut is due when the count in the log of `coldmigration_test` reaches the 12 s figure, which the log gives too: above the bound, `coldmigration_test` fails in `main`'s own run (`.github/workflows/main-cache.yaml`) for each change that reaches the store, and a cut can have to wait for a deploy.
+A baseline takes many blocks of its own, a large part of them for its grants, one for each column, so a cut gains little until many files stand after the newest baseline.
 
 **An empty database starts from the newest baseline.**
-A baseline is one schema file in place of the older files that it names: `20261229092756_baseline.up.sql` for 882 files through `20261228183200`; the older `20261223055711_baseline.up.sql` names 722 of them and `20261222175100_baseline.up.sql` 467.
+A baseline is one schema file in place of the older files that it names.
 A database whose `schema_migrations` records no version runs the newest baseline's statements in one transaction, and then applies, in version order, each file that the baseline does not name, also one merged later with a lower version.
 Every other database never runs the baseline's statements: it applies each file it lacks, and records the baseline once it records every file the baseline names.
 
-Before cutting a baseline, run `baseline inventory` (`cmd/baseline`) on each deployed database's `schema_migrations`, and cut no higher than the highest cut eligible on all of them.
-Cut the next baseline when the count reaches the 12 s figure above, well before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
-A file merged late with a low number can limit a cut: no deployed database holds it until its release runs, so cut from a commit before its merge, or wait for that release; a file that a cut leaves out runs after the baseline.
+To make the next baseline, or to calibrate the newest one again, run this command from the root of a checkout, and do what it prints:
+
+```sh
+go run ./packages/envoy/internal/dispatch/store/cmd/baseline cut
+```
+
+Each run first fetches `main` and the release tags from `origin`, because an older copy of `main` would give a smaller cut, or hide that `main` changed a covered file.
+A baseline covers only files that every deployed database ran, because a file that one of them still lacks can need an edit, and the baseline would keep the result of the older text.
+So the source of a cut is the newest commit of `main` whose files all of them record, and a file that merged late with a low number stays out of it until a release ran it.
+The proof of a new baseline compares it with the texts of that commit, and does not see an edit that a covered file got on `main` later.
 A baseline carries the rights that its files give.
 `pg_dump` writes each row policy, and each `GRANT` and `REVOKE` on an object in the database that a clean server shows, with the exceptions below.
 The baseline repeats from the files what no dump holds, such as the statements that make the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server has none, the one that lets the server's role act as `dispatch_app`, those that revoke rights from the first two, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, the one of `20261230125920_one_process_maintenance` that gives the database its `max_parallel_maintenance_workers` (from the first cut that covers that file), and those of `20261130131125_pull_request_texts` that refuse a database whose encoding is not `UTF8` or whose collation folds ASCII letters in another way than `C`.
@@ -272,9 +279,9 @@ Preserve the replayed files' index-build order because PostgreSQL breaks equal-c
 The runner adds the update of the extension `vector` to the end of a baseline that covers it, since an empty database can already hold an older `vector`, which `create extension if not exists` leaves as it is.
 Keep the baseline's recomputing `UPDATE`s after index creation and before triggers: a HOT-updated row can give a later index `indcheckxmin`, excluding it from plans while an older transaction ID exists anywhere on the server, and the triggers must not fire on the recomputation.
 If a run commits its baseline but fails or stops before finishing the subsequent vacuums, rerunning migration does not repeat them because the versions are already recorded.
-With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for the newest baseline of `embeddings_rate_limit`, `graph_nodes`, `graph_tuples`, `meaning_vectors_fill` and `search_items_bm25_terms_fill`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
+With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each table that an `UPDATE` of the newest baseline rewrites and whose vacuum did not finish: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
-The runner's vacuum also leaves dead rows, without an error, while a snapshot that reaches back before the baseline's commit is open in the database, such as one of an automatic `ANALYZE`: at most the 1,017 rows that the newest baseline rewrites in those five tables.
+The runner's vacuum also leaves dead rows, without an error, while a snapshot that reaches back before the baseline's commit is open in the database, such as one of an automatic `ANALYZE`: at most the rows that the newest baseline rewrites.
 No answer changes by it, and a later autovacuum or the `VACUUM` above removes them.
 
 The runner makes `dispatch_reader`, where the role is absent, on a database that records `20261224052013`, before it applies a later migration, so a database restored into a server without the role migrates; a login that may not make roles stops there, before any migration.
@@ -282,17 +289,15 @@ The runner does not make the role on a database that has not run `20261224052013
 [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says what a restore needs.
 
 The files the baseline names stay in the set, and neither their statements nor the baseline's are edited (above, "Migration guardrails").
-`cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
+`baseline cut` proves a new baseline before it writes it, and `baseline_prove_test` proves every baseline of the set again in the full suite: it compares a database built from each baseline with one that its source commit's whole set built.
 The proof compares each database's schema after a `pg_dump` and one load of its own, because PostgreSQL parses some dumped expressions back into another form of the same meaning.
-`baseline_prove_test` runs in the full suite.
+The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
 For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
 An offline build action compiles the historical drivers.
 The test runs these binaries against its own PostgreSQL server.
-The pins are in `cmd/baseline/history_pins.json`: `sources` holds the source commit of each baseline and `release` the release of the newest one, each with the SHA-256 that `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum` prints.
-The file's `main` is a commit of `main` whose history holds every pin, and its `depth` is one more than `git rev-list --count <oldest pin>..<main>`.
+`baseline cut` writes the pins, `cmd/baseline/history_pins.json`, from the headers of the baselines.
 `baseline_prove_test` lists that file, `history-fixture.sh` and `history_fixture.bzl` in its `data`, so a change to one of them reaches the test.
 Each driver states its commit, and the test refuses a missing driver and one of another commit.
-The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 
 Repeat an idempotent data repair after boot on an appropriate write or background path because an older build serving during a roll can undo a boot-time repair.
@@ -717,6 +722,7 @@ After 30 minutes in which a process has left one index to them, a WARN line `dis
 A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too.
 The build of an owed index waits with the longest bound that PostgreSQL takes, almost 25 days ([Background index builds](background-index-builds.md)).
 A small build of a migration run waits no longer than what is left of the run's 30-second budget, and is then recorded as owed.
+A meaning graph build waits up to 24 hours for each lock (`meaningGraphLockTimeout`).
 Every other concurrent build gives up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`), and a step normally ends before that, because its join has at most 4 minutes (`store.SearchIndexStepTimeout`).
 But no limit holds for the whole step: the 4 minutes hold for each of its statements alone, 40 seconds for each wait for a lock, and 15 seconds for each gap between two statements.
 So in a rare case a step lasts longer than 5 minutes, and a build that has that limit and waits for the step gives up.
@@ -734,6 +740,16 @@ A statement that finds no count wrong fetches the count of each word it changes 
 A worker's statement that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
 The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
 Read the list itself from `search_word_projects`, because a later relist makes the newest such line stale.
+The worker's job walks before it fills the BM25 word counts, and a pass of that fill ends once a look, about one a minute, finds a project on the list, so the walk never waits for the fill.
+While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, each for at most half a second (`relatedCountBound`), so a new issue, which runs both, waits for these counts for a second at most.
+That count reads rows of this project alone, since the planner's statistics of `search_items` cover every project, and with them a row that the reader may not read would change the reader's answer.
+It counts up to 3,001 items for each word, the title's words first and then the longest first, and last the items of the project, up to 30,001 (`relatedItemsCountMax`).
+So a larger project weighs as one of 30,001 items: from there on a word is common once it is in more than 3,000 items, which is also the most that a check matches.
+When that limit ends the count, each word that it reached keeps its count, and the project weighs as one of 30,001 items.
+Such weights are too rough for a refusal, since the words of a template can weigh as much as the name that tells two of its issues apart.
+So the near-copy check then refuses only a copy of an open issue with the same title and text, and it looks for that one first.
+Where there is none, it scores the project's issues for at most half a second (`duplicateCutScoreBound`), with the words that the count did not reach as common ones after the counted ones, and the closest issue is only named.
+The related-item check leaves such words out, and takes three of them where it has no other word.
 A `relists` above 0 says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
 `envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
 No line says that a count is too high: before a release that reads the counts for the first time, and after a restore or a repair by hand, run this query, which answers one row for each count that differs from its rows in a project off the list, and recount each project it names:
@@ -842,6 +858,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
 - While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
 - An update leaves a row that lacks its source rule to the fill, because its item can be in a transaction that is not committed yet (`leftToFill`).
+- A function that gives a row its keys plans each statement once in a connection (`plan_cache_mode = force_generic_plan`) and searches an index where there is one (`enable_seqscan = off`). PL/pgSQL would otherwise plan a statement anew at each of its first five runs, which costs a connection's first saves more than the statements themselves. The one plan is made without the row's values and kept until a table is analyzed. Made on a table of a few rows it would read the whole table, also when the table has grown, which the second setting prevents. A new function names both settings in its own text and joins `onePlanFunctions`, once `TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart1` or its `Part2` covers it, or it stands with a reason in `withoutOnePlan`. The list of `20261231060000_one_plan` itself (`firstOnePlanFunctions`) stays as it is. It must look no whole key up that another index serves in part (`TestAFunctionWithOnePlanLooksUpNoKeyThatALooserIndexServes`): on a small table both cost the same, and the one plan can take the wrong one. It must write nothing, because the triggers of others would run under its settings, and it must not read a partitioned table, because one plan locks every partition.
 - A table whose trigger needs what a later migration makes gets no trigger before that migration, because the key fill would pass over a row with the keys of an earlier form (`contentStampedLater`).
 - The registry that renders the content stage's files leaves `doc_room_state` and `issue_role_holder_revisions` open, because those files are older than their keys. A later file each has the columns and the trigger, and that of `doc_room_state` passes a document's keys on to it (`contentMigrationRegistry`, `RowSecurityDocumentRoomsSQL`, `RowSecurityRoleHolderRevisionsSQL`).
 - A table that has a column `owner` for something else keeps the owner of a row under another name (`OwnerKey`): `doc_room_state.owner` is the server process that holds the document, and `owner_key` is whose document it is.
@@ -921,7 +938,7 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later process start retires it, since each process retires the listed indexes once, after it starts to serve.
-A test retires a marked build of its own extra migrations with `store.WithRetiredIndexes("schema.table.index")`, beside the list; `store.CheckRetiredIndexes` refuses an entry written otherwise, as that option's open does.
+A test built with `-tags testhooks` retires a marked build of its own extra migrations with `store.WithRetiredIndexes("schema.table.index")`, beside the list; `store.CheckRetiredIndexes` refuses an entry written otherwise, as that option's open does.
 
 <a name="index-retirement-evidence-scope"></a>
 Use this scope for steps 2 and 3 below and step 1 of [Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes).
@@ -1120,6 +1137,8 @@ Where a table has such a judged trigger, it compares each written row with the r
 After its writes it runs every deferred trigger and compares PostgreSQL's counts of written rows with its own: its table has as many as the batch gave keys, each table that takes keys has as many as the propagations report (`dispatch.keys_passed_<table>`), and every other table has none.
 PostgreSQL keeps what a session's earlier transactions wrote in these counts until the session reports it, so the check compares two readings of one transaction.
 PostgreSQL counts only with `track_counts` on, so the fill refuses to run without it.
+A step that can write `embeddings`, itself or by passing keys on, may add rows to `embeddings_write_counts`: a running server installs triggers on `embeddings` that count each write there.
+No migration makes those triggers, so the guard names them (`serverTriggers`).
 A `NOTIFY` and a step of a sequence are not counted.
 A trigger that logs each changed column of its table therefore has to leave the keys out before the table gets them, as those of `delivery_runs` and `delivery_run_jobs` do not do yet.
 

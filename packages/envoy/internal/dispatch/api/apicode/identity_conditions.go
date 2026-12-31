@@ -110,6 +110,12 @@ var (
 )
 
 var (
+	// ScopesWithoutApproval is a write of a credential request's state that names scopes and does
+	// not approve the request.
+	ScopesWithoutApproval = Condition{"scopes named by a state other than approved"}
+)
+
+var (
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
 	// repositories of private projects. The route's caller rule (callerServiceAlone) decides it

@@ -1115,7 +1115,7 @@ func openPlainAccessTree(t *testing.T) (*store.Store, issuelistseed.Corpus) {
 // is measured with sequential scans off, so the bounds of a root's chain, of the chain of an issue
 // three below its root and of a key= of a root with three blockers are measured again on Production,
 // under its default planner, by TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction: a scale test,
-// which api_norace_test and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
+// which issue_list_scale_test and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
 // (requireIssueListScaleTests). AccessTree's subtest holds the same chains and key= to the same
 // bounds. The plain list's `parent=` arm fails the same measurement.
 func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
@@ -1667,7 +1667,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 
 	mintPersonal := func(login string) string {
 		t.Helper()
-		resp := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		resp := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens",
 			map[string]any{"name": "access-test-" + login}, login)
 		if resp.Code != http.StatusCreated {
 			t.Fatalf("mint personal token for %s: status=%d body=%s", login, resp.Code, resp.Body.String())
