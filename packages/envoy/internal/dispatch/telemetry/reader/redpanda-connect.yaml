@@ -66,7 +66,8 @@ pipeline:
 # events.bus_in has run, and a test holds one insert 2.5 s on purpose (telemetrytest's HoldAcks),
 # so 60 s is a server that stopped answering: the batch fails, and the bus delivers it again.
 output:
-  sql_insert:
+ fallback:
+ - sql_insert:
     driver: clickhouse
     dsn: "clickhouse://${LEGION_READER_CLICKHOUSE_USER}:${LEGION_READER_CLICKHOUSE_PASSWORD}@${LEGION_READER_CLICKHOUSE_ADDRESS}/events?read_timeout=60s"
     table: events.bus_in
@@ -76,6 +77,7 @@ output:
     batching:
       count: 100
       period: 100ms
+ - drop: {}
 
 logger:
   level: INFO
