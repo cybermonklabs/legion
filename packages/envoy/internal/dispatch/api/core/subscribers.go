@@ -98,12 +98,7 @@ func (s *Server) SubscriberIssueProject(w http.ResponseWriter, r *http.Request, 
 	return project, true
 }
 
-type seenDocumentKey struct{}
-
 func (s *Server) PathDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	if artifact, carried := r.Context().Value(seenDocumentKey{}).(model.Artifact); carried && artifact.ID == r.PathValue("id") {
-		return artifact, true
-	}
 	artifact, err := s.LoadArtifact(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

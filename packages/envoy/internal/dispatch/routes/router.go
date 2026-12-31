@@ -139,7 +139,6 @@ type AppContextOptions struct {
 	DefineBound              time.Duration
 	HorizonStallAfter        time.Duration
 	HorizonWarnEvery         time.Duration
-	ListenerRosterUncached   bool
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
@@ -238,7 +237,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DefineBound:              opts.DefineBound,
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
-		ListenerRosterUncached:   opts.ListenerRosterUncached,
 		Metrics:                  opts.Metrics,
 		Shares:                   opts.Shares,
 		DashboardEntry:           opts.DashboardEntry,
@@ -426,14 +424,6 @@ func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Back
 	return r.resolveClientAddress(handler), background
 }
 
-// MountOn mounts every route New's router serves for the roles of set on mux, the API's by mount,
-// and answers the API server's background work, so a mux that keeps what is mounted on it reads
-// the server's routes from the mounting itself.
-func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) api.Background {
-	_, background := mountOn(ctx, mux, mount, set)
-	return background
-}
-
 func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (*router, api.Background) {
 	r := newRouter(ctx)
 	r.noRooms = !set.Has(roles.Rooms)
@@ -550,7 +540,9 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	run, err := r.writeSignIn(req.Context(), email, subject, session)
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
-		slog.Error("dispatch: record sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		if !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: record sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		}
 		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
 		return
 	}
@@ -575,7 +567,9 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 		var err error
 		generation, err = r.ctx.Sessions.EnsureSession(req.Context(), email)
 		if err != nil {
-			slog.Error("dispatch: ensure session generation failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: ensure session generation failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			}
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "session generation")
 			return false
 		}
@@ -587,7 +581,9 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 				apirefusal.Write(w, req, apirefusal.V1, apicode.SigninSuperseded, "another Google account signed in to this address meanwhile; start over at /auth/start")
 				return false
 			}
-			slog.Error("dispatch: read the account the sign-in recorded failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: read the account the sign-in recorded failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			}
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
 			return false
 		}
@@ -724,6 +720,8 @@ const unmatchedRoute = "unmatched"
 
 var assetRoots = []string{"/assets"}
 
+const retainedAssetRoute = "/assets/"
+
 var sourceMapRoots = []string{"/source-maps"}
 
 const (
@@ -785,7 +783,9 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if isRetainedAssetPath(normalized) && r.ctx.AssetStore != nil && text.Storable(normalized) {
-		r.serveRetainedAsset(w, req, strings.TrimPrefix(normalized, "/"))
+		accesslog.HandlerFunc(retainedAssetRoute, func(w http.ResponseWriter, req *http.Request) {
+			r.serveRetainedAsset(w, req, strings.TrimPrefix(normalized, "/"))
+		}, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	if !isBrowserRoute(normalized) {
@@ -814,11 +814,7 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 	ctx, cancel := context.WithTimeout(req.Context(), retainedAssetFetchTimeout)
 	defer cancel()
 	if err := r.retainedHeld.Acquire(ctx, MaxRetainedAssetSize); err != nil {
-		if errors.Is(err, context.Canceled) {
-			slog.Debug("dispatch: retained asset request canceled while queued for the memory cap", "key", key)
-			return
-		}
-		refuseRetainedAssetAtCap(w, req, key)
+		refuseRetainedAssetAtCap(w, req, key, err)
 		return
 	}
 	held := MaxRetainedAssetSize
@@ -832,20 +828,18 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 		}(held)
 		held = 0
 	}
-	if errors.Is(err, context.Canceled) {
-		slog.Debug("dispatch: retained asset request canceled while the store read it", "key", key)
-		return
-	}
 	if errors.Is(err, ErrAssetNotFound) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticNotFound, "not found")
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		refuseRetainedAssetAtCap(w, req, key)
+		refuseRetainedAssetAtCap(w, req, key, err)
 		return
 	}
 	if err != nil {
-		slog.Error("dispatch: retained asset store failed", append([]any{"key", key}, apirefusal.LogFields(err)...)...)
+		if pending == nil || !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: retained asset store failed", append([]any{"key", key}, apirefusal.LogFields(err)...)...)
+		}
 		apirefusal.Write(w, req, apirefusal.V1, apicode.AssetStoreUnavailable, "retained asset store unavailable")
 		return
 	}
@@ -894,8 +888,10 @@ func writeRetainedAsset(w http.ResponseWriter, req *http.Request, key, encoding 
 	http.ServeContent(w, req, key, time.Time{}, bytes.NewReader(asset))
 }
 
-func refuseRetainedAssetAtCap(w http.ResponseWriter, req *http.Request, key string) {
-	slog.Warn("dispatch: retained asset refused at the memory cap", "key", key, "cap_bytes", maxRetainedBytesHeld)
+func refuseRetainedAssetAtCap(w http.ResponseWriter, req *http.Request, key string, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		slog.Warn("dispatch: retained asset refused at the memory cap", "key", key, "cap_bytes", maxRetainedBytesHeld)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Retry-After", "1")
 	apirefusal.Write(w, req, apirefusal.V1, apicode.AssetStoreBusy, "retained assets are at their memory cap; retry")
@@ -1087,6 +1083,7 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	w.Header().Set("Connection", "close")
+	w.Header().Set("Cache-Control", "no-store")
 	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
 		return hintedBody{Code: name, Error: message, Hint: hint}
 	})
@@ -1224,11 +1221,15 @@ var apiV1Roots = []string{"/api/v1"}
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
 const apiV1EndedMessage = "Dispatch does not serve %s. " +
-	"If you typed this path, use its /api/v2 route: GET /api/v2 lists every route. " +
-	"If a dispatch command sent this request, update that command. In a Legion pod it comes with the pod's image, so install nothing there. " +
-	"Elsewhere, for Oh My Pi: omp plugin install @sjawhar/pi-envoy. " +
-	"For Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins. " +
-	"For Codex: codex plugin add codex-envoy@legion-plugins."
+	"If you typed this path or a script holds it, use its /api/v2 route: GET /api/v2 lists every route. " +
+	"If a dispatch command chose it, or its dispatch api refuses /api/v2, that command is old. " +
+	"This request stored nothing. " +
+	"To get the newest command, in a Legion pod too, leave the installed plugin as it is and run: `d=$(mktemp -d /tmp/dispatch.XXXXXX); echo {} | tee $d/package.json; bun add --cwd $d --ignore-scripts @sjawhar/pi-dispatch@latest; find $d/node_modules/@sjawhar/pi-dispatch/bin/dispatch`. " +
+	"If the last line is a path, call that path in place of dispatch from now on, and send this request again with it (a path that you typed: at /api/v2). " +
+	"Never update a plugin that comes with an image or a dotfiles checkout (~/.omp/plugins is then a link), as in a Legion pod. " +
+	"Only if a person installed it by hand, update it too; new sessions use it. " +
+	"In Oh My Pi: omp plugin install @sjawhar/pi-envoy @sjawhar/pi-dispatch. " +
+	"In Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins."
 
 const apiV1EndedPageMessage = "Dispatch was updated and no longer takes this request, so Retry will not help. " +
 	"Copy any text you typed, then reload the page (in the Dispatch app: close it and open it again). " +

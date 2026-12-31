@@ -250,6 +250,7 @@ filegroup(
         "//packages/envoy/githubbody:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/cievents:__pkg__",
+        "//packages/envoy/internal/dispatch/delivery:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
         "//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__",
@@ -995,7 +996,9 @@ sh_binary(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/docs/roombus:__pkg__",
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",

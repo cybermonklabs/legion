@@ -1,11 +1,12 @@
 --- a/packages/envoy/cmd/listener/followed_wake.go
 +++ b/packages/envoy/cmd/listener/followed_wake.go
-@@ -134,7 +134,7 @@
+@@ -135,7 +135,8 @@
  		if last.noToken || !last.known {
  			access = mailAccess{known: true, noToken: last.noToken}
  		}
--		switch privateNamedVerdict(access, cfg.private.current, published()).action {
-+		switch privateFrameVerdict(access, cfg.private.current, cfg.private.present, published()).action {
+-		switch privateAnswerVerdict(visible.JudgeWake(privateReader("", access), cfg.private.visibilityList(), published())).action {
++		verdict := visible.Judge(privateReader("", access), cfg.private.visibilityList(), published())
++		switch privateAnswerVerdict(verdict.Answer, verdict.Err).action {
  		case framePass:
  		case frameGiveBack:
  			return false, errPrivateProjectsUnknown

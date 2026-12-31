@@ -28,7 +28,12 @@ import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelectPill } from "../../components/list/status";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import {
+  type ListMarks,
+  type MenuControl,
+  MultiSelect,
+  useMenuOpen,
+} from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -42,6 +47,7 @@ import {
   card,
   dangerText,
   focusVisibleRing,
+  pressClearanceMore,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
@@ -111,16 +117,22 @@ const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
 
 export function IssueHeader({
   documentArtifact,
+  documentPageVersion,
   isClosed,
   issue,
+  priorityMenu,
   priorityWrite,
   state,
+  statusMenu = {},
 }: {
   documentArtifact: Artifact | undefined;
+  documentPageVersion: number | undefined;
   isClosed: boolean;
   issue: IssueDetails;
+  priorityMenu?: MenuControl;
   priorityWrite: IssuePriorityWrite;
   state: UserIssueState;
+  statusMenu?: MenuControl;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
@@ -247,8 +259,8 @@ export function IssueHeader({
   const statusSavingId = useId();
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const shownStatus = pendingStatus ?? issue.status;
-  const [statusOpen, setStatusOpen] = useState(false);
   const statusHeld = isClosed || statusBusy;
+  const [statusOpen, setStatusOpen] = useMenuOpen(statusMenu, statusHeld);
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const waitingForHuman = waitingOnHuman(openAsks);
@@ -460,16 +472,18 @@ export function IssueHeader({
                   ariaDisabled={statusHeld}
                   chevron={false}
                   emptyMessage="No status matches that."
+                  menuKeys
                   label="Status"
                   marks={statusMarks(shownStatus)}
                   mode="single"
-                  onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
+                  onOpenChange={setStatusOpen}
                   onPick={(picked) => {
                     if (!statusHeld && picked !== shownStatus) requestStatus(picked);
                   }}
                   open={statusOpen}
                   optionLabel={statusText}
                   options={selectableStatuses}
+                  restoreFocusTo={statusMenu.restoreFocusTo}
                   searchLabel="Search statuses"
                   triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
                   triggerDescribedBy={statusSaving ? statusSavingId : undefined}
@@ -483,6 +497,7 @@ export function IssueHeader({
               disabled={isClosed || updateIssue.isPending}
               issueKey={issue.key}
               write={priorityWrite}
+              {...priorityMenu}
             />
             <AssigneeControl
               assignee={issue.assignee}
@@ -495,12 +510,17 @@ export function IssueHeader({
               <ApprovalChip
                 artifact={documentArtifact}
                 layout="contents"
+                pageVersion={documentPageVersion}
                 showActions={showApprovalActions}
                 variant="header"
               />
             )}
             {entries.length === 0 ? null : (
-              <ApprovalSteps entries={entries} primaryArtifactId={issue.primary_artifact_id} />
+              <ApprovalSteps
+                entries={entries}
+                primaryArtifactId={issue.primary_artifact_id}
+                primaryPageVersion={documentPageVersion}
+              />
             )}
           </div>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the group took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the group (`armOnPress`), so the group needs no role of its own. */}
@@ -670,7 +690,7 @@ export function IssueHeader({
               .map((row) => (
                 <HeaderDetailsRow id={row.id} key={row.id} label={row.label}>
                   <CappedGroup
-                    className="flex min-w-0 flex-col items-start gap-1"
+                    className={`flex min-w-0 flex-col items-start gap-1 ${pressClearanceMore}`}
                     label={row.label.toLowerCase()}
                     name={row.id}
                   >

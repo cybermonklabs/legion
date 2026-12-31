@@ -106,13 +106,13 @@ func (k *controllerKeeper) keep() error {
 	}
 	var request supervise.Event
 	state := m.Claim().State
-	if state != supervise.StateFailed {
+	if !supervise.IsGone(state) {
 		k.leaveHeld()
 	}
 	switch state {
 	case supervise.StateQueued:
 		request = supervise.RequestSpawn{Claim: token}
-	case supervise.StateFailed:
+	case supervise.StateFailed, supervise.StateExhausted:
 		now := k.now()
 		if k.retryAt.IsZero() {
 			k.backoff = k.retryFirst

@@ -40,12 +40,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: commentBodyInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: commentBodyV2{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
-		IDs: v2CommentIDs(),
+		IDs: V2CommentIDs(),
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.AnchorDocumentMissingRefusal, ifMatchMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, core.AnchorDocumentMissingRefusal, ifMatchMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal,
 			core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, commentBodyMovedRefusal,
 			core.DocumentPastSizeBoundRefusal,
 		),
-		RefusalForm: core.RefusalProblem,
 	}
 })

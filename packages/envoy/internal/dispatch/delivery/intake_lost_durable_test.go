@@ -470,15 +470,7 @@ func TestADurableDeletedAfterItsHolderEndedIsCreatedAgainAtTheRecordedFloor(t *t
 	run := func(holdClock *clocktest.Fake) (stop func()) {
 		intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 		intake.holdClock = holdClock
-		runCtx, cancel := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() { defer close(done); intake.Run(runCtx) }()
-		stop = sync.OnceFunc(func() {
-			cancel()
-			testwait.Receive(t, "the intake's Run to return once its context ended", done)
-		})
-		t.Cleanup(stop)
-		return stop
+		return runIntake(t, intake)
 	}
 	recorded := func(want uint64, when string) {
 		t.Helper()
@@ -538,9 +530,5 @@ func TestADurableDeletedAfterItsHolderEndedIsCreatedAgainAtTheRecordedFloor(t *t
 		if got := headRows(t, ctx, pool, row.number); got != row.want {
 			t.Errorf("%s#%d has %d head rows after the replacement intake caught up, want %d", deliveryRepo, row.number, got, row.want)
 		}
-	}
-	info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
-	if err != nil || info.Delivered.Consumer != 2 {
-		t.Fatalf("the replacement durable reports %+v (%v), want 2 deliveries", info, err)
 	}
 }

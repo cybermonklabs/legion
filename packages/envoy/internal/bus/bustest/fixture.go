@@ -97,7 +97,7 @@ func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
 	config, ok := bus.CopiedBucketConfig(bucket, replicas)
 	if !ok {
-		return fmt.Errorf("%s is no bucket a listener copies", bucket)
+		return fmt.Errorf("bucket %q is outside the operator-managed set", bucket)
 	}
 	_, err := bus.EnsureKeyValue(ctx, conn, js, &config)
 	return err
@@ -139,13 +139,13 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	defer Close(t, client)
 	testnats.AwaitJetStream(t, client.Connection())
 	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
-		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
+		t.Fatalf("provision %s with the operator-managed buckets: %v", uri, err)
 	}
 }
 
 func RequireFixtureServer(js natsgo.JetStreamContext) error {
 	if _, err := js.StreamInfo(MarkerStream); err != nil {
-		return fmt.Errorf("the server holds no %s stream, so no fixture provisioned it (bustest.Provision, the fixturebuckets command): refusing to create or recreate a bucket a listener copies on it: %w", MarkerStream, err)
+		return fmt.Errorf("the server holds no %s stream, so no fixture provisioned it (bustest.Provision, the fixturebuckets command): refusing to create or recreate an operator-managed bucket on it: %w", MarkerStream, err)
 	}
 	return nil
 }

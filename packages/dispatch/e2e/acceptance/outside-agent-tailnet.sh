@@ -102,7 +102,7 @@ cleanup() {
     [ "$listed" = false ] || left=$added_person
   fi
   [ -z "${control_credential:-}" ] ||
-    browser POST "/api/v1/machine-logins/$control_credential/revoke" "$work/control-revoke.json" >/dev/null 2>&1
+    browser DELETE "/api/v2/machine-logins/$control_credential" "$work/control-revoke.json" >/dev/null 2>&1
   reap
   peer_stop
   [ -z "$work" ] || rm -rf "$work"
@@ -822,7 +822,7 @@ if [ -z "$control_helper_problem" ]; then
     approved="no code: $login_problem"
   else
     printf '{"code":"%s"}\n' "$login_code" >"$work/code-body.json"
-    looked=$(browser POST /api/v1/credential-requests/machine-lookup "$work/lookup.json" "$work/code-body.json")
+    looked=$(browser POST /api/v2/machine-login-lookups "$work/lookup.json" "$work/code-body.json")
     record=$(json_field record_id "$(tr -d ' \n' <"$work/lookup.json" 2>/dev/null)")
     if [ "$looked" != 200 ] || [ -z "$record" ]; then
       approved="the lookup of its code answered $looked: $(text_of "$work/lookup.json")"
@@ -871,7 +871,7 @@ fi
 if [ -n "${control_helper_pid:-}" ]; then
   revoked=none
   [ -z "${control_credential:-}" ] ||
-    revoked=$(browser POST "/api/v1/machine-logins/$control_credential/revoke" "$work/control-revoke.json")
+    revoked=$(browser DELETE "/api/v2/machine-logins/$control_credential" "$work/control-revoke.json")
   [ -z "${control_login_pid:-}" ] || stop_child "$control_login_pid"
   stop_child "$control_helper_pid"
   case $revoked in

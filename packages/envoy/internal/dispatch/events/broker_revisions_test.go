@@ -127,10 +127,7 @@ func TestAnEventRecordsTheRankRevisionOfAProjectThatItsWriterDoesNotSee(t *testi
 		('PUB', 'Public', 'alice', 'public'), ('PRIV', 'Private', 'alice', 'private')`); err != nil {
 		t.Fatal(err)
 	}
-	requests, err := store.OpenRequestPoolForTest(t.Context(), db.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requests := storetest.Request(t, db).Pool
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"PUB"}, Open: true})
 	tx, err := requests.Begin(ctx)
 	if err != nil {

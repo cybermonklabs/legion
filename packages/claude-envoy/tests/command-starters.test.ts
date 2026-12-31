@@ -1,7 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
-import { TakeUnansweredError } from "@legion/pi-shared/accept-user-turn"
 import { processIdentity, psReads } from "../src/codex/codex-process-reads"
-import { commandStarters } from "../src/command-starters"
+import { CommandAtWorkError, commandStarters } from "../src/command-starters"
 import { processReads } from "../src/session-identity"
 import { otherProcess } from "./other-process"
 
@@ -15,7 +14,7 @@ test("a start names the process that saves it, and that process's own start is r
 
 test("a copy is refused only while the process that started its command lives", async () => {
   const { identity, end } = otherProcess()
-  await expect(refuseAtWork(identity)).rejects.toThrow(TakeUnansweredError)
+  await expect(refuseAtWork(identity)).rejects.toThrow(CommandAtWorkError)
   expect(await refuseAtWork({ ...identity, started: "of an earlier process" })).toBeUndefined()
   await end()
   expect(await refuseAtWork(identity)).toBeUndefined()

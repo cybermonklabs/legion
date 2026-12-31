@@ -263,7 +263,6 @@ type daemonWrite struct {
 	Labels           []string `json:"labels,omitempty"`
 	LabelsAdd        []string `json:"labels_add,omitempty"`
 	ExpectedSequence int64    `json:"expected_sequence,omitempty"`
-	Body             string   `json:"body,omitempty"`
 	Actor            actor    `json:"actor"`
 }
 
@@ -287,37 +286,4 @@ type designGatesWrite struct {
 type roleHoldersWrite struct {
 	Holders []RoleHolder `json:"holders"`
 	Actor   actor        `json:"actor"`
-}
-
-type stepWrite struct {
-	StepWrite
-	Actor actor `json:"actor"`
-}
-
-type stepRatingWrite struct {
-	StepWrite
-	PlanRating
-	Actor actor `json:"actor"`
-}
-
-type stepExperimentWrite struct {
-	StepWrite
-	StepExperiment
-	Actor actor `json:"actor"`
-}
-
-type stepCommitsWrite struct {
-	StepWrite
-	StepCommits
-	Actor actor `json:"actor"`
-}
-
-type planWrite struct {
-	PlanWrite
-	Actor actor `json:"actor"`
-}
-
-type attestationWrite struct {
-	AttestationWrite
-	Actor actor `json:"actor"`
 }
