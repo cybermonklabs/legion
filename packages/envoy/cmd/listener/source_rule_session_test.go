@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestSourceRuleKnowsAPublisherByTheSharedRows(t *testing.T) {
@@ -181,4 +182,44 @@ func TestSourceRuleRefusalLineNamesTheSenderUnderEachCause(t *testing.T) {
 			t.Errorf("%s: %d refusal lines name the sender %.200q, want one", row.cause, len(lines), row.shown)
 		}
 	}
+}
+
+func TestSourceRuleRefusalLineNamesAKeyedCopyByItsPlaceInTheStream(t *testing.T) {
+	t.Parallel()
+	withAndWithoutAMessageIDKey(t, func(t *testing.T, options ...bus.ConnectOption) {
+		const sid, logical = "ses_source_publication", "source-publication"
+		rig := sourceRuleRig(t, true, options...)
+		client := rig.harness.client
+		standIn := startSessionStandIn(t, rig.url, sid, answerDone)
+		rig.register(t, sid, nil)
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject(sid), logical)
+		item.Source = "dispatch"
+		ack, err := client.PublishStoredAck(sourceRuleContext(t), item.Topic, item, logical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sourceRuleMarker(t, rig, standIn, sid)
+		streamID, err := client.StreamID(sourceRuleContext(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := rawCopy(t, client, item.Topic, item.EventID).Header.Get(natsgo.MsgIdHdr)
+		want, unplaced := native.MsgIDPublicationID(logical).Text, native.MsgIDPublicationID(logical).Text
+		if client.UsesKeyedMessageIDs() {
+			want, unplaced = native.PositionPublicationID(streamID, ack.Sequence).Text, ""
+		}
+		named := map[string]any{"event_id": item.EventID, "path": originCopyRelay, "publication_id": want}
+		if lines := linesIn(rig.harness.logs.String(), sourceRefusedLine, named); len(lines) != 1 {
+			t.Errorf("want one refusal line with %v for the copy stored under %q, got %v", named, stored, lines)
+		}
+		for _, row := range []struct {
+			stream   string
+			sequence uint64
+			want     string
+		}{{"", ack.Sequence, want}, {"", 0, unplaced}, {streamID, 0, unplaced}} {
+			if got := rig.harness.config.refusedPublication(stored, row.stream, row.sequence); got != row.want {
+				t.Errorf("sequence %d of stream %q under %q is named %q, want %q", row.sequence, row.stream, stored, got, row.want)
+			}
+		}
+	})
 }
