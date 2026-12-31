@@ -7,6 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
+import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -1012,6 +1013,69 @@ test("a live unseen ancestor keeps the same scroll box and marks unknown ancestr
   expect(screen.getByTestId("issues-table-scroll")).toBe(box);
   expect(box.scrollLeft).toBe(300);
 });
+
+test.each([
+  ["a refresh of the issues", "with"],
+  ["a refresh of the issues", "without"],
+  ["the epics above them", "with"],
+  ["the epics above them", "without"],
+  ["the first read of the issues", "with"],
+  ["the first read of the issues", "without"],
+] as const)(
+  "Retry of %s that failed hands the focus on in the table, %s a connection",
+  async (failed, connection) => {
+    const parent = failed === "the epics above them" ? "CORE-9" : undefined;
+    const get = spyOn(api, "getIssue").mockRejectedValue(new Error("unreachable"));
+    restores.push(() => get.mockRestore());
+    const online = onlineManager.isOnline();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const { client, listing } = table([issue("CORE-1")], "", {
+      inMain: true,
+      open:
+        failed === "the first read of the issues"
+          ? Promise.reject(new Error("unreachable"))
+          : undefined,
+    });
+    try {
+      if (failed === "a refresh of the issues") {
+        await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+        listing.mockRejectedValue(new Error("unreachable"));
+        await act(() => client.refetchQueries());
+      } else if (parent !== undefined) {
+        await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+        act(() => {
+          client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+            issue("CORE-1", { parent }),
+          ]);
+        });
+      }
+      const retry = await screen.findByRole("button", { name: /^Retry/ });
+      const answer = Promise.withResolvers<void>();
+      listing.mockImplementation(() => answer.promise.then(() => [issue("CORE-1")]));
+      get.mockImplementation((key) => answer.promise.then(() => savedIssue(key) as never));
+      act(() => {
+        retry.focus();
+        onlineManager.setOnline(connection === "with");
+      });
+      await userEvent.setup().keyboard("{Enter}");
+      await afterFrameAndTasks();
+      const stays = failed !== "the first read of the issues";
+      expect(retry.isConnected).toBe(stays);
+      if (stays) expect(retry).toHaveAttribute("aria-disabled", "true");
+      await act(async () => onlineManager.setOnline(true));
+      await act(async () => answer.resolve());
+      await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
+    } finally {
+      onlineManager.setOnline(online);
+      disarm();
+      stopFocusFixup();
+    }
+  }
+);
 
 test("a late Done listing applies the requested URL page instead of clamping it early", async () => {
   const done = Promise.withResolvers<IssueSummary[]>();

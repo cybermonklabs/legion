@@ -250,6 +250,17 @@ test("Load older keeps the focus while the older Activity rows are read", async 
   await expect(older).toHaveAttribute("aria-disabled", "true");
   await read.continue();
   await expect(created).toBeVisible();
+
+  await page.reload();
+  await expect(events).toHaveCount(200);
+  await page.context().setOffline(true);
+  await older.press("Enter");
+  await expect(older).toHaveText("Loading…");
+  await expect(older).toHaveAttribute("aria-disabled", "true");
+  await expect(older).toBeFocused();
+  await page.context().setOffline(false);
+  await expect(created).toBeVisible();
+  await expect(events.locator(":focus"), "the focus was lost with Load older").toBeVisible();
 });
 
 async function verifyGapDetection(
