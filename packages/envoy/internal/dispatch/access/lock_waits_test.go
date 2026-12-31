@@ -4,14 +4,20 @@ package access
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each lock an access write takes waits for its holder past the role's default statement_timeout
@@ -98,6 +104,178 @@ type signInBeforeTheRead struct {
 func (tx *signInBeforeTheRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if strings.HasPrefix(sql, "select member_kind from people") {
 		tx.signIn()
+	}
+	return tx.Tx.QueryRow(ctx, sql, args...)
+}
+
+// TestAFirstEnrollmentNeverDeadlocksWithARemovalFromAList: carol, a full member listed on the
+// private project PRIV with an unused passkey link, enrolls her first passkey: PrepareInvitedMember,
+// then store.PgPasskeys.EnrollTx, in one transaction, as app.Invitations.SignInPasskey runs
+// identity.Passkeys.FinishEnrollment's write. After the enrollment reads the projects she sees as a
+// full member and before it takes their owner locks, her listing moves from PRIV to the private
+// project OTHER, whose owner lock the enrollment never takes. The enrollment then makes her
+// restricted and takes her sessions' lock (accessrule.RecordReachedProjects). While it holds that
+// lock, OTHER's owner takes her off OTHER's list as the route does (removeFromTheList), which
+// withdraws her unused link (withdrawUnlistedLinks) and queues behind the enrollment. Neither
+// answers a deadlock (SQLSTATE 40P01): the enrollment takes the link's row before her sessions'
+// lock, the order the removal takes them in. The removal commits, and the two leave one whole
+// outcome: the enrollment stored (an account, its passkey, the link used, carol restricted) or
+// refused (none of those, the link withdrawn, carol still full).
+func TestAFirstEnrollmentNeverDeadlocksWithARemovalFromAList(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := seedAccess(t)
+	broker := events.NewBroker()
+	by := model.Actor{Kind: "user", ID: olga}
+	link := sha256.Sum256([]byte("carol's first passkey link"))
+	if err := inTx(t, database, func(tx pgx.Tx) error {
+		_, _, err := store.MakeLinkTx(ctx, tx, link, carol, olga)
+		return err
+	}); err != nil {
+		t.Fatalf("make carol's passkey link: %v", err)
+	}
+	enrolling, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the enrollment: %v", err)
+	}
+	defer enrolling.Rollback(context.Background())
+	removing, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the removal: %v", err)
+	}
+	defer removing.Rollback(context.Background())
+	enrollingPID, removingPID := enrolling.Conn().PgConn().PID(), removing.Conn().PgConn().PID()
+	removed := make(chan error, 1)
+	steps := &enrollmentSteps{Tx: enrolling,
+		afterScan: func() {
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				if _, _, err := AddPrincipal(ctx, tx, broker, "OTHER", PrincipalPerson, carol, by); err != nil {
+					return err
+				}
+				_, _, err := RemovePrincipal(ctx, tx, broker, "PRIV", PrincipalPerson, carol, by)
+				return err
+			}); err != nil {
+				t.Fatalf("move carol's listing from PRIV to OTHER: %v", err)
+			}
+		},
+		holdingSessions: func() {
+			go func() { removed <- removeFromTheList(ctx, removing, broker, "OTHER", carol, by) }()
+			if err, early := storetest.WaitForQueuedBehindBackend(t, database, enrollingPID, removingPID, removed); early {
+				t.Fatalf("the removal answered %v before it queued behind the enrollment", err)
+			}
+		},
+	}
+	enrolled := func() error {
+		listed, err := PrepareInvitedMember(ctx, steps, carol)
+		if err != nil {
+			return err
+		}
+		if !listed {
+			return errors.New("PrepareInvitedMember answered that no project names carol")
+		}
+		if _, err := store.NewPgPasskeys(database.Pool).EnrollTx(ctx, steps, link, carol, store.PasskeyCredential{
+			ID: []byte("carol's passkey"), UserHandle: []byte("0123456789abcdef"), PublicKey: []byte("cose-public-key"),
+			Transports: []string{"internal"}, Flags: 5,
+		}); err != nil {
+			return err
+		}
+		return enrolling.Commit(ctx)
+	}()
+	if enrolled != nil {
+		_ = enrolling.Rollback(ctx)
+	}
+	if steps.afterScan != nil || steps.holdingSessions != nil {
+		t.Fatalf("the enrollment answered %v before it reached each step (the move after its scan ran: %t; the removal while it held carol's sessions' lock ran: %t), so this test reads nothing",
+			enrolled, steps.afterScan == nil, steps.holdingSessions == nil)
+	}
+	removal := testwait.Receive(t, "the removal to answer once the enrollment ended", removed)
+	for _, answer := range []struct {
+		what string
+		err  error
+	}{{"the enrollment", enrolled}, {"the removal", removal}} {
+		if pgErr := (*pgconn.PgError)(nil); errors.As(answer.err, &pgErr) && pgErr.Code == pgerrcode.DeadlockDetected {
+			t.Errorf("%s answered %v, want no deadlock: the enrollment takes the link's row before carol's sessions' lock, the order the removal takes them in", answer.what, answer.err)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	if removal != nil {
+		t.Fatalf("the removal answered %v, want nil", removal)
+	}
+	if enrolled != nil && !errors.Is(enrolled, store.ErrInvitationWithdrawn) {
+		t.Fatalf("the enrollment answered %v, want nil or its link's withdrawal (store.ErrInvitationWithdrawn)", enrolled)
+	}
+	var accounts, passkeys int
+	var used, withdrawn bool
+	var kind string
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from passkey_accounts where email = $1), (select count(*) from passkeys where email = $1),
+			l.used_at is not null, l.withdrawn, (select member_kind from people where email = $1)
+		from passkey_links l where l.token_sha256 = $2
+	`, carol, link[:]).Scan(&accounts, &passkeys, &used, &withdrawn, &kind); err != nil {
+		t.Fatalf("read what the enrollment and the removal left: %v", err)
+	}
+	stored := accounts == 1 && passkeys == 1 && used && !withdrawn && kind == string(model.MemberRestricted)
+	refused := accounts == 0 && passkeys == 0 && !used && withdrawn && kind == string(model.MemberFull)
+	if (enrolled == nil && !stored) || (enrolled != nil && !refused) {
+		t.Errorf("after the enrollment answered %v and the removal nil: %d passkey accounts, %d passkeys, the link used %t and withdrawn %t, carol %s; want the enrollment stored whole or refused whole",
+			enrolled, accounts, passkeys, used, withdrawn, kind)
+	}
+	if listed, err := Listed(ctx, database.Pool, carol); err != nil || listed {
+		t.Errorf("a project names carol directly: %t (%v), want none after the removal", listed, err)
+	}
+}
+
+// removeFromTheList takes person off project key's access list in tx and commits it, as the route
+// that deletes a person from a project's list does (api's writeProjectAccessPerson). The caller
+// rolls tx back where it answers an error.
+func removeFromTheList(ctx context.Context, tx pgx.Tx, broker *events.Broker, key, person string, by model.Actor) error {
+	owes, err := RemovalOwes(ctx, tx, key, person)
+	if err != nil {
+		return err
+	}
+	if _, _, err := RemovePrincipal(ctx, tx, broker, key, PrincipalPerson, person, by); err != nil {
+		return err
+	}
+	if owes {
+		if err := store.RecordMachineLoginRevocation(ctx, tx, person); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// enrollmentSteps runs a first enrollment's transaction with two steps of the test's own between
+// its statements: afterScan once, before the first batch after its read of the projects the person
+// sees as a full member (lockProjectsSeenAsFull's scan, before their owner locks), and
+// holdingSessions once, before its read of whether the person lost a project (writeLockedMemberKind),
+// which follows the person's sessions' lock (accessrule.RecordReachedProjects).
+type enrollmentSteps struct {
+	pgx.Tx
+	scanned                    bool
+	afterScan, holdingSessions func()
+}
+
+func (tx *enrollmentSteps) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.HasPrefix(sql, "select p.key from projects p where coalesce(") {
+		tx.scanned = true
+	}
+	return tx.Tx.Query(ctx, sql, args...)
+}
+
+func (tx *enrollmentSteps) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	if step := tx.afterScan; tx.scanned && step != nil {
+		tx.afterScan = nil
+		step()
+	}
+	return tx.Tx.SendBatch(ctx, b)
+}
+
+func (tx *enrollmentSteps) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if step := tx.holdingSessions; step != nil && strings.Contains(sql, "where p.key = any($2) and not coalesce(") {
+		tx.holdingSessions = nil
+		step()
 	}
 	return tx.Tx.QueryRow(ctx, sql, args...)
 }
