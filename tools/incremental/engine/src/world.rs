@@ -3648,14 +3648,15 @@ fn is_made_up(path: &Path) -> bool {
     ["/proc", "/sys"].iter().any(|tree| path.starts_with(tree))
 }
 
+/// Each byte as one letter: what the kernel says holds names that need not be text, and two such names stay two.
+fn letters(said: &[u8]) -> String {
+    said.iter().copied().map(char::from).collect()
+}
+
 /// For whom and where the kernel's answer about a right holds: the user with its groups and capabilities, and each mount
 /// with its options, as one digest. `None` where nobody can say.
 fn whose_rights() -> Option<String> {
-    // The name of the program and the paths of the mounts are bytes, and need not be text.
-    let read = |name: &str| {
-        let said = fs::read(Path::new("/proc/thread-self").join(name)).ok()?;
-        Some(String::from_utf8_lossy(&said).into_owned())
-    };
+    let read = |name: &str| fs::read(Path::new("/proc/thread-self").join(name)).ok().map(|said| letters(&said));
     let status = read("status")?;
     let is_of_user = |line: &&str| ["Uid:", "Gid:", "Groups:", "CapEff:"].iter().any(|word| line.starts_with(word));
     let user: Vec<&str> = status.lines().filter(is_of_user).collect();
@@ -4314,6 +4315,12 @@ mod tests {
         assert_eq!(since(), Since::Same);
         world.hosts.borrow_mut().insert("identity".to_owned(), Answer::Found("somebody else".to_owned()));
         assert_eq!(since(), Since::Changed);
+    }
+
+    #[test]
+    fn two_mounts_whose_names_are_no_text_stay_two() {
+        assert_ne!(letters(b"/a\xfe rw"), letters(b"/a\xff rw"));
+        assert_eq!(letters(b"/a rw"), "/a rw");
     }
 
     /// The kernel is asked again as soon as anything is another one on which its last "yes" rests. The one that is remembered
