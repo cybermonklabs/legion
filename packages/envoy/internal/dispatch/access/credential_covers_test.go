@@ -18,15 +18,14 @@ func TestCredentialCoversDecidesOnlyPrivateProjects(t *testing.T) {
 		cred   Credential
 		covers []string
 	}{
-		{"carol's token that lists PRIV", Credential{Listed: []string{"PRIV"}, Person: true}, []string{"", "PRIV", "PUB"}},
-		{"bob's token that lists PRIV", Credential{Listed: []string{"PRIV"}, Person: true, Restricted: true}, []string{"PRIV"}},
+		{"carol's token that lists PRIV", Credential{Listed: []string{"PRIV"}}, []string{"", "PRIV", "PUB"}},
+		{"bob's token that lists PRIV", Credential{Listed: []string{"PRIV"}, Restricted: true}, []string{"PRIV"}},
 		{"the shared token", Credential{}, []string{"", "PUB"}},
-		{"bob's token that lists none", Credential{Person: true, Restricted: true}, []string{"", "PUB"}},
-		{"bob's token that lost its whole list", Credential{Person: true, Restricted: true, Lost: true}, nil},
-		{"carol's token that lost its whole list", Credential{Person: true, Lost: true}, []string{"", "PUB"}},
+		{"bob's token that lists none", Credential{Restricted: true}, []string{"", "PUB"}},
+		{"bob's token that lost its whole list", Credential{Restricted: true, Lost: true}, nil},
+		{"carol's token that lost its whole list", Credential{Lost: true}, []string{"", "PUB"}},
 		{"a token of no person that lost its whole list", Credential{Lost: true}, []string{"", "PUB"}},
 		{"a token of no person that lists PRIV", Credential{Listed: []string{"PRIV"}}, []string{"", "PRIV", "PUB"}},
-		{"carol's browser", Credential{Person: true, Browser: true}, []string{"", "PRIV", "PRIV2", "PUB"}},
 	} {
 		for project, isPrivate := range private {
 			if got, want := CredentialCovers(test.cred, project, isPrivate), slices.Contains(test.covers, project); got != want {
@@ -47,6 +46,19 @@ func resolvedByArgument(t *testing.T, database *store.Store, actor model.Actor) 
 		t.Fatalf("ResolveArgumentSQL: %v", err)
 	}
 	return sees
+}
+
+type callerCredential struct {
+	Credential
+	person, browser bool
+	personSees      []string
+}
+
+func (c callerCredential) Sees(project string, private bool) bool {
+	if c.person && !slices.Contains(c.personSees, project) {
+		return false
+	}
+	return c.browser || c.Credential.Sees(project, private)
 }
 
 func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
@@ -140,7 +152,7 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 		if viewer.Open == c.restricted {
 			t.Errorf("%s: Resolve answers open %t, want %t: a viewer is open when it is not a restricted member's", c.name, viewer.Open, !c.restricted)
 		}
-		cred := Credential{Listed: c.listed, Person: c.person != "", Browser: c.actor.Kind == "user", Restricted: c.restricted, Lost: c.lost, PersonSees: personSees[c.person]}
+		cred := callerCredential{Credential: Credential{Listed: c.listed, Restricted: c.restricted, Lost: c.lost}, person: c.person != "", browser: c.actor.Kind == "user", personSees: personSees[c.person]}
 		argued := resolvedByArgument(t, database, c.actor)
 		for _, project := range projects {
 			compared++

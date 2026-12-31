@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -36,6 +37,8 @@ type AdmittedCallerKeyForTest = admittedCallerKey
 const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
+
+const SessionUseBeginForTest = sessionUseBegin
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -101,6 +104,32 @@ const AsOfParameterForTest = AsOfParameter
 var AskRewriteBoundForTest = AskRewriteBound
 
 type AsksWaitingCountForTest = AsksWaitingCount
+
+const AuthBrokerTokenForTest = authBrokerToken
+
+const AuthCookieForTest = authCookie
+
+type AuthCredentialForTest = authCredential
+
+const AuthIAPForTest = authIAP
+
+const AuthNoneForTest = authNone
+
+const AuthPersonalTokenForTest = authPersonalToken
+
+const AuthServiceTokenForTest = authServiceToken
+
+const AuthSharedTokenForTest = authSharedToken
+
+type AuthTimeForTest = AuthTime
+
+func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
+
+func AuthTimeObservedForTest(v *AuthTime) bool { return v.observed }
+
+var AuthTimeOfForTest = AuthTimeOf
+
+func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
 
 type AuthorityRuleForTest = AuthorityRuleForAPI
 
@@ -467,7 +496,15 @@ var ExternalURLForTest = externalURL
 
 var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
-var FootnoteParseOfForTest = footnoteParseOf
+func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnoteParse {
+	parse, err := footnoteParseOf(markdown, artifactID, ranged)
+	if err != nil {
+		panic(err)
+	}
+	return parse
+}
+
+var NestedBlocksForTest = nestedBlocks
 
 type GoingActionV2ForTest = GoingActionV2
 
@@ -483,6 +520,8 @@ type GoingGrantFieldsForTest struct {
 }
 
 const GoingGrantSignInForTest = GoingGrantSignIn
+
+var GoingMutationForTest = GoingMutation
 
 func GoingRoutePathForTest(v *GoingRoute) map[string]string { return v.Path }
 
@@ -515,6 +554,8 @@ func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { retu
 
 func HubGenerationWakeChangesForTest(v *hubGeneration) chan struct{} { return v.wakeChanges }
 
+func HubGenerationWakeFreshnessForTest(v *hubGeneration) chan struct{} { return v.wakeFreshness }
+
 type HubTimerForTest = HubTimer
 
 type InboxAskForTest = InboxAsk
@@ -526,6 +567,8 @@ var InsufficientScopeChallengeForTest = insufficientScopeChallenge
 var IntPointersEqualForTest = intPointersEqual
 
 var IntervalOfForTest = IntervalOf
+
+var IsDependencyWriteForTest = isDependencyWrite
 
 func IssueActorRoleRoleForTest(v *IssueActorRole) string { return v.Role }
 
@@ -642,17 +685,24 @@ var LoadCheckResultsForTest = LoadCheckResults
 
 var LockAgentArtifactsForTest = lockAgentArtifacts
 
-var LockDeploymentIssueDependenciesForTest = LockDeploymentIssueDependencies
+func LockDeploymentIssueDependenciesForTest(ctx context.Context, tx pgx.Tx) error {
+	_, err := advisorystore.LockDeploymentIssueDependencies(advisorystore.Exclusive).Exec(ctx, tx)
+	return err
+}
 
 var LockGitHubIssueLinksForTest = lockGitHubIssueLinks
 
 var LockIssueOwnersForTest = LockIssueOwners
 
+// LockIssueTreeForTest holds the tree under root as a write that changes it does.
+func LockIssueTreeForTest(ctx context.Context, tx pgx.Tx, root string) error {
+	_, err := advisorystore.LockDependencyTree(root, advisorystore.Exclusive).Exec(ctx, tx)
+	return err
+}
+
 var LockPatchOwnersForTest = LockPatchOwners
 
 var LockPersonMarksForTest = LockPersonMarks
-
-var LockProjectIssueDependenciesForTest = LockProjectIssueDependencies
 
 type LoneCRWarnerForTest = LoneCRWarner
 
@@ -699,6 +749,8 @@ type MyReviewsReadForTest = MyReviewsRead
 func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
 
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
+
+var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
@@ -909,6 +961,8 @@ var PastWaitingOnStatementForTest = pastWaitingOnStatement
 
 var PersonCredentialForTest = personCredential
 
+const PersonMarksLockNamespaceForTest = personMarksLockNamespace
+
 type PersonNodeForTest = PersonNode
 
 const PersonNodeTitleRunesForTest = personNodeTitleRunes
@@ -934,6 +988,8 @@ const PrioritySideDropForTest = prioritySideDrop
 const PrioritySideKeepForTest = prioritySideKeep
 
 const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
+
+var ProjectNamedPeopleSQLForTest = projectNamedPeopleSQL
 
 const ProjectPathArtifactForTest = ProjectPathArtifactForAPI
 
@@ -1088,6 +1144,8 @@ type RequestKeyClaimFieldsForTest struct {
 type RequestKeyClaimForTest = RequestKeyClaim
 
 type RequestKeyClaimKeyForTest = RequestKeyClaimKey
+
+var RequestWithViewerForTest = RequestWithViewer
 
 const ResolutionAttemptsForTest = ResolutionAttempts
 

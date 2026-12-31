@@ -13,17 +13,17 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	keys, err := l.keysOfRowFrom(name, true, true, true, cache)
+	keys, err := l.keysOfRowFrom(name, true, true, true, false, cache)
 	if err != nil {
 		return "", err
 	}
-	freshKeys, err := l.keysOfRowFrom(name, false, true, false, cache)
+	freshKeys, err := l.keysOfRowFrom(name, false, true, false, false, cache)
 	if err != nil {
 		return "", err
 	}
 	fresh := "select * into k from (" + freshKeys + ") expected;\n"
 	if table.HasTargets() && slices.ContainsFunc(table.edges(), func(parent RowSecurityParent) bool { return parent.Copy && l.gives(parent) }) {
-		openKeys, err := l.keysOfRowFrom(name, false, false, false, cache)
+		openKeys, err := l.keysOfRowFrom(name, false, false, false, false, cache)
 		if err != nil {
 			return "", err
 		}
@@ -41,7 +41,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	wasUnfilled := unfilled
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
-		wasUnfilled += " or old.owner is not distinct from " + deploymentOwned
+		wasUnfilled += " or old." + table.OwnerColumn() + " is not distinct from " + deploymentOwned
 	}
 	if l.missingSource(edgesThatCopy(table.Parents, true), nil) != "" {
 		wasUnfilled += " or old." + table.KeyColumn() + " = '" + NobodyTarget + "'"
@@ -138,7 +138,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if !table.TargetOnly && (table.Writer || slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy })) {
 		fields := []string{table.KeyColumn()}
 		if l.HoldsOwner(name) {
-			fields = append(fields, "owner", table.PartiesColumn())
+			fields = append(fields, table.OwnerColumn(), table.PartiesColumn())
 		}
 		if table.Writer {
 			fields = append(fields, "writer_decides", "writer_origin")
@@ -219,7 +219,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	body.WriteString("end" + closed + "\n$$;\n")
 	fmt.Fprintf(&body, "revoke all on function public.%s_row_security_stamp() from public;\n", name)
 	if table.TargetOnly {
-		for _, source := range []string{table.KeyColumn(), "owner", table.PartiesColumn()} {
+		for _, source := range []string{table.KeyColumn(), table.OwnerColumn(), table.PartiesColumn()} {
 			if slices.Contains(columns, source) {
 				return "", fmt.Errorf("row security: the stamp of the target-only %s uses its source column %s", name, source)
 			}
@@ -285,7 +285,7 @@ func (l RowSecurityList) unfilledKeys(name, row string) string {
 	}
 	unfilled := row + "." + table.KeyColumn() + " is null"
 	if l.HoldsOwner(name) {
-		unfilled += " and " + row + ".owner is null"
+		unfilled += " and " + row + "." + table.OwnerColumn() + " is null"
 	}
 	if table.HasTargets() {
 		unfilled = "(" + unfilled + ") or " + row + "." + table.TargetColumn() + " is null"

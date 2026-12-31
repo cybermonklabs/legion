@@ -465,6 +465,22 @@ func unreadText(v PullRequestVerdict) string {
 	return strings.Join(named, "; ")
 }
 
+func notJudgedUnreadText(v PullRequestVerdict, prefix string) string {
+	var sentences, other []string
+	for _, fact := range v.Unread {
+		if number, ok := strings.CutPrefix(fact, unreadCodeOwnersPrefix); ok {
+			sentences = append(sentences, "Dispatch could not read the changed files or CODEOWNERS data it needs to determine the code owners for #"+number+".")
+		} else {
+			other = append(other, fact)
+		}
+	}
+	if len(sentences) == 0 || len(other) > 0 {
+		v.Unread = other
+		sentences = append(sentences, prefix+unreadText(v)+".")
+	}
+	return strings.Join(sentences, " ")
+}
+
 type lineNames struct {
 	numbers []int
 	copied  bool
@@ -517,9 +533,9 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames)
 	case NotJudged:
 		names.copied = true
 		if len(v.confirmed) > 0 {
-			return fmt.Sprintf("%s: %s%s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), alsoAskedText(v), unreadText(v), notes)
+			return fmt.Sprintf("%s: %s%s %s%s", name, w.heldSentences(p, v.confirmed), alsoAskedText(v), notJudgedUnreadText(v, "Not read yet: "), notes)
 		}
-		return fmt.Sprintf("%s is not judged%s. Not read: %s.%s", name, askedText(v), unreadText(v), notes)
+		return fmt.Sprintf("%s is not judged%s. %s%s", name, askedText(v), notJudgedUnreadText(v, "Not read: "), notes)
 	case GivesWay:
 		names.copied = true
 		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
@@ -594,7 +610,43 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 	if w.headOfNumber(h.Layer) != p.Head {
 		change = fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s.", h.Layer, holder, files)
 	}
-	return fmt.Sprintf("%s #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", change, h.Number, w.s.DefaultBranch)
+	sentence := fmt.Sprintf("%s #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", change, h.Number, w.s.DefaultBranch)
+	if w.runningHolder(q) {
+		sentence += " " + w.runningSentence(q)
+	}
+	return sentence
+}
+
+func (w *window) runningSentence(q int) string {
+	n := w.prs[q].Number
+	var shown []string
+	for _, check := range w.running[q].checks {
+		if check.Evidence == "" {
+			shown = append(shown, check.Name+" shows it")
+		} else {
+			shown = append(shown, fmt.Sprintf("%s has no run yet, and %s shows it", check.Name, check.Evidence))
+		}
+	}
+	if w.s.Bot != nil {
+		take := w.s.Bot.Takes[n]
+		hidden := readsAsNoPublicIssue(w.prs[q].Rank, w.s.Private)
+		for _, check := range take.Checks {
+			if hidden {
+				shown = append(shown, check+" shows it")
+				continue
+			}
+			shown = append(shown, fmt.Sprintf("%s shows it, and a before_merge result of its issue waits for it", check))
+		}
+		switch {
+		case len(shown) > 0 || !take.Running:
+		case hidden:
+			shown = append(shown, "a check it needs shows it")
+		default:
+			shown = append(shown, "a before_merge result of its issue waits for it")
+		}
+	}
+	return fmt.Sprintf("#%d's CI still runs at its head: %s. #%d holds as a running holder until its limit ends at %s, and the first window pass after then ends that hold.",
+		n, strings.Join(shown, "; "), n, w.running[q].ends.UTC().Format(time.RFC3339))
 }
 
 // pathCode makes author-controlled paths inert Markdown. A delimiter longer than any run of
