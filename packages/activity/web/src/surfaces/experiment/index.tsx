@@ -41,8 +41,10 @@ import { receiptTime as clock } from "../../data-age";
 import { readTag, usePageReadRole } from "../../query-client";
 import { CoverageNotice, LoadError, ReplicaStatusNotice, useNow } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { TableScroll } from "../../table-scroll";
 import { previousWindow, useReadAhead, WindowPending } from "../../window-change";
 import { experimentFirstRead, experimentListLimit } from "./first-read";
+import { RecordPanel, recordHeading } from "./record";
 import { sourceAge } from "./source-age";
 
 const parts: readonly { key: keyof TimeParts; label: string; fill: string }[] = [
@@ -145,8 +147,8 @@ const sourceLabels: Record<keyof Experiment["sources"], string> = {
   calls: "Tool and model calls",
   merges: "Merges",
   grades: "Grades",
+  record: recordHeading,
 };
-
 const kindLabels: Record<MergeKind, string> = {
   proof: "Adds a proof",
   proofChange: "Changes a proof",
@@ -388,7 +390,7 @@ function ToolTable({
         };
   const cell = "px-2 py-1 text-end tabular-nums";
   return (
-    <div className="overflow-x-auto">
+    <TableScroll label="Table of tool time by kind of call">
       <table className="w-full min-w-[40rem] text-sm">
         <thead>
           <tr className={`text-xs ${textMutedOnSurface}`}>
@@ -417,7 +419,7 @@ function ToolTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </TableScroll>
   );
 }
 
@@ -435,9 +437,12 @@ function gradeRepository(grade: LegacyGrade | GradeRun) {
 function GradeTable({
   grades,
   repo,
+  label,
 }: {
   grades: readonly (LegacyGrade | GradeRun)[];
   repo?: string;
+  /** The name of the table's box while it scrolls sideways. */
+  label: string;
 }) {
   const first = grades[0];
   if (first === undefined) return null;
@@ -446,7 +451,7 @@ function GradeTable({
     repo ??
     (grades.every((grade) => gradeRepository(grade) === firstRepository) ? firstRepository : null);
   return (
-    <div className="mt-3 overflow-x-auto">
+    <TableScroll label={label} className="mt-3">
       <table className="w-full min-w-[32rem] text-sm tabular-nums">
         {caption !== null && <caption className="mb-1 text-start font-medium">{caption}</caption>}
         <thead>
@@ -513,7 +518,7 @@ function GradeTable({
           })}
         </tbody>
       </table>
-    </div>
+    </TableScroll>
   );
 }
 
@@ -542,7 +547,7 @@ export function ExperimentPage({
   experiment: Experiment & { readFor?: string };
   pendingWindow?: Selection["window"];
 }) {
-  const { delivered, graded, total, roles, receipt, perProof, cost, tools } = experiment;
+  const { delivered, graded, record, total, roles, receipt, perProof, cost, tools } = experiment;
   const gradeMeasures = graded.measures;
   const scopedGrades = graded.scoped === true;
   const gradeSource = experiment.sources.grades;
@@ -695,7 +700,7 @@ export function ExperimentPage({
             </span>
           ))}
         </div>
-        <div className="overflow-x-auto">
+        <TableScroll label="Agents' time by role">
           <table className="w-full min-w-[48rem] text-sm">
             <thead>
               {sessionNotes.length + callNotes.length > 0 && (
@@ -732,7 +737,7 @@ export function ExperimentPage({
               />
             ))}
           </table>
-        </div>
+        </TableScroll>
       </section>
 
       <section className={panel} aria-labelledby="experiment-tools" inert={inert}>
@@ -814,30 +819,32 @@ export function ExperimentPage({
           (delivered.days.length === 0 ? (
             <p className={textSecondaryOnSurface}>{mergeCount(delivered.merges)} in the window.</p>
           ) : (
-            <table className="w-full text-sm tabular-nums">
-              <thead>
-                <tr className={`text-xs ${textMutedOnSurface}`}>
-                  <th className="text-start font-medium">Day (UTC)</th>
-                  <th className="text-end font-medium">Merges</th>
-                  <th className="text-end font-medium">Delivered proofs</th>
-                  <th className="text-end font-medium">Change a proof</th>
-                </tr>
-              </thead>
-              <tbody>
-                {delivered.days.map((row) => (
-                  <tr key={row.day}>
-                    <td>{day.format(new Date(row.day))}</td>
-                    <td className="text-end">{count.format(row.merges)}</td>
-                    <td className="text-end">
-                      {row.proofs === null ? "Unknown" : count.format(row.proofs)}
-                    </td>
-                    <td className="text-end">
-                      {row.proofChanges === null ? "Unknown" : count.format(row.proofChanges)}
-                    </td>
+            <TableScroll label="Table of merges by day">
+              <table className="w-full text-sm tabular-nums">
+                <thead>
+                  <tr className={`text-xs ${textMutedOnSurface}`}>
+                    <th className="text-start font-medium">Day (UTC)</th>
+                    <th className="text-end font-medium">Merges</th>
+                    <th className="text-end font-medium">Delivered proofs</th>
+                    <th className="text-end font-medium">Change a proof</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {delivered.days.map((row) => (
+                    <tr key={row.day}>
+                      <td>{day.format(new Date(row.day))}</td>
+                      <td className="text-end">{count.format(row.merges)}</td>
+                      <td className="text-end">
+                        {row.proofs === null ? "Unknown" : count.format(row.proofs)}
+                      </td>
+                      <td className="text-end">
+                        {row.proofChanges === null ? "Unknown" : count.format(row.proofChanges)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScroll>
           ))}
         {delivered.pulls.length > 0 && (
           <details className="mt-3">
@@ -913,6 +920,16 @@ export function ExperimentPage({
         )}
       </section>
 
+      <RecordPanel
+        record={record}
+        source={experiment.sources.record}
+        ageLimitSeconds={receipt.ageLimitSeconds}
+        now={now}
+        className={panel}
+        headingClassName={heading}
+        inert={inert}
+      />
+
       <section className={panel} aria-labelledby="experiment-graded" inert={inert}>
         <h3 id="experiment-graded" className={heading}>
           Graded output
@@ -926,7 +943,12 @@ export function ExperimentPage({
             )}
             {scopedGrades &&
               graded.repositories.map(({ repo, grades }) => (
-                <GradeTable key={repo} repo={repo} grades={grades} />
+                <GradeTable
+                  key={repo}
+                  repo={repo}
+                  grades={grades}
+                  label={`Graded output of ${repo}`}
+                />
               ))}
             {scopedGrades &&
               !gradeUnavailable &&
@@ -955,10 +977,12 @@ export function ExperimentPage({
                 {before !== null && (
                   <>
                     <p className={textSecondaryOnSurface}>Baseline</p>
-                    <GradeTable grades={[before]} />
+                    <GradeTable grades={[before]} label={`${measure}: baseline`} />
                   </>
                 )}
-                {scopedGrades && runs !== null && <GradeTable grades={runs} />}
+                {scopedGrades && runs !== null && (
+                  <GradeTable grades={runs} label={`${measure}: graded runs`} />
+                )}
               </div>
             );
           })

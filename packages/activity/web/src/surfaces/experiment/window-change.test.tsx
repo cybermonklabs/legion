@@ -66,6 +66,7 @@ function chosen(id: string, hours: number): Experiment {
       coversWindow: false,
       reason: "No grades in the window.",
     },
+    record: { metrics: [], runs: [], reason: "this fixture reads no record" },
     delivered: {
       rule: "By title.",
       repositories: [],
@@ -95,6 +96,7 @@ function chosen(id: string, hours: number): Experiment {
       calls: { observedAt: null, reason: null },
       merges: { observedAt: null, reason: null },
       grades: { observedAt: null, reason: null },
+      record: { observedAt: null, version: null, reason: null },
     },
     notes: [`Fixture result ${hours}`],
   };
@@ -299,8 +301,10 @@ test("a change whose answer is not ready keeps the old content, marked as old, u
   view.change(at("three", 168));
   expect(result(view.container)).toBe("Fixture result 24");
   expect(view.container.querySelector("main")?.getAttribute("aria-busy")).toBe("true");
-  const drawn = view.container.querySelector("main section");
-  expect(Boolean(drawn?.closest("[inert]"))).toBe(true);
+  const drawn = [...view.container.querySelectorAll("main section")];
+  expect(drawn.length).toBeGreaterThan(0);
+  const live = drawn.filter((section) => section.closest("[inert]") === null);
+  expect(live.map((section) => section.outerHTML.slice(0, 120))).toEqual([]);
   expect(view.container.querySelector(loadingSelector)?.textContent).toBeUndefined();
   const status = view.container.querySelector(`[${pendingAttribute}]`)?.getAttribute("role");
   expect(status).toBe("status");

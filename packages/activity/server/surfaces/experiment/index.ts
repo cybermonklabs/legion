@@ -2,6 +2,7 @@ import { parseExperimentWindow } from "../../../shared/experiment-window";
 import { apiRoutes } from "../../../shared/routes";
 import { defineRoute, HttpError } from "../../http";
 import { type Bindings, experimentScopeSql, staleGeneration } from "../../selection";
+import { createMlflowReaders } from "../../sources/mlflow";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { experimentListParameters, experimentListSchema, experimentSchema } from "./contract";
@@ -9,6 +10,7 @@ import { gradeMigrations, gradesRefresh } from "./grades";
 import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
 import { experimentMessageMigrations, experimentMessageRefresh } from "./message-presence";
 import { type ExperimentConfiguration, readExperiment, readExperimentList } from "./read";
+import { recordMigrations, recordRefresh } from "./record";
 import {
   refresh as costAndToolsRefresh,
   readSavedToolCuts,
@@ -22,6 +24,7 @@ export const migrations = [
   ...gradeMigrations,
   ...mergeFactsMigrations,
   ...experimentMessageMigrations,
+  ...recordMigrations,
 ];
 
 const configuration = (): ExperimentConfiguration => ({
@@ -48,12 +51,16 @@ function pageNumber(url: URL, name: keyof typeof pageRules) {
   return value;
 }
 
-/** Tool time, model cost, message presence and project-scoped merge and grade facts. */
+/**
+ * Tool time, model cost, message presence, project-scoped merge and grade facts, and the record
+ * each experiment keeps of itself.
+ */
 export function refresh(store: StoreReader) {
   const { project } = configuration();
   return [
     ...costAndToolsRefresh(store),
     experimentMessageRefresh(store),
+    recordRefresh(createMlflowReaders()),
     ...(project === undefined
       ? []
       : [mergeFactsRefresh(store, project), gradesRefresh(store, project)]),
@@ -89,7 +96,7 @@ export function routes({ model, store }: Pick<SurfaceDependencies, "model" | "st
       fixedWindow: parseExperimentWindow,
       readsStore: true,
       summary:
-        "Read the selected experiments' delivered proofs, other merges, CI grades, agent time and model cost. The window includes its start and excludes its end, and spans at most 168 hours.",
+        "Read the selected experiments' delivered proofs, other merges, CI grades, agent time, model cost and the record each experiment keeps of itself in MLflow. The window includes its start and excludes its end, and spans at most 168 hours.",
       async handle({ selection, signal }) {
         const { generation, cuts } = withExperimentSelection(model, selection, (read) => ({
           generation: read.receipt.generation,

@@ -23,6 +23,8 @@ import {
   readHeader,
 } from "../../../../shared/page-markers";
 import { registerDom } from "../../../test/dom";
+import { withBoxWidth } from "../../../test/layout";
+import { scrollLine } from "../../table-scroll";
 import {
   ago,
   callsNotRead,
@@ -33,6 +35,11 @@ import {
   hour,
   mergesNotRead,
   reasons,
+  recordMetricKeys,
+  recordNoReading,
+  recordRepository,
+  recordRunId,
+  recordRunName,
   repo,
   repositoryId,
   runKey,
@@ -120,6 +127,7 @@ const feeds: Record<string, readonly SourceName[]> = {
   "roles Most tool time": ["calls"],
   "section Tool time by kind of call": ["calls"],
   "section Merges by day": ["merges"],
+  "section The experiment's own record": ["record"],
   "section Graded output": ["grades"],
   "section How these numbers are made": [],
 };
@@ -597,7 +605,10 @@ test("each grade measure shows all its runs in order, with tied retries and its 
     const tables = bootTables();
     expect(tables).toHaveLength(2);
     const baseline = tables?.[0];
-    expect(baseline?.parentElement?.previousElementSibling?.textContent).toBe("Baseline");
+    // The table sits in its scrolling box, inside the box's wrapper that follows the label.
+    expect(baseline?.parentElement?.parentElement?.previousElementSibling?.textContent).toBe(
+      "Baseline"
+    );
     expect(baseline?.querySelector("tbody tr")?.textContent).toContain("Run grade-26, attempt 2");
     expect(baseline?.querySelector("tbody tr")?.textContent).toContain("19 Dec, 10:00");
     expect(baseline?.querySelector("tbody tr")?.children[3]?.textContent).toBe("7");
@@ -1968,4 +1979,317 @@ test("a list refused at a bound shows the server's reason", async () => {
   } finally {
     spy.mockRestore();
   }
+});
+
+function recordPanel(experiment: Experiment) {
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const panel = view.container.querySelector("[aria-labelledby='experiment-record']");
+  const headers = [...(panel?.querySelectorAll("thead th") ?? [])];
+  const shown = {
+    headers: headers.map((th) => th.textContent ?? ""),
+    markup: headers.map((th) => th.innerHTML),
+    rows: [...(panel?.querySelectorAll("tbody tr") ?? [])].map((tr) =>
+      [...tr.children].map((cell) => cell.textContent ?? "")
+    ),
+    text: panel?.textContent ?? "",
+  };
+  view.unmount();
+  return shown;
+}
+
+test("the record shows each reading as recorded, a 0 as 0 and a value it does not hold as absent", () => {
+  const { headers, rows, text } = recordPanel(fixture());
+  // The time and the step, then one column for each metric of the shared cases, in their order.
+  expect(headers.slice(2)).toEqual(recordMetricKeys);
+  expect(headers).toHaveLength(2 + recordMetricKeys.length);
+  expect(rows).toEqual([
+    ["21 Dec, 09:00:00.000", "11", "0", "12", "—", "—", "—", "—"],
+    ["21 Dec, 12:00:00.000", "17", "—", "—", "—", "31", "—", "480"],
+  ]);
+  expect(text).toContain(recordRunName);
+  expect(text).toContain(recordRunId);
+  expect(text).toContain(recordRepository);
+});
+
+test("a metric's column header can break after each dot of its name, so a narrow table wraps it", () => {
+  const { markup } = recordPanel(fixture());
+  // Each shared case key, with a break opportunity right after each of its dots and nowhere else.
+  expect(markup.slice(2)).toEqual(recordMetricKeys.map((key) => key.replaceAll(".", ".<wbr>")));
+});
+
+test("an unknown record that names its run shows its reason and the run, and no reading value", () => {
+  const { rows, text } = recordPanel(fixture({ recordUnknown: true }));
+  expect(rows).toEqual([]);
+  expect(text).toContain(recordNoReading);
+  expect(text).toContain(recordRunId);
+  expect(text.replaceAll(recordRunId, "").replaceAll(recordRunName, "")).not.toMatch(/\d/);
+});
+
+test("a run that names no run, such as one not read yet, shows only its experiment and its reason", () => {
+  const reason = "the fixture's record is not read yet";
+  const experiment = fixture({ recordUnknown: true });
+  const [run] = experiment.record.runs;
+  if (!run) throw new Error("The fixture has no record run.");
+  Object.assign(run, { runId: null, runName: null, repository: null, reason });
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const section = view.container.querySelector(`section[aria-label='Record of ${run.experiment}']`);
+  const lines = [...(section?.querySelectorAll("p") ?? [])].map((p) => p.textContent ?? "");
+  const heading = section?.querySelector("h4")?.textContent;
+  view.unmount();
+  expect(heading).toBe(run.experiment);
+  expect(lines).toEqual([expect.stringContaining(reason)]);
+});
+
+/** The lines, the number of reading rows, the table's box and the text of the first record run. */
+function recordRun(experiment: Experiment) {
+  const [run] = experiment.record.runs;
+  if (!run) throw new Error("The fixture has no record run.");
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const section = view.container.querySelector(`section[aria-label='Record of ${run.experiment}']`);
+  const table = section?.querySelector("table");
+  const shown = {
+    lines: [...(section?.querySelectorAll("p") ?? [])].map((p) => p.textContent ?? ""),
+    rows: section?.querySelectorAll("tbody tr").length ?? 0,
+    columns: section?.querySelectorAll("thead th").length ?? 0,
+    sectionClasses: section?.className.split(" ") ?? [],
+    boxClasses: table?.parentElement?.className.split(" ") ?? [],
+    text: section?.textContent ?? "",
+  };
+  view.unmount();
+  return shown;
+}
+
+test("a run with readings whose window passes its last read says so above its readings, in its own reason", () => {
+  const reason =
+    "its record was last read at 2026-12-21T12:30:00.000Z, so the window after that read is not read yet";
+  const complete = recordRun(fixture());
+  expect(complete.lines.filter((line) => line.startsWith("Not complete"))).toEqual([]);
+
+  const experiment = fixture();
+  const [run] = experiment.record.runs;
+  if (!run) throw new Error("The fixture has no record run.");
+  run.reason = reason;
+  const past = recordRun(experiment);
+  expect(past.rows).toBeGreaterThan(0);
+  expect(past.rows).toBe(complete.rows);
+  expect(past.lines.filter((line) => line.startsWith("Not complete"))).toEqual([
+    `Not complete: ${reason}.`,
+  ]);
+  expect(past.text.indexOf("Not complete")).toBeLessThan(past.text.indexOf("Time (UTC)"));
+});
+
+test("the record's table scrolls sideways in its own box, under a line that says so while it does not fit", () => {
+  const narrow = withBoxWidth(390, () => recordRun(fixture()));
+  expect(narrow.boxClasses).toContain("overflow-x-auto");
+  // The run's heading and lines wrap with the page; only the table scrolls.
+  expect(narrow.sectionClasses).not.toContain("overflow-x-auto");
+  expect(narrow.columns).toBe(2 + recordMetricKeys.length);
+  expect(narrow.lines.filter((line) => line.includes("scrolls sideways"))).toEqual([
+    `The table scrolls sideways: it has ${narrow.columns} columns.`,
+  ]);
+  expect(narrow.text.indexOf("scrolls sideways")).toBeLessThan(narrow.text.indexOf("Time (UTC)"));
+  const wide = withBoxWidth(4000, () => recordRun(fixture()));
+  expect(wide.lines.filter((line) => line.includes("scrolls sideways"))).toEqual([]);
+});
+
+test("each table on the page scrolls sideways in its own box, under a line that gives its columns while it does not fit", () => {
+  // The fixture with one scoped grade, so the page shows each of its kinds of table.
+  const experiment = fixture();
+  experiment.graded = {
+    scoped: true,
+    repositories: [
+      {
+        repo: "acme/oak-three",
+        before: null,
+        grades: [
+          {
+            commit: "f0e1d2c3b4",
+            pushedAt: "2026-12-22T10:00:00.000Z",
+            gradedAt: "2026-12-22T11:00:00.000Z",
+            functions: 3,
+            proofs: 2,
+            links: 1,
+            points: 4,
+            reason: null,
+          },
+        ],
+        added: null,
+      },
+    ],
+    functionsAdded: null,
+    pointsAdded: null,
+    coversWindow: true,
+    reason: null,
+  };
+  const parsed = experimentSchema.parse(experiment);
+  const shownAt = (width: number) =>
+    withBoxWidth(width, () => {
+      const view = render(createElement(ExperimentPage, { experiment: parsed }));
+      const tables = [...view.container.querySelectorAll("table")].map((table) => {
+        const head = [...table.querySelectorAll("thead tr")].at(-1);
+        const cells = [...(head?.querySelectorAll("th, td") ?? [])] as HTMLTableCellElement[];
+        const box = table.parentElement;
+        const name = box?.getAttribute("aria-label") ?? null;
+        return {
+          heading: cells[0]?.textContent ?? "",
+          columns: cells.reduce((sum, cell) => sum + cell.colSpan, 0),
+          boxClasses: box?.className.split(" ") ?? [],
+          lineAbove: box?.previousElementSibling?.textContent ?? null,
+          // A section is a region only when it has a name.
+          region: [
+            box?.getAttribute("role") ??
+              (box?.tagName === "SECTION" && name !== null ? "region" : null),
+            name,
+            box?.getAttribute("tabindex") ?? null,
+          ],
+        };
+      });
+      const scrolling = view.container.querySelectorAll(".overflow-x-auto").length;
+      const lines = [...view.container.querySelectorAll("p")].filter((p) =>
+        p.textContent?.includes("scrolls sideways")
+      ).length;
+      view.unmount();
+      return { tables, scrolling, lines };
+    });
+  const narrow = shownAt(390);
+  // Roles, tools, merges by day, the record and the grades.
+  expect(narrow.tables.map((table) => table.heading)).toEqual([
+    "Role",
+    "Kind of call",
+    "Day (UTC)",
+    "Time (UTC)",
+    "Commit",
+  ]);
+  // While it scrolls, each box is a region named for its table that the keyboard reaches.
+  const recorded = experiment.record.runs.find((run) => run.readings.length > 0)?.experiment;
+  expect(narrow.tables.map((table) => table.region)).toEqual([
+    ["region", "Agents' time by role", "0"],
+    ["region", "Table of tool time by kind of call", "0"],
+    ["region", "Table of merges by day", "0"],
+    ["region", `Readings of ${recorded}`, "0"],
+    ["region", "Graded output of acme/oak-three", "0"],
+  ]);
+  for (const table of narrow.tables) {
+    expect(table.boxClasses).toContain("overflow-x-auto");
+    expect(table.lineAbove).toBe(scrollLine(table.columns));
+  }
+  // Only the tables' own boxes scroll sideways; each has one line.
+  expect(narrow.scrolling).toBe(narrow.tables.length);
+  expect(narrow.lines).toBe(narrow.tables.length);
+  const wide = shownAt(4000);
+  expect(wide.lines).toBe(0);
+  for (const table of wide.tables) expect(table.region).toEqual([null, null, null]);
+});
+
+test("each scrolling table's region has a name of its own, apart from every other region's and its section's, and each grade measure names its baseline and its graded runs", () => {
+  const experiment = fixture();
+  const before = { ...gradeRun, runId: "grade-26", commit: "c3b2a1d0e9", functions: 7 };
+  const measure = (name: string, withBaseline: boolean) => ({
+    measure: name,
+    coverage: [],
+    before: withBaseline ? before : null,
+    runs: [{ ...gradeRun, runId: `grade-${name}` }],
+    added: null,
+    reason: null,
+  });
+  experiment.graded = {
+    scoped: true,
+    functionsAdded: null,
+    pointsAdded: null,
+    coversWindow: false,
+    repositories: [],
+    reason: null,
+    measures: [measure("boot", true), measure("safety", true), measure("liveness", false)],
+  };
+  const parsed = experimentSchema.parse(experiment);
+  const regions = withBoxWidth(390, () => {
+    const view = render(createElement(ExperimentPage, { experiment: parsed }));
+    const found = [...view.container.querySelectorAll("table")].map((table) => {
+      const box = table.parentElement;
+      const section = box?.parentElement?.closest("section");
+      const labelledBy = section?.getAttribute("aria-labelledby");
+      return {
+        role: box?.getAttribute("role") ?? null,
+        name: box?.getAttribute("aria-label") ?? null,
+        section:
+          section?.getAttribute("aria-label") ??
+          (labelledBy ? view.container.querySelector(`#${labelledBy}`)?.textContent?.trim() : null),
+        runs: [...table.querySelectorAll("tbody tr")].map(
+          (row) => row.textContent?.match(/Run (grade-\w+)/)?.[1]
+        ),
+      };
+    });
+    view.unmount();
+    return found;
+  });
+  // Roles, tools, merges by day, the record, and five grade measure tables.
+  expect(regions).toHaveLength(9);
+  for (const region of regions) {
+    expect(region.role).toBe("region");
+    expect(region.name?.trim()).toBeTruthy();
+    expect(region.section?.trim()).toBeTruthy();
+    expect(region.name?.toLowerCase()).not.toBe(region.section?.toLowerCase());
+  }
+  expect(new Set(regions.map((region) => region.name)).size).toBe(regions.length);
+  // Each grade measure's table is named for its measure and for the runs it holds.
+  expect(
+    regions
+      .filter((region) => region.section === "Graded output")
+      .map(({ name, runs }) => [name, runs])
+  ).toEqual([
+    ["boot: baseline", ["grade-26"]],
+    ["boot: graded runs", ["grade-boot"]],
+    ["safety: baseline", ["grade-26"]],
+    ["safety: graded runs", ["grade-safety"]],
+    ["liveness: graded runs", ["grade-liveness"]],
+  ]);
+});
+
+test("a record and a selected experiment that keeps none, under one name, each show as their own entry", () => {
+  const experiment = fixture();
+  const [run] = experiment.record.runs;
+  if (!run) throw new Error("The fixture has no record run.");
+  const reason = "the fixture's selected experiment keeps no record";
+  const unresolved = { runId: null, runName: null, repository: null, readings: [], reason };
+  experiment.record.runs = [run, { ...run, ...unresolved, version: null }];
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const view = render(createElement(ExperimentPage, { experiment }));
+    const sections = view.container.querySelectorAll(
+      `section[aria-label='Record of ${run.experiment}']`
+    );
+    const texts = [...sections].map((section) => section.textContent ?? "");
+    view.unmount();
+
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toContain(recordRunId);
+    expect(texts[1]).toContain(reason);
+    // React warns when two entries share a key, and may then drop or mix them on an update.
+    expect(errors.mock.calls.flat().join("\n")).not.toMatch(/same key/);
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+test("the record's reason shows beside the record only, with the time of the kept read, also while that read is recent", () => {
+  const reason = "the fixture's MLflow read was refused";
+  const readAt = new Date(Date.now() - 3 * 60_000);
+  const experiment = fixture();
+  experiment.sources.record = {
+    ...experiment.sources.record,
+    observedAt: readAt.toISOString(),
+    reason,
+  };
+  const shown = besides(experiment);
+  const clock = [readAt.getUTCHours(), readAt.getUTCMinutes()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+  expect([...shown].filter(([, text]) => text.includes(reason)).map(([part]) => part)).toEqual(
+    fedBy("record")
+  );
+  const note = shown
+    .get("section The experiment's own record")
+    ?.split("\n")
+    .find((line) => line.includes(reason));
+  expect(note).toContain(clock);
 });

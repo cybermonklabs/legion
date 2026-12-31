@@ -40,6 +40,7 @@ export function experimentAnswer(receipt: Receipt, count: number): Experiment {
       coversWindow: true,
       reason: null,
     },
+    record: { metrics: [], runs: [], reason: "this fixture reads no record" },
     delivered: {
       rule: "By title.",
       repositories: [],
@@ -79,6 +80,7 @@ export function experimentAnswer(receipt: Receipt, count: number): Experiment {
       calls: { observedAt: receipt.publishedAt, reason: null },
       merges: { observedAt: receipt.publishedAt, reason: null },
       grades: { observedAt: receipt.publishedAt, reason: null },
+      record: { observedAt: null, version: null, reason: null },
     },
     notes: [`Window sample ${count}`],
   };
