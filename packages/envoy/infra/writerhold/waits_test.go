@@ -59,9 +59,21 @@ func (answer standIn) InProcessConn() (net.Conn, error) {
 	return client, nil
 }
 
+// serve reads the client's requests whether or not the client has read its answers, as the buffers of
+// a socket let a server do. A pipe has none, so an answer and a request sent at one moment would each
+// wait for the other to be read.
 func (answer standIn) serve(conn net.Conn) {
-	defer func() { _ = conn.Close() }()
-	say := func(format string, args ...any) { _, _ = fmt.Fprintf(conn, format, args...) }
+	answers := make(chan string, 1024)
+	go func() {
+		for text := range answers {
+			_, _ = io.WriteString(conn, text)
+		}
+	}()
+	defer func() {
+		_ = conn.Close()
+		close(answers)
+	}()
+	say := func(format string, args ...any) { answers <- fmt.Sprintf(format, args...) }
 	say("INFO %s\r\n", `{"server_id":"stand-in","version":"2.15.4","proto":1,"headers":true,"max_payload":1048576}`)
 	inboxes := map[string]string{}
 	for lines := bufio.NewScanner(conn); lines.Scan(); {

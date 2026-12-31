@@ -22,7 +22,6 @@ var streamAnswerReaders = map[string]string{
 	"writerhold ReadProtectedStreams": "the prepare grant holds no STREAM.NAMES, and confirmAbsent asks the names under the held grant",
 	"writerhold StreamInfo":           "it hands the answer to its caller, which this list holds",
 	"writerhold streamInfoReplies":    "it hands every reply to its caller, which this list holds",
-	"buckets recreate":                "the answer is a delete's, which the meta leader alone gives",
 	"buckets deleteNow":               "the answer is a delete's, which the meta leader alone gives",
 	"buckets judgeBucket":             "`buckets create` runs outside a hold, and makes the bucket that it finds missing",
 }

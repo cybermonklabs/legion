@@ -104,7 +104,7 @@ func TestHoldARecreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testi
 	}()
 	t.Cleanup(func() { <-lifted })
 
-	_, _, err = recreate(ctx, nc, stdout, []string{bus.InterestBucket}, 3, h.op.RestartLimit)
+	_, _, err = recreate(ctx, productionWaits(clock.Real()), nc, stdout, []string{bus.InterestBucket}, 3, h.op.RestartLimit)
 	t.Logf("recreate: %v\n%s", err, stdout.String())
 	if err != nil {
 		t.Fatalf("recreate while placement is refused = %v, want it done\n%s", err, stdout.String())

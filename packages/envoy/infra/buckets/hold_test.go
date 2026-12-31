@@ -279,7 +279,7 @@ func TestHoldBypassUnlistedMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := recreate(context.Background(), nc, &bytes.Buffer{}, []string{bus.SessionBucket}, 3, 0); err != nil {
+	if _, _, err := recreate(context.Background(), productionWaits(clock.Real()), nc, &bytes.Buffer{}, []string{bus.SessionBucket}, 3, 0); err != nil {
 		t.Fatalf("control: the change with nothing held: %v", err)
 	}
 	testwait.Eventually(t, "the listener's writes acknowledged by the new bucket", func() bool { return w.acked.Load() > before+3 })

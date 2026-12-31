@@ -92,7 +92,7 @@ func provedArchive(t *testing.T, dir, bucket string) Archive {
 // Neither `buckets restore` nor `buckets recreate` deletes a bucket for an archive that a restore of
 // it could not be judged by: each reads the archive to its end before its first delete. An archive
 // that holds fewer messages than its state counts, since one expired while the snapshot was taken, is
-// a whole one, under a manifest that records either count.
+// a whole one, and its manifest records the archive's own count.
 func TestAnArchiveIsProvedBeforeAnyBucketIsDeletedForIt(t *testing.T) {
 	t.Parallel()
 	const bucket = "proved"
@@ -105,8 +105,7 @@ func TestAnArchiveIsProvedBeforeAnyBucketIsDeletedForIt(t *testing.T) {
 	}{
 		{"a whole archive", writtenArchive{ages: five, counted: 5}, 5, ""},
 		{"a message expired during the snapshot", writtenArchive{ages: five[:4], counted: 5}, 4, ""},
-		{"a message expired during the snapshot, and the manifest records the state's count", writtenArchive{ages: five[:4], counted: 5}, 5, ""},
-		{"the manifest records another count", writtenArchive{ages: five[:4], counted: 5}, 3, "state is not the manifest's"},
+		{"the manifest records the state's count", writtenArchive{ages: five[:4], counted: 5}, 5, "state is not the manifest's"},
 		{"no end marker", writtenArchive{ages: five, counted: 5, noEnd: true}, 5, "does not read to its end"},
 		{"it ends at another sequence", writtenArchive{ages: five[:4], counted: 5, dataLastSeq: 4}, 4, "a restore of it ends at seq 4, and its meta file records seq 5"},
 		{"a message may have a lifetime of its own", writtenArchive{ages: five, counted: 5,
@@ -204,6 +203,64 @@ func TestARestoreOfABackupOlderThanTheBucketsAgeMayMissOnlyExpiredMessages(t *te
 			}
 			if err != nil || state.Msgs != 3 {
 				t.Fatalf("a restore without the expired messages = %d messages, %v, want 3 and no error", state.Msgs, err)
+			}
+		})
+	}
+}
+
+// The hub leaves a record that it cannot read out of a snapshot, though the stream's state counts it,
+// and reports no error. Here the relay raises that count by one. A backup that holds fewer messages
+// than its stream writes no manifest, by which `buckets recreate` would delete the bucket, unless the
+// stream's oldest message has passed the bucket's age: the hub may then have removed it itself.
+func TestABackupWithFewerMessagesThanItsStreamCountsWritesNoManifest(t *testing.T) {
+	t.Parallel()
+	const bucket = "backup_short"
+	oneMore, longAgo := [2]string{`"messages":3,`, `"messages":4,`}, [2]string{`"first_ts":"2`, `"first_ts":"1`}
+	const refusal = "the snapshot of KV_" + bucket + " holds 3 messages, and the stream's state counts 4"
+	for _, row := range []struct {
+		name     string
+		age      time.Duration
+		rewrites [][2]string
+		refusal  string
+	}{
+		{"the bucket has no age", 0, [][2]string{oneMore, longAgo}, refusal},
+		{"no message has passed the age", time.Hour, [][2]string{oneMore}, refusal},
+		{"the oldest message has passed the age", time.Hour, [][2]string{oneMore, longAgo}, ""},
+		{"control: every message is there", 0, nil, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			relayed, direct := relayedStream(t, "KV_"+bucket, &answerRelay{rewrites: row.rewrites})
+			js, err := direct.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := js.UpdateStream(&natsgo.StreamConfig{Name: "KV_" + bucket, Subjects: []string{"$KV." + bucket + ".>"}, MaxAge: row.age}); err != nil {
+				t.Fatalf("set the bucket's age: %v", err)
+			}
+			for key := range 3 {
+				if _, err := js.Publish(fmt.Sprintf("$KV.%s.%d", bucket, key), []byte("kept")); err != nil {
+					t.Fatalf("store a record: %v", err)
+				}
+			}
+			dir := t.TempDir()
+			_, err = Backup(t.Context(), relayed, dir, []string{bucket}, io.Discard)
+			_, noManifest := os.Stat(filepath.Join(dir, ManifestFile))
+			if row.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), row.refusal) || !errors.Is(noManifest, os.ErrNotExist) {
+					t.Fatalf("the backup = %v, its manifest %v; want an error that says %q and no manifest", err, noManifest, row.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the backup of a whole stream is refused: %v", err)
+			}
+			manifest, err := ReadManifest(dir, []string{bucket})
+			if err != nil {
+				t.Fatalf("its manifest is refused: %v", err)
+			}
+			if got := manifest.Buckets[bucket].Messages; got != 3 {
+				t.Fatalf("the manifest records %d messages, want the archive's 3", got)
 			}
 		})
 	}

@@ -84,6 +84,19 @@ func proveArchive(bucketDir string, a Archive) (Archive, error) {
 	}
 }
 
+// holdsItsStream is an error when proved, the archive as proveArchive returned it, holds another
+// number of messages than its stream's state counted, which is read's. The hub leaves a record that it
+// cannot read out of a snapshot and reports no error, and another server's copy may hold it. Fewer
+// messages are right only when the oldest of them had passed the bucket's age by now: the hub removes
+// expired messages oldest first.
+func holdsItsStream(read, proved Archive, now time.Time) error {
+	expiring := read.maxAge > 0 && read.oldest.Add(read.maxAge).Before(now.Add(clockAllowance))
+	if proved.Messages == read.Messages || expiring && proved.Messages < read.Messages {
+		return nil
+	}
+	return fmt.Errorf("holds %d messages, and the stream's state counts %d: the server that leads the stream may not be able to read one. The bucket is unchanged. Have another server lead the stream, then run the backup again into a new directory", proved.Messages, read.Messages)
+}
+
 // unexpired is how many of a's messages have not passed the bucket's age at the time at: a restored
 // bucket holds at least these, since the server removes each message that has.
 func (a Archive) unexpired(at time.Time) uint64 {

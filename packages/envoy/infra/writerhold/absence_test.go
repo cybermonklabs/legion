@@ -169,7 +169,8 @@ func TestAnAbsenceReadAtStep1IsConfirmedUnderTheHeldGrant(t *testing.T) {
 
 // The postcheck reads a stream that the hub lists again while its info answers `stream not found`,
 // and is UNKNOWN when it does so for the whole bound of the read. Only a stream that the names leave
-// out is absent, which stops a command that did not state it.
+// out is absent, which stops a command that did not state it. A listing right after a command made a
+// stream can still lack it, so the names are read again to the same bound first.
 func TestThePostcheckReadsAListedStreamAgainWhileItAnswersNotFound(t *testing.T) {
 	sessions := kvStreamPrefix + bus.SessionBucket
 	created := time.Date(2026, 11, 22, 4, 0, 0, 0, time.UTC)
@@ -189,28 +190,31 @@ func TestThePostcheckReadsAListedStreamAgainWhileItAnswersNotFound(t *testing.T)
 		step1 = append(step1, reading)
 	}
 	for _, row := range []struct {
-		name   string
-		listed []string
-		missed int
-		took   time.Duration
-		check  func(t *testing.T, err error)
+		name     string
+		unlisted int
+		missed   int
+		took     time.Duration
+		check    func(t *testing.T, err error)
 	}{
-		{"its info comes at the third read", []string{sessions}, 2, 2 * restartPoll, func(t *testing.T, err error) { require.NoError(t, err) }},
-		{"its info never comes", []string{sessions}, 1 << 30, streamInfoWithin, func(t *testing.T, err error) {
+		{"the names list it from the second read on", 1, 0, restartPoll, func(t *testing.T, err error) { require.NoError(t, err) }},
+		{"its info comes at the third read", 0, 2, 2 * restartPoll, func(t *testing.T, err error) { require.NoError(t, err) }},
+		{"its info never comes", 0, 1 << 30, streamInfoWithin, func(t *testing.T, err error) {
 			requireUnknown(t, err, StepPostcheck, sessions, "stream not found")
 		}},
-		{"control: the hub does not list it", nil, 1 << 30, 0, func(t *testing.T, err error) {
+		{"control: the names never list it", 1 << 30, 1 << 30, streamInfoWithin, func(t *testing.T, err error) {
 			requireRefusal(t, err, StepPostcheck, sessions, "is absent after the command")
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			names := namesPage(t, row.listed...)
-			reads := 0
+			listings, reads := 0, 0
 			var err error
 			took := onStandIn(t, func(subject string) string {
 				switch {
 				case subject == natsserver.JSApiStreams:
-					return names
+					if listings++; listings <= row.unlisted {
+						return namesPage(t)
+					}
+					return namesPage(t, sessions)
 				case subject == natsserver.JSApiStreamList:
 					return `{"total":1,"offset":0,"limit":256,"streams":[` + string(body) + `]}`
 				case strings.HasPrefix(subject, fmt.Sprintf(natsserver.JSApiConsumerListT, "")):

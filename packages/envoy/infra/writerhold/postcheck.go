@@ -104,25 +104,29 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 			return nil, refusef(StepPostcheck, "the command states %d replaced keys of %s among its %d writes: a replaced key is one of the writes", change.Replaced, name, change.Writes)
 		}
 	}
-	within, cancel := context.WithTimeout(ctx, streamInfoWithin)
-	absent, err := AbsentStreams(within, nc, StepPostcheck, names, nil)
-	cancel()
+	for _, name := range names {
+		if _, ok := recorded[name]; !ok {
+			return nil, unknownf(StepPostcheck, nil, "step 1 recorded no reading of %s", name)
+		}
+	}
+	mayBeAbsent := func(name string) bool {
+		change, stated := changes[name]
+		return recorded[name].Absent && (!stated || change.Kind == ChangeKept && change.Writes == 0)
+	}
+	absent, err := absentAfter(ctx, nc, names, mayBeAbsent)
 	if err != nil {
 		return nil, err
 	}
 	readings := make([]StreamReading, 0, len(names))
 	var present []string
 	for _, name := range names {
-		was, ok := recorded[name]
-		if !ok {
-			return nil, unknownf(StepPostcheck, nil, "step 1 recorded no reading of %s", name)
-		}
+		was := recorded[name]
 		change, stated := changes[name]
 		if !stated {
 			change = Change{Kind: ChangeKept}
 		}
 		if slices.Contains(absent, name) {
-			if was.Absent && change.Kind == ChangeKept && change.Writes == 0 {
+			if mayBeAbsent(name) {
 				readings = append(readings, StreamReading{Name: name, Absent: true})
 				continue
 			}
@@ -149,6 +153,27 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 		return nil, err
 	}
 	return readings, nil
+}
+
+// absentAfter are those of names that the hub does not have after a command. A listing right after a
+// command made a stream can still lack it, so while the names leave out a stream that mayBeAbsent does
+// not allow, they are read again until streamInfoWithin.
+func absentAfter(ctx context.Context, nc *nats.Conn, names []string, mayBeAbsent func(string) bool) ([]string, error) {
+	within, cancel := context.WithTimeout(ctx, streamInfoWithin)
+	defer cancel()
+	absent, err := AbsentStreams(within, nc, StepPostcheck, names, nil)
+	for err == nil && slices.ContainsFunc(absent, func(name string) bool { return !mayBeAbsent(name) }) {
+		select {
+		case <-within.Done():
+		case <-time.After(restartPoll):
+		}
+		again, readErr := AbsentStreams(within, nc, StepPostcheck, names, nil)
+		if readErr != nil && within.Err() != nil && ctx.Err() == nil {
+			return absent, nil
+		}
+		absent, err = again, readErr
+	}
+	return absent, err
 }
 
 // compare refuses a stream whose reading after the command, now, is not what step 1's reading,

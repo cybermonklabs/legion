@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/writerhold"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -89,6 +90,44 @@ func TestARestoresUnansweredDeleteOfAStreamStillThereIsUnknown(t *testing.T) {
 	}
 	if !streamThere(t, direct, stream) {
 		t.Fatalf("%s is gone: the relay let the delete through", stream)
+	}
+}
+
+// `buckets recreate` sends its delete in the same way: when no answer comes, the hub's names say
+// whether the bucket is gone. It creates one that is, and is UNKNOWN for one that is not.
+func TestARecreatesUnansweredDeleteIsJudgedByTheHubsNames(t *testing.T) {
+	t.Parallel()
+	const stream = "KV_" + bus.SessionBucket
+	for _, row := range []struct {
+		name   string
+		relay  *answerRelay
+		landed bool
+	}{
+		{"it landed", &answerRelay{dropAnswer: true}, true},
+		{"it never reached the hub", &answerRelay{dropRequest: true}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			relayed, direct := relayedStream(t, stream, row.relay)
+			_, outputs, err := recreate(t.Context(), readBackWaits(), relayed, io.Discard, []string{bus.SessionBucket}, 1, 0)
+			if sent := row.relay.requests.Load(); sent != 1 {
+				t.Fatalf("the delete was sent %d times, want once", sent)
+			}
+			if !streamThere(t, direct, stream) {
+				t.Fatalf("%s is gone after the recreate, which ended with %v", stream, err)
+			}
+			if row.landed {
+				if err != nil || outputs["bucket."+bus.SessionBucket] != "recreated" {
+					t.Fatalf("the recreate whose delete landed = %v, %v; want the bucket created again", outputs, err)
+				}
+				return
+			}
+			var unknown *writerhold.Unknown
+			var left *writerhold.Left
+			if !errors.As(err, &unknown) || !errors.As(err, &left) || left.What != stream+" possibly deleted" {
+				t.Fatalf("the recreate whose delete had no answer = %v, want UNKNOWN that leaves %s possibly deleted", err, stream)
+			}
+		})
 	}
 }
 
@@ -213,8 +252,8 @@ func TestABackupThatLostTheEndOfItsSnapshotWritesNoManifest(t *testing.T) {
 				}
 				return
 			}
-			if lost := relay.lost.Load(); lost != 1 {
-				t.Fatalf("the relay kept back %d messages, want the snapshot's %s alone", lost, row.loses)
+			if !relay.lost.Load() {
+				t.Fatalf("the relay kept nothing back, want the snapshot's %s", row.loses)
 			}
 			if err == nil || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("the backup whose %s was lost = %v, want an error that says %q", row.loses, err, row.want)

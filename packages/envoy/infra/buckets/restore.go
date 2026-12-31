@@ -49,6 +49,8 @@ type Archive struct {
 	// ownLifetimes says the stream allows a message an age of its own, or the marker that the
 	// server writes when one expires.
 	ownLifetimes bool
+	// oldest is when the first of the messages that the stream's state counted was stored.
+	oldest time.Time
 }
 
 // snapshotMeta is the part of jsm.go's backup.json that a restore is judged by: the stream's name,
@@ -61,15 +63,17 @@ type snapshotMeta struct {
 		SubjectDeleteMarkerTTL time.Duration `json:"subject_delete_marker_ttl"`
 	} `json:"config"`
 	State struct {
-		Msgs    uint64 `json:"messages"`
-		LastSeq uint64 `json:"last_seq"`
+		Msgs      uint64    `json:"messages"`
+		FirstTime time.Time `json:"first_ts"`
+		LastSeq   uint64    `json:"last_seq"`
 	} `json:"state"`
 }
 
 // Backup snapshots each of buckets' streams on nc into dir/<bucket> (jsm.go's
 // SnapshotToDirectory, which takes its replies under nc's inbox prefix), proves that each archive
 // restores (proveArchive), since jsm.go ends a snapshot at the server's end marker and a reconnect
-// of nc can have lost pieces of it before that, then writes dir's manifest, and returns the done entry's outputs:
+// of nc can have lost pieces of it before that, and holds every message that its stream counted
+// (holdsItsStream), then writes dir's manifest, and returns the done entry's outputs:
 // each bucket's archive sha256, and the manifest's absolute path (BackupManifestOutput), by which
 // `buckets recreate` reads what the backup covered.
 // It runs only inside a hold, as `buckets backup`, the first command of the buckets-recreate and
@@ -102,12 +106,16 @@ func backupWithin(ctx context.Context, w waits, nc *nats.Conn, dir string, bucke
 		if err := snapshot(ctx, w, stream, bucketDir); err != nil {
 			return nil, fmt.Errorf("snapshot KV_%s: %w", bucket, err)
 		}
-		archive, err := readArchive(bucketDir)
+		read, err := readArchive(bucketDir)
 		if err != nil {
 			return nil, fmt.Errorf("the snapshot of KV_%s: %w", bucket, err)
 		}
-		if archive, err = proveArchive(bucketDir, archive); err != nil {
+		archive, err := proveArchive(bucketDir, read)
+		if err != nil {
 			return nil, fmt.Errorf("the snapshot of KV_%s cannot be restored: %w", bucket, err)
+		}
+		if err := holdsItsStream(read, archive, w.clock.Now()); err != nil {
+			return nil, fmt.Errorf("the snapshot of KV_%s %w", bucket, err)
 		}
 		archive.Stream = stream.Name()
 		manifest.Buckets[bucket] = archive
@@ -221,7 +229,7 @@ func readArchive(bucketDir string) (Archive, error) {
 		return Archive{}, fmt.Errorf("%s does not decode: %w", metaPath, err)
 	}
 	return Archive{Stream: meta.Config.Name, SHA256: sum, MetaSHA256: bytesSHA256(raw), LastSeq: meta.State.LastSeq, Messages: meta.State.Msgs,
-		maxAge: meta.Config.MaxAge, ownLifetimes: meta.Config.AllowMsgTTL || meta.Config.SubjectDeleteMarkerTTL > 0}, nil
+		maxAge: meta.Config.MaxAge, ownLifetimes: meta.Config.AllowMsgTTL || meta.Config.SubjectDeleteMarkerTTL > 0, oldest: meta.State.FirstTime}, nil
 }
 
 // bytesSHA256 is raw's sha256, in hex.
@@ -257,8 +265,7 @@ func ReadManifest(dir string, buckets []string) (*Manifest, error) {
 // against it: the entry names KV_<bucket>, the archive is there, its data and meta files hash to
 // what the manifest records, its meta file names KV_<bucket>, and its last sequence is the
 // manifest's. Then it proves that the archive restores (proveArchive) and that the manifest's
-// messages are the archive's own, or those of its meta file, which a manifest may record instead.
-// The manifest it returns holds each archive as proved.
+// messages are the archive's own. The manifest it returns holds each archive as proved.
 func decodeManifest(dir string, raw []byte, buckets []string) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -292,7 +299,7 @@ func decodeManifest(dir string, raw []byte, buckets []string) (*Manifest, error)
 			switch {
 			case err != nil:
 				problems = append(problems, fmt.Sprintf("%s's archive cannot be restored: %v", bucket, err))
-			case want.Messages != proved.Messages && want.Messages != got.Messages:
+			case want.Messages != proved.Messages:
 				problems = append(problems, fmt.Sprintf("%s's archive's state is not the manifest's", bucket))
 			default:
 				m.Buckets[bucket] = proved
@@ -532,7 +539,7 @@ func deleteLeftover(ctx context.Context, w waits, nc *nats.Conn, stream string) 
 // deleteNow deletes stream if it is there, what naming the delete in an error. The delete is sent
 // once, never again, and waited on for w.request. When no answer comes within it,
 // writerhold.AbsentStreams is asked, within w.request too: an absent stream is gone, by this delete
-// or another before it, and the restore goes on. A stream that is there, or no whole answer, is
+// or another before it, and the command goes on. A stream that is there, or no whole answer, is
 // UNKNOWN naming the stream (a leftoverRemains), since the command cannot say whether the delete
 // will still land.
 func deleteNow(ctx context.Context, w waits, nc *nats.Conn, stream, what string) error {

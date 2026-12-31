@@ -2,6 +2,7 @@ package buckets
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -23,9 +24,9 @@ import (
 
 // answerRelay relays a client's connections to a hub and acts on the client's requests on one
 // subject. Each such request is counted, and dropRequest keeps it from the hub. Of a stream's
-// snapshot, whatever the subject, it keeps the part that loses names from the client, and counts it
-// (lost). Each hub answer to
-// one of them is held until hold is closed, when hold is set, before it is passed on, or kept from
+// snapshot, whatever the subject, it keeps the part that loses names from the client, and lost says
+// that it did. rewrites are pairs of an old and a new text of one length, replaced in each message to
+// the client. Each hub answer to one of them is held until hold is closed, when hold is set, before it is passed on, or kept from
 // the client for ever when dropAnswer is set; holding, which startAnswerRelay makes, is closed when
 // the relay first holds such an answer. Every publish the client sends is counted by its subject
 // (sent). The client's side is read a protocol message at a time (CONNECT, SUB, UNSUB, PING, PONG
@@ -41,8 +42,9 @@ type answerRelay struct {
 	dropRequest bool
 	requests    atomic.Int32
 
-	loses snapshotPart
-	lost  atomic.Int32
+	loses    snapshotPart
+	lost     atomic.Bool
+	rewrites [][2]string
 
 	mu        sync.Mutex
 	replies   map[string]bool
@@ -173,6 +175,9 @@ func (r *answerRelay) answersTo(client, hub net.Conn) {
 		if _, err := io.ReadFull(reader, body); err != nil {
 			return
 		}
+		for _, texts := range r.rewrites {
+			body = bytes.ReplaceAll(body, []byte(texts[0]), []byte(texts[1]))
+		}
 		if len(fields) == 5 && strings.HasPrefix(fields[3], "$JS.SNAPSHOT.ACK.") {
 			snapshot = fields[1]
 		} else if fields[1] == snapshot {
@@ -181,7 +186,7 @@ func (r *answerRelay) answersTo(client, hub net.Conn) {
 				part = endMarker
 			}
 			if part == r.loses {
-				r.lost.Add(1)
+				r.lost.Store(true)
 				continue
 			}
 		}

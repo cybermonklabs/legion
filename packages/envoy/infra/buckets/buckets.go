@@ -399,7 +399,7 @@ func run(ctx context.Context, w waits, o options, stdout io.Writer, deps writerh
 			if err := backupCovers(d, o.buckets); err != nil {
 				return nil, nil, err
 			}
-			return recreate(ctx, nc, stdout, o.buckets, o.replicas, op.RestartLimit)
+			return recreate(ctx, w, nc, stdout, o.buckets, o.replicas, op.RestartLimit)
 		}
 	case "restore":
 		c.Workflow, c.Command = holdrecord.WorkflowBucketsRestore, CommandRestore
@@ -444,7 +444,7 @@ func streams(buckets []string) []string {
 // JetStream cannot place it (writerhold.RetryPlacement). A rerun after a delete finds the bucket
 // missing and creates it. A failure is a *writerhold.Left naming what the command left: each
 // bucket recreated before it, and the failing one deleted or possibly deleted.
-func recreate(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []string, replicas int, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
+func recreate(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, buckets []string, replicas int, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
 	js, err := nc.JetStream(nats.Context(ctx))
 	if err != nil {
 		return nil, nil, err
@@ -455,8 +455,8 @@ func recreate(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []st
 		return nil, nil, &writerhold.Left{What: strings.Join(append(left, what), ", "), Err: err}
 	}
 	for _, bucket := range buckets {
-		if err := js.DeleteStream("KV_"+bucket, nats.Context(ctx)); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
-			return failed("KV_"+bucket+" possibly deleted", fmt.Errorf("delete %s: %w", bucket, err))
+		if err := deleteNow(ctx, w, nc, "KV_"+bucket, "delete KV_"+bucket+" before it is created again"); err != nil {
+			return failed("KV_"+bucket+" possibly deleted", err)
 		}
 		fmt.Fprintf(stdout, "deleted %s\n", bucket)
 		if err := writerhold.RetryPlacement(ctx, bound, "create KV_"+bucket+" again", stdout, func() error {

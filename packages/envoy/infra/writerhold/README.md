@@ -257,9 +257,12 @@ STREAM.INFO in 10 s is `stream not found`. A read that draws no answer is made a
 step's bound, whose end is UNKNOWN.
 
 A command that runs in a hold reads the protected streams again before its change, and confirms
-each one that it takes as absent in the same way. After the change, its postcheck asks the names
-once. It reads a stream that they list again while it answers `stream not found`, for up to 60 s,
-and is then UNKNOWN.
+each one that it takes as absent in the same way. After the change, its postcheck asks the names, and
+asks them again for up to 60 s while they leave out a stream that must be there, since a listing right
+after a create can still lack it. A stream that they still leave out is absent, which stops the
+command. It reads a stream that they list again while it answers `stream not found`, for up to 60 s,
+and is then UNKNOWN. The removal of the barrier key asks for more: a bucket is absent there only when
+the names leave it out and every reply to its STREAM.INFO in 10 s is `stream not found`.
 
 ### Every exit after an intent writes its stop
 
@@ -331,7 +334,7 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `rollback` | `restore --prepare`, `restore --key` (repeatable), `restore --finish` |
 | `selection-recovery` | `create-bucket --after-loss`, `replay` (repeatable), `replay --final` |
 | `buckets-recreate` | `buckets backup`, `buckets recreate`, which deletes only buckets the backup's signed done entry covers, each archive there, hashing to the sha256 it records, and read to its end |
-| `buckets-restore` | `buckets backup`, `buckets restore --from`, which reads each archive to its end before it deletes a bucket. From a backup older than a bucket's age, the hub removes the messages that have passed it, and the command allows those alone to be missing |
+| `buckets-restore` | `buckets backup`, `buckets restore --from`, which reads each archive to its end before it deletes a bucket. From a backup older than a bucket's age, the hub removes the messages that have passed it, and the command allows as many as have passed it to be missing |
 | `streams-update` | `streams update` |
 | `streams-census` | `streams census` |
 | `hub-restore` | `hold prove` (repeatable), `streams census`, `hold abort` |

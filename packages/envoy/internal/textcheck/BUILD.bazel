@@ -25,8 +25,9 @@ go_test(
     ],  # keep
     data = [
         ":environment_read_sources",  # keep
-        ":hold_go_srcs",  # keep
         "//packages/envoy/cmd/envoy-probe/probe:go_files",  # keep
+        "//packages/envoy/infra/buckets:go_files",  # keep
+        "//packages/envoy/infra/writerhold:go_files",  # keep
         "//packages/envoy/nativeclient:BUILD.bazel",  # keep
     ],
     embed = [":textcheck"],
@@ -56,15 +57,6 @@ go_test_part(
 go_srcs(
     name = "cipher_go_srcs",
     deps = ["//packages/envoy/cmd/cipher"],
-)
-
-# keep
-go_srcs(
-    name = "hold_go_srcs",
-    deps = [
-        "//packages/envoy/infra/buckets",
-        "//packages/envoy/infra/writerhold",
-    ],
 )
 
 # keep
