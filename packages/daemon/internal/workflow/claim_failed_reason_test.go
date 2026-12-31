@@ -3,9 +3,11 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -497,6 +499,31 @@ func TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce(t *testing.T) {
 				t.Errorf("the worker-died reads %q, want %q", reason, want)
 			}
 		})
+	}
+}
+
+func TestAFailedClaimWithALookThatIsNotCurrentTellsNobody(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
+	var log strings.Builder
+	failed := intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester, Reason: "the budget ran out", Cause: supervise.CauseDied,
+		PendingLook: &supervise.CheckLook{Look: 3, OpenedAt: time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)}}
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "stale-look-failed", failed,
+		testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&log, nil))), admissionStub{}); err != nil {
+		t.Fatalf("ApplyFact the failed claim: %v", err)
+	}
+	if got := noticeRows(t, pool); len(got) != 0 {
+		t.Errorf("notice rows = %+v, want none: the failure ends no look and holds no phase", got)
+	}
+	if at := storedIssue(t, pool, "LEGION-208"); at.Phase != phase.Testing || at.Hold != nil {
+		t.Errorf("the issue stands in %s with hold %+v, want testing and no hold", at.Phase, at.Hold)
+	}
+	for _, want := range []string{"is not a current look it works on", "issue=LEGION-208", "role=tester", "look=3", `reason="the budget ran out"`} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log lacks %q:\n%s", want, log.String())
+		}
 	}
 }
 

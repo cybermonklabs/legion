@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -56,12 +55,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		case restart == ownerStopped:
 			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
 			return intake.Result{}, nil
-		}
-		if restart == ownerElsewhere {
-			told, err := e.tellTaskWorkersTheOwner(ctx, tx, *issue, fact)
-			if err != nil || told {
-				return intake.Result{}, err
-			}
 		}
 		failed.Reason = childRestartReason(*issue, restart)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
@@ -136,46 +129,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	failure := noticeFailure(fact)
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
-}
-
-// tellTaskWorkersTheOwner tells each live worker of an open task for which the failed architect of child answered, on
-// child and beneath it, who answers now. A worker that an earlier failure sent to this architect is so told again.
-// It reports false where no such worker runs: the architect above is told then.
-func (e *Engine) tellTaskWorkersTheOwner(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.ClaimFailed) (bool, error) {
-	project, err := claim.ProjectToken(child.Project)
-	if err != nil {
-		return false, err
-	}
-	walk, err := record.ReadOwnerWalk(ctx, e.store, tx, project, child.Tree)
-	if err != nil {
-		return false, err
-	}
-	asking, err := walk.AsksArchitectOf(child)
-	if err != nil {
-		return false, err
-	}
-	workers, err := record.LiveTaskWorkers(ctx, tx, asking)
-	if err != nil || len(workers) == 0 {
-		return false, err
-	}
-	owner, err := walk.Architect(child, true)
-	if err != nil {
-		return false, fmt.Errorf("the architect above %s: %w", child.Key, err)
-	}
-	told := make([]claim.Token, 0, len(workers))
-	for _, worker := range workers {
-		if err := e.enqueue(ctx, tx, worker.Issue, record.RoleMessage{Role: string(worker.Claim), Body: ownerFailedMessage(child.Key, owner)}); err != nil {
-			return false, err
-		}
-		told = append(told, worker.Claim)
-	}
-	e.logOnCommit(ctx, "workflow: a child's own architect failed; the workers of the open tasks it answered for are told who answers now",
-		append(failedClaimFields(child, fact), "workers", told, "owner", owner)...)
-	return true, nil
-}
-
-func ownerFailedMessage(child string, owner claim.Token) string {
-	return fmt.Sprintf("%s's own architect failed. Until it runs again, send what you would ask it to %s%s.", child, core.RoleTopicPrefix, owner)
 }
 
 const failedClaimHeldNothing = "workflow: a claim that does not work the issue's phase failed; nothing is held"

@@ -3,7 +3,6 @@ package record
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -194,22 +193,4 @@ func (w OwnerWalk) Owner(issue Issue, fromParent bool) string {
 
 func (w OwnerWalk) Architect(issue Issue, fromParent bool) (claim.Token, error) {
 	return OwningArchitect(w.project, w.tree, issue, fromParent, w.runs)
-}
-
-// AsksArchitectOf lists the issues whose workers ask the architect of issue while it runs: issue itself, and each issue
-// beneath it with no running architect of its own or between the two.
-func (w OwnerWalk) AsksArchitectOf(issue Issue) ([]string, error) {
-	architect, err := claim.NewToken(w.project, issue.Key, claim.RoleArchitect)
-	if err != nil {
-		return nil, fmt.Errorf("the issues that ask the architect of %s: %w", issue.Key, err)
-	}
-	runs := func(token claim.Token) bool { return token == architect || w.runs(token) }
-	var issues []string
-	for key, member := range w.tree {
-		if OwningIssue(w.project, w.tree, member, false, runs) == issue.Key {
-			issues = append(issues, key)
-		}
-	}
-	slices.Sort(issues)
-	return issues, nil
 }
