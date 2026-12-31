@@ -141,6 +141,7 @@ func browserRefusedLater(route core.ApiRoute, human bool) bool {
 
 func (s *server) sightPassesUnread(route core.ApiRoute, key string, caller model.Actor, human bool, viewer model.Viewer, resolved bool) bool {
 	return !resolved || access.SeesEveryRow(viewer) ||
+		route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && core.ReadsExclusionRoster(caller, s.Deps.ExclusionRosterReaders[key]) ||
 		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
 		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
 		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
