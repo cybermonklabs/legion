@@ -54,6 +54,10 @@ export const positionsIn = (
   entries: readonly unknown[]
 ): readonly Readonly<Record<string, unknown>>[] => payloadsIn(entries, "relay-position");
 
+export const nativeNewsIn = (
+  entries: readonly unknown[]
+): readonly HostRecordPayloads["native-session"][] => payloadsIn(entries, "native-session");
+
 const recordsIn = (entries: readonly unknown[]) =>
   entries.flatMap((entry) => (hostRecordsFromEntry(entry) ?? []) as readonly HostRecord[]);
 

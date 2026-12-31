@@ -1,6 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import {
   DIRECT_POST,
@@ -242,6 +243,28 @@ test("a stop of a Codex session waits for the record of a command that its route
 
   expect(order).toEqual(["the save began", "committed", "stopped"])
   expect(await machine.completions()).toEqual(["answered-command"])
+})
+
+test("a stop of a Codex session waits for the record of a plain message that waits behind a slower save", async () => {
+  const { machine, order, release } = await machineWithHeldSave("Codex", "completion")
+  const session = await start(
+    machine,
+    directReplyStandIn(() => "stored"),
+  )
+  session.relay(post("Ship it."))
+  await passUntil("the save of the message's record", () => order.length > 0)
+
+  const stopped = session.end().then(() => order.push("stopped"))
+  for (let turns = 20; turns > 0; turns -= 1) await turn()
+  jest.advanceTimersByTime(2 * SHUTDOWN_SETTLE_MS)
+  for (let turns = 20; turns > 0; turns -= 1) await turn()
+  expect(order).toEqual(["the save began"])
+  release()
+  await turnsUntil("the save", () => order.length > 1)
+  await passThrough("the session's end", stopped)
+
+  expect(order).toEqual(["the save began", "committed", "stopped"])
+  expect(await machine.completions()).toEqual(["conversation"])
 })
 
 const REPLIES_PATH = "/direct-replies"
