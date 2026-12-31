@@ -401,7 +401,8 @@ func marked(t *testing.T, data []byte, mark string, exit int32) []byte {
 // run, has no result. A file marked for another exit of the build service (32, 34, 36, 38 or 39)
 // has no result only where it names the build graph, no member's change reaches one of its failed
 // targets, and no member changes a global file, such as MODULE.bazel or .bazelrc, which can make
-// Bazel exit so before any target fails; else the exit is an unknown cause that copies the mark.
+// Bazel exit so before any target fails; else the exit is an unknown cause that copies the mark, or
+// the class of a reached target of the build service, which is an unknown cause itself.
 // The targets of a file with no result name no member, and the run goes again, after any member
 // another file names alone leaves, but a failure two members reach still splits the group, and a
 // target that failed for a class an action's own work can cause makes the exit an unknown cause.
@@ -643,9 +644,11 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 		if c := mergebot.FindCause(evicted, unreached); c.Unknown != "" || len(c.NoResult) != 1 {
 			t.Fatalf("cause %+v, want no result for the cache's eviction with exit 39 that no member reaches", c)
 		}
-		if c := mergebot.FindCause(evicted, members); !strings.Contains(c.Unknown, "Bazel exited 39") || len(c.NoResult) != 0 {
-			t.Fatalf("cause %+v, want an unknown cause for the cache's eviction with exit 39 that #2 reaches", c)
+		reached := mergebot.FindCause(evicted, members)
+		if !strings.Contains(reached.Unknown, "spawn.REMOTE_CACHE_EVICTED") || len(reached.NoResult) != 0 || reached.UnknownNamesOnlyMembers {
+			t.Fatalf("cause %+v, want an unknown cause that copies the class of the cache's eviction that #2 reaches beside exit 39, and no job with no result", reached)
 		}
+		wantVerdict(t, reached, mergebot.CauseSplits, nil)
 	})
 	t.Run("a file marked for an exit with no exit field", func(t *testing.T) {
 		t.Parallel()
