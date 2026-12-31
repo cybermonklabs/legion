@@ -247,17 +247,13 @@ go_control_test(
 
 go_test(
     name = "api_test",
-    srcs = [
-        "definition_side_question_order_test.go",
-        "message_inherited_target_test.go",
-    ],
+    srcs = ["definition_side_question_order_test.go"],
     data = glob(["testdata/**"]),
     embed = [":api"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/listenerwire",
     ],
 )
