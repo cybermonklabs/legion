@@ -570,7 +570,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var held *mergewindow.GitHubReadiness
 	var fence *windowReadinessFence
 	var invalidated *time.Time
-	var settlement, view []byte
+	var records windowCheckRecords
 	var checkVersion, viewVersion *int64
 	var policyAt *time.Time
 	observed := ""
@@ -585,7 +585,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		left join pull_request_event_window_checks e
 			on e.repo = f.repo and e.number = f.number and e.head_sha = $3 and not e.unread and (select serving from ci_lane_serving)
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &view, &viewVersion, &policyAt); err != nil {
+		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &records.settlement, &checkVersion, &records.view, &viewVersion, &policyAt); err != nil {
 		return false, err
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
@@ -629,7 +629,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			}
 			fence.applyChecks(o, recent)
 		}
-		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement, view) {
+		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, records) {
 			o.HeadChecks = nil
 		}
 	}

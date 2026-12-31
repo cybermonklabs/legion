@@ -416,11 +416,18 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 	return repositoryID, pullID
 }
 
-func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte) bool {
+// windowCheckRecords holds the window's two stored records of one head's checks, each as its
+// table holds it: the legacy settlement (pull_request_window_checks) and the event view
+// (pull_request_event_window_checks). A nil field holds no record of that kind.
+type windowCheckRecords struct {
+	settlement, view []byte
+}
+
+func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, records windowCheckRecords) bool {
 	if checks == nil || rules == nil {
 		return true
 	}
-	runs, err := readinessRecordRuns(settlement, view)
+	runs, err := records.runs()
 	if err != nil {
 		return false
 	}
@@ -442,18 +449,18 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 	return true
 }
 
-func readinessRecordRuns(settlement, view []byte) ([]cistore.CheckRunRef, error) {
+func (records windowCheckRecords) runs() ([]cistore.CheckRunRef, error) {
 	var runs []cistore.CheckRunRef
-	if len(settlement) != 0 {
-		held, err := windowSettlementAppRuns(settlement)
+	if len(records.settlement) != 0 {
+		held, err := windowSettlementAppRuns(records.settlement)
 		if err != nil {
 			return nil, err
 		}
 		runs = held
 	}
-	if len(view) != 0 {
+	if len(records.view) != 0 {
 		var held cievents.WindowChecks
-		if err := json.Unmarshal(view, &held); err != nil {
+		if err := json.Unmarshal(records.view, &held); err != nil {
 			return nil, err
 		}
 		for _, run := range held.AppRuns {

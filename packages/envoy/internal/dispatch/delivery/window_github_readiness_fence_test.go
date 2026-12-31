@@ -634,11 +634,11 @@ func TestReadinessChecksCannotReplaceAnUnknownProducerWithAnotherApp(t *testing.
 	}
 	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
 		{Name: "lint", App: 22, Run: 110, State: "COMPLETED", Conclusion: "SUCCESS"}}}
-	if readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if readinessChecksNotBehind(checks, rules, windowCheckRecords{settlement: settlement}) {
 		t.Error("a passing run of App 22 hid the missing failing run 100")
 	}
 	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 11, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
-	if !readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if !readinessChecksNotBehind(checks, rules, windowCheckRecords{settlement: settlement}) {
 		t.Error("the rollup with the exact run and conclusion did not catch up")
 	}
 }
@@ -657,11 +657,11 @@ func TestReadinessChecksHoldAPinnedCheckBehindARecordWithNoApp(t *testing.T) {
 	}
 	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
 		{Name: "lint", App: 22, Run: 90, State: "COMPLETED", Conclusion: "SUCCESS"}}}
-	if readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if readinessChecksNotBehind(checks, rules, windowCheckRecords{settlement: settlement}) {
 		t.Error("App 22's earlier passing run 90 hid the failing run 100 of an unknown App")
 	}
 	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 22, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
-	if !readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if !readinessChecksNotBehind(checks, rules, windowCheckRecords{settlement: settlement}) {
 		t.Error("the rollup with the exact run and conclusion did not catch up")
 	}
 }
