@@ -1,0 +1,114 @@
+name: Build service browser trial
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/build-service-browser-trial.yaml
+
+permissions: {}
+
+jobs:
+  chromium-alone:
+    name: e2e_chromium_alone on the build service
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'ci/build-service-browser-trial'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Require the trial's secrets
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE_TRIAL }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: |
+          if [[ -z $BUILD_SERVICE || -z $BUILD_SERVICE_TAILNET ]]; then
+            echo '::error::This trial needs both BUILD_SERVICE_TRIAL and BUILD_SERVICE_TAILNET.' >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
+          GIT_HTTP_LOW_SPEED_TIME: '120'
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+
+      - name: Read the build service's private network
+        id: tailnet
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE_TRIAL }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: bash .github/scripts/build-service.sh tailnet >> "$GITHUB_OUTPUT"
+
+      - name: Join the build service's private network
+        if: steps.tailnet.outputs.join == 'true'
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
+          audience: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).audience }}
+          tags: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).tag }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+          args: --accept-dns=false
+          log-mode: quiet
+
+      - name: Test e2e_chromium_alone twice on the build service
+        id: test
+        timeout-minutes: 30
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE_TRIAL }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: |
+          set -euo pipefail
+          signed=$(bash .github/scripts/build-service.sh sign-in)
+          if [[ -z $signed ]]; then
+            echo '::error::The build service sign-in printed no Bazel options.' >&2
+            exit 1
+          fi
+          mapfile -t remote <<< "$signed"
+          bare=(env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u BUILD_SERVICE -u BUILD_SERVICE_TAILNET)
+          build=(--config=ci "${remote[@]}" --remote_download_minimal)
+          root=$("${bare[@]}" bazel info execution_root)
+          raw=$RUNNER_TEMP/build-service/raw
+          result=0
+          for run in 1 2; do
+            status=0
+            rm -f -- "$root"/bazel-out/*/testlogs/packages/dispatch/e2e_chromium_alone/test.{log,xml}
+            "${bare[@]}" bazel test "${build[@]}" --nocache_test_results --test_output=summary //packages/dispatch:e2e_chromium_alone || status=$?
+            echo "Run $run: bazel test ended with status $status."
+            mkdir -p "$raw/run-$run"
+            for file in "$root"/bazel-out/*/testlogs/packages/dispatch/e2e_chromium_alone/test.{log,xml}; do
+              if [[ -f $file && ! -L $file ]]; then
+                copy=$raw/run-$run/${file##*/}
+                cp -- "$file" "$copy"
+                if [[ -n $(tail -c 1 -- "$copy") ]]; then echo >> "$copy"; fi
+              else
+                echo "::warning::Run $run left no regular file at $file."
+              fi
+            done
+            if ((status != 0)); then result=$status; fi
+          done
+          exit "$result"
+
+      - name: Redact the test logs
+        if: always() && steps.test.outcome != 'skipped'
+        run: bash .github/scripts/build-service.sh publish "$RUNNER_TEMP/trial-logs"
+
+      - name: Upload the redacted test logs
+        if: always() && steps.test.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chromium-alone-test-logs
+          path: ${{ runner.temp }}/trial-logs/
+          if-no-files-found: warn
+          retention-days: 7
