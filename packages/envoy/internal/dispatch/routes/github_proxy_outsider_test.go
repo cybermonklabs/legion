@@ -75,7 +75,7 @@ func seedProxyHead(t *testing.T, database *store.Store, number int, issue string
 	proxyExec(t, database, fmt.Sprintf("store the head of acme/web#%d", number), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
 			checked_at, facts_at, pull_repository_id, pull_request_id)
-		values ('acme/web', $1, $2, 'feature', 'main', 'open', nullif($3, ''), $4, $5, now(), now(), case when $6 then now() end, 8, $1)`,
+		values ('acme/web', $1::integer, $2, 'feature', 'main', 'open', nullif($3, ''), $4, $5, now(), now(), case when $6 then now() end, 8, $1::integer)`,
 		number, fmt.Sprintf("%040d", number), issue, proxyPullTitles[number], fmt.Sprintf("https://github.com/acme/web/pull/%d", number), asFacts)
 }
 
