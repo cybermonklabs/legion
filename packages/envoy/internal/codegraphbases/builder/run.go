@@ -364,6 +364,7 @@ func (j *buildJob) publishRegions(ctx context.Context, regions []string, lists m
 
 func (j *buildJob) publishRegion(ctx context.Context, region string, ops jobOperations, prepared preparedBuild) (codegraphbases.BucketResult, int64, error) {
 	bucket := j.request.Buckets[region]
+	failed := fmt.Sprintf("%s in gs://%s: ", j.kind, bucket)
 	if j.kind == jobspec.Full || j.kind == jobspec.Update {
 		if j.fault.failsUpload(region) {
 			return codegraphbases.BucketResult{}, 0, errors.New("injected upload failure")
@@ -379,10 +380,11 @@ func (j *buildJob) publishRegion(ctx context.Context, region string, ops jobOper
 		}
 		publishCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		return ops.publish(publishCtx, bucket, prepared)
+		result, bytes, err := ops.publish(publishCtx, bucket, prepared)
+		return result, bytes, withheldIntegrity(failed, err)
 	}
 	if err := ops.maintain(ctx, bucket); err != nil {
-		return codegraphbases.BucketResult{}, 0, err
+		return codegraphbases.BucketResult{}, 0, withheldIntegrity(failed, err)
 	}
 	return codegraphbases.BucketResult{Result: "ok"}, 0, nil
 }
