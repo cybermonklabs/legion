@@ -1,4 +1,4 @@
--- 20261231053256_events_check_in_judged.up.sql: the stamp of events judges check_in.changed and check_in.reminded,
+-- 20261231165346_events_check_in_judged.up.sql: the stamp of events judges check_in.changed and check_in.reminded,
 -- so that an event of these types takes the project of its issue: check_in.changed by its issue_key, and
 -- check_in.reminded, a record that no issue owns, by the issue that its payload names. The stamp before
 -- gave each type that nobody judged to the readers of every project.
@@ -6,7 +6,7 @@
 -- Locks: none on a table. The function reads the same columns as before, so the triggers that the
 -- content stages made stay as they are.
 create or replace function public.events_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
   t public.events%rowtype;
   k record;
