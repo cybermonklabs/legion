@@ -680,6 +680,15 @@ func TestMultiLeadDelivery(t *testing.T) {
 
 		writeDiagScript(t, dataProbe, sessionID, myPayload)
 
+		// A server's start removes each file that waits here, and a hook leaves one that is no message.
+		startProbe := filepath.Join(home, "plugins", "data", "codex-envoy-legion", "codex-inbox", sessionID, "waiting", "0-before-the-start.json")
+		if err := os.MkdirAll(filepath.Dir(startProbe), 0o700); err != nil {
+			t.Fatalf("make the inbox before the server's start: %v", err)
+		}
+		if err := os.WriteFile(startProbe, []byte("{}"), 0o600); err != nil {
+			t.Fatalf("write the probe of the server's start: %v", err)
+		}
+
 		rig.start("warmup", "tv-warmup")
 		rig.end("warmup", "completed")
 
@@ -731,6 +740,10 @@ func TestMultiLeadDelivery(t *testing.T) {
 		if chk.owner != nil && chk.standby != nil && chk.owner.pid == chk.standby.pid {
 			t.Errorf("%s: owner and standby have the same pid=%d (must be distinct processes)", name, chk.owner.pid)
 		}
+		testwait.Eventually(t, fmt.Sprintf("%s channel server to empty the inbox at its start (%s, plugin data %s)", name, startProbe, pluginData), func() bool {
+			_, err := os.Lstat(startProbe)
+			return os.IsNotExist(err)
+		})
 
 		controlNonce := randomHex(8)
 
