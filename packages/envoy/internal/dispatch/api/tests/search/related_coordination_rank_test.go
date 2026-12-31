@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -193,7 +196,10 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	started := time.Now()
 	apitest.SeedNearCopyPlanCorpus(t, database, 16)
+	t.Logf("keyword seed wall %s", time.Since(started))
+	captureKeywordProbeRows(t, database)
 	picked := core.RelatedTermsForTest{}
 	quoted := make([]string, 0, 4)
 	for k := range 4 {
@@ -213,6 +219,7 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 			if err != nil {
 				t.Fatalf("run %d of the match: %v", run, err)
 			}
+			captureKeywordProbeMatches(t, database, settings, run, &found)
 			if len(*core.RelatedMatchesIdsForTest(&found)) == 0 {
 				t.Fatalf("run %d of the match found no row, so its plan reads nothing the check could judge", run)
 			}
@@ -234,4 +241,129 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	}
 	generic := matches(t, 1, "set plan_cache_mode = force_generic_plan")[0]
 	apitest.RequireSearchItemsReadByWordProbes(t, "the match on a connection whose cached plans are generic", generic)
+}
+
+func keywordProbeOutput(t *testing.T, name string) *os.File {
+	t.Helper()
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		t.Fatal("the runner did not provide TEST_UNDECLARED_OUTPUTS_DIR")
+	}
+	out, err := os.Create(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func captureKeywordProbeRows(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	queries := []struct {
+		name, sql string
+		rows      int
+	}{
+		{"projects", `select (to_jsonb(p) - 'created_at')::text from projects p order by p.key`, 61},
+		{"issues", `select jsonb_build_array(i.key, i.project_key, i.number, i.title, i.status, i.created_by, i.rank, i.search::text)::text
+			from issues i order by i.key`, 3620},
+		{"artifacts", `select jsonb_build_array(a.project_key, a.slug, a.issue_key, a.name, a.kind, a.is_primary, a.created_by,
+				a.session_id, a.ref_key is not null)::text
+			from artifacts a order by a.project_key, a.slug`, 3620},
+		{"versions", `select jsonb_build_array(a.project_key, a.slug, v.number, v.markdown, v.authors, v.search::text,
+				d.number, d.search::text, d.created_at = v.created_at)::text
+			from artifact_versions v join artifacts a on a.id = v.artifact_id
+			left join document_search d on d.artifact_id = a.id order by a.project_key, a.slug, v.number`, 3620},
+		{"search-items", `select jsonb_build_array(s.kind, case when s.kind = 'document' then a.slug else s.id end,
+				s.project_key, s.issue_key, s.author, s.node_kind,
+				case when s.kind = 'document' then s.node_id = a.ref_key else s.node_id = i.key end,
+				s.written_at = coalesce(d.created_at, i.created_at), s.name, s.text, s.search::text)::text
+			from search_items s left join artifacts a on s.kind = 'document' and a.id::text = s.id
+			left join document_search d on d.artifact_id = a.id left join issues i on i.key = s.issue_key
+			order by s.kind, s.project_key, s.issue_key, a.slug, s.name`, 7240},
+	}
+	for _, q := range queries {
+		out := keywordProbeOutput(t, q.name+".jsonl")
+		rows, err := database.Pool.Query(ctx, q.sql)
+		if err != nil {
+			t.Fatalf("read %s: %v", q.name, err)
+		}
+		count := 0
+		for rows.Next() {
+			var row string
+			if err := rows.Scan(&row); err != nil {
+				rows.Close()
+				t.Fatalf("scan %s: %v", q.name, err)
+			}
+			if _, err := fmt.Fprintln(out, row); err != nil {
+				rows.Close()
+				t.Fatalf("write %s: %v", q.name, err)
+			}
+			count++
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read all %s: %v", q.name, err)
+		}
+		if err := out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if count != q.rows {
+			t.Fatalf("captured %d rows of %s, want %d", count, q.name, q.rows)
+		}
+		t.Logf("captured %d rows of %s", count, q.name)
+	}
+	var pages int
+	if err := database.Pool.QueryRow(ctx, `select pg_relation_size('search_items') / current_setting('block_size')::int`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("7240 search items fill %d heap pages", pages)
+}
+
+func captureKeywordProbeMatches(t *testing.T, database *store.Store, settings []string, run int, found *core.RelatedMatchesForTest) {
+	t.Helper()
+	ids := *core.RelatedMatchesIdsForTest(found)
+	kinds := *core.RelatedMatchesKindsForTest(found)
+	ranks := *core.RelatedMatchesRanksForTest(found)
+	rows, err := database.Pool.Query(context.Background(), `select id::text, slug from artifacts`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slugs := map[string]string{}
+	for rows.Next() {
+		var id, slug string
+		if err := rows.Scan(&id, &slug); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		slugs[id] = slug
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	tokens := make([]string, 0, len(ids))
+	for i, id := range ids {
+		if kinds[i] == "document" {
+			slug, found := slugs[id]
+			if !found {
+				t.Fatalf("no artifact slug for result %s", id)
+			}
+			id = slug
+		}
+		tokens = append(tokens, fmt.Sprintf("%s\t%s\t%016x", kinds[i], id, math.Float64bits(ranks[i])))
+	}
+	slices.Sort(tokens)
+	mode := "ordinary"
+	if len(settings) != 0 {
+		mode = "control"
+		if strings.Contains(settings[0], "force_generic_plan") {
+			mode = "generic"
+		}
+	}
+	out := keywordProbeOutput(t, fmt.Sprintf("matches-%s-%d.txt", mode, run))
+	if _, err := fmt.Fprintln(out, strings.Join(tokens, "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("captured %d matching ranks for %s run %d", len(tokens), mode, run)
 }
