@@ -7437,6 +7437,9 @@
             "transforms": [
               {
                 "acceptsByteString": true
+              },
+              {
+                "acceptsByteString": true
               }
             ],
             "type": "kubernetes:helm.sh/v4:Chart",
@@ -7718,6 +7721,8 @@
       ],
       "shape": "clustered-hub",
       "state": {
+        "accounts": "none",
+        "fileConfigMapName": "example-nats-config",
         "podSelector": {
           "app.kubernetes.io/component": "nats",
           "app.kubernetes.io/instance": "example-nats",
@@ -8939,6 +8944,9 @@
             "transforms": [
               {
                 "acceptsByteString": true
+              },
+              {
+                "acceptsByteString": true
               }
             ],
             "type": "kubernetes:helm.sh/v4:Chart",
@@ -9425,6 +9433,8 @@
       ],
       "shape": "clustered-hub-with-tailnet",
       "state": {
+        "accounts": "none",
+        "fileConfigMapName": "example-nats-config",
         "podSelector": {
           "app.kubernetes.io/component": "nats",
           "app.kubernetes.io/instance": "example-nats",
@@ -11311,6 +11321,9 @@
             "transforms": [
               {
                 "acceptsByteString": true
+              },
+              {
+                "acceptsByteString": true
               }
             ],
             "type": "kubernetes:helm.sh/v4:Chart",
@@ -11797,6 +11810,8 @@
       ],
       "shape": "clustered-hub-with-tailnet-identity",
       "state": {
+        "accounts": "none",
+        "fileConfigMapName": "example-nats-config",
         "podSelector": {
           "app.kubernetes.io/component": "nats",
           "app.kubernetes.io/instance": "example-nats",

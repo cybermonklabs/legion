@@ -1118,10 +1118,11 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(database, client, events.NewBroker())
+	markB := storetest.NewRunningStatements(`read_owed_at = coalesce(read_owed_at, now()), read_marks = read_marks + 1`)
+	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(storetest.TracedStore(t, database, markB), client, events.NewBroker())
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
-	held := make(chan int64, 1)
+	held := make(chan pgx.Tx, 1)
 	release := make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(letGo)
@@ -1129,11 +1130,7 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	for _, process := range []*Importer{a, b} {
 		process.afterSourcesLocked = func(tx pgx.Tx) {
 			if locks.Add(1) == 1 {
-				var pid int64
-				if err := tx.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-					t.Errorf("read the backend of A's projection: %v", err)
-				}
-				held <- pid
+				held <- tx
 			}
 			<-release
 		}
@@ -1142,14 +1139,12 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	answeredA := syncInBackground(a)
 	holder := testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
 	answeredB := syncInBackground(b)
-	testwait.Eventually(t, "process B's sync to wait on the source row A's projection holds", func() bool {
-		var waiting bool
-		err := database.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity
-			               where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)))
-		`, holder).Scan(&waiting)
-		return err == nil && waiting
-	})
+	pid, early, answered := storetest.WaitForRunningQueuedBehind(t, holder, markB, answeredB)
+	if answered {
+		t.Fatalf("process B's sync answered %+v (err %v) while A held the source lock; want B's mark queued",
+			early.source, early.err)
+	}
+	t.Logf("process B's mark backend %d queued behind A's source lock", pid)
 	if got := locks.Load(); got != 1 {
 		t.Fatalf("%d projections reached the lock of the source rows while A held the source's claim; want 1, A's, with B waiting on A's store", got)
 	}
