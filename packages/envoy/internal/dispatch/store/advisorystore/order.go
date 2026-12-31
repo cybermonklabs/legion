@@ -437,7 +437,11 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
-// link-read lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add
+// repository's default-branch lock, shared, and then its link-read lock, before any owner lock
+// (delivery.UpsertPullRequestHead), as the walk of stored merged pull requests takes its
+// repositories' and then its pull requests' (delivery.AttributePullRequests), and a write of a
+// repository's default branch takes that lock exclusive before the owner locks of the finalized
+// pull requests it corrects (delivery.RefreshRepositoryBranches); the lens catalogue's add
 // takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
 // owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
 // take it, shared, and the fill's batch, a move of a project's vectors, which holds the partition
@@ -474,9 +478,11 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (goingrun). A run's reversal takes its reviewed writes' lock
 // (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its deploy,
 // dependency, rank and owner locks; an approved call holds it in a separate guard transaction
-// around its canonical write route (api.callApprovedRow). A deploy write takes its program's
-// lock first in its own transaction (delivery.RecordDeploy, delivery.RecordProductionDeploys);
-// a close takes it after a reversal's reviewed writes' lock. An issue's PATCH of a status or a
+// around its canonical write route (api.callApprovedRow). A deploy write takes its repository's
+// program set, shared, and then its program's lock, first in its own transaction
+// (delivery.RecordDeploy, delivery.RecordProductionDeploys); a close takes the program set
+// exclusive, or the locks of the programs it checks shared, after a reversal's reviewed writes'
+// lock (delivery.LockCheckedDeploys). An issue's PATCH of a status or a
 // parent takes its project's proven-sessions lock, shared, after a reversal's reviewed writes'
 // lock, and a write of the setting takes it exclusive first in its transaction
 // (api.lockProvenSessions). An issue's create
@@ -495,6 +501,7 @@ var Order = []string{
 	GoingAgent.Name,
 	GoingRuns.Name,
 	GoingPlanWrites.Name,
+	DeployProgramSet.Name,
 	DeployProgram.Name,
 	ProvenSessions.Name,
 	ExternalLink.Name,
@@ -507,6 +514,7 @@ var Order = []string{
 	GroupOwner.Name,
 	ProjectArtifacts.Name,
 	AgentArtifacts.Name,
+	RepositoryDefaultBranch.Name,
 	PullRequestLinkRead.Name,
 	OwnerArtifact.Name,
 	OwnerIssue.Name,
@@ -521,6 +529,7 @@ var Order = []string{
 	PriorityRank.Name,
 	SlackChannels.Name,
 	SessionOwner.Name,
+	SessionTie.Name,
 	TestHook.Name,
 	StoretestTemplateHold.Name,
 	StoretestTemplateBuild.Name,
