@@ -1535,6 +1535,8 @@ fn a_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_it() {
         project.hands_out = true;
         ["in", path].iter().for_each(|path| project.scratch.write(path, "1\n"));
         std::thread::sleep(Duration::from_millis(60));
+        // Why the unit started, for the last check.
+        let starts = std::cell::RefCell::new(Vec::new());
         // Gives what the unit read, where it ran.
         let run = |changes: bool| {
             let _ = fs::remove_dir_all(project.scratch.path("memory"));
@@ -1558,9 +1560,12 @@ fn a_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_it() {
                         project.scratch.write(&format!("memory/{done}"), "");
                     }
                 });
-                let ran = project.ran();
+                let ends = project.run();
                 is_over.store(true, std::sync::atomic::Ordering::Relaxed);
-                let has_run = ran.iter().any(|unit| unit == "twice");
+                let has_run = ends["twice"].starts_with("ran");
+                if has_run {
+                    starts.borrow_mut().push(ends["twice"].clone());
+                }
                 has_run.then(|| project.records("twice")[0]["outputs"].to_string())
             })
         };
@@ -1568,8 +1573,13 @@ fn a_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_it() {
             |found: Option<String>, what: &str| found.is_some_and(|found| found.contains(&format!("\"{what}\"")));
         assert!(read(run(true), "1\\n2\\n"), "{how}: it did not read both, so this shows nothing");
         assert!(read(run(false), "1\\n1\\n"), "{how}: it read something else in between");
+        starts.borrow_mut().clear();
+        // On a busy machine the unit's own write can come more than a tick after the call that opened the file. Nobody can tell it from
+        // somebody else's then, and the unit runs once more. So it comes to rest, though not always at once.
+        let tries = if writes.is_empty() { 1 } else { 5 };
+        let rests = (0..tries).any(|_| run(false).is_none());
         // Where only the plug-in answers for the file, nobody saw what the unit read of it.
-        assert_eq!(run(false).is_none(), *path == "in", "{how}: nothing changed");
+        assert_eq!(rests, *path == "in", "{how}: nothing changed, and it started: {:?}", starts.borrow());
     }
 }
 
