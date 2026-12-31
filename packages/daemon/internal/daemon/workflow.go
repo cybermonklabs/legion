@@ -103,6 +103,7 @@ type workflowRuntime struct {
 	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
 	finalsWaitBegan                                         func(agents []claim.Token)
 	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
+	beforeAdmissionMove                                     func(ctx context.Context, issue, operation string) error
 	pauses                                                  *projectPause
 	limits                                                  supervise.Limits
 	dropConsumedEvent                                       func(intake.Fact) bool
