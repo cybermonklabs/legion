@@ -560,12 +560,7 @@ func (s *Store) PauseFetches(t testing.TB, name string) (resume func()) {
 		t.Fatalf("stop the fetches of %s: it has no replicated table of events", name)
 	}
 	t.Logf("stopped the fetches of %s's %d replicated tables of events: %v", name, len(stopped), stopped)
-	return func() {
-		t.Helper()
-		if err := start(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	return func() {}
 }
 
 func (s *Store) server(t testing.TB, name string) Server {
