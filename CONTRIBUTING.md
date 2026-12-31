@@ -36,8 +36,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A rerun of all jobs tests the head merged into the target branch's current tip, unless that merge conflicts or changes `.github/workflows/ci.yaml`, whose first-attempt copy a rerun runs; `prepare-packages` names the merge it tests, and after a `ci.yaml` change it says to push a new head.
   The `ci` job reads earlier test results in the same run.
   Fix a failed test before rerunning on the same inputs.
-  If an earlier job's result or a failed test's inputs cannot be checked, `ci` reports `UNKNOWN`.
-  To replace an unreadable earlier result, start a new run by pushing a commit or by closing and reopening the pull request.
+  If GitHub cancelled the test step or lost its runner, `ci` warns about an incomplete result and still counts any recorded test failures.
+  When a rerun tests a newer merge, `ci` reports removed targets and compares the inputs of the remaining failed tests.
+  If a completed test step lost its result, or a failed test's inputs cannot be checked, `ci` reports `UNKNOWN`.
 
 - A push to a pull request cancels the first attempt of `ci` on the head it replaced, also when the new head conflicts with the base and GitHub starts no run for it.
   A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.

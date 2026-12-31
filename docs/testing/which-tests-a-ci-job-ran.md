@@ -141,11 +141,7 @@ Changing an unrelated row can still make bazel-diff select the test, but Bazel c
 The fixed system path and `LEGION_PLATFORM` identify permitted host programs for cacheable host tests.
 Declared tools enter the key through their runfiles.
 
-On a re-run, `ci` reads the test records from earlier job logs, including jobs GitHub kept from an earlier attempt.
-A failed test from an earlier attempt of the same run still fails `ci` when its inputs have stayed the same.
-When a full re-run uses a newer merge, `ci` compares the failed test's inputs across the two merges.
-An unreadable result or input comparison fails as `UNKNOWN`.
-To replace an unreadable earlier result, start a new run by pushing a commit or by closing and reopening the pull request.
+See [the rerun behavior in the contributing guide](../../CONTRIBUTING.md#pull-requests-and-merging) for how `ci` reads earlier attempts and handles interrupted results.
 
 To rerun particular targets from the checked-out commit without using cached test results:
 

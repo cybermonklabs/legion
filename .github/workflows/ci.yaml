@@ -120,7 +120,7 @@ jobs:
           expected=skipped
           if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
           if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
-            echo '::error::The plan or a required job failed. Fix test failures or start a new run after a runner error.'
+            echo '::error::The plan or a required job failed. Fix test failures or rerun all jobs after a runner error.'
             exit 1
           fi
 
@@ -872,7 +872,7 @@ jobs:
             elif [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then
               cp "$selected" "$BEP_DIR/required-targets.txt"
               if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT != success ]]; then
-                echo '::error::The selection or a required part failed. Fix test failures or start a new run after a runner error.'
+                echo '::error::The selection or a required part failed. Fix test failures or rerun all jobs after a runner error.'
                 exit 1
               fi
               if ! python3 -I "$router" check > "$RUNNER_TEMP/checked-parts"; then

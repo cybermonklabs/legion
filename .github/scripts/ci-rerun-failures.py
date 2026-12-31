@@ -36,6 +36,10 @@ class Unreadable(Exception):
     pass
 
 
+class UnusableTestEvidence(Unreadable):
+    pass
+
+
 class GitHubClient:
     def __init__(self, api_url, token, repository='', api_open=None, plain_open=None):
         self.api_url = api_url.rstrip('/')
@@ -157,10 +161,11 @@ def mark(record_id, directory, head, base, out):
 
 
 def markers(text):
-    """The marker objects in a job log, and the count of marker lines that do not parse."""
-    found, malformed = [], 0
-    for line in text.splitlines():
-        line = line.lstrip('\ufeff').rstrip('\r')
+    """The complete markers, malformed line count, and whether the last marker is torn."""
+    found, malformed, torn = [], 0, False
+    lines = text.splitlines(keepends=True)
+    for number, raw in enumerate(lines):
+        line = raw.lstrip('\ufeff').rstrip('\r\n')
         stamp = STAMP.match(line)
         if stamp:
             line = line[stamp.end():]
@@ -169,13 +174,16 @@ def markers(text):
         try:
             fields = json.loads(line[len(MARK) + 1:])
         except ValueError:
-            malformed += 1
+            if number == len(lines) - 1 and not raw.endswith(('\r', '\n')):
+                torn = True
+            else:
+                malformed += 1
             continue
         if not isinstance(fields, dict) or not isinstance(fields.get('run_id'), str):
             malformed += 1
             continue
         found.append(fields)
-    return found, malformed
+    return found, malformed, torn
 
 
 class JobRecord(NamedTuple):
@@ -185,27 +193,47 @@ class JobRecord(NamedTuple):
     base: str
     failed: dict
     error: str | None
+    partial: bool = False
+
+
+class LogProblem(NamedTuple):
+    message: str
+    has_test_evidence: bool
+
+
+def completes(previous, record):
+    return (previous.partial and not record.partial and previous.head == record.head and previous.base == record.base
+            and previous.failed.items() <= record.failed.items())
 
 
 def job_failures(text, repository, run, earlier):
-    found, malformed = markers(text)
+    found, malformed, torn = markers(text)
     if malformed:
-        raise Unreadable(f'{malformed} marker lines do not parse')
+        raise UnusableTestEvidence(f'{malformed} marker lines do not parse')
     prefix = f'{repository}/{run}/'
     found = [fields for fields in found if fields['run_id'].startswith(prefix)]
+    has_test_evidence = any(fields.get('kind') == 'test' or
+                            (type(fields.get('tests')) is int and fields['tests'] > 0)
+                            for fields in found)
+    unreadable = UnusableTestEvidence if has_test_evidence else Unreadable
     ends = [fields for fields in found if fields.get('kind') == 'end']
-    if len(ends) != 1:
-        raise Unreadable(f'{len(ends)} end lines, expected one')
-    end = ends[0]
-    run_id, head, base = end.get('run_id'), end.get('head'), end.get('base')
+    if len(ends) > 1 or not found:
+        if torn and not found:
+            raise unreadable('the log ended inside a marker')
+        raise unreadable(f'{len(ends)} end lines, expected one')
+    end = ends[0] if ends else None
+    identity = end or found[0]
+    run_id, head, base = identity.get('run_id'), identity.get('head'), identity.get('base')
     recorded_attempt = record_attempt(run_id, repository, run)
     if not recorded_attempt or recorded_attempt > earlier or not valid_sha(head) or not valid_sha(base):
-        raise Unreadable('the log does not identify a tested merge of this or an earlier attempt')
-    count, error = end.get('tests'), end.get('error')
-    if type(count) is not int or count != len(found) - 1 or 'error' not in end or (
-        error is not None and not isinstance(error, str)
-    ):
-        raise Unreadable('the end marker does not match the test lines or report state')
+        raise unreadable('the log does not identify a tested merge of this or an earlier attempt')
+    error = 'the log ended after a test result without an end marker'
+    if end is not None:
+        count, error = end.get('tests'), end.get('error')
+        if type(count) is not int or count != len(found) - 1 or 'error' not in end or (
+            error is not None and not isinstance(error, str)
+        ):
+            raise unreadable('the end marker does not match the test lines or report state')
     failed = {}
     for fields in found:
         if fields is end:
@@ -213,9 +241,11 @@ def job_failures(text, repository, run, earlier):
         label, status = fields.get('label'), fields.get('status')
         if (fields.get('kind') != 'test' or (fields.get('run_id'), fields.get('head'), fields.get('base')) !=
                 (run_id, head, base) or not isinstance(label, str) or status not in TEST_FAILURES or label in failed):
-            raise Unreadable('a test marker does not match its end marker or repeats a test')
+            raise unreadable('a test marker does not match the log identity or repeats a test')
         failed[label] = status
-    return JobRecord(run_id, recorded_attempt, head, base, failed, error)
+    if torn:
+        error = 'the log ended inside a marker'
+    return JobRecord(run_id, recorded_attempt, head, base, failed, error, partial=end is None or torn)
 
 
 def list_jobs(client, repository, run, attempt):
@@ -238,6 +268,10 @@ def testing_step(job):
     if job.get('conclusion') == 'skipped':
         return None
     steps = job.get('steps')
+    if job.get('conclusion') == 'cancelled' and steps == []:
+        runner_id = job.get('runner_id', -1)
+        if runner_id is None or (type(runner_id) is int and runner_id == 0):
+            return None
     if not isinstance(steps, list):
         steps = []
     matching = [step for step in steps if isinstance(step, dict) and step.get('name') == TESTS_STEP]
@@ -245,8 +279,10 @@ def testing_step(job):
         conclusion = matching[0].get('conclusion')
         if conclusion == 'skipped':
             return None
+        if conclusion is None:
+            return 'cancelled'
         if not isinstance(conclusion, str) or not conclusion:
-            raise Unreadable('Build and test has no conclusion')
+            raise Unreadable('Build and test has an invalid conclusion')
         return conclusion
     name = job.get('name')
     short_name = name.rsplit(' / ', 1)[-1] if isinstance(name, str) else ''
@@ -288,6 +324,7 @@ def prior_results(repository, run, attempt, client):
     results = {}
     logs = {}
     reused = {earlier: set() for earlier in unknown}
+    warnings = {earlier: [] for earlier in unknown}
     for earlier in unknown:
         try:
             listed = list_jobs(client, repository, run, earlier)
@@ -301,33 +338,51 @@ def prior_results(repository, run, attempt, client):
             job_id = job['id']
             label = f'job {job.get("name")!r} ({job_id})'
             try:
-                if testing_step(job) is None:
+                conclusion = testing_step(job)
+                if conclusion is None:
                     continue
                 if job_id not in logs:
                     try:
                         logs[job_id] = job_failures(client.log(job_id).decode('utf-8', 'replace'),
                                                     repository, run, attempt - 1)
                     except (Unreadable, OSError, ValueError) as error:
-                        logs[job_id] = str(error)
+                        logs[job_id] = LogProblem(str(error), isinstance(error, UnusableTestEvidence))
                 record = logs[job_id]
-                if isinstance(record, str):
-                    raise Unreadable(record)
+                if isinstance(record, LogProblem):
+                    if conclusion == 'cancelled' and not record.has_test_evidence:
+                        warnings[earlier].append(f'{label}: {record.message}')
+                        continue
+                    raise Unreadable(record.message)
+                mismatch = None
                 if record.attempt > earlier:
-                    raise Unreadable('the log belongs to a later attempt')
-                if not matches_job(record, job.get('name')):
-                    raise Unreadable('the log belongs to a different job')
-                # A kept job can have a new ID. Its log identifies the original execution.
-                if record.run_id in results and results[record.run_id] != record:
-                    raise Unreadable('two logs for one execution disagree')
+                    mismatch = 'the log belongs to a later attempt'
+                elif not matches_job(record, job.get('name')):
+                    mismatch = 'the log belongs to a different job'
+                if mismatch is not None:
+                    if conclusion == 'cancelled' and not record.failed:
+                        warnings[earlier].append(f'{label}: {mismatch}')
+                        continue
+                    raise Unreadable(mismatch)
+                if conclusion == 'cancelled' and (record.error is not None or not record.failed):
+                    detail = record.error or 'no failed test was recorded'
+                    warning = f'{record.run_id}: {detail}'
+                    if warning not in warnings[record.attempt]:
+                        warnings[record.attempt].append(warning)
+                    record = record._replace(error=None)
+                previous = results.get(record.run_id)
+                if previous is not None and previous != record and not completes(previous, record):
+                    if not completes(record, previous):
+                        raise Unreadable('two logs for one execution disagree')
+                    record = previous
                 results[record.run_id] = record
                 if record.attempt < earlier:
                     reused[earlier].add(record.run_id)
             except (Unreadable, OSError, ValueError) as error:
                 unknown[earlier].append(f'{label}: {error}')
-    return results, unknown, reused
+    return results, unknown, reused, warnings
 
 
-def compare_failures(records, head, compare):
+def compare_failures(records, head, compare, out):
     labels_by_merge = {}
     for record in records:
         if record.head != head and record.failed:
@@ -336,7 +391,9 @@ def compare_failures(records, head, compare):
     for (previous, base), labels in labels_by_merge.items():
         try:
             changed[previous, base] = compare(previous, base, labels) if compare else {}
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            detail = ' '.join(str(error).splitlines())
+            print(f'::warning::Could not compare {previous} with {head}. {detail}', file=out)
             changed[previous, base] = {}
     return changed
 
@@ -345,11 +402,14 @@ def judge(repository, run, attempt, history, current, out, *, head, compare):
     if not valid_sha(head):
         print('::error::UNKNOWN: this job did not identify its tested merge.', file=out)
         return 1
-    results, unknown, reused = history
-    changed = compare_failures(results.values(), head, compare)
+    results, unknown, reused, warnings = history
+    changed = compare_failures(results.values(), head, compare, out)
     now = statuses_now(current, repository, run, attempt, head)
     failed = False
     for earlier, errors in unknown.items():
+        for warning in warnings[earlier]:
+            detail = ' '.join(warning.splitlines())
+            print(f'::warning::Build and test stopped in attempt {earlier}: {detail}.', file=out)
         records = [record for record in results.values() if record.attempt == earlier]
         reported = set()
         for record in records:
@@ -361,6 +421,9 @@ def judge(repository, run, attempt, history, current, out, *, head, compare):
                 reported.add((name, record.head))
                 if record.head != head:
                     result = changed[record.head, record.base].get(name)
+                    if result == 'gone':
+                        print(f'{name} failed in attempt {earlier} ({status}). It is gone from the tested merge {head}.', file=out)
+                        continue
                     if result is True:
                         print(f'{name} failed in attempt {earlier} ({status}). Its inputs changed in {head}.', file=out)
                         continue
@@ -385,20 +448,20 @@ def judge(repository, run, attempt, history, current, out, *, head, compare):
                 print(f'Attempt {earlier} recorded no failed test ({count} job log{"" if count == 1 else "s"} read).', file=out)
             elif reused[earlier]:
                 print(f'Attempt {earlier} reused {len(reused[earlier])} earlier job logs.', file=out)
-            else:
+            elif not warnings[earlier]:
                 print(f'No Build and test step ran in attempt {earlier}.', file=out)
     if failed:
         print('Fix the recorded test failures before re-running with the same test inputs.', file=out)
     if any(unknown.values()):
-        print('To replace unreadable earlier results, start a new run by pushing a commit or reopening the pull request.',
-              file=out)
+        print('A new workflow run can replace unreadable earlier results.', file=out)
     return 1 if failed or any(unknown.values()) else 0
 
 
 def write_history(path, repository, run, attempt, client):
-    results, unknown, reused = prior_results(repository, run, attempt, client)
+    results, unknown, reused, warnings = prior_results(repository, run, attempt, client)
     report = dict(repository=repository, run=run, attempt=attempt,
                   results=[record._asdict() for record in results.values()], unknown=unknown,
+                  warnings=warnings,
                   reused={number: sorted(ids) for number, ids in reused.items()})
     path.write_text(json.dumps(report), encoding='utf-8')
 
@@ -410,7 +473,8 @@ def read_history(path, repository, run, attempt):
     records = [JobRecord(**record) for record in report['results']]
     unknown = {earlier: report['unknown'][str(earlier)] for earlier in range(1, attempt)}
     reused = {earlier: report['reused'][str(earlier)] for earlier in unknown}
-    return {record.run_id: record for record in records}, unknown, reused
+    warnings = {earlier: report['warnings'][str(earlier)] for earlier in unknown}
+    return {record.run_id: record for record in records}, unknown, reused, warnings
 
 
 def main(argv=None, out=sys.stdout):
