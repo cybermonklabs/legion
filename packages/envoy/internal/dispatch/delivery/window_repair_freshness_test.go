@@ -1249,8 +1249,9 @@ func TestARepairThatFirstFindsTheCodeOwnersRuleOwesTheFile(t *testing.T) {
 // A push that Dispatch applies to the default branch while a pass reads the repository leaves the
 // pass's read of the CODEOWNERS file counted where the push says it does not touch the file: the
 // file at the tip GitHub answered is then the file at the tip the push stored, so the pass stores it
-// for that tip and renews read_at. A raced pass whose read GitHub refuses keeps that file and leaves
-// read_at. A push that may change the file, one that touches it or one that does not say, makes a
+// for the tip GitHub answered and renews read_at. A raced pass whose read GitHub refuses keeps that
+// file and leaves read_at.
+// A push that may change the file, one that touches it or one that does not say, makes a
 // pass that read the file leave read_at, and the next pass asks again. A push to the default branch
 // makes the next pass a complete read, the long one, so where commits land as often as passes run,
 // passes that counted no read with any push in them would leave read_at behind
@@ -1290,13 +1291,17 @@ func TestAPushDuringAPassLeavesReadAtOnlyWhereItMayChangeTheCodeOwnersFile(t *te
 				t.Fatalf("the first complete read: %v", err)
 			}
 			last, _ := windowReadAt(t, ctx, r.pool)
-			tip, readPasses := "base", 0
+			tip, readPasses, storedTag := "base", 0, ""
 			for i := 2; i <= 7; i++ {
 				from, next := tip, fmt.Sprintf("base-%d", i)
 				if !row.raced {
 					push(from, next)
 				}
 				var once sync.Once
+				answered := next
+				if row.raced {
+					answered = from
+				}
 				g.mu.Lock()
 				g.base, g.slowQuery = next, nil
 				if row.raced {
@@ -1330,9 +1335,10 @@ func TestAPushDuringAPassLeavesReadAtOnlyWhereItMayChangeTheCodeOwnersFile(t *te
 					if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_code_owners where repo = 'acme/widgets'`).Scan(&storedFor); err != nil {
 						t.Fatal(err)
 					}
-					if row.renews && storedFor != next {
-						t.Errorf("the pass with main pushed to %s stored the CODEOWNERS file for %s; want it for the stored tip %s", next, storedFor, next)
+					if row.renews && storedFor != answered {
+						t.Errorf("the pass with main pushed to %s stored the CODEOWNERS file for %s; want it for %s, the tip GitHub answered", next, storedFor, answered)
 					}
+					storedTag = storedFor
 				}
 				switch readAt, _ := windowReadAt(t, ctx, r.pool); {
 				case row.renews && !readAt.After(last):
@@ -1367,9 +1373,9 @@ func TestAPushDuringAPassLeavesReadAtOnlyWhereItMayChangeTheCodeOwnersFile(t *te
 					t.Fatal(err)
 				}
 				readAt, _ := windowReadAt(t, ctx, r.pool)
-				if storedFor != tip || content != "skills/ @sjawhar\n" || unread != "" || readAt.After(last) {
+				if storedFor != storedTag || content != "skills/ @sjawhar\n" || unread != "" || readAt.After(last) {
 					t.Errorf("after the raced pass whose read GitHub refused, the stored file is %q for %s, unread %q, and read_at %s (was %s); want the file of %s kept and read_at left",
-						content, storedFor, unread, readAt, last, tip)
+						content, storedFor, unread, readAt, last, storedTag)
 				}
 				tip = "base-8"
 			}
