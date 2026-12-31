@@ -78,6 +78,7 @@ func TestUpdateIndexRefusesAfterLostCreate(t *testing.T) {
 					t.Fatalf("UpdateIndex did not refuse after its create lost: err=%v requests=%v statuses=%v edits=%v live=%d, want live %d",
 						err, requests, actualStatuses, editedEntries, live, wantLive)
 				}
+				checkIndexCreateLost(t, err, objectTestBucket, name)
 				t.Logf("UpdateIndex refused after its create lost: statuses=%v requests=%v err=%v", actualStatuses, requests, err)
 				return
 			}

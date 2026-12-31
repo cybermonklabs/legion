@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -632,8 +633,9 @@ func TestPublicationSourcesRevisionRaceThenEqualAndDelayedList(t *testing.T) {
 }
 
 // Ruling 208: initialize-index creates an absent index with a create-only write. When another writer
-// creates the index between the Job's first read and that write, the Job refuses with the HTTP 412,
-// keeps that index unchanged, and a rerun accepts it.
+// creates the index between the Job's first read and that write, the Job refuses with
+// ErrIndexCreateLost, which wraps the HTTP 412, keeps that index unchanged, and a rerun accepts it.
+// Neither the refusal's text nor the run's reason holds the storage client's error text.
 func TestIndexInitializationCreatesEmptyOrKeepsConcurrentHistory(t *testing.T) {
 	for _, concurrentHistory := range []bool{false, true} {
 		name := "empty"
@@ -656,15 +658,41 @@ func TestIndexInitializationCreatesEmptyOrKeepsConcurrentHistory(t *testing.T) {
 				})
 			}
 
-			backend := jobStorage{store: store, request: Request{
+			const region = "us-west1"
+			request := Request{
 				Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
-			}, stderr: io.Discard}
-			ops := backend.operations(jobspec.Kind("initialize-index"), "", "", "")
-			err := ops.maintain(t.Context(), publicationWest)
+				Buckets: codegraphbases.BucketPair{region: publicationWest},
+			}
+			ops := jobStorage{store: store, request: request, stderr: io.Discard}.operations(jobspec.InitializeIndex, "", "", "")
+			initialize := func() (*buildJob, error) {
+				job := &buildJob{kind: jobspec.InitializeIndex, request: request, now: fake.now,
+					result: &codegraphbases.RunResult{Buckets: map[string]codegraphbases.BucketResult{}}}
+				return job, job.run(t.Context(), ops)
+			}
+			job, err := initialize()
 			if concurrentHistory {
 				var lost *googleapi.Error
-				if !errors.As(err, &lost) || lost.Code != http.StatusPreconditionFailed || !strings.Contains(err.Error(), publicationWest) {
-					t.Errorf("initialize-index after another writer created the index = %v, want a refusal in %s that wraps the HTTP 412", err, publicationWest)
+				if !errors.Is(err, codegraphbases.ErrIndexCreateLost) || !errors.As(err, &lost) || lost.Code != http.StatusPreconditionFailed {
+					t.Errorf("initialize-index after another writer created the index = %v, want ErrIndexCreateLost wrapping the HTTP %d", err, http.StatusPreconditionFailed)
+				}
+				leaks := []string{"googleapi", strconv.Itoa(http.StatusPreconditionFailed)}
+				if lost != nil && lost.Message != "" {
+					leaks = append(leaks, lost.Message)
+				}
+				for source, text := range map[string]string{"error": fmt.Sprint(err), "run reason": job.result.Reason} {
+					for _, leak := range leaks {
+						if strings.Contains(text, leak) {
+							t.Errorf("initialize-index %s %q holds %q from the storage error", source, text, leak)
+						}
+					}
+					for _, want := range []string{"gs://" + publicationWest + "/" + key, "another writer"} {
+						if !strings.Contains(text, want) {
+							t.Errorf("initialize-index %s %q does not hold %q", source, text, want)
+						}
+					}
+				}
+				if got := job.result.Buckets[region].Result; got != "upload" {
+					t.Errorf("initialize-index bucket result after the lost create = %q, want upload", got)
 				}
 				observed, _ := fake.object(publicationWest, key)
 				if observed.generation != history.generation || !bytes.Equal(observed.body, history.body) ||
@@ -675,11 +703,11 @@ func TestIndexInitializationCreatesEmptyOrKeepsConcurrentHistory(t *testing.T) {
 				if t.Failed() {
 					return
 				}
-				if err := ops.maintain(t.Context(), publicationWest); err != nil {
+				if _, err := initialize(); err != nil {
 					t.Fatalf("initialize-index rerun after the lost create: %v", err)
 				}
-			} else if err != nil {
-				t.Fatal(err)
+			} else if err != nil || job.result.Buckets[region].Result != "ok" {
+				t.Fatalf("initialize-index of an absent index = %v, bucket result %q", err, job.result.Buckets[region].Result)
 			}
 			index, version, err := store.ReadIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine.Hash)
 			if err != nil || version <= 0 {

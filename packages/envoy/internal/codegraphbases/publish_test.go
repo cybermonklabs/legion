@@ -811,11 +811,7 @@ func TestInitializeIndexCreatesOnlyAnAbsentIndex(t *testing.T) {
 					t.Fatalf("InitializeIndex beside an existing index = %v, writes %v, %d versions, live %s; want success, no write and that index alone", err, got.uploads, got.versions, got.live)
 				}
 			case tc.winner:
-				var lost *googleapi.Error
-				if !errors.As(err, &lost) || lost.Code != http.StatusPreconditionFailed ||
-					!strings.Contains(err.Error(), objectTestBucket) || !strings.Contains(err.Error(), "another writer") {
-					t.Errorf("InitializeIndex after another writer created the index = %v, want a refusal in %s that wraps the HTTP 412", err, objectTestBucket)
-				}
+				checkIndexCreateLost(t, err, objectTestBucket, indexName)
 				if !slices.Equal(got.uploads, []storageTestRequest{create}) || got.requests[len(got.requests)-1] != create {
 					t.Errorf("InitializeIndex sent %v, want one create-only write of %s and no request after it", got.requests, indexName)
 				}
@@ -874,11 +870,7 @@ func TestInitializeIndexTwoFirstSeedersLeaveOneIndex(t *testing.T) {
 	if secondErr != nil {
 		t.Errorf("second seeder, whose create landed first: %v", secondErr)
 	}
-	var lost *googleapi.Error
-	if !errors.As(firstErr, &lost) || lost.Code != http.StatusPreconditionFailed ||
-		!strings.Contains(firstErr.Error(), objectTestBucket) || !strings.Contains(firstErr.Error(), "another writer") {
-		t.Errorf("first seeder, whose create lost = %v, want a refusal in %s that wraps the HTTP 412", firstErr, objectTestBucket)
-	}
+	checkIndexCreateLost(t, firstErr, objectTestBucket, indexName)
 	create := storageTestRequest{"upload", indexName, "0"}
 	history := fake.history()
 	var uploads []storageTestRequest
@@ -899,6 +891,33 @@ func TestInitializeIndexTwoFirstSeedersLeaveOneIndex(t *testing.T) {
 	index, err := store.ReadIndexForEngine(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
 	if err != nil || len(index.Entries) != 0 || len(index.Withdrawn) != 0 || len(index.Retired) != 0 {
 		t.Errorf("index after the race = %+v, %v, want the empty index of the engine", index, err)
+	}
+}
+
+func checkIndexCreateLost(t *testing.T, err error, bucket, object string, advice ...string) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("lost create of gs://%s/%s returned no error", bucket, object)
+		return
+	}
+	if !errors.Is(err, ErrIndexCreateLost) {
+		t.Errorf("lost create of gs://%s/%s = %v, want ErrIndexCreateLost", bucket, object, err)
+	}
+	var lost *googleapi.Error
+	if !errors.As(err, &lost) || lost.Code != http.StatusPreconditionFailed {
+		t.Errorf("lost create of gs://%s/%s = %v, want it to wrap the HTTP %d", bucket, object, err, http.StatusPreconditionFailed)
+		return
+	}
+	text := err.Error()
+	for _, leak := range []string{"googleapi", lost.Message, strconv.Itoa(lost.Code)} {
+		if leak != "" && strings.Contains(text, leak) {
+			t.Errorf("lost create text %q holds %q from the storage error", text, leak)
+		}
+	}
+	for _, want := range append([]string{"gs://" + bucket + "/" + object, "another writer"}, advice...) {
+		if !strings.Contains(text, want) {
+			t.Errorf("lost create text %q does not hold %q", text, want)
+		}
 	}
 }
 

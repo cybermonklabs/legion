@@ -17,7 +17,6 @@ import (
 	"testing"
 
 	"cloud.google.com/go/storage"
-	"google.golang.org/api/googleapi"
 )
 
 const fixtureTestRegion = "example"
@@ -540,10 +539,7 @@ func TestPublishFixtureRefusesCreateLostToConcurrentFirstSeed(t *testing.T) {
 					t.Errorf("second seeder made index request %+v after its create", request)
 				}
 			}
-			var apiErr *googleapi.Error
-			if loserErr == nil || !errors.As(loserErr, &apiErr) || apiErr.Code != http.StatusPreconditionFailed || !strings.Contains(loserErr.Error(), objectTestBucket) {
-				t.Errorf("second seeder = %+v, %v; want a refusal of %s that carries the precondition failure of its create", loser, loserErr, objectTestBucket)
-			}
+			checkIndexCreateLost(t, loserErr, objectTestBucket, indexName, "run the fixture again with a new generation")
 		})
 	}
 }
