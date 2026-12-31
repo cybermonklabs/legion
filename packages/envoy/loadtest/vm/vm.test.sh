@@ -668,6 +668,10 @@ cat >"$bin/fixturebuckets" <<'EOF'
 # NATS machine is this same script, so the line says which machine ran it, against which URL.
 set -u
 printf 'fixturebuckets\t%s\t%s\n' "${FAKE_SSH_TARGET:-local}" "$*" >>"$FAKE_DIR/actions.log"
+[[ " $* " == *' -private-projects '* ]] || {
+  echo "fake fixturebuckets: no -private-projects in: $*" >&2
+  exit 1
+}
 exit 0
 EOF
 

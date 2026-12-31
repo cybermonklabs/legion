@@ -245,13 +245,16 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 		}
 		return true
 	})
-	absent := listedCopy()
-	absent.view.Store(&privateProjectsView{known: true, absent: true, readAt: absent.now()})
+	// A bucket missing from the first read leaves the copy with no list, as any failed read does
+	// (privateProjects.refresh).
+	missing := listedCopy()
+	missing.view.Store(nil)
+	missing.failed(fmt.Errorf("the private projects bucket is missing: %w", natsgo.ErrBucketNotFound))
 	static := listedCopy()
 	static.static = true
 	static.refresh(t.Context())
 	stale := listedCopy("PRIV")
-	stale.view.Store(&privateProjectsView{projects: []string{"PRIV"}, known: true, readAt: stale.now().Add(-privateProjectsStale - time.Second)})
+	stale.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: stale.now().Add(-privateProjectsStale - time.Second)})
 	const subject = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
 	data := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), subject, "")
 	for _, listing := range []struct {
@@ -261,7 +264,7 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 		{"listed_private", listedCopy("PRIV")},
 		{"lagging_other_project", listedCopy("ELSE")},
 		{"readable_empty", listedCopy()},
-		{"initially_absent", absent},
+		{"initially_missing_bucket", missing},
 		{"static_empty", static},
 		{"unknown", newPrivateProjects(nil, nil)},
 		{"stale", stale},

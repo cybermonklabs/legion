@@ -792,7 +792,7 @@ func TestALostProjectNobodyCanOwnKeepsNoListenerFromTheList(t *testing.T) {
 	writer.pass(t.Context())
 	r.requireKeys(t, "LOST", "ONE")
 	marker, err := kv.Get(envoybustest.PrivateProjectsSyncedKey)
-	require.NoError(t, err, "the bucket holds each private project's key and no completion marker, so a listener that starts reads every project as public")
+	require.NoError(t, err, "the bucket holds each private project's key and no completion marker, so a listener that starts holds no list")
 	writer.pass(t.Context())
 	again, err := kv.Get(envoybustest.PrivateProjectsSyncedKey)
 	require.NoError(t, err)

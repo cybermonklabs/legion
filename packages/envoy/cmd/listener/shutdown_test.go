@@ -345,6 +345,15 @@ func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...st
 	return &listenerProcess{Process: listener.Process, port: listener.Port}
 }
 
+// startListenerProcessFinished is startListenerProcess on a server that also holds a finished list
+// of private projects that names none (listenertest.ProvisionFinished), for a test whose listener
+// acts for projects its callers' tokens do not name, as one whose Dispatch has no private project.
+func startListenerProcessFinished(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
+	t.Helper()
+	listener := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Env: env, FinishedPrivateProjects: true})
+	return &listenerProcess{Process: listener.Process, port: listener.Port}
+}
+
 func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
 	listener := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Env: env, Unprovisioned: true})

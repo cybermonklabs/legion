@@ -230,7 +230,7 @@ start_stack() {
     [ -n "$port" ] || continue
     port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
   done
-  start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$dir/nats-store"
+  start_process nats "$work/bin/natsd" -envoy-stream -private-projects -p -1 -store_dir "$dir/nats-store"
   await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
     grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$dir/logs/nats.log"
   nats_address=$(report_address "$dir/logs/nats.log" 'Listening for client connections on ') ||

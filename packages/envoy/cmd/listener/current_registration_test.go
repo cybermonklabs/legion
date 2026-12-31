@@ -69,8 +69,8 @@ func TestASessionRegisteredAgainThroughAnotherListenerIsReachedAndStampedThrough
 	t.Parallel()
 	binary := heldRequestWaitListenerBinary(t)
 	uri := testnats.URL(t)
-	first := startListenerProcess(t, binary, uri, "relay-first")
-	second := startListenerProcess(t, binary, uri, "relay-second")
+	first := startListenerProcessFinished(t, binary, uri, "relay-first")
+	second := startListenerProcessFinished(t, binary, uri, "relay-second")
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the first listener's output:\n%s\nthe second listener's output:\n%s", first.Output.String(), second.Output.String())

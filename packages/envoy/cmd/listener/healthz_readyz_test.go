@@ -52,7 +52,7 @@ func getReadyz(t *testing.T, ctx context.Context, p *listenerProcess, what strin
 func TestHealthzReadyzOfTheListenerBinaryAnswers200OnlyOnceV1Serves(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
-	listener := startListenerProcess(t, binary, testnats.URL(t), "readyz-binary")
+	listener := startListenerProcessFinished(t, binary, testnats.URL(t), "readyz-binary")
 	if addr, own := listeningAddr(t, listener.Process), "127.0.0.1:"+strconv.Itoa(listener.port); addr != own {
 		t.Fatalf("the listener listens on %s, not on its own %s", addr, own)
 	}

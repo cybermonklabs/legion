@@ -353,8 +353,17 @@ await_finish() {
 
 wait_ready() {
   local line
-  line="$(await_line -offset "$listener_start_offset" -match 'envoy-listener ready' -timeout 180s)"
-  ready_ns="${line%% *}"
+  await_start "${run_dir}/ready.await" -offset "$listener_start_offset" -match 'envoy-listener ready' -timeout 180s
+  while kill -0 "$awaiter" 2>/dev/null; do
+    if ! kill -0 "$listener_pid" 2>/dev/null; then
+      say "ERR: the listener ended before it was ready: $(tail -c "+$((listener_start_offset + 1))" "$listener_log" | tail -n 1)"
+      kill "$awaiter" 2>/dev/null || true
+      return 1
+    fi
+    sleep 0.05
+  done
+  await_finish
+  ready_ns="${awaited%% *}"
   line="$(await_line -offset "$listener_start_offset" -match 'self-health monitor started' -timeout 10s)"
   monitor_ns="${line%% *}"
 }

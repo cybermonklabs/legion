@@ -43,7 +43,7 @@ func proveCommittedFoldAfterParentExpiry(t *testing.T, role claim.Role) {
 	r := prepareHeldMergeCloseLive(t, true)
 	r.missedFold.fold.slot.Role = string(role)
 	workers := r.newFoldProcessRuntime()
-	if log, err := exec.CommandContext(t.Context(), buckets, "-url", r.cfg.NatsURLs[0]).CombinedOutput(); err != nil {
+	if log, err := exec.CommandContext(t.Context(), buckets, "-url", r.cfg.NatsURLs[0], "-private-projects-synced").CombinedOutput(); err != nil {
 		t.Fatalf("provision the listener's fixture buckets: %v\n%s", err, log)
 	}
 	listener := testenvoy.Start(t, listenerBinary, r.cfg.NatsURLs[0], testenvoy.Options{

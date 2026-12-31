@@ -67,17 +67,20 @@ func listenerDir() (string, error) {
 	return filepath.Join(filepath.Dir(file), "..", "..", "cmd", "listener"), nil
 }
 
-// Options is how Start starts a listener.
+// Options is how Start starts a listener. With FinishedPrivateProjects, Start provisions the server
+// with a finished list of private projects that names none (ProvisionFinished), for a test whose
+// listener acts as one whose Dispatch has no private project.
 type Options struct {
-	Binary        string
-	NATSURL       string
-	MachineID     string
-	Token         string
-	PublicURL     bool
-	Env           []string
-	Observe       bool
-	Holds         []string
-	Unprovisioned bool
+	Binary                  string
+	NATSURL                 string
+	MachineID               string
+	Token                   string
+	PublicURL               bool
+	Env                     []string
+	Observe                 bool
+	Holds                   []string
+	Unprovisioned           bool
+	FinishedPrivateProjects bool
 }
 
 // Listener is a listener process a test started, serving /v1 on the loopback port Port of URL.
@@ -103,7 +106,11 @@ func Start(t testing.TB, options Options) *Listener {
 	if binary == "" {
 		binary = Binary(t, Build{})
 	}
-	if !options.Unprovisioned {
+	switch {
+	case options.Unprovisioned:
+	case options.FinishedPrivateProjects:
+		ProvisionFinished(t, options.NATSURL, options.Env)
+	default:
 		Provision(t, options.NATSURL, options.Env)
 	}
 	held := cmdtest.HoldPort(t)

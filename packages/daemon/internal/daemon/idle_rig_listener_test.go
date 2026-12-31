@@ -48,7 +48,7 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 			seedFile = file
 		}
 	}
-	testbuild.ProvisionFixtureBucketsAs(t, natsURL, seedFile)
+	testbuild.ProvisionFixtureBucketsAs(t, natsURL, seedFile, "-private-projects-synced")
 	return startProvisionedListener(t, natsURL, machine, socket, port, env...)
 }
 

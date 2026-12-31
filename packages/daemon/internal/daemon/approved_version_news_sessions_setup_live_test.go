@@ -108,7 +108,7 @@ func startSessionsNATS(t *testing.T, logs string) string {
 func startSessionsListener(t *testing.T, logs, natsURL string) string {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
-	testbuild.ProvisionFixtureBuckets(t, natsURL)
+	testbuild.ProvisionFixtureBuckets(t, natsURL, "-private-projects")
 	held, port := heldSocket(t)
 	command := exec.Command(binary)
 	command.Env = []string{
