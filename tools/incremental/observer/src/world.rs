@@ -4149,8 +4149,9 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(100));
         let stamp = answer::stamp(&answer::stat(path, true).unwrap());
         let sum = answer::digest_at(path).unwrap();
-        // What the client gets from a unit that reads the file: when the first read of it was, or that its digest stands.
-        let look = |once: Option<(&str, i64)>, known: Option<&str>| {
+        // What the client gets from a unit that reads the file: when the first read of it was, or that its digest stands. Somebody can
+        // open it for writing after the look and before the read.
+        let look_while = |once: Option<(&str, i64)>, known: Option<&str>, is_opened: bool| {
             let once = once.map(|(sum, at)| (stamp, (sum.to_owned(), at)));
             let known = known.map(|sum| (stamp, sum.to_owned()));
             let settings = Settings {
@@ -4162,6 +4163,11 @@ mod tests {
             world.look(std::process::id().cast_signed(), path);
             let mut state = world.state();
             let place = state.places[path];
+            let _writer = is_opened.then(|| {
+                // The kernel tells of who has it open, only not of a map.
+                MISSES_MAPS.set(false);
+                std::fs::File::options().write(true).open(&at).unwrap()
+            });
             world.settle(&mut state.answers[place]);
             assert_eq!(state.answers[place].file, Some(Got::Found(sum.clone())));
             let is_held = state.answers[place].held.is_some();
@@ -4169,12 +4175,19 @@ mod tests {
             assert!(read.iter().all(|one| one.content == sum && one.stamp == stamp), "{read:?}");
             (is_held, read.into_iter().map(|one| one.first).collect::<Vec<_>>())
         };
+        let look = |once: Option<(&str, i64)>, known: Option<&str>| look_while(once, known, false);
         const STANDS: Option<i64> = None;
         Says::Nobody.set();
         let first_of = |(is_held, read): (bool, Vec<Option<i64>>)| match read[..] {
             [Some(first)] if is_held => first,
             _ => panic!("the first read stands for nothing: {read:?}"),
         };
+        assert_eq!(
+            look_while(None, None, true),
+            (true, vec![]),
+            "somebody opened it before the read, so that is no first one"
+        );
+        Says::Nobody.set();
         let first = first_of(look(None, None));
         assert_eq!(look(Some((&sum, first)), None), (true, vec![]), "the client has the first read");
         assert_eq!(look(Some((&sum, first - AGAIN_MS)), None), (true, vec![]), "the write can still go on");
