@@ -4,8 +4,10 @@ package rest_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -24,10 +26,12 @@ import (
 func openHungDocument(t *testing.T, spec string) (*turnProcess, model.Issue) {
 	t.Helper()
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}})
+	clock := clocktest.Held()
 	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.TestServerOptions{
-		DocumentClock: clocktest.Held(), Rooms: roombus.None(),
+		DocumentClock: clock, Rooms: roombus.None(),
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
+	process.documentClock = clock
 	turnProject(t, process.handler, "TEST")
 	return process, turnIssue(t, process.handler, "TEST", "Checked", spec)
 }
@@ -45,6 +49,20 @@ func (p *turnProcess) sendWhileReadsHang(t *testing.T, document string, write tu
 		return markdown, strings.Contains(markdown, stored)
 	})
 	return check, release
+}
+
+func (p *turnProcess) endPauseOf(t *testing.T, what string) {
+	t.Helper()
+	var next time.Time
+	soon := p.documentClock.Now().Add(100 * time.Millisecond)
+	p.documentClock.AwaitArmedWhere(t, what, func(armed []time.Time) bool {
+		if len(armed) == 0 {
+			return false
+		}
+		next = slices.MinFunc(armed, time.Time.Compare)
+		return next.Before(soon)
+	})
+	p.documentClock.Set(next)
 }
 
 func turnReplace(artifactID, find, with string) turnRequest {
@@ -188,5 +206,35 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 		if write.response.Code >= http.StatusInternalServerError {
 			t.Errorf("%s failed after the check: %s", write.name, write.answer())
 		}
+	}
+}
+
+func TestACloseThatWaitsForTheCheckOfItsDocumentHoldsUpNoMessage(t *testing.T) {
+	t.Parallel()
+	done := map[string]any{"status": "done"}
+	for _, test := range []struct {
+		name    string
+		write   func(issue, name string, status map[string]any) turnRequest
+		settles int
+	}{{"a patch", turnPatch, 3}, {"a state write", turnState, 0}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			process, issue := openHungDocument(t, turnParagraphs(1)+apitest.WaveAsk)
+			if err := process.documents.SettleIssueDocuments(testwait.Context(t), issue.Key); err != nil {
+				t.Fatalf("settle the document, which makes the ask of its block: %v", err)
+			}
+			check, release := process.sendWhileReadsHang(t, issue.PrimaryArtifactID, turnReplace(issue.PrimaryArtifactID, turnParagraph(0), "checked"), "checked")
+			closing := process.send(t, test.write(issue.Key, "the close", done))
+			for try := 1; try < test.settles; try++ {
+				process.endPauseOf(t, "the settlement before the close to try again")
+			}
+			testwait.Eventually(t, "the close to stand in the queue", func() bool { return process.store.Pool.WritersInMemoryForTest() > 0 })
+			if places := process.awaitPlaces(t, "the close to wait for the check of the document", closing); places.InMemory != 1 {
+				t.Errorf("while the document's text is checked, the close %s; want it in memory", places)
+			}
+			process.requireAnswered(t, process.send(t, turnMessage(issue.Key, "sent meanwhile")), "while a close waits for the check of a document")
+			release()
+			requireTurnsSucceed(t, check, closing)
+		})
 	}
 }

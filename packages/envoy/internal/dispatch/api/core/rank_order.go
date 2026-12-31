@@ -28,12 +28,30 @@ func rankOrderProjects(ctx context.Context, q Queryer, seeds []string) ([]string
 	return projects, nil
 }
 
-func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
-	owners := make([]model.Event, len(projects))
-	for index, project := range projects {
-		owners[index] = ProjectOwner(project).Event("", actor, nil)
+// LockRankProjects locks the owner of each project whose delivery-rank order a write of seeds can
+// move, and returns those projects. A link that commits before the locks are held can add a project,
+// so it reads the projects again under the locks.
+func (s *Server) LockRankProjects(ctx context.Context, tx pgx.Tx, seeds []string) ([]string, error) {
+	projects, err := rankOrderProjects(ctx, tx, seeds)
+	if err != nil || len(projects) == 0 {
+		return nil, err
 	}
-	return owners
+	for range ParentLockAttempts {
+		owners := make([]store.Owner, len(projects))
+		for index, project := range projects {
+			owners[index] = store.ProjectOwner(project)
+		}
+		if err := store.LockOwners(ctx, tx, owners...); err != nil {
+			return nil, err
+		}
+		held, err := rankOrderProjects(ctx, tx, seeds)
+		if err != nil || slices.Equal(projects, held) {
+			return held, err
+		}
+		projects = held
+	}
+	return nil, s.writeConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
+		"projects", projects, "attempts", ParentLockAttempts)
 }
 
 type rankOrders struct {
@@ -41,41 +59,19 @@ type rankOrders struct {
 	before   []deliveryrank.ProjectOrder
 }
 
-// LockRankOrders locks the projects whose delivery order a write of seeds can move, with the projects
-// of also in the same sorted call, and reads each order before the write. A link that commits while
-// it waits can add a project, so it reads the set again under the locks and tries once more.
-func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor, also ...string) (rankOrders, error) {
-	projects, err := rankOrderProjects(ctx, tx, seeds)
+// ReadRankOrders reads the delivery-rank orders that the writes joined to this transaction can move.
+// It answers ErrIssueStatePlanMoved for an order whose project the transaction does not hold.
+func (joined *IssueWriteTransaction) ReadRankOrders(ctx context.Context, tx pgx.Tx) (rankOrders, error) {
+	projects, err := rankOrderProjects(ctx, tx, joined.RankSeeds)
 	if err != nil {
 		return rankOrders{}, err
 	}
-	for range ParentLockAttempts {
-		attempt, err := tx.Begin(ctx)
-		if err != nil {
-			return rankOrders{}, err
+	for _, project := range projects {
+		if !slices.Contains(joined.RankProjects, project) {
+			return rankOrders{}, ErrIssueStatePlanMoved
 		}
-		if err := s.Deps.Events.LockOwners(ctx, attempt, rankOrderOwners(slices.Concat(projects, also), actor)...); err != nil {
-			_ = attempt.Rollback(ctx)
-			return rankOrders{}, err
-		}
-		held, err := rankOrderProjects(ctx, attempt, seeds)
-		if err != nil {
-			_ = attempt.Rollback(ctx)
-			return rankOrders{}, err
-		}
-		if slices.Equal(projects, held) {
-			if err := attempt.Commit(ctx); err != nil {
-				return rankOrders{}, err
-			}
-			return readRankOrders(ctx, tx, projects)
-		}
-		if err := attempt.Rollback(ctx); err != nil {
-			return rankOrders{}, err
-		}
-		projects = held
 	}
-	return rankOrders{}, s.writeConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
-		"projects", projects, "attempts", ParentLockAttempts)
+	return readRankOrders(ctx, tx, projects)
 }
 
 func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrders, error) {

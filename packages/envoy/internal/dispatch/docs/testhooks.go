@@ -357,6 +357,13 @@ func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
 }
 
+// BeforeFailedEvictionForTest sets the hook that runs before a failed room starts to leave memory
+// (beforeFailedEviction). It is set before the service opens a document, since a room that fails
+// reads it unlocked.
+func (s *Service) BeforeFailedEvictionForTest(hook func(room string)) {
+	s.beforeFailedEviction = hook
+}
+
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as

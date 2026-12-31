@@ -157,10 +157,10 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	ask := turnAsk{rank: reached + 1, listed: listed}
-	if locks[0].ofOwner() {
-		ask.rank = turnRanks[locks[0].owner.Kind]
+	if rank := locks[0].rank(); rank != 0 {
+		ask.rank = rank
 		for _, lock := range locks[1:] {
-			ask.rank = min(ask.rank, turnRanks[lock.owner.Kind])
+			ask.rank = min(ask.rank, lock.rank())
 		}
 	}
 	for _, lock := range locks {

@@ -456,7 +456,7 @@ func TestTheLocksOfOneListStandWhereTheFirstListOfTheirKindStood(t *testing.T) {
 		{branches, "one", turnShared, true}, {heads, "alone", turnExclusive, false}, {heads, "one", turnExclusive, true},
 		{branches, "two", turnExclusive, true}, {heads, "two", turnExclusive, true}, {heads, "last", turnExclusive, false},
 	} {
-		if !queue.claim(write, advisoriesOf(call.key, []string{call.arg}), call.mode, call.listed, 0) {
+		if !queue.claim(write, advisoriesOf(AdvisoryLock{Key: call.key}, []string{call.arg}), call.mode, call.listed, 0) {
 			t.Fatal("a write alone in the queue may not go")
 		}
 	}

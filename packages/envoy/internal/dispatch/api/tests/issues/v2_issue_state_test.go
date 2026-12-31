@@ -633,6 +633,7 @@ func TestIssueStateIsJudgedByTheProvenSessionsSettingItWaitsFor(t *testing.T) {
 
 func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 	t.Parallel()
+	const deploymentLock = "dispatch-issue-dependencies-deployment"
 	statements := &apitest.StatementCounter{}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
 		DocumentClock: clocktest.Held(), ParentStatusRuleProjects: []string{apitest.RuleProject}, Tracer: statements,
@@ -651,7 +652,8 @@ func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 		since := statements.Mark()
 		apitest.RequireTaken(t, put.name, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(put.issue),
 			map[string]any{"state": "done"}, "alice"), put.status)
-		if taken := statements.Containing(since, "dispatch-issue-dependencies-deployment"); taken != 1 {
+		tried := statements.Count(since, "pg_try_advisory_xact_lock(hashtext(listed.arg), 0)", "["+deploymentLock+"]")
+		if taken := tried + statements.Count(since, "pg_advisory_xact_lock(hashtext($1), 0)", deploymentLock); taken != 1 {
 			t.Errorf("%s took the lock that closes of every project wait on %d times, want once", put.name, taken)
 		}
 	}

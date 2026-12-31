@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -620,9 +623,61 @@ func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 	apitest.RequireTaken(t, "the turn-off of proven sessions", turnedOff, http.StatusOK)
 }
 
+func TestAWriteThatWaitedIsJudgedByTheProvenSessionsSettingThatItFindsThen(t *testing.T) {
+	t.Parallel()
+	setting := "/api/v1/projects/" + apitest.BrokerTestProject + "/proven-sessions"
+	for _, test := range []struct {
+		name   string
+		before bool
+		method string
+	}{{"turned on during the wait", false, http.MethodPut}, {"turned off during the wait", true, http.MethodDelete}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			serving := testserver.UnlistedProject.Serving
+			serving.Settle = time.Hour
+			rig := testserver.NewLegionStatusRigOn(t, serving)
+			tree := rig.ManagedTree(t, apitest.WorkingChild)
+			shared := testserver.UnprovenArchitect(rig).As
+			handler, _ := testserver.OneConnectionHandler(t, *api.ServerDepsForTest(rig.Served))
+			elsewhere := &testserver.BrokerTokenRig{Handler: handler}
+			if test.before {
+				apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPut, setting, map[string]any{}), http.StatusOK)
+			}
+			held, err := rig.Database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
+				return store.LockOwner(ctx, tx, store.IssueOwner(tree.Child))
+			})
+			if err != nil {
+				t.Fatalf("hold the issue: %v", err)
+			}
+			release := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
+			testcleanup.Add(t, release)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answered <- shared.Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"parent": nil})
+			}()
+			if response, early := storetest.AwaitWriterInMemory(t, rig.Database, "the clear of the child's parent", answered); early {
+				t.Fatalf("the clear answered while its issue was busy: %d %s", response.Code, response.Body)
+			}
+			var body any
+			if !test.before {
+				body = map[string]any{}
+			}
+			apitest.RequireTaken(t, "the change of proven sessions in another process", elsewhere.AsPerson(t, test.method, setting, body), http.StatusOK)
+			release()
+			response := testwait.Receive(t, "the clear to answer once its issue is free", answered)
+			if test.before {
+				apitest.RequireTaken(t, "the clear without proof", response, http.StatusOK)
+			} else {
+				requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
+			}
+		})
+	}
+}
+
 // TestAHeldStatusWriteLeavesIssueCreatesInItsProjectFree (R38's setting lock is its own key): in a
 // project that the parent-status rule does not list and whose proven sessions are off, a person's
-// status write of a Legion child is held once it has read the child under its locks. A person's
+// write of the status that a Legion child already has is held once it has read the child under its
+// locks; a change of the status takes the project's owner lock for the delivery order. A person's
 // issue create in the same project, sent on a backend of its own, must answer while the write is
 // held: the write's lock on the proven-sessions setting is not the project's owner lock, which the
 // create takes for its number. The wait ends on the create's answer or on its backend queueing
@@ -643,7 +698,7 @@ func TestAHeldStatusWriteLeavesIssueCreatesInItsProjectFree(t *testing.T) {
 	hold.On(tree.Child)
 	written := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
-		written <- rig.Credential(t, "a personal token holding person").Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"status": "testing"})
+		written <- rig.Credential(t, "a personal token holding person").Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"status": "in_progress"})
 	})
 	testwait.Receive(t, "the status write to reach its hold, once it has read the child under its locks", hold.reached)
 	created := make(chan *httptest.ResponseRecorder, 1)

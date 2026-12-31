@@ -301,6 +301,7 @@ func (s *server) lockPlanDependencies(ctx context.Context, tx pgx.Tx, write plan
 	if held.trees, err = s.LockDependencyWrite(ctx, tx, core.PlanTrees(write.plan.Issue, walk), apicode.PlanInput); err != nil {
 		return planDependencies{}, err
 	}
+	s.CountTreeLocks(held.trees)
 	held.waiting, err = planRemovalWaiters(ctx, tx, current, candidate.Tasks)
 	return held, err
 }
