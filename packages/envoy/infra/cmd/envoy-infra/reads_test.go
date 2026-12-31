@@ -68,7 +68,7 @@ func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) 
 	a := core.Authorization{Users: append([]core.User{
 		{Name: "example-listener", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
 		{Name: "example-auth", NKey: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", HasSeed: true, Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},
-	}, users...), Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}, Layout: step, LoginLevel: new(1)}
+	}, users...), Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}, Layout: step, LoginLevel: new(1), StaticPublishDeny: []string{"$JS.API.CONSUMER.>", "$JS.ACK.>"}}
 	text, err := a.Render(nil)
 	require.NoError(t, err)
 	return text

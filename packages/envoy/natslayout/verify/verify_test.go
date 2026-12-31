@@ -1263,6 +1263,52 @@ func TestTheVerifierRefuses(t *testing.T) {
 	}
 }
 
+// At each step, a static user with a right to one of the calls that change fan-out's stores and readers
+// or take a message from a reader is refused, by a line with the user, the store or the reader, and the
+// call. A user that publishes every subject passes once its denies name each of those calls.
+func TestTheVerifierRefusesAStaticUserThatReachesFanout(t *testing.T) {
+	calls := natsgrant.FanoutCalls()
+	var denies []string
+	oneOfEach := map[string]natsgrant.FanoutCall{}
+	for _, call := range calls {
+		denies = append(denies, call.Subject)
+		oneOfEach[call.Form] = call
+	}
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		t.Run(string(step), func(t *testing.T) {
+			refusals := func(grant natsgrant.Permissions) []Refusal {
+				in := fixtureInput(t, step)
+				in.Grants[wideStatic] = grant
+				refusals := Check(in)
+				requireDistinctLines(t, refusals)
+				return slices.DeleteFunc(refusals, func(r Refusal) bool { return r.Rule != RuleFanoutStaticUser })
+			}
+			requireNames := func(refusals []Refusal, call natsgrant.FanoutCall) {
+				require.True(t, slices.ContainsFunc(refusals, func(r Refusal) bool {
+					return r.Subject == "static/fixture-wide" && r.Account == natslayout.ClientsAccount && strings.Contains(r.Detail, " "+call.Form+",") && strings.Contains(r.Detail, " "+call.On+",")
+				}), "no refusal names static/fixture-wide, %s and %s among %v", call.On, call.Form, refusals)
+			}
+			require.Empty(t, refusals(wideGrant(denies...)), "a static user with every deny")
+			open := refusals(wideGrant())
+			require.Len(t, open, 2, "a static user with no deny draws one line for the stores and one for the readers")
+			for _, call := range calls {
+				requireNames(open, call)
+			}
+			for form, call := range oneOfEach {
+				allButOne := slices.DeleteFunc(slices.Clone(denies), func(deny string) bool { return deny == call.Subject })
+				without := refusals(wideGrant(allButOne...))
+				require.Len(t, without, 1, "a static user without the deny of %s", form)
+				requireNames(without, call)
+				only := refusals(natsgrant.Permissions{Publish: []string{call.Subject}})
+				require.NotEmpty(t, only, "a static user with a right to %s alone", form)
+				requireNames(only, call)
+			}
+			requireNames(refusals(natsgrant.Permissions{Publish: []string{"$KV.envoy_fanout.place.3"}}),
+				natsgrant.FanoutCall{On: "envoy_fanout", Form: "$KV.<bucket>.>"})
+		})
+	}
+}
+
 func requireDistinctLines(t *testing.T, refusals []Refusal) {
 	t.Helper()
 	printed := map[string]int{}

@@ -69,7 +69,7 @@ func loginLevelRenders(t *testing.T) []levelRender {
 		a := kindedRenderInput(t)
 		a.Layout = step
 		if step != natslayout.StepNone {
-			a.EdgeMachines = []string{stepEdgeMachine}
+			a.EdgeMachines, a.StaticPublishDeny = []string{stepEdgeMachine}, fanoutDenies
 		}
 		renders = append(renders, levelRender{"step=" + string(step), a})
 	}

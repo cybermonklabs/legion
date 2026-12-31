@@ -17,6 +17,10 @@ func rendered(t *testing.T, kind core.UserKind, machineID string, githubWebhook 
 	return grant
 }
 
+// fanoutDenies are the publish denies of a static user that holds the whole grant of its kind at a layout
+// step: the render refuses one that can reach fan-out's readers there.
+var fanoutDenies = []string{"$JS.API.CONSUMER.>", "$JS.ACK.>"}
+
 func defaultRenderInput(t *testing.T) core.Authorization {
 	t.Helper()
 	edge, err := core.EdgePermissions("example-edge", []string{"PRIV"})

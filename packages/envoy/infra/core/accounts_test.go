@@ -29,6 +29,9 @@ func stepRenderInput(t *testing.T, step natslayout.Step) core.Authorization {
 	t.Helper()
 	a := defaultRenderInput(t)
 	a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
+	for i := range a.Users {
+		a.Users[i].Publish = core.WithPublishDeny(a.Users[i].Publish, fanoutDenies)
+	}
 	return a
 }
 
@@ -803,7 +806,7 @@ func TestAStepChangeRollsThePods(t *testing.T) {
 	var deny string
 	for k, step := range steps {
 		a := defaultRenderInput(t)
-		a.Layout = step
+		a.Layout, a.StaticPublishDeny = step, fanoutDenies
 		lines := a.CalloutLines()
 		if step == natslayout.StepNone {
 			require.NotContains(t, lines, natslayout.StepTagPrefix)
