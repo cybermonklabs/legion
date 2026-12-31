@@ -1,7 +1,7 @@
 import type { BlockWidget, ProseMirrorNode, TextDecoration } from "@legion/proof-editor/display";
 
 import type { DisplayTree } from "../../api/types";
-import { loadedEngine } from "../refs/markdown-engine";
+import { loadedEngine, type MarkdownEngine } from "../refs/markdown-engine";
 import { changedWords, pairBlocks } from "./change-set";
 
 export const CHANGED_BLOCK_CLASS = "dispatch-change-block";
@@ -31,18 +31,41 @@ function blockTexts(doc: ProseMirrorNode): string[] {
   return texts;
 }
 
+function documentOf(engine: MarkdownEngine, text: ChangeBaseline): ProseMirrorNode | undefined {
+  return text.tree === undefined ? engine.parse(text.markdown) : engine.draw(text.tree);
+}
+
+function addedBlock(text: TextDecoration[], blockIndex: number, gained: string): void {
+  text.push({ blockIndex, className: CHANGED_BLOCK_CLASS });
+  if (gained.length > 0) {
+    text.push({
+      blockIndex,
+      className: ADDED_WORDS_CLASS,
+      range: { from: 0, to: gained.length },
+    });
+  }
+}
+
 export function changeMarksAgainst(
   baseline: ChangeBaseline | undefined,
   doc: ProseMirrorNode
 ): ChangeMarks {
-  if (baseline === undefined || baseline.markdown === "") return noMarks();
+  if (baseline === undefined) return noMarks();
+  const rendered = blockTexts(doc);
+  if (baseline.markdown === "") {
+    const whole = noMarks();
+    if (rendered.some((block) => block !== "")) {
+      for (const [blockIndex, gained] of rendered.entries()) {
+        addedBlock(whole.text, blockIndex, gained);
+      }
+    }
+    return whole;
+  }
   const engine = loadedEngine();
-  const baselineDoc =
-    baseline.tree === undefined ? engine?.parse(baseline.markdown) : engine?.draw(baseline.tree);
+  const baselineDoc = engine === undefined ? undefined : documentOf(engine, baseline);
   if (baselineDoc === undefined) return noMarks();
 
   const before = blockTexts(baselineDoc);
-  const rendered = blockTexts(doc);
   const pairs = pairBlocks(before, rendered);
   const text: TextDecoration[] = [];
   const widgets: BlockWidget[] = [];
@@ -58,6 +81,10 @@ export function changeMarksAgainst(
     if (pair.after !== undefined) drawRemovals(pair.after);
     if (pair.kind === "removed" && pair.before !== undefined) {
       pendingRemovals.push(before[pair.before]);
+      continue;
+    }
+    if (pair.kind === "added" && pair.after !== undefined) {
+      addedBlock(text, pair.after, rendered[pair.after] ?? "");
       continue;
     }
     if (pair.kind !== "changed" || pair.before === undefined || pair.after === undefined) continue;
@@ -81,4 +108,22 @@ export function changeMarksAgainst(
   }
   drawRemovals(doc.childCount);
   return { text, widgets };
+}
+
+export function changeCount(
+  engine: MarkdownEngine,
+  baseline: ChangeBaseline,
+  version: ChangeBaseline
+): number | undefined {
+  const versionDoc = documentOf(engine, version);
+  if (versionDoc === undefined) return undefined;
+  if (baseline.markdown === "") {
+    const rendered = blockTexts(versionDoc);
+    return rendered.some((block) => block !== "") ? rendered.length : 0;
+  }
+  const baselineDoc = documentOf(engine, baseline);
+  if (baselineDoc === undefined) return undefined;
+  return pairBlocks(blockTexts(baselineDoc), blockTexts(versionDoc)).filter(
+    (pair) => pair.kind !== "unchanged"
+  ).length;
 }

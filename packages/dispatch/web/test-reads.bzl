@@ -50,6 +50,13 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/refs/referenced-by-source-keys.test.ts": [
         "../envoy/internal/dispatch/refs/testdata/referenced-by-source-shapes.json",
     ],
+    "web/src/first-route.test.ts": [
+        "web/src/features/refs/markdown-engine-code.ts",
+        "web/src/first-route.ts",
+        "web/src/main.tsx",
+        "web/src/route-data.ts",
+        "web/src/route-loaders.ts",
+    ],
     "web/src/precompressed-assets.test.ts": [],
     "web/src/precompressed-assets.ts": [],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/"],
