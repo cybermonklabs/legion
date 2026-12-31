@@ -1,6 +1,6 @@
 import { test } from "bun:test"
 import { randomBytes } from "node:crypto"
-import { appendFile, mkdir } from "node:fs/promises"
+import { appendFileSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import type { DeliveryCapability } from "@legion/contracts"
 import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
@@ -555,8 +555,8 @@ function writesRows(
         uuid: notification.inputUuid ?? crypto.randomUUID(),
         message: { role: "user", content: notification.content },
       }
-      await mkdir(project, { recursive: true })
-      await appendFile(join(project, `${sessionId}.jsonl`), `${JSON.stringify(row)}\n`)
+      mkdirSync(project, { recursive: true })
+      appendFileSync(join(project, `${sessionId}.jsonl`), `${JSON.stringify(row)}\n`)
       return outcome
     },
   }

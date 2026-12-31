@@ -42,9 +42,14 @@ function serverRefusal(text: string): Error {
   return ProtocolHandler.toError(text)
 }
 
-function notices(notifier: FakeNotifier, heading: string): string[] {
+function notices(notifier: FakeNotifier, heading: string, isOfRecords = false): string[] {
   return notifier.notifications
-    .filter((written) => written.eventId === undefined && written.content.includes(heading))
+    .filter(
+      ({ content, eventId, line }) =>
+        eventId === undefined &&
+        (line?.of === "records") === isOfRecords &&
+        content.includes(heading),
+    )
     .map((written) => written.content)
 }
 
@@ -773,7 +778,7 @@ async function inSessionOfRefusingStore(
       session,
       left,
       next,
-      told: (heading) => notices(notifier, `Envoy inbound ${heading}`),
+      told: (heading) => notices(notifier, `Envoy inbound ${heading}`, true),
       hasRelay,
       passes,
       until,
