@@ -89,38 +89,109 @@ func (s *tableLockSight) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 
 func (*tableLockSight) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestAVacuumThatStartsWhileTheAttachWaitsHoldsUpNoWriterOfTheProject(t *testing.T) {
+func TestATableLockThatStartsWhileTheAttachWaitsHoldsUpNoWriterOfTheProject(t *testing.T) {
 	t.Parallel()
-	db, sight := openLabelTestStore(t), &tableLockSight{t: t}
-	ctx := testwait.Context(t)
-	p := seedPartitionedProject(t, db, "MVLOCKED", 3)
-	p.db = &Store{Pool: newTracedTurnProcess(t, db, "attach-vacuum", db.Pool.TurnLimits(), sight).pool}
-	_, release := p.holdInTurn(t)
+	for _, test := range []struct {
+		name, key, lock string
+		asks            []string
+	}{
+		{"a vacuum", "MVLOCKED", `lock table public.meaning_vectors_default in share update exclusive mode`, []string{"5s", "500ms with the project"}},
+		{"a change of the projects table", "MVTABLE", `lock table public.projects in access exclusive mode`, []string{"5s"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			db, sight := openLabelTestStore(t), &tableLockSight{t: t}
+			ctx := testwait.Context(t)
+			p := seedPartitionedProject(t, db, test.key, 3)
+			p.db = &Store{Pool: newTracedTurnProcess(t, db, "attach-tables", db.Pool.TurnLimits(), sight).pool}
+			_, release := p.holdInTurn(t)
+			_, ended := p.attachBehindItsHolder(t)
+			locker, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = locker.Rollback(context.WithoutCancel(ctx)) }()
+			readerSQL(t, locker, test.lock)
+			release()
+			testwait.Until(t, "the attach to wait for the table, or to end", func() (int, bool) {
+				waiting, waits := p.waitingFor(t, int(locker.Conn().PgConn().PID()))
+				return waiting, waits || len(ended) > 0
+			})
+			_, freed := p.holdInTurn(t)
+			freed()
+			if err := testwait.Receive(t, "the attach beside the table's lock", ended); !errors.Is(err, errMeaningVectorPartitionsBusy) {
+				t.Errorf("the attach beside the table's lock ended with %v, want %v", err, errMeaningVectorPartitionsBusy)
+			}
+			if asks := sight.asks; !slices.Equal(asks, test.asks) {
+				t.Errorf("the attach waits for its tables for %q, want %q", asks, test.asks)
+			}
+			if err := locker.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			p.runPass(t, meaningVectorMoveBatch)
+			p.requireVectors(t, "after the lock and the next pass", p.partition, "", "")
+		})
+	}
+}
+
+func TestAnAttachBehindAnotherProcessNeedsAPlaceToStandInLine(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	limits := db.Pool.TurnLimits()
+	issues := turnIssues(limits.Places)
+	p := seedPartitionedProject(t, db, "MVPLACE", 1)
+	process := newTurnProcess(t, db, "attach-places", limits)
+	p.db = &Store{Pool: process.pool}
+	release := holdOutside(t, db, append(slices.Clone(issues), ProjectOwner(p.key))...)
+	var writers []<-chan turnWriteResult
+	for _, issue := range issues {
+		writers = append(writers, process.start(turnRequestContext(t), "a write to "+issue.Key, lockEach(issue)))
+	}
+	process.awaitCounts("each place taken", turnCounts{inLine: limits.Places})
 	_, ended := p.attachBehindItsHolder(t)
-	vacuum, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = vacuum.Rollback(context.WithoutCancel(ctx)) }()
-	readerSQL(t, vacuum, `lock table public.meaning_vectors_default in share update exclusive mode`)
-	release()
-	testwait.Until(t, "the attach to wait for the vacuum, or to end", func() (int, bool) {
-		waiting, waits := p.waitingFor(t, int(vacuum.Conn().PgConn().PID()))
-		return waiting, waits || len(ended) > 0
+	inLine := testwait.Until(t, "the attach to stand in PostgreSQL's line, or to end", func() (int, bool) {
+		inLine := process.counts().inLine
+		return inLine, inLine > limits.Places || len(ended) > 0
 	})
-	_, freed := p.holdInTurn(t)
-	freed()
-	if err := testwait.Receive(t, "the attach beside the vacuum", ended); !errors.Is(err, errMeaningVectorPartitionsBusy) {
-		t.Errorf("the attach beside the vacuum ended with %v, want %v", err, errMeaningVectorPartitionsBusy)
+	if inLine > limits.Places {
+		t.Errorf("%d turns stand in PostgreSQL's line, want no more than the %d places", inLine, limits.Places)
+		release()
 	}
-	if asks := sight.asks; !slices.Equal(asks, []string{"5s", "500ms with the project"}) {
-		t.Errorf("the attach waits for its tables for %q, want 5s before it has the project and 500ms once it does", asks)
+	if err := testwait.Receive(t, "the attach that found no place", ended); inLine == limits.Places && !errors.Is(err, errMeaningVectorProjectBusy) {
+		t.Errorf("the attach that found no place ended with %v, want %v", err, errMeaningVectorProjectBusy)
 	}
-	if err := vacuum.Rollback(ctx); err != nil {
+	release()
+	commitEach(t, process, writers)
+	process.requireNobodyLeft()
+}
+
+func TestAPassOverTheProjectsLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	first, second := seedPartitionedProject(t, db, "MVFIRST", 1), seedPartitionedProject(t, db, "MVSECOND", 1)
+	_, releaseFirst := first.holdInTurn(t)
+	_, releaseSecond := second.holdInTurn(t)
+	passed := make(chan error, 1)
+	go func() { passed <- first.pass(1).run(testwait.Context(t)) }()
+	awaitStep := func(p partitionedProject, what string, is func(givingWay, placed int) bool) (givingWay int) {
+		testwait.Until(t, what, func() (placed int, stands bool) {
+			givingWay, placed = db.Pool.StepsWaitingForOwnerForTest(ProjectOwner(p.key))
+			return placed, is(givingWay, placed) || len(passed) > 0
+		})
+		return givingWay
+	}
+	awaitStep(first, "the attach of the first project to take its place", func(_, placed int) bool { return placed == 1 })
+	releaseFirst()
+	if awaitStep(second, "the attach of the second project to wait", func(givingWay, placed int) bool { return givingWay+placed == 1 }) != 0 {
+		t.Error("the pass lets the writes of the second project go first after it did so for those of the first, want one time for the whole pass")
+	}
+	releaseSecond()
+	if err := testwait.Receive(t, "the pass once both projects are free", passed); err != nil {
 		t.Fatal(err)
 	}
-	p.runPass(t, meaningVectorMoveBatch)
-	p.requireVectors(t, "after the vacuum and the next pass", p.partition, "", "")
+	if !first.attached(t) || !second.attached(t) {
+		t.Errorf("after the pass the first project is attached = %t and the second = %t, want both", first.attached(t), second.attached(t))
+	}
 }
 
 func TestAPassGoesOnPastAProjectThatStaysBusy(t *testing.T) {

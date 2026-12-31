@@ -29,6 +29,7 @@ const (
 
 var (
 	errMeaningVectorPartitionsBusy = errors.New("another transaction held the partitions or the vectors of meaning_vectors")
+	errMeaningVectorProjectBusy    = errors.New("the project stayed busy for as long as an attach waits for it")
 	errProjectNotHidden            = errors.New("the project is public and no privacy preparation of it stands")
 )
 
@@ -107,13 +108,17 @@ func (part meaningVectorPartition) uncheckedSQL() string {
 	return pgx.Identifier{"public", part.table + meaningVectorUncheckedSuffix}.Sanitize()
 }
 
-func endMeaningVectorVacuum(ctx context.Context, tx pgx.Tx, part meaningVectorPartition, wait string) error {
+func endMeaningVectorVacuum(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
+	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
+		return err
+	}
+	return lockMeaningVectorTables(ctx, tx, part)
+}
+
+func lockMeaningVectorTables(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
 	tables := `public.meaning_vectors_default`
 	if part.stands {
 		tables = part.sql() + `, ` + tables
-	}
-	if _, err := tx.Exec(ctx, wait); err != nil {
-		return err
 	}
 	_, err := tx.Exec(ctx, `lock table `+tables+` in share update exclusive mode`)
 	if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
@@ -127,7 +132,7 @@ func heldMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string, excl
 		return part, err
 	}
 	if exclusive(part) {
-		if err := endMeaningVectorVacuum(ctx, tx, part, meaningVectorVacuumWait); err != nil {
+		if err := endMeaningVectorVacuum(ctx, tx, part); err != nil {
 			return part, err
 		}
 	}

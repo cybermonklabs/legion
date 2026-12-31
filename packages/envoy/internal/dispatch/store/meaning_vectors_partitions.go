@@ -87,6 +87,7 @@ type meaningVectorPass struct {
 }
 
 func (pass *meaningVectorPass) run(ctx context.Context) error {
+	ctx = WithBackgroundPass(ctx)
 	for {
 		out, err := pass.dropHidden(ctx)
 		if err != nil {
@@ -184,7 +185,7 @@ func (pass *meaningVectorPass) attachMissing(ctx context.Context) (unfinished bo
 		switch {
 		case err == nil:
 			unfinished = unfinished || !done
-		case errors.Is(err, errMeaningVectorPartitionsBusy):
+		case errors.Is(err, errMeaningVectorPartitionsBusy), errors.Is(err, errMeaningVectorProjectBusy):
 			pass.stop(p.Key)
 			slog.Info("dispatch: meaning vector partition attach stopped; a later pass goes on from there", "project", p.Key, "error", err)
 		default:
@@ -248,7 +249,7 @@ func (s *Store) attachMeaningVectorPartition(ctx context.Context, key string, ba
 		return next, err
 	}
 	err = s.Pool.InBackground(ctx, BackgroundStep{
-		Name: "meaning-vector-attach", Subject: key, GiveWay: meaningVectorGiveWay, Wait: meaningVectorMoveSlice, Hold: -1, OutsidePlaces: true,
+		Name: "meaning-vector-attach", Subject: key, GiveWay: meaningVectorGiveWay, Wait: meaningVectorMoveSlice, Hold: -1,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			return LockOwner(ctx, tx, ProjectOwner(key))
 		},
@@ -257,7 +258,10 @@ func (s *Store) attachMeaningVectorPartition(ctx context.Context, key string, ba
 			return err
 		},
 	})
-	if errors.Is(err, ErrStepWaited) || ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+	switch {
+	case errors.Is(err, ErrStepWaited):
+		return attachMeaningVectors, errMeaningVectorProjectBusy
+	case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		return attachMeaningVectors, errMeaningVectorPartitionsBusy
 	}
 	return next, err
@@ -271,7 +275,7 @@ func prepareMeaningVectorAttach(ctx context.Context, tx pgx.Tx, key string, batc
 	if part.attached {
 		return listMeaningVectorsAgain, false, nil
 	}
-	if err := endMeaningVectorVacuum(ctx, tx, part, meaningVectorVacuumWait); err != nil {
+	if err := endMeaningVectorVacuum(ctx, tx, part); err != nil {
 		return attachMeaningVectors, false, err
 	}
 	more, err = moreMeaningVectorsWait(ctx, tx, key, batch)
@@ -279,6 +283,9 @@ func prepareMeaningVectorAttach(ctx context.Context, tx pgx.Tx, key string, batc
 }
 
 func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string, batch int, more bool) (next meaningVectorReturnStep, err error) {
+	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
+		return attachMeaningVectors, err
+	}
 	part, err := readMeaningVectorPartition(ctx, tx, key)
 	if err != nil {
 		return attachMeaningVectors, err
@@ -286,7 +293,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	if part.hidden || part.attached {
 		return listMeaningVectorsAgain, nil
 	}
-	if err := endMeaningVectorVacuum(ctx, tx, part, meaningVectorLockWait); err != nil {
+	if err := lockMeaningVectorTables(ctx, tx, part); err != nil {
 		return attachMeaningVectors, err
 	}
 	if part, err = lockMeaningVectorPartition(ctx, tx, key); err != nil {
