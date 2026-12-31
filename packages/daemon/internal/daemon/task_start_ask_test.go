@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -828,5 +831,67 @@ func TestATaskOnlyWorkerThatHoldsAnOperatorsTaskStartsAgainOnce(t *testing.T) {
 					starts-before, asks.log())
 			}
 		})
+	}
+}
+
+// The operator's retry of a reported task worker whose issue is done answers 202 and starts no process
+// (INFRA-10393). The API gives the worker's task back to its reconcile (retryHeldTask), which only wakes the issue. A
+// done issue's roster pass launches no slot of the worker, and the worker holds no task of its own, so nothing starts.
+// No start is intended there: the worker has no work left. A mutation run that sends the retry to the machine's own
+// retry, which asks the roster and starts the worker when the pass starts nothing, fails this test.
+func TestTheOperatorsRetryOfAReportedTaskWorkerOnADoneIssueStartsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig, asks := newRosterAsksRig(t, false)
+	rig.workTheLaunch("completed")
+	rig.reportTheLaunch()
+	rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+	asks.answer(rig, "after the end")
+	// Dispatch closed the tester's own slot when its issue was done.
+	closed := time.Now().UTC()
+	rig.snapshot.Status, rig.snapshot.Open = "done", false
+	rig.snapshot.Tasks = []dispatch.WorkflowTaskSlot{rig.slot}
+	rig.snapshot.Tasks[0].ClosedAt = &closed
+	rig.rosterPass("a roster pass over the done issue")
+	asks.answer(rig, "after the pass over the done issue")
+	ended := rig.claim()
+	issues, err := rig.st.TaskRetryIssues(ctx, rig.token)
+	if ended.State != supervise.StateQueued || ended.Session == "" || ended.Pending != nil || ended.StopHolds() || err != nil ||
+		!slices.Equal(issues, []string{rig.issue.Key}) {
+		t.Fatalf("the premise: the tester is %s in session %q, holding %+v, its stop holding %t, and its launches stand under %v (%v); "+
+			"want it queued with its session, no task and no stop, and its launches under its issue %s",
+			ended.State, ended.Session, ended.Pending, ended.StopHolds(), issues, err, rig.issue.Key)
+	}
+	var woken []string
+	operator := api.NewServer("127.0.0.1", 8437, api.Options{
+		Supervisor: rig.sup, BootTokens: api.NewBootTokens(rig.st), Project: "legion", DispatchProject: "LEGION",
+		OperatorToken: freshSessionOperatorToken, Controller: rig.st, Trees: rig.st, Releaser: rig.rt, Pool: rig.pool, Record: rig.records,
+		Handlers: []intake.Handler{rig.engine}, Log: quietLogger(),
+		WakeTaskIssue: func(_ context.Context, issue string) error {
+			woken = append(woken, issue)
+			return nil
+		},
+		TaskRetryIssues: rig.st.TaskRetryIssues, ReconcilesTaskIssue: func(string) bool { return true },
+	}).Handler
+	before, asked := rig.starts(), asks.count()
+
+	request := httptest.NewRequest(http.MethodPost, "/legion/v1/operator/claims/"+string(rig.token)+"/retry", nil)
+	request.Header.Set("Authorization", "Bearer "+freshSessionOperatorToken)
+	response := httptest.NewRecorder()
+	operator.ServeHTTP(response, request)
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+	if response.Code != http.StatusAccepted || !slices.Equal(woken, []string{rig.issue.Key}) {
+		t.Fatalf("the operator's retry answered %d (%s) and woke %v; want 202 and a wake of the tester's issue %s",
+			response.Code, strings.TrimSpace(response.Body.String()), woken, rig.issue.Key)
+	}
+	// The wake reads the issue again: the roster's pass over it.
+	rig.rosterPass("the roster pass the retry's wake asks for")
+	ran := asks.answer(rig, "after the retry")
+	c := rig.claim()
+	t.Logf("after the retry: %d asks of the roster, %d passes; starts %d -> %d; claim %s generation %d, process %+v (ended %+v), pending %+v",
+		asks.count()-asked, ran, before, rig.starts(), c.State, c.Generation, c.Locator, c.ProcessEnded, c.Pending)
+	if rig.starts() != before {
+		t.Fatalf("after the operator's retry of the reported tester on its done issue, %d processes started (its machine asked the roster %d times, "+
+			"%d roster passes ran); want none: the worker has no work left\n%s", rig.starts()-before, asks.count()-asked, ran, asks.log())
 	}
 }
