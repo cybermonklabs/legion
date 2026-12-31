@@ -53,7 +53,9 @@ export const createQueue = <Handle, Refusal>(
               reject(abandoned);
             }, taskDeadlineMs);
             const running = buildHandle(givenUp.signal, deadlineAt);
-            void (async () => task(running.handle))().then(
+            const work = (async () => task(running.handle))();
+            tail = Promise.all([tail, work.catch(() => undefined)]);
+            void work.then(
               (value) => {
                 clearTimeout(timer);
                 if (!givenUp.signal.aborted) resolve(value);
