@@ -208,6 +208,10 @@ _PARTS = {
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
     ),
+    "dependency_lock_test": _part(
+        ["dependency_lock"],
+        check = _SKIPS_CHECK,
+    ),
     "dependency_tree_limit_test": _part(
         ["dependency_tree_limit"],
         check = _SKIPS_CHECK,
@@ -394,6 +398,12 @@ _PARTS = {
         check = _SKIPS_CHECK,
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
+    ),
+    "issue_list_native_steps_test": _part(
+        ["issue_list_native_steps"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
     ),
     "issue_list_reads_test": _part(
         ["issue_list_reads"],
