@@ -177,7 +177,8 @@ type filler struct {
 	maxStaleMarks int
 	sweepWritten  func(ctx context.Context, tx pgx.Tx, result sweepResult)
 
-	maxEndsItems, maxEndsVersions int
+	maxEndsVersions int
+	maxEndsBytes    int64
 }
 
 // progress counts the batches' work since the last progress line, which since names.
@@ -205,8 +206,8 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		maxSweepBytes: sweepBytes,
 		maxStaleMarks: sweepStaleMarks,
 
-		maxEndsItems:    endsItems,
 		maxEndsVersions: endsVersions,
+		maxEndsBytes:    endsBytes,
 	}
 }
 
@@ -638,6 +639,8 @@ func versionReadsOf(form versions.Form) *versionReads {
 // (insertVersionsQuery), and writes nothing for none. Each row's body is its version's Body. A
 // batch's row is never written twice: a version whose (kind, id, event_seq) the table holds fails
 // the statement. A re-read batch's (again) writes nothing for such a version and keeps the row.
+// The rows go in newest first: the insert's trigger then finds the version after each one already
+// written and gives the row its end, where in the other order each row would be written once more.
 func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, versions []version, again bool) error {
 	if len(versions) == 0 {
 		return nil
@@ -648,10 +651,11 @@ func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, version
 	eventIDs, seqs, specVersions := make([]int64, n), make([]int32, n), make([]*int32, n)
 	startedAts := make([]time.Time, n)
 	for index, v := range versions {
-		kinds[index], ids[index], issueKeys[index], projects[index] = v.Kind, v.ID, v.IssueKey, v.ProjectKey
-		eventIDs[index], seqs[index], startedAts[index] = v.EventID, v.EventSeq, v.StartedAt
-		bodies[index], bodyFroms[index] = v.Body, v.BodyFrom
-		specArtifacts[index], specVersions[index] = v.SpecArtifactID, v.SpecVersion
+		row := n - 1 - index
+		kinds[row], ids[row], issueKeys[row], projects[row] = v.Kind, v.ID, v.IssueKey, v.ProjectKey
+		eventIDs[row], seqs[row], startedAts[row] = v.EventID, v.EventSeq, v.StartedAt
+		bodies[row], bodyFroms[row] = v.Body, v.BodyFrom
+		specArtifacts[row], specVersions[row] = v.SpecArtifactID, v.SpecVersion
 	}
 	query := reads.insert
 	if again {

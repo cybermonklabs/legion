@@ -5,21 +5,30 @@
 -- ended_at > time, so a search at a past time reads that from the row and looks up no other version. The earliest start
 -- counts, not the next one, because an item's versions can start out of the order of their event_seq.
 --
--- search_text_versions_end writes the ends of every version of the items it is given, and answers how many rows it changed.
--- It writes only a row whose end is wrong, so it can run again over the same items. Its settings keep it on the primary key:
--- a session's first calls can run on an empty table, and a plan made there would read the whole table later.
+-- The trigger keeps the ends of an item right as versions are inserted, those of the release before too, which does not name
+-- the column. A new version's end follows from the version right above it. Below it, an end changes only where it is later
+-- than the new start. Ends never fall as event_seq rises, so the walk down stops at the first version that ended by then: an
+-- ordinary insert writes one row, however many versions the item has.
 --
--- The trigger calls it for the items of each insert, so an insert of the release before, which does not name the column, has
--- its ends too. Two inserts for one item at the same time do not see each other's rows and would both leave their version
--- open. Only the keyword fill inserts, in a transaction that holds the row of search_text_versions_fill for update, and so
--- do the batches that write the ends of the versions stored before this migration (textversions.endsPass). The other
--- writers change a version's text and words, never its start or its event_seq, so they leave each end right.
+-- The versions stored before this migration all read infinity. The keyword fill computes their ends from the starts, from
+-- the newest version of an item to the oldest (textversions.endsPass), so the ends written so far are always those of the
+-- item's newest versions. The walk stops at an infinity that has a later version above it, because that one is still to be
+-- written. Without that stop the first insert for an item would write every version of it.
+-- An insert of a version that is stored already (on conflict do nothing) changes no end.
+--
+-- Two inserts for one item at the same time do not see each other's rows and could leave a wrong end. Only the keyword fill
+-- inserts, in a transaction that holds the row of search_text_versions_fill for update, and so do the batches of the first
+-- write. The other writers change a version's text and words, never its start or its event_seq, so they leave each end right.
+--
+-- The trigger's settings keep it on an index: a session's first inserts can run on an empty table, and a plan made there
+-- would read the whole table later. Its update names the start too, which never changes, because a plan may take
+-- search_text_versions_item_start for it. Without the start that index finds every version of the item.
 --
 -- The fill factor leaves room in a page for the row whose end is written. An update that finds no room in its page moves the
 -- row, and then writes all the row's words into search_text_versions_search again.
 --
 -- ends_written is whether every row has its end. It is false for the row that this migration finds, until those batches have
--- passed over every item, and true for a row written later: the fill writes a new row only with an emptied table, whose
+-- passed over every version, and true for a row written later: the fill writes a new row only with an emptied table, whose
 -- versions the trigger ends. While it is false a search looks up the later version (store.TextVersions).
 --
 -- Both added columns have a constant default, so no stored row is written. The release before reads and writes the tables as
@@ -32,43 +41,46 @@ alter table public.search_text_versions set (fillfactor = 85);
 alter table public.search_text_versions_fill add column ends_written boolean not null default false;
 alter table public.search_text_versions_fill alter column ends_written set default true;
 
-create function public.search_text_versions_end(item_kinds text[], item_ids text[]) returns bigint
-language sql volatile
-set enable_seqscan = off
-set enable_hashjoin = off
-set enable_mergejoin = off
-set search_path = pg_catalog
-as $$
-  with ends as materialized (
-    select v.kind, v.id, v.event_seq,
-           coalesce(min(v.started_at) over (partition by v.kind, v.id order by v.event_seq
-                                            rows between 1 following and unbounded following), 'infinity') as ended_at
-      from (select distinct * from unnest(item_kinds, item_ids) as asked (kind, id)) item
-      join public.search_text_versions v on v.kind = item.kind and v.id = item.id
-  ), written as (
-    update public.search_text_versions v set ended_at = ends.ended_at
-      from ends
-     where v.kind = ends.kind and v.id = ends.id and v.event_seq = ends.event_seq
-       and v.ended_at <> ends.ended_at
-    returning 1
-  )
-  select count(*) from written
-$$;
-
 create function public.search_text_versions_inserted() returns trigger
 language plpgsql
+set enable_seqscan = off
+set enable_bitmapscan = off
+set enable_sort = off
 set search_path = pg_catalog
 as $$
+declare
+  later record;
+  earlier record;
+  newest boolean;
 begin
-  perform public.search_text_versions_end(array_agg(n.kind), array_agg(n.id)) from inserted n;
-  return null;
+  select v.event_seq, v.started_at, v.ended_at into later
+    from public.search_text_versions v
+   where v.kind = new.kind and v.id = new.id and v.event_seq >= new.event_seq
+   order by v.event_seq
+   limit 1;
+  newest := not found;
+  if later.event_seq = new.event_seq then
+    return new;
+  end if;
+  new.ended_at := case when newest then 'infinity' else least(later.started_at, later.ended_at) end;
+  for earlier in
+    select v.event_seq, v.started_at, v.ended_at
+      from public.search_text_versions v
+     where v.kind = new.kind and v.id = new.id and v.event_seq < new.event_seq
+     order by v.event_seq desc
+  loop
+    exit when earlier.ended_at <= new.started_at or (earlier.ended_at = 'infinity' and not newest);
+    update public.search_text_versions v set ended_at = new.started_at
+     where v.kind = new.kind and v.id = new.id and v.event_seq = earlier.event_seq and v.started_at = earlier.started_at;
+    newest := false;
+  end loop;
+  return new;
 end
 $$;
 
 create trigger search_text_versions_inserted
-  after insert on public.search_text_versions
-  referencing new table as inserted
-  for each statement execute function public.search_text_versions_inserted();
+  before insert on public.search_text_versions
+  for each row execute function public.search_text_versions_inserted();
 
 do $$
 begin

@@ -325,7 +325,7 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	case <-r.cfg.Events:
 	default:
 	}
-	ends, pass := &endsPass{}, &specVectorPass{}
+	ends, pass := newEndsPass(), &specVectorPass{}
 	// reread and failWait are the waits last used after a held horizon and after a failed pass;
 	// zero starts each from its base (Next).
 	var reread, failWait time.Duration
