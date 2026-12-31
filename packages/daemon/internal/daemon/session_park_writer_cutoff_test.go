@@ -227,7 +227,7 @@ func newParkWriterRig(t *testing.T, options parkWriterOptions, names ...string) 
 			p.writeWrapper(t, wrapper, standIn, writers)
 			p.link = newDispatchLink(t)
 			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL,
-				env: []string{"ENVOY_URL=" + r.listener.url, "DISPATCH_PROOF_ORIGINS=" + p.link.url()}})
+				env: append([]string{"ENVOY_URL=" + r.listener.url, "DISPATCH_PROOF_ORIGINS=" + p.link.url()}, createsStaged...)})
 			p.link.aim(t, p.board.base)
 			r.cfg.DispatchURL = p.link.url()
 			if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(p.board.token+"\n"), 0o600); err != nil {

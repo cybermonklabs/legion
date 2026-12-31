@@ -406,7 +406,7 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		launchTools: launchTools,
 		BeforeBoot: func(r *idleWakeRig) {
 			wrap(r)
-			env := []string{"ENVOY_URL=" + r.listener.url}
+			env := append([]string{"ENVOY_URL=" + r.listener.url}, createsStaged...)
 			if options.dispatchEnv != nil {
 				env = append(env, options.dispatchEnv(r.cfg.Project)...)
 			}
