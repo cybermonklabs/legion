@@ -85,11 +85,11 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	reads.failWhile(func(time.Time) bool { return failing.Load() })
 	var attemptsMu sync.Mutex
 	var attempts []time.Time
-	standby.intake.attemptHook = func() {
+	setAttemptHook(t, standby.intake, func() {
 		attemptsMu.Lock()
 		defer attemptsMu.Unlock()
 		attempts = append(attempts, standbyTries.clock.Now())
-	}
+	})
 	started := standbyTries.clock.Now()
 	leftBefore := readHold(t, ctx, pool).left
 	startIntake(t, standby.intake)
@@ -662,11 +662,11 @@ type notedRun struct {
 func runNotingAttempts(t *testing.T, intake *Intake) *notedRun {
 	t.Helper()
 	noted := &notedRun{}
-	intake.attemptHook = func() {
+	setAttemptHook(t, intake, func() {
 		noted.mu.Lock()
 		noted.at = append(noted.at, time.Now())
 		noted.mu.Unlock()
-	}
+	})
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
