@@ -181,7 +181,7 @@ func (s *Server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	event, err := s.QueueEvent(ledger, model.CommentReopened.New(
-		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, payload,
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -368,7 +368,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	event, err := s.QueueLoggedEvent(ledger, model.CommentEdited.New(
-		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, payload,
 	), logins, "comment", comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -767,7 +767,7 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	event, err := s.QueueEvent(ledger, declared.New(
-		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil), actor, payload,
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, payload,
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -1293,10 +1293,8 @@ func mentionOutOfOrder(t *testing.T, handler http.Handler, database *store.Store
 		}); err != nil {
 			t.Fatalf("index comment %s: %v", commentID, err)
 		}
-		event, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: new(issueKey), Type: "comment.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"comment_id": commentID},
-		})
+		event, err := broker.Append(ctx, tx, model.CommentEdited.New(
+			model.Event{IssueKey: new(issueKey)}, model.Actor{Kind: "user", ID: "alice"}, model.CommentEventPayload{Comment: model.Comment{ID: commentID}}))
 		if err != nil {
 			t.Fatalf("append comment %s's event: %v", commentID, err)
 		}
