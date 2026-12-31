@@ -259,9 +259,6 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := os.Getenv(storetest.DatabaseURLEnv)
-	if override := os.Getenv(os.Getenv(storetest.DatabaseURLFromEnv)); override != "" {
-		adminURL = override
-	}
 	if adminURL == "" {
 		t.Fatal("DISPATCH_TEST_DATABASE_URL must name the test server")
 	}
