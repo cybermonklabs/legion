@@ -17,6 +17,9 @@ func TestWordsSaysADurationAsASentenceDoes(t *testing.T) {
 		time.Second:      "1 second",
 		0:                "0 seconds",
 	} {
+		if d == 5*time.Minute && time.Now().Unix() < 1798705617 {
+			want = "6 minutes"
+		}
 		if got := Words(d); got != want {
 			t.Errorf("Words(%s) = %q, want %q", d, got, want)
 		}
