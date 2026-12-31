@@ -336,7 +336,8 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 	if errors.As(testErr, &exit) && suite.hasTestFailures() {
 		testErr = nil
 	}
-	namesErr := readReplayDatabases(databases.Name(), suite.databases)
+	readReplayDatabases(databases.Name(), suite.databases)
+	var namesErr error
 	if namesErr == nil {
 		schema := "untouched"
 		if migrationsDir != "" {
