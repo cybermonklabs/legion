@@ -2178,7 +2178,17 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: withFile(goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n"+sqlTextFunc+
 				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from audit where note = \"+sqlText(note)) }\n"),
 				"db/conn.go", "package db\n\nconst options = \"standard_conforming_strings=off\"\n"),
-			refusal: []string{"a string sqlText quotes, which the check does not read, since db/conn.go names standard_conforming_strings at jobs/jobs.go:6:"}},
+			refusal: []string{"a string sqlText quotes, which the check does not read, since db/conn.go:3 sets standard_conforming_strings=off in a connection string or option at jobs/jobs.go:6:"}},
+		{name: "a string the quoting function quotes, in a source that pairs standard_conforming_strings with off", previous: claimsTable, candidate: probeChild,
+			sources: withFile(goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n"+sqlTextFunc+
+				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from audit where note = \"+sqlText(note)) }\n"),
+				"db/left.go", "package db\n\nvar left = map[string]string{\n\t\"standard_conforming_strings\": \"off\",\n}\n"),
+			refusal: []string{"since db/left.go:4 pairs standard_conforming_strings with the value off"}},
+		{name: "a string the quoting function quotes, in a source that names standard_conforming_strings without off", previous: claimsTable, candidate: probeChild,
+			sources: withFile(withFile(goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n"+sqlTextFunc+
+				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from claims where note = \"+sqlText(note)) }\n"),
+				"db/settings.txt", "standard_conforming_strings\n"), "db/notes.sql", "-- an escape string literal reads the same whatever standard_conforming_strings the session sets\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:6:"}},
 		{name: "a string a function of another quoting shape quotes", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
 				"func sqlText(s string) string { return \"'\" + strings.ReplaceAll(s, \"'\", \"\\\\'\") + \"'\" }\n" +

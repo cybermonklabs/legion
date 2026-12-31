@@ -441,6 +441,8 @@ type goFlow struct {
 	grew     bool
 	depth    int
 	wrappers map[ast.Node]bool
+	// bound holds the results of calls read with their parameters bound, this round, by boundKey.
+	bound map[string]originSet
 }
 
 // scanGoSQL finds each call in the Go source that sends SQL to PostgreSQL and follows the values
@@ -1390,7 +1392,7 @@ func (flow *goFlow) isContext(info *types.Info, expr ast.Expr, depth int) bool {
 // the values the last round found, until a round finds no new value.
 func (flow *goFlow) settle() {
 	for round := 0; ; round++ {
-		flow.round, flow.growing, flow.grew = map[flowNode]bool{}, map[flowNode]bool{}, false
+		flow.round, flow.growing, flow.grew, flow.bound = map[flowNode]bool{}, map[flowNode]bool{}, false, map[string]originSet{}
 		for _, sink := range flow.sinks {
 			if sink.exec {
 				sink.values, sink.psql = flow.execValues(sink)
@@ -2268,7 +2270,7 @@ func (flow *goFlow) callFunc(fn *types.Func, call *ast.CallExpr, index int, env 
 	}
 	if index == 0 && flow.quoteText(decl) {
 		if flow.scope.conforming != "" {
-			return unknownAt("a string "+fn.Name()+" quotes, which the check does not read, since "+flow.scope.conforming+" names standard_conforming_strings", call.Pos())
+			return unknownAt("a string "+fn.Name()+" quotes, which the check does not read, since "+flow.scope.conforming, call.Pos())
 		}
 		return one(textAt(quotedPlaceholder, call.Pos()))
 	}
@@ -2335,18 +2337,44 @@ func (flow *goFlow) boundResults(decl *ast.FuncDecl, call *ast.CallExpr, index i
 	}
 	bound := flowEnv{boundScope: one(origin{kind: functionOrigin, node: decl, pos: decl.Pos()})}
 	info := flow.program.infoAt(decl.Pos())
+	var params []*types.Var
 	for _, field := range decl.Type.Params.List {
 		for _, name := range field.Names {
 			v, ok := info.Defs[name].(*types.Var)
 			if !ok {
 				continue
 			}
+			params = append(params, v.Origin())
 			bound[v.Origin()] = union(flow.argumentIn(call, flow.params[v.Origin()], env))
 		}
 	}
+	// A function read for the same values of its parameters gives the same values; one read past
+	// maxBound gives a superset, which is also sound for this call.
+	key := boundKey(decl, index, bound, params)
+	if values, ok := flow.bound[key]; ok {
+		return values
+	}
 	flow.depth++
 	defer func() { flow.depth-- }()
-	return flow.returnsIn(decl, index, bound)
+	values := flow.returnsIn(decl, index, bound)
+	flow.bound[key] = values
+	return values
+}
+
+// boundKey identifies a read of decl's result at index by the values its binding gives each of its
+// parameters.
+func boundKey(decl ast.Node, index int, bound flowEnv, params []*types.Var) string {
+	var key strings.Builder
+	fmt.Fprintf(&key, "%p/%d", decl, index)
+	for _, v := range params {
+		parts := make([]string, 0, len(bound[v]))
+		for o := range bound[v] {
+			parts = append(parts, fmt.Sprintf("%d\x00%q\x00%d\x00%p\x00%d\x00%t", o.kind, o.text, o.pos, o.node, o.offset, o.loose))
+		}
+		slices.Sort(parts)
+		key.WriteString("|" + strings.Join(parts, ","))
+	}
+	return key.String()
 }
 
 // results gives the values a function returns at index, for every call.

@@ -70,13 +70,13 @@ type shippedSummary struct {
 // Go files of each package that a package main of the module its images compile imports, directly
 // or through other packages of the module or of a module its go.mod maps to a local directory, and
 // the files those packages embed. It reads each file whatever its build constraints say.
-// Conforming is the first file of the source that names standard_conforming_strings.
+// Conforming lists each place of the source that can turn standard_conforming_strings off.
 type shippedCode struct {
 	files      map[string]string
 	embedded   []embeddedFile
 	modules    goModules
 	summary    shippedSummary
-	conforming string
+	conforming []string
 }
 
 type embeddedFile struct {
@@ -359,7 +359,7 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
 			reached[pkg] = true
 		}
 	}
-	code := shippedCode{files: map[string]string{}, modules: modules, conforming: conformingFile(sources)}
+	code := shippedCode{files: map[string]string{}, modules: modules, conforming: conformingPlaces(sources)}
 	seen := map[string]bool{}
 	for _, key := range slices.Sorted(maps.Keys(packages)) {
 		pkg := packages[key]
@@ -687,15 +687,48 @@ func shellCommands(script string) [][]string {
 	return commands
 }
 
-// conformingFile names the first file of the source that names standard_conforming_strings, which
-// can turn it off, in a connection string, a SET or a pool's configuration.
-func conformingFile(sources map[string]string) string {
+// conformingOff matches each way a line of the source can turn standard_conforming_strings off or
+// say a connection can have it off: a SET or set_config of off; a Go string that pairs the
+// setting's name with the value off, as a pool's runtime parameters or a list of the settings a
+// pooled connection can carry do; and a connection string or option of off.
+var conformingOff = []struct {
+	pattern *regexp.Regexp
+	what    string
+}{
+	{regexp.MustCompile(`(?i)\bset\s+(session\s+|local\s+)?standard_conforming_strings\s*(=|\bto\b)\s*'?(off|false|no|0)\b|set_config\s*\(\s*'standard_conforming_strings'\s*,\s*'(off|false|no|0)'`),
+		"sets standard_conforming_strings off in SQL"},
+	{regexp.MustCompile(`(?i)"standard_conforming_strings".*"(off|false|no|0)"`),
+		"pairs standard_conforming_strings with the value off, as a pool's configuration or a pooled connection's left settings do"},
+	{regexp.MustCompile(`(?i)standard_conforming_strings\s*=\s*'?(off|false|no|0)\b`),
+		"sets standard_conforming_strings=off in a connection string or option"},
+}
+
+// conformingPlaces lists each line of the source that conformingOff matches, by the first pattern
+// that matches it, as "<file>:<line> <what>".
+func conformingPlaces(sources map[string]string) []string {
+	var places []string
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
-		if strings.Contains(strings.ToLower(sources[name]), "standard_conforming_strings") {
-			return name
+		if !strings.Contains(strings.ToLower(sources[name]), "standard_conforming_strings") {
+			continue
+		}
+		for i, line := range strings.Split(sources[name], "\n") {
+			for _, off := range conformingOff {
+				if off.pattern.MatchString(line) {
+					places = append(places, fmt.Sprintf("%s:%d %s", name, i+1, off.what))
+					break
+				}
+			}
 		}
 	}
-	return ""
+	return places
+}
+
+// conformingScope is the first place that can turn standard_conforming_strings off, for goScope.
+func conformingScope(places []string) string {
+	if len(places) == 0 {
+		return ""
+	}
+	return places[0]
 }
 
 // embedPatterns splits the patterns of a //go:embed directive as go/build does: separated by
@@ -807,7 +840,7 @@ func (code shippedCode) use() (sqlUse, error) {
 	for _, file := range code.embedded {
 		data[file.path] = file.text
 	}
-	flow, err := scanGoSQL(code.files, code.modules, goScope{data: data, conforming: code.conforming})
+	flow, err := scanGoSQL(code.files, code.modules, goScope{data: data, conforming: conformingScope(code.conforming)})
 	if err != nil {
 		return sqlUse{}, err
 	}

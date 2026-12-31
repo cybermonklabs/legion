@@ -550,7 +550,7 @@ func (reader *sqlReader) functionBody(create *pgquery.CreateFunctionStmt, at str
 func previousUse(sources map[string]string) (sqlUse, error) {
 	reader := newSQLReader(false)
 	modules, _ := readGoModules(sources)
-	flow, err := scanGoSQL(sources, modules, goScope{data: sources, conforming: conformingFile(sources)})
+	flow, err := scanGoSQL(sources, modules, goScope{data: sources, conforming: conformingScope(conformingPlaces(sources))})
 	if err != nil {
 		return sqlUse{}, err
 	}
