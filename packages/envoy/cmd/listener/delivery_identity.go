@@ -476,6 +476,14 @@ func (m *sessionRelays) retireLocked(record *relayRecord, identity *relayIdentit
 }
 
 func (m *sessionRelays) replyCountedLocked(receipt relayReceipt, reply string, withheld bool, reason string) {
+	if selectedControl == "outcomes-reopened" {
+		m.replyCountedLockedControlOutcomesReopened(receipt, reply, withheld, reason)
+		return
+	}
+	if selectedControl == "outcomes-twice" {
+		m.replyCountedLockedControlOutcomesTwice(receipt, reply, withheld, reason)
+		return
+	}
 	record, identity, delivered := receipt.relay, receipt.identity, receipt.copied.deliveryCount
 	if record == nil || record.ended {
 		return
@@ -717,4 +725,94 @@ func relayAnswerOf(msg *nats.Msg) (withheld bool, reason string) {
 func namesEarlierSending(answer *nats.Msg, last uint64) bool {
 	named, err := strconv.ParseUint(answer.Header.Get(relayHeaderSending), 10, 64)
 	return err == nil && named < last
+}
+
+func (m *sessionRelays) replyCountedLockedControlOutcomesReopened(receipt relayReceipt, reply string, withheld bool, reason string) {
+	record, identity, delivered := receipt.relay, receipt.identity, receipt.copied.deliveryCount
+	if record == nil || record.ended {
+		return
+	}
+	if identity != nil && identity.settled && (!receipt.withheld || receipt.heard) {
+		identity = nil
+	}
+	if withheld {
+		if identity == nil {
+			return
+		}
+		m.refusedLocked(record, identity, reason, delivered)
+		if reply == bus.RelayReplyDone {
+			m.settleLocked(record, identity)
+		}
+		return
+	}
+	switch reply {
+	case bus.RelayReplyNak:
+		m.outcomes().nak(receipt.copied)
+		if identity != nil {
+			identity.nakPending = true
+		}
+	case bus.RelayReplyReceived:
+		if identity != nil {
+			m.receiptLocked(record, identity, delivered)
+		}
+	case bus.RelayReplyDone:
+		if identity == nil {
+			return
+		}
+		m.receiptLocked(record, identity, delivered)
+		m.outcomes().done(identity.delivery(record, delivered))
+		if identity.open {
+			identity.open = false
+			record.open--
+			m.openReceipts--
+		}
+		m.settleLocked(record, identity)
+	}
+}
+
+func (m *sessionRelays) replyCountedLockedControlOutcomesTwice(receipt relayReceipt, reply string, withheld bool, reason string) {
+	record, identity, delivered := receipt.relay, receipt.identity, receipt.copied.deliveryCount
+	if record == nil || record.ended {
+		return
+	}
+	if identity != nil && identity.settled && !receipt.withheld {
+		identity = nil
+	}
+	if withheld {
+		if identity == nil {
+			return
+		}
+		m.refusedLocked(record, identity, reason, delivered)
+		if reply == bus.RelayReplyDone {
+			m.settleLocked(record, identity)
+		}
+		return
+	}
+	if identity != nil && identity.settled && reply != bus.RelayReplyDone {
+		identity.settled = false
+		record.identities[identity.key] = identity
+	}
+	switch reply {
+	case bus.RelayReplyNak:
+		m.outcomes().nak(receipt.copied)
+		if identity != nil {
+			identity.nakPending = true
+		}
+	case bus.RelayReplyReceived:
+		if identity != nil {
+			m.receiptLocked(record, identity, delivered)
+		}
+	case bus.RelayReplyDone:
+		if identity == nil {
+			return
+		}
+		m.receiptLocked(record, identity, delivered)
+		m.outcomes().done(identity.delivery(record, delivered))
+		if identity.open {
+			identity.open = false
+			record.open--
+			m.openReceipts--
+		}
+		m.settleLocked(record, identity)
+	}
 }

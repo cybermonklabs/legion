@@ -40,6 +40,9 @@ func (m *sessionRelays) frontGap(sessionID, streamID string, position, first uin
 }
 
 func (m *sessionRelays) frontTold(body listenerwire.SubscribeRequest, point session.ToldResumePoint, first uint64, told *session.ToldResumePoint) bool {
+	if selectedControl == "front-told-forever" {
+		return m.frontToldControlFrontToldForever(body, point, first, told)
+	}
 	if told == nil || *told != point {
 		return false
 	}
@@ -96,6 +99,12 @@ type expiryAsk struct {
 }
 
 func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, streamID string, ask expiryAsk) (*expiryNotice, error) {
+	if selectedControl == "line-without-stream-numbers" {
+		return m.judgeExpiryNoticeControlLineWithoutStreamNumbers(ctx, sessionID, streamID, ask)
+	}
+	if selectedControl == "registration-names-no-consumer" {
+		return m.judgeExpiryNoticeControlRegistrationNamesNoConsumer(ctx, sessionID, streamID, ask)
+	}
 	if m.cfg.known == nil {
 		return nil, nil
 	}
@@ -196,6 +205,9 @@ func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID s
 // judgeExpiryStart judges the session's record beside its relay's first pull, from the position that the restart
 // answered. It asks nothing about the consumer: the server would answer only after its search for the first message.
 func (m *sessionRelays) judgeExpiryStart(ctx context.Context, sessionID string, start bus.SessionConsumerStart, gone *session.ExpiryKey) <-chan *expiryNotice {
+	if selectedControl == "line-without-stream-numbers" {
+		return m.judgeExpiryStartControlLineWithoutStreamNumbers(ctx, sessionID, start, gone)
+	}
 	judged := make(chan *expiryNotice, 1)
 	answer := &session.ExpiryAnswer{Position: start.ExpiryPosition(), Relay: m.expiryRelay(sessionID, start.StreamID)}
 	m.runs.Go(func() {
@@ -322,4 +334,199 @@ func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body list
 		return nil
 	}
 	return func() { relays.expiryTold(context.WithoutCancel(ctx), body.SessionID, notice.key) }
+}
+
+func (m *sessionRelays) frontToldControlFrontToldForever(body listenerwire.SubscribeRequest, point session.ToldResumePoint, first uint64, told *session.ToldResumePoint) bool {
+	if told == nil || *told != point {
+		return false
+	}
+	if m == nil || m.cfg.known == nil || !subscribeDelivery(body).ConfirmsGap {
+		return true
+	}
+	gone := max(first, 2) - 1
+	record, held := m.cfg.known.Get(body.SessionID)
+	_, _, _ = record, held, gone
+	return true
+}
+
+func (m *sessionRelays) judgeExpiryNoticeControlLineWithoutStreamNumbers(ctx context.Context, sessionID, streamID string, ask expiryAsk) (*expiryNotice, error) {
+	if m.cfg.known == nil {
+		return nil, nil
+	}
+	if held, known := m.cfg.known.Get(sessionID); !known || (ask.confirmed == nil && ask.gone == nil && !expiryPending(held.Expiry)) {
+		return nil, nil
+	}
+	var notice *expiryNotice
+	var told *session.ExpiryReport
+	var read *relayRead
+	framed, answered := ask.gone != nil && ask.start != nil, false
+	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, revision uint64) error {
+		notice, told = nil, nil
+		entry, _ := m.sessions.Get(sessionID)
+		if record.Expiry == nil {
+			record.Expiry = &session.KnownExpiry{StreamID: streamID}
+		}
+		expiry := record.Expiry
+		if ask.confirmed != nil {
+			expiry.Confirm(*ask.confirmed)
+		}
+		if ask.gone != nil && ask.start == nil && entry.ConfirmsGap {
+			expiry.Notice(*ask.gone)
+		}
+		if expiry.Unsettled() {
+			if read == nil {
+				taken, err := m.readForNotice(ctx, sessionID, streamID, ask.start)
+				if err != nil {
+					return err
+				}
+				read = &taken
+			}
+			expiry.Reconcile(m.writtenExpiry(ctx, sessionID, *read))
+		}
+		under := ask.made
+		if relay := m.expiryRelay(sessionID, streamID); relay != nil {
+			under = relay.Began()
+		}
+		if framed {
+			answered = m.frontAnswered(sessionID, *ask.gone)
+			expiry.ReportFront(m.permitsExpiry(sessionID), *ask.gone, answered, under)
+		}
+		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision), under)
+		if report == nil {
+			if ask.gone != nil && slices.ContainsFunc(expiry.Notices, func(held session.ExpiryKey) bool {
+				return held.StreamID == ask.gone.StreamID && held.Sequence >= ask.gone.Sequence
+			}) {
+				notice = &expiryNotice{waits: true}
+			}
+			return nil
+		}
+		notice = &expiryNotice{key: report.Key, confirms: entry.ConfirmsGap}
+		if fresh {
+			told = report
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if read != nil {
+		if err := m.expiryJudged(ctx, sessionID, *read); err != nil {
+			return nil, err
+		}
+	}
+	if framed && !answered && m.frontAnswered(sessionID, *ask.gone) {
+		if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+			record.Expiry.Answer(session.ExpiryKey{})
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if told != nil {
+		if read != nil {
+			ask.first = 0
+		}
+		m.noteExpiryTold(sessionID, streamID, *told, ask)
+	}
+	return notice, nil
+}
+
+func (m *sessionRelays) judgeExpiryStartControlLineWithoutStreamNumbers(ctx context.Context, sessionID string, start bus.SessionConsumerStart, gone *session.ExpiryKey) <-chan *expiryNotice {
+	judged := make(chan *expiryNotice, 1)
+	answer := &session.ExpiryAnswer{Position: start.ExpiryPosition(), Relay: m.expiryRelay(sessionID, start.StreamID)}
+	m.runs.Go(func() {
+		ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+		defer cancel()
+		notice, err := m.judgeExpiryNotice(ctx, sessionID, start.StreamID, expiryAsk{gone: gone, start: answer, first: start.FirstSeq})
+		if err != nil && !errors.Is(context.Cause(ctx), context.Canceled) {
+			m.logger.Warn("session relay could not judge the session's expired mail; its next registration asks again",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+		if notice != nil && !notice.waits && (gone == nil || notice.key != *gone) {
+			judged <- notice
+		}
+	})
+	return judged
+}
+
+func (m *sessionRelays) judgeExpiryNoticeControlRegistrationNamesNoConsumer(ctx context.Context, sessionID, streamID string, ask expiryAsk) (*expiryNotice, error) {
+	if m.cfg.known == nil {
+		return nil, nil
+	}
+	if held, known := m.cfg.known.Get(sessionID); !known || (ask.confirmed == nil && ask.gone == nil && !expiryPending(held.Expiry)) {
+		return nil, nil
+	}
+	var notice *expiryNotice
+	var told *session.ExpiryReport
+	var read *relayRead
+	framed, answered := ask.gone != nil && ask.start != nil, false
+	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, revision uint64) error {
+		notice, told = nil, nil
+		entry, _ := m.sessions.Get(sessionID)
+		if record.Expiry == nil {
+			record.Expiry = &session.KnownExpiry{StreamID: streamID}
+		}
+		expiry := record.Expiry
+		if ask.confirmed != nil {
+			expiry.Confirm(*ask.confirmed)
+		}
+		if ask.gone != nil && ask.start == nil && entry.ConfirmsGap {
+			expiry.Notice(*ask.gone)
+		}
+		if expiry.Unsettled() {
+			if read == nil {
+				taken, err := m.readForNotice(ctx, sessionID, streamID, ask.start)
+				if err != nil {
+					return err
+				}
+				read = &taken
+			}
+			expiry.Reconcile(m.writtenExpiry(ctx, sessionID, *read))
+		}
+		var under time.Time
+		if relay := m.expiryRelay(sessionID, streamID); relay != nil {
+			under = relay.Began()
+		}
+		if framed {
+			answered = m.frontAnswered(sessionID, *ask.gone)
+			expiry.ReportFront(m.permitsExpiry(sessionID), *ask.gone, answered, under)
+		}
+		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision), under)
+		if report == nil {
+			if ask.gone != nil && slices.ContainsFunc(expiry.Notices, func(held session.ExpiryKey) bool {
+				return held.StreamID == ask.gone.StreamID && held.Sequence >= ask.gone.Sequence
+			}) {
+				notice = &expiryNotice{waits: true}
+			}
+			return nil
+		}
+		notice = &expiryNotice{key: report.Key, confirms: entry.ConfirmsGap}
+		if fresh {
+			told = report
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if read != nil {
+		if err := m.expiryJudged(ctx, sessionID, *read); err != nil {
+			return nil, err
+		}
+	}
+	if framed && !answered && m.frontAnswered(sessionID, *ask.gone) {
+		if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+			record.Expiry.Answer(session.ExpiryKey{})
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if told != nil {
+		if read != nil {
+			ask.first = read.First
+		}
+		m.noteExpiryTold(sessionID, streamID, *told, ask)
+	}
+	return notice, nil
 }
