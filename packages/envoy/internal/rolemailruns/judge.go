@@ -155,10 +155,13 @@ func (w *world) judgeClaim(c call, repeats bool) {
 		w.fail("epoch", "a claim of %s goes out by force, and the host has not asked for that", c.l)
 	}
 	if r.toldToClaim && !repeats {
-		if since := time.Since(r.claimedAsTold); since < firstWait {
-			w.fail("no spin", "a claim of %s follows a claim_again or no_lease %v after the last such claim", c.l, since)
+		if r.askSent {
+			if since := time.Since(r.claimedAsTold); since < firstWait {
+				w.fail("no spin", "a claim of %s follows a claim_again or no_lease %v after the last such claim", c.l, since)
+			}
+			r.claimedAsTold = time.Now()
 		}
-		r.toldToClaim, r.claimedAsTold = false, time.Now()
+		r.toldToClaim = false
 	}
 	if r.barred && !repeats {
 		w.fail("only what it may get", "a claim of %s goes out after a not_allowed for the present rights", c.l)

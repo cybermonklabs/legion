@@ -2,7 +2,6 @@ package nativeclient_test
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -202,7 +201,7 @@ func (c orderedConnection) Send(subject string, header nats.Header, body []byte,
 	return orderedAnswer{p, c.o, c.o.last, c.o.said.top, c.o.said.claims}, nil
 }
 
-func (o *ordered) serves(t *testing.T, s *service, q request) []byte {
+func (o *ordered) serves(t testing.TB, s *service, q request) []byte {
 	raw := s.serve(q)
 	if q.Verb == native.RoleCallVerbClaim {
 		a, err := native.DecodeRoleClaimAnswer(raw)
@@ -214,7 +213,7 @@ func (o *ordered) serves(t *testing.T, s *service, q request) []byte {
 	return raw
 }
 
-func (o *ordered) treats(t *testing.T, s *service) func(q request, _ int) *treatment {
+func (o *ordered) treats(t testing.TB, s *service) func(q request, _ int) *treatment {
 	return func(q request, _ int) *treatment {
 		if q.Verb == native.HeartbeatVerb {
 			return nil
@@ -234,7 +233,7 @@ func (o *ordered) treats(t *testing.T, s *service) func(q request, _ int) *treat
 	}
 }
 
-func (o *ordered) arrives(t *testing.T, s *service) (one bool) {
+func (o *ordered) arrives(t testing.TB, s *service) (one bool) {
 	o.with(func() {
 		at := slices.IndexFunc(o.late, func(a *lateAnswer) bool { return a.isSlow && !a.over.Load() })
 		if one = at >= 0; !one {
@@ -272,7 +271,7 @@ func (o *ordered) ends(event string) (one bool) {
 	return one
 }
 
-func playOrder(t *testing.T, start string, order []string, mail bool) (wrong string, played bool) {
+func playOrder(t testing.TB, start string, order []string, mail bool) (wrong string, played bool) {
 	var roles []nativeclient.Role
 	if start != startFree && start != startOther {
 		roles = append(roles, reviewer)
@@ -514,6 +513,7 @@ func TestEveryOrderOfEventsOnARole(t *testing.T) {
 	if *everyCall {
 		sets[0].most, sets[1].most, sets[2].most, sets[3].most, sets[4].most = 5, 4, 4, 6, 6
 	}
+	search := nativeclient.NewSearch(t, "orders of up to %d events, %d with mail, %d with losses, and %d and %d with slow requests", sets[0].most, sets[1].most, sets[2].most, sets[3].most, sets[4].most)
 	for _, set := range sets {
 		var orders [][]string
 		var grow func(order []string)
@@ -531,10 +531,11 @@ func TestEveryOrderOfEventsOnARole(t *testing.T) {
 		for _, start := range set.starts {
 			t.Run(set.name+", "+start, func(t *testing.T) {
 				t.Parallel()
+				ends := search.Part()
 				count, plays, first := 0, map[string]int{}, map[string]string{}
 				for _, order := range orders {
 					synctest.Test(t, func(t *testing.T) {
-						wrong, played := playOrder(t, start, order, set.mail)
+						wrong, played := playOrder(search.Listens(t, start+": "+strings.Join(order, "; ")), start, order, set.mail)
 						if played {
 							count++
 						}
@@ -545,12 +546,14 @@ func TestEveryOrderOfEventsOnARole(t *testing.T) {
 						}
 					})
 				}
+				search.Plays.Add(int64(count))
 				for wrong, n := range plays {
-					t.Error(fmt.Sprintf("%s, in %d of %d orders, such as: %s", wrong, n, count, first[wrong]))
+					search.Complains(t, n, wrong, start+": "+first[wrong])
 				}
 				if t.Logf("%d of %d orders played; in the others an answer comes and no call is open", count, len(orders)); count == 0 {
 					t.Error("no order is played")
 				}
+				ends()
 			})
 		}
 	}

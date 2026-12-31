@@ -53,7 +53,7 @@ func (k *known) ends(c *lateCall, holder string) {
 	}
 }
 
-func (k *known) takes(t *testing.T, c *lateCall, isLast bool) {
+func (k *known) takes(t testing.TB, c *lateCall, isLast bool) {
 	switch c.q.Verb {
 	case native.RoleCallVerbClaim:
 		a, err := native.DecodeRoleClaimAnswer(c.raw)
@@ -131,7 +131,7 @@ type lateCall struct {
 }
 
 type lateOrder struct {
-	t        *testing.T
+	t        testing.TB
 	r        *rig
 	rand     *rand.Rand
 	calls    *rand.Rand
@@ -423,7 +423,7 @@ func (o *lateOrder) finds(how string, wants bool, spokeAt, gaveUpAt int) string 
 	return ""
 }
 
-func playLateOrder(t *testing.T, seed uint64) (wrong, how string, trace []string) {
+func playLateOrder(t testing.TB, seed uint64) (wrong, how string, trace []string) {
 	var roles []nativeclient.Role
 	draw := rand.New(rand.NewPCG(seed, 9024))
 	starts := draw.IntN(5)
@@ -543,13 +543,15 @@ func TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord(t *testing.T) {
 	if *everyCall {
 		plays = 40_000
 	}
+	search := nativeclient.NewSearch(t, "random orders, %d in each of %d shares", plays, shares)
 	for share := range uint64(shares) {
 		t.Run(fmt.Sprintf("share %d of %d", share+1, shares), func(t *testing.T) {
 			t.Parallel()
+			ends := search.Part()
 			found, shortest := map[string]int{}, map[string][]string{}
 			for i := range plays {
 				synctest.Test(t, func(t *testing.T) {
-					wrong, how, trace := playLateOrder(t, i*shares+share)
+					wrong, how, trace := playLateOrder(search.Listens(t, fmt.Sprintf("order %d", i*shares+share)), i*shares+share)
 					if wrong == "" {
 						return
 					}
@@ -559,9 +561,11 @@ func TestNoOrderOfLateAnswersLeavesTheHostWithAnOldWord(t *testing.T) {
 					}
 				})
 			}
+			search.Plays.Add(int64(plays))
 			for wrong, n := range found {
-				t.Errorf("%s, in %d of %d orders, such as:\n%s", wrong, n, plays, strings.Join(shortest[wrong], "\n"))
+				search.Complains(t, n, wrong, strings.Join(shortest[wrong], "\n"))
 			}
+			ends()
 		})
 	}
 }

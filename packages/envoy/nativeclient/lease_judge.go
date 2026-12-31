@@ -275,9 +275,12 @@ func (l *lease) judgesLook(t *leaseTry, isLast bool, now time.Time) {
 	case epoch < l.known.epoch && isOurs:
 		l.doubts(t, now)
 	case who == leaseOurs:
-		counts = !l.isEnded(epoch)
-		if !counts && l.endedBefore(epoch, t) {
+		switch counts = !l.isEnded(epoch); {
+		case counts:
+		case l.endedBefore(epoch, t):
 			l.comesBack(t, now)
+		case epoch == l.known.epoch && !l.isWanted() && !l.isAsking():
+			l.ousted = leaseOusted{moment: l.now(now), epoch: epoch}
 		}
 	case epoch > l.known.epoch:
 		counts = true
@@ -345,6 +348,10 @@ func (l *lease) isBeaten(now time.Time) bool {
 		if epoch, named = l.known.named, l.found().epoch; named == 0 {
 			return false
 		}
+	} else if slices.ContainsFunc(l.tries, func(t leaseTry) bool { return t.call.word == l.word.number && t.isOpen() && l.canWin(&t) }) {
+		return false
+	} else if last := l.claimOfWord(); last != nil && last.answer.handedBack && last.answer.holder == l.known.holder && l.known.asked < last.answered.order {
+		return false
 	}
 	return l.waitUntil(native.RoleCallVerbClaim).After(now) &&
 		l.known.who.isTaken() && l.known.asked > l.since() && epoch > named

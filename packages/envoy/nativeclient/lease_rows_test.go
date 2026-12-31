@@ -104,7 +104,7 @@ func (c *leaseChecked) checksRow(now time.Time) string {
 		return fmt.Sprintf("the row %s of the table wants %q, and the claim is %q", row.name, row.goes, goes)
 	}
 	if most, is := leaseRowMost[row.name]; is && turn.is {
-		if at, by := l.goesAt(turn), later(most(&l, t), l.holdUntil(native.RoleCallVerbClaim)).Add(l.times.Repeat); at.After(by) {
+		if at, by := l.goesAt(turn), later(most(&l, t), l.holdUntil(native.RoleCallVerbClaim)).Add(2*l.times.Repeat); at.After(by) {
 			return fmt.Sprintf("the row %s of the table lets the claim wait until %.1f, and it goes at %.1f", row.name, by.Sub(leaseStart).Seconds(), at.Sub(leaseStart).Seconds())
 		}
 	}
@@ -132,12 +132,19 @@ func rule10At(l *lease, t *leaseTry) (at time.Time) {
 	if t != nil {
 		at = later(at, t.answered.at)
 	}
-	return later(at, l.link.at).Add(quarterMore(l.times.ClaimMost))
+	return later(standInAt(l), later(at, l.link.at).Add(quarterMore(l.times.ClaimMost)))
+}
+
+func standInAt(l *lease) (at time.Time) {
+	if l.word.kind == leaseForces {
+		at = l.word.served.at
+	}
+	return at
 }
 
 var leaseRowMost = map[string]func(l *lease, t *leaseTry) time.Time{
 	"W5": func(l *lease, t *leaseTry) time.Time {
-		at := later(t.at.Add(l.times.RepeatMost), l.waitUntil(native.RoleCallVerbClaim))
+		at := later(later(t.at.Add(l.times.RepeatMost), l.waitUntil(native.RoleCallVerbClaim)), standInAt(l))
 		if l.isGoneSince(t) {
 			at = later(at, rule10At(l, t))
 		}

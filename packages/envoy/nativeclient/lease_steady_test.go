@@ -5,7 +5,6 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -83,11 +82,12 @@ type steadyEvent struct {
 	do func()
 }
 
-func (p steadyPlay) plays(t *testing.T) (went map[string][]float64, waits map[string]int) {
+func (p steadyPlay) plays(t *testing.T, search *Search) (went map[string][]float64, waits map[string]int) {
 	h := newHeldLease(t, 2)
-	h.tellsOnce(t, func() string {
+	play := func() string {
 		return fmt.Sprintf("%s, with %+v and %+v in turn, after %v, beats %v", p.start, p.faults, p.inTurn, p.delays, p.every)
-	})
+	}
+	search.hears(t, h, play)
 	h.tellsLost = true
 	steadyStarts[p.start](h)
 	now, beat, ends := scriptTime(11), scriptTime(p.beat), scriptTime(11+60*float64(p.minutes))
@@ -133,13 +133,15 @@ func (p steadyPlay) plays(t *testing.T) (went map[string][]float64, waits map[st
 			}
 			number, fault := h.sent(due.call, p.part(), now), p.fault(verb, len(went[verb]))
 			if at := went[verb]; verb == "release" && due.call.epoch == released && len(at) != 0 && at[len(at)-1] > named && now.Sub(leaseStart).Seconds()-at[len(at)-1] < 4.99 {
-				t.Fatalf("%s: a release goes %.1f s after %.1f, and nothing has answered it or named its epoch since, with %+v and %+v in turn", p.start, now.Sub(leaseStart).Seconds()-at[len(at)-1], at[len(at)-1], p.faults, p.inTurn)
+				search.Stops(t, fmt.Sprintf("a release goes %.1f s after %.1f, and nothing has answered it or named its epoch since", now.Sub(leaseStart).Seconds()-at[len(at)-1], at[len(at)-1]), play())
+				return went, waits
 			}
 			if verb == "release" {
 				released = due.call.epoch
 			}
 			if went[verb] = append(went[verb], now.Sub(leaseStart).Seconds()); len(went[verb]) > 5000 {
-				t.Fatalf("%s: a %s goes round with %+v and %+v in turn", p.start, verb, p.faults, p.inTurn)
+				search.Stops(t, fmt.Sprintf("a %s goes round", verb), play())
+				return went, waits
 			}
 			if fault.isNone {
 				continue
@@ -182,14 +184,16 @@ var steadyBounds = map[string]int{"claim": 40, "read": 100, "release": 75, "page
 func TestLeaseNoSteadyFaultMakesItsCallsGoRound(t *testing.T) {
 	t.Parallel()
 	verbs, every := []string{"claim", "read", "release", "page"}, 251
-	if os.Getenv("LATE") != "" {
+	if *EverySearch {
 		every = 17
 	}
 	type worst struct {
 		n    int
 		text string
 	}
-	most, plays, i, parts := map[string]worst{}, 0, 0, steadyParts()
+	search := NewSearch(t, "one answer held for each call, one in %d of the combinations", every)
+	ends := search.Part()
+	most, i, parts := map[string]worst{}, 0, steadyParts()
 	for _, start := range slices.Sorted(maps.Keys(steadyStarts)) {
 		for _, claim := range leaseSteadyAnswers["claim"] {
 			for _, read := range leaseSteadyAnswers["read"] {
@@ -205,8 +209,8 @@ func TestLeaseNoSteadyFaultMakesItsCallsGoRound(t *testing.T) {
 							for k, verb := range verbs {
 								delays[verb] = []float64{0.1, 61}[late>>k&1]
 							}
-							went, waits := steadyPlay{start, faults, delays, parts[i/every%len(parts)], 75 + float64(i/every%90), 90, 10, nil}.plays(t)
-							plays++
+							went, waits := steadyPlay{start, faults, delays, parts[i/every%len(parts)], 75 + float64(i/every%90), 90, 10, nil}.plays(t, search)
+							search.Plays.Add(1)
 							for _, verb := range verbs {
 								if n := len(went[verb]) - waits[verb]; n > most[verb].n {
 									most[verb] = worst{n, fmt.Sprintf("%s: claim %s, read %s, release %s, page %s, after %v: %d in ten minutes, and %d waits", start, claim.name, read.name, release.name, page.name, delays, len(went[verb]), waits[verb])}
@@ -218,24 +222,26 @@ func TestLeaseNoSteadyFaultMakesItsCallsGoRound(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d faults", plays)
 	for _, verb := range verbs {
 		if t.Logf("%-7s %3d | %s", verb, most[verb].n, most[verb].text); most[verb].n > steadyBounds[verb] {
 			t.Errorf("more than %d of a %s: %s", steadyBounds[verb], verb, most[verb].text)
 		}
 	}
+	ends()
 }
 
 func TestLeaseK10ALateLookEndsNoPause(t *testing.T) {
 	t.Parallel()
 	phases := []float64{90, 95, 100}
-	if os.Getenv("LATE") != "" {
+	if *EverySearch {
 		phases = nil
 		for at := range 90 {
 			phases = append(phases, 75+float64(at))
 		}
 	}
-	plays, least, text := 0, 999.0, ""
+	search := NewSearch(t, "a page that is answered late, with the first heartbeat at %d moments", len(phases))
+	ends := search.Part()
+	least, text := 999.0, ""
 	for _, start := range []string{"held", "claims", "claims by force", "claim again", "superseded"} {
 		for _, claim := range leaseSteadyAnswers["claim"][:4] {
 			for _, read := range leaseSteadyAnswers["read"][:5] {
@@ -245,8 +251,8 @@ func TestLeaseK10ALateLookEndsNoPause(t *testing.T) {
 							for _, part := range steadyParts() {
 								faults := map[string]leaseSteadyAnswer{"claim": claim, "read": read, "release": leaseSteadyAnswers["release"][0], "page": page}
 								delays := map[string]float64{"claim": 0.1, "read": 0.1, "release": 0.1, "page": late}
-								went, _ := steadyPlay{start, faults, delays, part, beat, 90, 20, nil}.plays(t)
-								plays++
+								went, _ := steadyPlay{start, faults, delays, part, beat, 90, 20, nil}.plays(t, search)
+								search.Plays.Add(1)
 								inPairs := late > 60 || claim.name == "refused twin" && read.name == "me over"
 								at := went["claim"]
 								for i := 2; i < len(at); i++ {
@@ -266,9 +272,10 @@ func TestLeaseK10ALateLookEndsNoPause(t *testing.T) {
 			}
 		}
 	}
-	if t.Logf("%d plays; the shortest pause after seven minutes is %.1f s | %s", plays, least, text); least < 60 {
+	if t.Logf("the shortest pause after seven minutes is %.1f s | %s", least, text); least < 60 {
 		t.Errorf("a claim goes %.1f s after the one before it", least)
 	}
+	ends()
 }
 
 func TestLeaseK10AHeartbeatEachSecond(t *testing.T) {
@@ -276,7 +283,7 @@ func TestLeaseK10AHeartbeatEachSecond(t *testing.T) {
 		faults := map[string]leaseSteadyAnswer{"claim": leaseSteadyAnswers["claim"][1], "read": read, "release": leaseSteadyAnswers["release"][0], "page": leaseSteadyAnswers["page"][0]}
 		delays := map[string]float64{"claim": 0.1, "read": 0.1, "release": 0.1}
 		for i, longer := range []float64{1, 1.25} {
-			went, _ := steadyPlay{"held", faults, delays, steadyParts()[i], 11, 1, 10, nil}.plays(t)
+			went, _ := steadyPlay{"held", faults, delays, steadyParts()[i], 11, 1, 10, nil}.plays(t, nil)
 			at, pauses := went["claim"], []float64{5, 10, 20, 40, 60, 60, 60}
 			if len(at) < 1+len(pauses) || at[0] > 12 {
 				t.Fatalf("%s: the claims go at %.1f", read.name, at)
@@ -294,14 +301,16 @@ func TestLeaseK10AHeartbeatEachSecond(t *testing.T) {
 func TestLeaseTwoAnswersInTurnMakeNoCallGoRound(t *testing.T) {
 	t.Parallel()
 	verbs, every := []string{"claim", "read", "release", "page"}, 1009
-	if os.Getenv("LATE") != "" {
+	if *EverySearch {
 		every = 53
 	}
 	type worst struct {
 		n    int
 		text string
 	}
-	most, plays, i, parts := map[string]worst{}, 0, 0, steadyParts()
+	search := NewSearch(t, "two answers in turn to one call, one in %d of the combinations", every)
+	ends := search.Part()
+	most, i, parts := map[string]worst{}, 0, steadyParts()
 	for _, start := range slices.Sorted(maps.Keys(steadyStarts)) {
 		for _, verb := range verbs {
 			for first, a := range leaseSteadyAnswers[verb] {
@@ -319,8 +328,8 @@ func TestLeaseTwoAnswersInTurnMakeNoCallGoRound(t *testing.T) {
 									if i/every%4 == 0 {
 										delays[verbs[i/every/4%4]] = 61
 									}
-									went, waits := steadyPlay{start, faults, delays, parts[i/every%len(parts)], 75 + float64(i/every%90), 90, 10, map[string]leaseSteadyAnswer{verb: b}}.plays(t)
-									plays++
+									went, waits := steadyPlay{start, faults, delays, parts[i/every%len(parts)], 75 + float64(i/every%90), 90, 10, map[string]leaseSteadyAnswer{verb: b}}.plays(t, search)
+									search.Plays.Add(1)
 									after := 0
 									for _, n := range waits {
 										after += 2 * n
@@ -338,12 +347,12 @@ func TestLeaseTwoAnswersInTurnMakeNoCallGoRound(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d plays", plays)
 	for _, v := range verbs {
 		if t.Logf("%-7s %3d | %s", v, most[v].n, most[v].text); most[v].n > steadyBounds[v] {
 			t.Errorf("more than %d of a %s: %s", steadyBounds[v], v, most[v].text)
 		}
 	}
+	ends()
 }
 
 func TestLeaseNoAnswerAndAWaitOfASecondInTurn(t *testing.T) {
@@ -351,7 +360,7 @@ func TestLeaseNoAnswerAndAWaitOfASecondInTurn(t *testing.T) {
 	for verb, start := range map[string]string{"claim": "claim again", "read": "claims by force"} {
 		faults := map[string]leaseSteadyAnswer{"claim": steadyWaits[0], "read": steadyWaits[0], "release": leaseSteadyAnswers["release"][0], "page": leaseSteadyAnswers["page"][0]}
 		delays := map[string]float64{"claim": 0.1, "read": 0.1, "release": 0.1}
-		went, _ := steadyPlay{start, faults, delays, steadyParts()[0], 90, 90, 10, map[string]leaseSteadyAnswer{verb: steadyWaits[2]}}.plays(t)
+		went, _ := steadyPlay{start, faults, delays, steadyParts()[0], 90, 90, 10, map[string]leaseSteadyAnswer{verb: steadyWaits[2]}}.plays(t, nil)
 		at := went[verb]
 		if len(at) < 150 {
 			t.Errorf("only %d calls of a %s in ten minutes; %s", len(at), verb, reason)

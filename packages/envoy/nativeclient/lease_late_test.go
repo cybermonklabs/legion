@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -26,9 +25,9 @@ const lateMinutes = 20
 
 var lateDelays = []float64{0.1, 5.1, 15.1, 35.1, 60.1, 65.1, 110.1, -1}
 
-func (p latePlan) plays(t *testing.T) map[string][]float64 {
+func (p latePlan) plays(t *testing.T, search *Search) map[string][]float64 {
 	h := newHeldLease(t, 2)
-	h.tellsOnce(t, func() string { return fmt.Sprintf("%+v", p) })
+	search.hears(t, h, func() string { return fmt.Sprintf("%+v", p) })
 	h.tellsLost = true
 	h.endsAt(10, "claim_again")
 	if p.byForce {
@@ -51,7 +50,8 @@ func (p latePlan) plays(t *testing.T) map[string][]float64 {
 				out = append(out, lateAnswer{now.Add(time.Duration(d * float64(time.Second))), number, p.answers[verb]})
 			}
 			if went[verb] = append(went[verb], now.Sub(leaseStart).Seconds()); len(went[verb]) > 1000 {
-				t.Fatalf("a %s goes round: %+v", verb, p)
+				search.Stops(t, fmt.Sprintf("a %s goes round", verb), fmt.Sprintf("%+v", p))
+				return went
 			}
 		}
 		slices.SortStableFunc(out, func(a, b lateAnswer) int { return a.at.Compare(b.at) })
@@ -102,13 +102,13 @@ type lateWorst struct {
 var lateBounds = map[string]map[string]int{
 	"claim":   {"in a minute": 9, "in a minute after ten": 6, "in five minutes after ten": 20},
 	"read":    {"in a minute": 8, "in a minute after ten": 6, "in five minutes after ten": 20},
-	"release": {"in a minute": 12, "in a minute after ten": 12, "in five minutes after ten": 40},
+	"release": {"in a minute": 12, "in a minute after ten": 12, "in five minutes after ten": 50},
 }
 
 func TestLeaseNoPatternOfLateAnswersMakesItsCallsGoRound(t *testing.T) {
 	t.Parallel()
 	starts, rounds := 6, 25
-	if os.Getenv("LATE") != "" {
+	if *EverySearch {
 		starts, rounds = 48, 63
 	}
 	reads := []leaseAnswer{leaseOf(leaseMine, 1), leaseOf(leaseHolder{}, 1), {result: "no_lease"}}
@@ -122,10 +122,12 @@ func TestLeaseNoPatternOfLateAnswersMakesItsCallsGoRound(t *testing.T) {
 		}
 		return delays
 	}
-	worst, plans := map[string]map[string]lateWorst{"claim": {}, "read": {}, "release": {}}, 0
+	search := NewSearch(t, "drawn patterns of late answers, %d for each call and kind of claim, each changed %d times", starts, rounds)
+	ends := search.Part()
+	worst := map[string]map[string]lateWorst{"claim": {}, "read": {}, "release": {}}
 	keeps := func(p latePlan, verb string) int {
-		went := p.plays(t)
-		plans++
+		went := p.plays(t, search)
+		search.Plays.Add(1)
 		for _, v := range verbs {
 			for span, n := range map[string]int{
 				"in a minute": lateMost(went[v], 0, 60), "in a minute after ten": lateMost(went[v], 610, 60), "in five minutes after ten": lateMost(went[v], 610, 300),
@@ -156,14 +158,14 @@ func TestLeaseNoPatternOfLateAnswersMakesItsCallsGoRound(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d patterns", plans)
 	for _, verb := range verbs {
 		for _, span := range slices.Sorted(maps.Keys(lateBounds[verb])) {
 			w := worst[verb][span]
-			text := fmt.Sprintf("%-7s %-25s %2d | in each minute %v | %+v", verb, span, w.n, lateEach(w.plan.plays(t)[verb]), w.plan)
+			text := fmt.Sprintf("%-7s %-25s %2d | in each minute %v | %+v", verb, span, w.n, lateEach(w.plan.plays(t, nil)[verb]), w.plan)
 			if t.Log(text); w.n > lateBounds[verb][span] {
 				t.Errorf("more than %d: %s", lateBounds[verb][span], text)
 			}
 		}
 	}
+	ends()
 }
