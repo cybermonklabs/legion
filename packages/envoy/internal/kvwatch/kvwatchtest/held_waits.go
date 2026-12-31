@@ -30,3 +30,9 @@ func (h *HeldWaits) Rereads() int { return int(h.rereads.Load()) }
 type heldWait struct{}
 
 func (heldWait) Stop() bool { return true }
+
+// WithoutStreamProbe holds the wait before a watcher's stream probe, so the watcher sends none, and
+// leaves its other waits with their own clocks.
+func WithoutStreamProbe() kvwatch.Option {
+	return kvwatch.WithStreamProbeAfterFunc(func(time.Duration, func()) kvwatch.Timer { return heldWait{} })
+}

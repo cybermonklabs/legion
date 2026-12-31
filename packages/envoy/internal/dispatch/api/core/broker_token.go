@@ -15,10 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -57,6 +57,19 @@ func (k *BrokerSocketKept) Set(until time.Time) {
 	k.mu.Unlock()
 }
 
+func (s *Server) CallerStillResolves(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); presented {
+		return s.BrokerTokenCheck(r)
+	}
+	defer accesslog.KeepCaller(r.Context())()
+	_, _, err := s.OptionalActor(WithoutResolvedCaller(r))
+	return err
+}
+
+func WithoutResolvedCaller(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ResolvedCallerKey{}, nil))
+}
+
 func ErrNoBrokerConfigured() *apicode.Refused {
 	return Errorf(apicode.Unauthorized, "invalid bearer token")
 }
@@ -79,12 +92,13 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	verified, err := s.Deps.BrokerTokens.VerifyHeld(r.Context(), r)
 	if err != nil {
-		return model.Actor{}, false, s.VerifyRefusal(err)
+		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
-	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
-		if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, caller); err != nil {
-			return model.Actor{}, false, err
-		}
+	if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, verified.Caller); err != nil {
+		return model.Actor{}, false, err
+	}
+	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
+		return model.Actor{}, false, err
 	}
 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err
@@ -92,7 +106,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 
 	caller, keptUntil, err := s.Deps.BrokerTokens.Recheck(r.Context(), r, verified)
 	if err != nil {
-		return model.Actor{}, false, s.VerifyRefusal(err)
+		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
 
 	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
@@ -109,6 +123,23 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	accesslog.NoteBrokerToken(r.Context(), writer, notedSession(caller.Session, actor.Credential))
 	return actor, false, nil
+}
+
+// BrokerCallerStands asks whether r's access token is still live, under asking, and whether its
+// session is still assigned to its caller, on q under ctx. It spends no proof, so a request can ask
+// again. The broker's kept answer stands here too, and can run out while q is read.
+func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *http.Request) error {
+	caller, _, err := s.Deps.BrokerTokens.LiveKeptUntil(asking, r)
+	if err != nil {
+		return s.VerifyRefusal(r, err)
+	}
+	if err := CheckBrokerSessionAssignment(ctx, q, caller); err != nil {
+		return err
+	}
+	if _, _, err := s.Deps.BrokerTokens.LiveKeptUntil(asking, r); err != nil {
+		return s.VerifyRefusal(r, err)
+	}
+	return nil
 }
 
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
@@ -128,7 +159,7 @@ func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphert
 
 func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
-	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	oneProject := heldToOneProject(caller)
 	var scopes []string
 	switch {
 	case caller.ApproveOnly:
@@ -193,7 +224,7 @@ func notedSession(session string, credential *model.Credential) string {
 	return session
 }
 
-func BrokerTokenRefusal(err error) (*apicode.Refused, bool) {
+func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refused, bool) {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		return Errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live"), true
@@ -205,7 +236,8 @@ func BrokerTokenRefusal(err error) (*apicode.Refused, bool) {
 		return Errorf(apicode.BrokerTokenNotASession,
 			"this access token is not a session's credential: the secrets broker names no session for it"), true
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
-		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
+		s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
+			RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
 		refusal := Errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {
@@ -216,8 +248,8 @@ func BrokerTokenRefusal(err error) (*apicode.Refused, bool) {
 	return nil, false
 }
 
-func (s *Server) VerifyRefusal(err error) error {
-	if refusal, refused := BrokerTokenRefusal(err); refused {
+func (s *Server) VerifyRefusal(r *http.Request, err error) error {
+	if refusal, refused := s.BrokerTokenRefusal(r, err); refused {
 		return refusal
 	}
 	if errors.Is(err, ciphertoken.ErrRateLimited) {
@@ -227,7 +259,7 @@ func (s *Server) VerifyRefusal(err error) error {
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
-	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
+	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
 	refusal := Errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 	refusal.RetryAfter = 1
@@ -239,6 +271,7 @@ const sessionRecordsLimit = 4096
 type sessionRecord struct {
 	session string
 	person  string
+	use     store.SessionUse
 }
 
 // sessionRecords is the sessions this process tied (recordSessionToken), each with the person it
@@ -252,6 +285,7 @@ type sessionRecords struct {
 	order     list.List
 	items     map[string]*list.Element
 	forgotten uint64
+	missed    map[missedRecord]int
 }
 
 func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
@@ -271,7 +305,7 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-	if err := access.TieSession(ctx, s.Deps.Store.Pool, session, person); err != nil {
+	if err := s.tieSession(ctx, s.Deps.Store.Pool, session, person); err != nil {
 		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 	}
 	records.mu.Lock()
@@ -308,11 +342,11 @@ func (records *sessionRecords) Forget() {
 	records.forgotten++
 }
 
-func proofStoreFault(err error) string {
+func proofStoreFault(ctx context.Context, err error) string {
 	var refused *pgconn.PgError
 	var unconnected *pgconn.ConnectError
 	switch {
-	case errors.Is(err, context.Canceled):
+	case store.ClientLeft(ctx, err):
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err):
 		return "timeout"

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -140,10 +141,8 @@ func TestRouteStatusIsUnknownWithoutAConfiguredListener(t *testing.T) {
 // no route cost no listener call: the detail and the page of a listing (finishIssueListing reads the
 // roster only for a routed row). The unpaged listings (`?project=TEST`, the pinned list) stream,
 // and a stream resolves the roster once before it holds its connection, whether or not a row is
-// routed (routeRosterOrUnknown; the plan's decision "The roster of a streamed listing",
-// dispatch://INFRA-7548/comment/cf63abcf-596d-4120-b066-ffdedb88b970): each of those
-// two reads makes one listener call, where the TTLs of this server are zero, and shows the issue
-// with a null route_status as before.
+// routed: each of those two reads makes one listener call, where the TTLs of this server are zero,
+// and shows the issue with a null route_status as before.
 func TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
@@ -294,8 +293,8 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 	roster.Down.Store(false)
 	roster.Refilling.Store(true)
 	for _, filter := range []string{"no_holder", "live"} {
-		refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "alice")
-		apitest.RequireEnvoyRefilling(t, refused, "7")
+		target := "/api/v1/issues?project=TEST&route_status=" + filter
+		testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), target, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), "7")
 	}
 	if got := list("unknown"); len(got.keys) != 3 || got.reasons["refilling"] != 3 {
 		t.Fatalf("route_status=unknown while the listener refills returned %v, want the three open routed issues, each refilling", got)
@@ -311,7 +310,7 @@ func stateRosterServer(t *testing.T, rows []map[string]any) *api.ServerForTest {
 		}
 		answer := rows
 		if r.URL.Query().Get("include") != "unresponsive" {
-			answer = nil
+			answer = []map[string]any{}
 			for _, row := range rows {
 				if row["state"] == "live" {
 					answer = append(answer, row)
@@ -508,6 +507,81 @@ func TestARouteStatusFilterNeedsTheListenerForASessionsClaimAlone(t *testing.T) 
 	}
 }
 
+func routeFilterRows(t *testing.T, body string, paged bool) []apitest.RoutedIssue {
+	t.Helper()
+	var page struct {
+		Issues []apitest.RoutedIssue `json:"issues"`
+	}
+	var into any = &page.Issues
+	if paged {
+		into = &page
+	}
+	if err := json.Unmarshal([]byte(body), into); err != nil || page.Issues == nil {
+		t.Fatalf("decode the listed issues: %v: %s", err, body)
+	}
+	return page.Issues
+}
+
+// The filter's lists hold no closed issue, so a closed issue's route needs no listener.
+func TestARouteStatusFilterNeedsNoListenerForAClosedIssuesRoute(t *testing.T) {
+	t.Parallel()
+	roster := &apitest.FakeRoster{}
+	roster.Set("ses-sre", "sre")
+	handler, database := testserver.RouteStatusServer(t, roster)
+	open, closed := apitest.RoutedIssueKey(t, handler, ""), apitest.RoutedIssueKey(t, handler, "role:sre")
+	if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = '{"kind":"user","id":"alice"}', claimed_at = now() where key = $1`, open); err != nil {
+		t.Fatalf("claim %s as a person: %v", open, err)
+	}
+	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed, map[string]string{"status": "done"}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("close %s: status=%d body=%s", closed, response.Code, response.Body.String())
+	}
+	for _, listener := range []struct {
+		state           string
+		refilling, down bool
+	}{{state: "answers"}, {state: "refills", refilling: true}, {state: "is down", down: true}} {
+		roster.Refilling.Store(listener.refilling)
+		roster.Down.Store(listener.down)
+		for _, filter := range []string{"live", "holder_unresponsive", "no_holder", "unknown"} {
+			for _, page := range []string{"", "&limit=5"} {
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter+page, nil, "alice")
+				body := response.Body.String()
+				if response.Code != http.StatusOK || len(routeFilterRows(t, body, page != "")) != 0 {
+					t.Errorf("route_status=%s%s while the listener %s: status=%d body=%s, want 200 and no issue", filter, page, listener.state, response.Code, body)
+				}
+			}
+		}
+	}
+}
+
+// A claim that does not decode fails the list that holds its issue, and no list that the filter
+// leaves the issue out of.
+func TestARouteStatusFilterFailsOnlyWhereItKeepsAClaimThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	roster := &apitest.FakeRoster{}
+	roster.Set("ses-sre", "sre")
+	handler, database := testserver.RouteStatusServer(t, roster)
+	broken, unheld := apitest.RoutedIssueKey(t, handler, "role:sre"), apitest.RoutedIssueKey(t, handler, "role:platform-po")
+	if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = '[]', claimed_at = now() where key = $1`, broken); err != nil {
+		t.Fatalf("store a claim of %s that does not decode: %v", broken, err)
+	}
+	for _, page := range []string{"", "&limit=50"} {
+		list := func(filter string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter+page, nil, "alice")
+		}
+		if kept := list("live"); kept.Code != http.StatusInternalServerError {
+			t.Errorf("route_status=live%s, which keeps %s: status=%d body=%s, want 500", page, broken, kept.Code, kept.Body.String())
+		}
+		leftOut := list("no_holder")
+		body := leftOut.Body.String()
+		if leftOut.Code != http.StatusOK {
+			t.Fatalf("route_status=no_holder%s, which leaves %s out: status=%d body=%s, want 200", page, broken, leftOut.Code, body)
+		}
+		if rows := routeFilterRows(t, body, page != ""); len(rows) != 1 || rows[0].Key != unheld {
+			t.Errorf("route_status=no_holder%s lists %s, want %s alone", page, body, unheld)
+		}
+	}
+}
+
 // A route is judged against the stored listener answer, the route_roster row. When the database
 // cannot read that row, the failure is the database's: a filter for a judged state answers it as
 // one, never as the listener's silence (503 ENVOY_UNAVAILABLE, whose remedy - route_status=unknown
@@ -568,6 +642,7 @@ func TestTwoServersJudgeARouteAgainstTheOneStoredListenerAnswer(t *testing.T) {
 	if got := apitest.DetailReach(t, handler, key); got != "live ses-sre" {
 		t.Fatalf("the first server reads %s, want live ses-sre", got)
 	}
+	testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 	roster.End("ses-sre")
 	if got := apitest.DetailReach(t, other, key); got != "live ses-sre" {
 		t.Fatalf("the second server reads %s inside the TTL of the answer the first stored, want live ses-sre", got)
@@ -596,6 +671,7 @@ func TestAListenerFailureOneServerMetReadsUnknownOnTheOther(t *testing.T) {
 	if got := apitest.DetailReach(t, handler, key); got != "unknown null" {
 		t.Fatalf("the first server reads %s with the listener down, want unknown null", got)
 	}
+	testwait.Returns(t, "the storage of the listener's failure to end", served.ReadWorkers.Wait)
 	roster.Down.Store(false)
 	roster.Set("ses-sre", "sre")
 	if got := apitest.DetailReach(t, other, key); got != "unknown null" {
@@ -628,8 +704,9 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 
 	requireReach(t, handler, key, "unknown", "", "refilling")
+	testwait.Returns(t, "the storage of the listener's refill to end", served.ReadWorkers.Wait)
 	requireReach(t, other, key, "unknown", "", "refilling")
-	apitest.RequireEnvoyRefilling(t, apitest.DispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice"), "7")
+	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), "/api/v1/agents", apitest.DispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice"), "7")
 }
 
 // A listener answer is stored only over an older one, by when its call was sent: a fetch that was

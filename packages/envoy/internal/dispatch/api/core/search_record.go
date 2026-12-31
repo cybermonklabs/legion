@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -103,12 +103,18 @@ type SearchRecordFilters struct {
 	Projects      []string `json:"projects,omitempty"`
 	ProjectCount  int      `json:"project_count,omitempty"`
 	NumberProject string   `json:"number_project,omitempty"`
-	Status        string   `json:"status,omitempty"`
+	Status        string   `json:"status,omitempty" closedset:"issue_status"`
 	Author        string   `json:"author,omitempty"`
 	Since         string   `json:"since,omitempty"`
 	Until         string   `json:"until,omitempty"`
 	Kinds         []string `json:"kinds,omitempty"`
 	AsOf          string   `json:"as_of,omitempty"`
+}
+
+func (p SearchParameters) NamingEveryKindReorders() bool {
+	unnamed := p
+	unnamed.KindsNamed = false
+	return p.Versions == nil && p.Kinds == 0 && p.listsWordsFirst() != unnamed.listsWordsFirst()
 }
 
 func searchRecordFiltersOf(parameters SearchParameters) SearchRecordFilters {
@@ -127,6 +133,9 @@ func searchRecordFiltersOf(parameters SearchParameters) SearchRecordFilters {
 		filters.Until = parameters.Until.UTC().Format(time.RFC3339Nano)
 	}
 	filters.Kinds = parameters.Kinds.ranked()
+	if parameters.NamingEveryKindReorders() {
+		filters.Kinds = SearchIndexedKinds[:]
+	}
 	if parameters.Versions != nil {
 		filters.AsOf = parameters.Versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
@@ -145,7 +154,7 @@ type SearchTrace struct {
 	offset                  int
 	steps                   []SearchStep
 	statement               searchStepClock
-	shape                   string
+	Shape                   string `json:"-" dispatch:"private"`
 	fallback                string
 	degraded, degradedCause string
 	ownLine                 bool
@@ -311,7 +320,18 @@ func (t *SearchTrace) fillEmbedding(at int, us int64, reason string, calls *embe
 
 func (t *SearchTrace) noteShape(shape string) {
 	if t != nil {
-		t.shape = shape
+		t.Shape = shape
+	}
+}
+
+func (t *SearchTrace) noteKeyProjects(projects []string) {
+	if t == nil {
+		return
+	}
+	for _, project := range projects {
+		if !slices.Contains(t.filters.Projects, project) {
+			t.filters.ProjectCount++
+		}
 	}
 }
 
@@ -379,7 +399,7 @@ func searchOutcome(ctx context.Context, err error) string {
 	switch {
 	case err == nil:
 		return SearchOutcomeOK
-	case errors.Is(err, ErrSearchTimedOut):
+	case errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
 		return SearchOutcomeTimedOut
 	case ctx.Err() != nil:
 		return SearchOutcomeCanceled
@@ -418,9 +438,9 @@ const searchRecordInsert = `
 	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version,
-		words_cut, degraded, degraded_cause)
+		words_cut, degraded, degraded_cause, acting_session)
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
-		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28)`
+		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28, nullif($29, ''))`
 
 func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
 	if !trace.origin.Valid() {
@@ -465,10 +485,10 @@ func (s *Server) insertSearchRecord(ctx context.Context, trace *SearchTrace, pip
 		degradedCause = &trace.degradedCause
 	}
 	origin := trace.origin
-	_, err = s.Deps.Store.Pool.Exec(ctx, searchRecordInsert,
+	return s.ExecRecord(ctx, searchRecordInsert,
 		trace.id, trace.Started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
-		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
-		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut, degraded, degradedCause)
-	return err
+		trace.Shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
+		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut, degraded, degradedCause,
+		origin.ActingSession())
 }

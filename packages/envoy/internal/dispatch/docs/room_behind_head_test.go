@@ -9,12 +9,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
@@ -1237,7 +1240,7 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	}()
 	go func() {
 		reads[1].started <- goroutinetest.ID()
-		_, err := service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph.")
+		_, err := quoteBlock(context.Background(), service, artifactID, "Bravo paragraph.")
 		reads[1].answered <- err
 	}()
 	for _, read := range reads {
@@ -1584,14 +1587,16 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	closeDocumentRoom(t, service, artifactID)
 
-	entered, release := make(chan struct{}), make(chan struct{})
+	entered, hold := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
 	var once sync.Once
 	load := service.srv.OnLoadDocument
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 		if room == artifactID {
 			once.Do(func() {
 				close(entered)
-				<-release
+				<-hold
 			})
 		}
 		return load(ctx, room, doc)
@@ -1618,27 +1623,38 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
+	defer release()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
 	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
 		t.Fatalf("apply the write while the room loads: %v", err)
 	}
-	if write := joinedLiveWrite(joined, artifactID); write == nil || !write.cold {
+	write := joinedLiveWrite(joined, artifactID)
+	if write == nil || !write.cold {
 		t.Fatal("the write forked the loading room, so nothing here is tested")
 	}
 	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write while the room loads: %v", err)
 	}
+	if write.unsharedFork() {
+		t.Fatal("the commit installed no shadow for the room whose load was under way, so that room's updates are not measured against the write")
+	}
 	if head := storedHead(t, service.store, artifactID); head != read+1 {
 		t.Fatalf("the document's head is %d after the write, want %d: the load read %d", head, read+1, read)
 	}
 
-	close(release)
+	release()
 	if err := <-loaded; err != nil {
 		t.Fatalf("load the room while the write committed: %v", err)
 	}
 	if roomBehind(t, service, artifactID) {
 		t.Fatal("the room that loaded while this process's write committed stands behind the head")
+	}
+	state := service.lockState(artifactID)
+	window := state.shadowWindowLocked()
+	service.unlockState(artifactID, state)
+	if window.shadow != write.shadow || window.cursor != service.cursorOf(service.srv.GetDoc(artifactID)) {
+		t.Fatal("the write's shadow does not measure the room whose load it was installed for")
 	}
 	ledger.publish()
 	requireRoomStillWrites(t, service, artifactID, 1)
@@ -1774,11 +1790,18 @@ func TestARoomBehindTheHeadKeepsWritingAndCatchesUp(t *testing.T) {
 // path again - the whole stored document decoded under the document's lock for each - until a
 // notification or a settlement found the history replaced and closed it, which can take tens of
 // seconds while the listener redials. So the room is closed once that append is stored, with no
-// room sync running here, and the browser's next keystroke reaches a room loaded at the head.
+// room sync running here, and the browser's next keystroke reaches a room loaded at the head. That
+// decoding takes longer here than a transaction may sit idle, and the keystroke is stored all the same.
 func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testing.T) {
 	t.Parallel()
+	const idleBound = 2 * time.Second
 	ctx := context.Background()
-	database := storetest.Open(t)
+	plain := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	database := storetest.Reopened(t, plain, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = gate
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(idleBound.Milliseconds(), 10)
+	})
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
 	seedServiceText(t, service, artifactID, "before")
@@ -1797,7 +1820,7 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	head := storedHead(t, database, artifactID)
 	room := service.srv.GetDoc(artifactID)
 
-	holder, err := database.Pool.Begin(ctx)
+	holder, err := plain.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
 	}
@@ -1808,9 +1831,21 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 	typeOver(t, alice, "before", "first keystroke")
 	storetest.WaitForLockWaiters(t, holder, 1)
 	foldHistoryPastRoom(t, holder, artifactID, head)
+	reading, decoded := make(chan struct{}), make(chan struct{})
+	decode := sync.OnceFunc(func() { close(decoded) })
+	testcleanup.Add(t, decode)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, readsStoredUpdates)
+	}, func(context.Context, *pgx.Conn) {
+		close(reading)
+		<-decoded
+	})
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the document's lock: %v", err)
 	}
+	testwait.Receive(t, "the append to read the stored document", reading)
+	testwait.Span(t, 2*idleBound, "the wait is the decoding that the append's transaction sits idle for")
+	decode()
 	waitFor(t, roomWait(t), "alice's first keystroke to be stored", func() bool {
 		return strings.Contains(storedMarkdown(t, database, artifactID), "first keystroke")
 	})

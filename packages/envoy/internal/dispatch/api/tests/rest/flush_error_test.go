@@ -37,9 +37,9 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 				t.Helper()
 				var got error
 				req := httptest.NewRequest(http.MethodGet, "/test", nil)
-				handler := accesslog.Handler("/test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				handler := accesslog.HandlerOn("/test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					got = http.NewResponseController(w).Flush()
-				}), nil)
+				}), nil, nil, nil)
 				func() {
 					defer func() {
 						if r := recover(); r != nil && r != http.ErrAbortHandler {
@@ -92,6 +92,13 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 				if _, err := w.Write(payload); err != nil {
 					t.Fatalf("write compressible payload: %v", err)
 				}
+				return http.NewResponseController(w).Flush()
+			},
+		},
+		{
+			name: "api.callerWriter",
+			flush: func(_ *testing.T, inner *failingFlushWriter) error {
+				w := &api.CallerWriterForTest{ResponseWriter: inner}
 				return http.NewResponseController(w).Flush()
 			},
 		},

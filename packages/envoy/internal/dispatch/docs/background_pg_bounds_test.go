@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const backgroundPGBound = 5500 * time.Millisecond
@@ -29,19 +31,24 @@ func TestBackgroundReadsCarryThePostgresLimit(t *testing.T) {
 	t.Parallel()
 	for _, read := range []struct {
 		name, lock, query string
+		roomsPool         bool
 		run               func(context.Context, *Service, *store.Pool, string, *crdt.Doc) error
 	}{
 		{
-			name: "catch-up", lock: "lock table doc_updates in access exclusive mode", query: catchUpStatement,
+			name: "catch-up", lock: "lock table doc_updates in access exclusive mode", query: catchUpStatement, roomsPool: true,
 			run: func(ctx context.Context, service *Service, pool *store.Pool, room string, live *crdt.Doc) error {
-				_, err := service.catchUpRoom(ctx, pool, room, live)
+				rooms, err := pool.Rooms()
+				if err != nil {
+					return err
+				}
+				_, err = service.catchUpRoomFromPool(ctx, rooms, room, live)
 				return err
 			},
 		},
 		{
-			name: "reconnect", lock: "lock table artifacts in access exclusive mode", query: residentArtifactsStatement,
+			name: "reread", lock: "lock table artifacts in access exclusive mode", query: currentRoomsStatement,
 			run: func(ctx context.Context, service *Service, _ *store.Pool, _ string, _ *crdt.Doc) error {
-				_, err := service.residentRemovedRooms(ctx)
+				_, err := service.readResidentRooms(ctx)
 				return err
 			},
 		},
@@ -62,6 +69,9 @@ func TestBackgroundReadsCarryThePostgresLimit(t *testing.T) {
 				t.Fatalf("room %s has no live document instance", room)
 			}
 			holder := holdBackgroundPGLock(t, database, read.lock)
+			if read.roomsPool {
+				pid = 0
+			}
 			checkBackgroundPGBound(t, database, holder, pid, read.query, sent, stop, func(ctx context.Context) error {
 				return read.run(ctx, service, recorded.Pool, room, live)
 			})
@@ -69,11 +79,11 @@ func TestBackgroundReadsCarryThePostgresLimit(t *testing.T) {
 	}
 }
 
-func TestAwaitSettlementIsBounded(t *testing.T) {
+func TestAwaitSettlementWaitsInBoundedTransactionsUntilItsContextEnds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	room := createDocument(t, database, "# Wait for a settlement\n")
-	recorded, sent, pid, stop := backgroundPGStore(t, database)
+	recorded, sent, pid, _ := backgroundPGStore(t, database)
 	service := newTestServiceOn(t, recorded)
 	state := service.lockState(room)
 	state.settling++
@@ -85,50 +95,70 @@ func TestAwaitSettlementIsBounded(t *testing.T) {
 	})
 
 	holder := holdBackgroundPGLock(t, database, documentRoomLockSQL, room)
-	checkBackgroundPGBound(t, database, holder, pid, documentRoomLockSQL, sent, stop, func(ctx context.Context) error {
-		return service.awaitSettlement(ctx, room)
+	holderPID := holder.Conn().PgConn().PID()
+	first := len(sent.Statements())
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() { answered <- service.awaitSettlement(ctx, room) }()
+	const tries = 3
+	testwait.Until(t, "the settlement wait to try the held room lock three times", func() (int, bool) {
+		n := len(roomLockTransactions(sent.Statements()[first:]))
+		return n, n >= tries
+	})
+	canceled := time.Now()
+	cancel()
+	result, ok := testwait.Within(answered, lockWaitSliceMax+time.Second)
+	if !ok {
+		t.Fatalf("the settlement wait did not return within %s of its context's end", lockWaitSliceMax+time.Second)
+	}
+	if !errors.Is(result, context.Canceled) {
+		t.Fatalf("the settlement wait returned %v after its context ended, want context.Canceled", result)
+	}
+	t.Logf("the settlement wait returned %s after its context ended", time.Since(canceled))
+
+	if blind := sent.Blind(); len(blind) != 0 {
+		t.Fatalf("PostgreSQL statement recorder lost visibility: %v", blind)
+	}
+	for _, tx := range roomLockTransactions(sent.Statements()[first:]) {
+		if len(tx) < 2 || tx[1].SQL != `select set_config('lock_timeout', $1, true)` {
+			t.Fatalf("a settlement wait transaction did not bound its lock wait first: %+v", tx)
+		}
+		text, _ := tx[1].Text(0)
+		ms, err := strconv.Atoi(strings.TrimSuffix(text, "ms"))
+		if !strings.HasSuffix(text, "ms") || err != nil || ms <= 0 || time.Duration(ms)*time.Millisecond > lockWaitSliceMax {
+			t.Fatalf("a settlement wait transaction's lock_timeout = %q, want between 1ms and %s", text, lockWaitSliceMax)
+		}
+	}
+	testwait.Until(t, "no backend of the settlement wait to wait on the room lock", func() (bool, bool) {
+		var waiting bool
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce($2 = any(pg_blocking_pids($1)), false)`, pid, holderPID).Scan(&waiting); err != nil {
+			t.Fatalf("inspect backend %d: %v", pid, err)
+		}
+		return waiting, !waiting
 	})
 }
 
-func TestAnIssueWakeClosesTheRoomWhenTheSettlementWaitFails(t *testing.T) {
-	t.Parallel()
-	setup := settlementFixtureWithin(t, 20*time.Second)
-	ctx := testwait.Context(setup)
-	database := storetest.Open(setup)
-	room := createDocuments(t, database, 1)[0]
-	service, _ := newHeldAppendsService(t, database)
-	holdRoomsResident(t, service)
-	if err := service.warmLiveDocument(ctx, room); err != nil {
-		t.Fatalf("load the issue's room: %v", err)
+func roomLockTransactions(statements []storetest.SentStatement) [][]storetest.SentStatement {
+	var locking [][]storetest.SentStatement
+	var open []storetest.SentStatement
+	for _, statement := range statements {
+		switch strings.ToLower(statement.SQL) {
+		case "begin":
+			open = []storetest.SentStatement{statement}
+			continue
+		case "commit", "rollback", "end":
+			if slices.ContainsFunc(open, func(s storetest.SentStatement) bool { return s.SQL == documentRoomLockSQL }) {
+				locking = append(locking, open)
+			}
+			open = nil
+			continue
+		}
+		if open != nil {
+			open = append(open, statement)
+		}
 	}
-	if service.currentLoad(room) == nil || service.srv.GetDoc(room) == nil {
-		t.Fatal("the test loaded no resident room")
-	}
-	state := service.lockState(room)
-	state.settling++
-	service.unlockState(room, state)
-	t.Cleanup(func() {
-		state.mu.Lock()
-		state.settling--
-		service.unlockState(room, state)
-	})
-	holder := holdBackgroundPGLock(t, database, documentRoomLockSQL, room)
-	handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
-	waiter := settlementFixtureWithin(t, 4*time.Second)
-	storetest.WaitForLockWaiters(waiter, holder, 1)
-	var canceled bool
-	if err := holder.QueryRow(testwait.Context(settlementFixtureWithin(t, 2*time.Second)), `
-		select coalesce(bool_or(pg_cancel_backend(pid)), false)
-		from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-	`).Scan(&canceled); err != nil || !canceled {
-		t.Fatalf("cancel the wake's settlement wait: canceled %t, error %v", canceled, err)
-	}
-	if _, closed := testwait.Within(handled, testwait.Bounded(t, 8*time.Second, testwait.Margin())); !closed {
-		t.Fatal("the issue wake did not return within its settlement and room-close budget")
-	}
-	if service.srv.GetDoc(room) != nil {
-		t.Fatal("the issue wake left its room open after the settlement wait failed")
-	}
+	return locking
 }
 
 type settlementFixtureWait struct {
@@ -212,6 +242,27 @@ func checkBackgroundPGBound(t *testing.T, database *store.Store, holder pgx.Tx, 
 	observed, cleared := false, false
 observe:
 	for {
+		if pid == 0 {
+			var found int32
+			err := database.Pool.QueryRow(probe, `
+				select coalesce((select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid)) and query = $2 limit 1), 0)
+			`, holderPID, query).Scan(&found)
+			if err != nil {
+				if probe.Err() != nil {
+					break
+				}
+				t.Fatalf("find the backend running %q behind lock holder %d: %v", query, holderPID, err)
+			}
+			if found == 0 {
+				select {
+				case <-probe.Done():
+					break observe
+				case <-tick.C:
+				}
+				continue
+			}
+			pid = uint32(found)
+		}
 		var now backgroundPGActivity
 		err := database.Pool.QueryRow(probe, `
 			select coalesce(a.state, 'absent'), coalesce(a.query, ''), a.xact_start is not null,

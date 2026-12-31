@@ -5,16 +5,13 @@ package toolspec
 
 import "encoding/json"
 
-var tool_dispatch_artifact_restore = dispatchToolEntry{
-	next: &tool_dispatch_artifact_rename,
-	tool: DispatchTool{
-		Name:        "dispatch_artifact_restore",
-		Description: "Restore a deleted document of an issue or project when Dispatch's document_delete flag allows it for that project. Dispatch restores the stored text and keeps the versions, comments, asks, reviews, check results, links and delete count. Block asks that the delete withdrew reopen if their issue is open. On a closed issue they stay withdrawn until the issue reopens. Restoring a live document changes nothing. The command gives you a dispatch doc-read command to read the document. When the flag is off for the project, Dispatch refuses restore with 409 RESTORE_NOT_AVAILABLE and names the flag and project. A transaction that stops before commit at the 5 s bound returns 503 TRANSACTION_TIMEOUT and changes nothing. If the bound ends during commit, Dispatch returns 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to check whether the restore took effect. In the CLI, choose one owner, or use --ref where supported. Where supported, select a document not attached to an issue with project and artifact. For dispatch artifact, use project and name instead. For a conversation picture in dispatch doc-read, use only --ref dispatch://agent/<session>/artifact/<slug>. Catalogue routes take the path value directly. If the route needs an artifact ID, read it from the issue or project artifact list with dispatch api.",
-		Arguments: []ToolField{
-			{Name: "issue", Kind: ToolFieldString, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
-			{Name: "project", Kind: ToolFieldString, Description: "Project key owning the document."},
-			{Name: "artifact", Kind: ToolFieldString, Required: true, Description: "The document's artifact ID, slug or filename. A full ID must match the document's ID, not its slug or filename."},
-		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"artifact\":\"design.md\"}"),
+var _ = declareTool(4000, DispatchTool{
+	Name:        "dispatch_artifact_restore",
+	Description: "Restore a deleted document of an issue or project when Dispatch's document_delete flag allows it for that project. Dispatch restores the stored text and keeps the versions, comments, asks, reviews, check results, links and delete count. Block asks that the delete withdrew reopen if their issue is open. On a closed issue they stay withdrawn until the issue reopens. Restoring a live document changes nothing. The command gives you a dispatch doc-read command to read the document. When the flag is off for the project, Dispatch refuses restore with 409 RESTORE_NOT_AVAILABLE and names the flag and project. A transaction that stops before commit at the 5 s bound returns 503 TRANSACTION_TIMEOUT and changes nothing. If the bound ends during commit, Dispatch returns 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to check whether the restore took effect. In the CLI, choose one owner, or use --ref where supported. Where supported, select a document not attached to an issue with project and artifact. For dispatch artifact, use project and name instead. For a conversation picture in dispatch doc-read, use only --ref dispatch://agent/<session>/artifact/<slug>. Catalogue routes take the path value directly. If the route needs an artifact ID, read it from the issue or project artifact list with dispatch api.",
+	Arguments: []ToolField{
+		{Name: "issue", Kind: ToolFieldString, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
+		{Name: "project", Kind: ToolFieldString, Description: "Project key owning the document."},
+		{Name: "artifact", Kind: ToolFieldString, Required: true, Description: "The document's artifact ID, slug or filename. A full ID must match the document's ID, not its slug or filename."},
 	},
-}
+	Example: json.RawMessage("{\"issue\":\"DSP-1\",\"artifact\":\"design.md\"}"),
+})

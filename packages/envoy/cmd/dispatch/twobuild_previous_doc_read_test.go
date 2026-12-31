@@ -55,7 +55,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	answerThrough(t, current, first, "Ship", "Ship the first now.")
 	answerThrough(t, current, second, "Hold", "Hold the second.")
 	current.call(t, http.MethodPost, "/api/v1/asks/"+third+"/resolve", `{"kind":"resolved","reason":"Settled in the thread."}`, http.StatusOK)
-	waitForNoSettlementOwed(t, ctx, builds, spec)
+	waitForSettlementOwed(t, builds.database, spec, false)
 
 	want := []decidedAsk{
 		{"first", first, asks.StateAnswered, "Ship the first now."},

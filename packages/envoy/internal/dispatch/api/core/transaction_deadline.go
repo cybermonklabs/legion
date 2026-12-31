@@ -5,11 +5,12 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 const ServerTransactionBound = store.ServerTransactionBound
@@ -17,6 +18,13 @@ const ServerTransactionBound = store.ServerTransactionBound
 var ErrTransactionPastBound = errors.New("the transaction ran past the bound of one server transaction")
 
 type TransactionBoundKey struct{}
+
+// BoundedTransaction is ctx for one server transaction of its own: it ends at ServerTransactionBound, and a statement
+// that the bound stops says so (ErrTransactionPastBound).
+func BoundedTransaction(ctx context.Context) (context.Context, context.CancelFunc) {
+	bounded, cancel := context.WithTimeoutCause(ctx, ServerTransactionBound, ErrTransactionPastBound)
+	return context.WithValue(bounded, TransactionBoundKey{}, struct{}{}), cancel
+}
 
 var (
 	TransactionPastBoundRefusal = apicode.Refusal{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout}
@@ -63,8 +71,7 @@ func CommitMarkingUnknown(ctx context.Context, tx Committer) error {
 }
 
 func MarkCommitUnknown(err error) error {
-	var stepFailed *store.BeforeCommitError
-	if err == nil || pgconn.SafeToRetry(err) || errors.As(err, &stepFailed) {
+	if err == nil || store.CommitStoredNothing(err) {
 		return err
 	}
 	return &CommitUnknownError{Err: err}
@@ -75,9 +82,8 @@ func EndedAtBound(ctx context.Context, err error) bool {
 }
 
 func stoppedBeforeCommit(ctx context.Context, err error) bool {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		return pgError.Code == "57014" || pgError.Code == "55P03" || pgError.Code == "25P04"
+	if state := store.ReadSQLState(err); state.PgError() != nil {
+		return state.Is(pgerrcode.LockNotAvailable, sqlstate.TransactionTimeout) || store.ReadCancellation(ctx, err) == store.TimedOut
 	}
 	return EndedAtBound(ctx, err)
 }

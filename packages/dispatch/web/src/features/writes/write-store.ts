@@ -532,6 +532,11 @@ export class Writes {
   readonly requestOf = (id: number): WriteRequest | undefined =>
     this.#entries.get(id)?.request ?? undefined;
 
+  requestUnderKey(id: number, key: string): WriteRequest | undefined {
+    const entry = this.#entries.get(id);
+    return entry?.write.key === key ? (entry.request ?? undefined) : undefined;
+  }
+
   readonly subscribe = (listener: () => void, picks?: readonly WritePick[]): (() => void) =>
     this.#groups.subscribe(listener, picks);
 
@@ -1591,7 +1596,13 @@ export class Writes {
       }
       const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
       if (kept.request !== null && "form" in kept.request) {
-        void this.#files.get(kept.key).then((file) => this.#resume(kept, kind, detail, now, file));
+        void this.#files.get(kept.key).then((file) => {
+          if (this.#login === undefined || this.#login === login) {
+            this.#resume(kept, kind, detail, now, file);
+          } else {
+            this.#kept.forget(kept.key);
+          }
+        });
       } else {
         this.#resume(kept, kind, detail, now, undefined);
       }

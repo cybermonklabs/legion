@@ -87,7 +87,7 @@ func (r *StoreWriterRig) MentionReply() apitest.StoreWriter {
 			}))
 			r.SettleIntents(t, answered.ID)
 			SettledCommentDeliveries(t, r.Database, answered.ID)
-			session := r.fresh("lock-steps-session")
+			session := r.usedSession(t, ctx, "lock-steps-session")
 			if _, err := r.Database.Pool.Exec(ctx, `
 				update comment_deliveries
 				set state = 'failed', error = 'the send did not land', envelope_id = null, session_id = $2
@@ -634,7 +634,7 @@ func (r *StoreWriterRig) AskFollow() apitest.StoreWriter {
 			r.tupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
-			session := r.fresh("lock-steps-follower")
+			session := r.usedSession(t, ctx, "lock-steps-follower")
 			actor := model.Actor{Kind: "session", ID: session}
 			return apitest.StoreWriterRun{
 				Made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -661,7 +661,7 @@ func (r *StoreWriterRig) AskCreate() apitest.StoreWriter {
 			r.tupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
-			session := r.fresh("lock-steps-asker")
+			session := r.usedSession(t, ctx, "lock-steps-asker")
 			actor := model.Actor{Kind: "session", ID: session}
 			return apitest.StoreWriterRun{
 				Made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -685,7 +685,7 @@ func (r *StoreWriterRig) ApprovalRetry() apitest.StoreWriter {
 			r.tupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
-			session := r.fresh("lock-steps-requester")
+			session := r.usedSession(t, ctx, "lock-steps-requester")
 			actor := model.Actor{Kind: "session", ID: session}
 			return apitest.StoreWriterRun{
 				Made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -740,7 +740,7 @@ func (r *StoreWriterRig) ApprovalHandBack() apitest.StoreWriter {
 			},
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
-			session := r.fresh("lock-steps-requester")
+			session := r.usedSession(t, ctx, "lock-steps-requester")
 			apitest.Created(t, "write the version that moves the approval request to its agent", apitest.DispatchRequest(t, r.Handler, http.MethodPost,
 				"/api/v1/issues/"+r.Issue+"/artifacts", map[string]any{
 					"name": "spec.md", "content": "# Spec\n\nWhat the writers write, as " + session + " reads it.\n",
@@ -1041,10 +1041,20 @@ type StoreWriterRig struct {
 
 func NewStoreWriterRig(t *testing.T) *StoreWriterRig {
 	t.Helper()
-	return NewStoreWriterRigWithDeleteFile(t, "")
+	return newStoreWriterRig(t, "", nil)
 }
 
 func NewStoreWriterRigWithDeleteFile(t *testing.T, documentDeleteFile string) *StoreWriterRig {
+	t.Helper()
+	return newStoreWriterRig(t, documentDeleteFile, nil)
+}
+
+func NewStoreWriterRigServing(t *testing.T, register RegisterServer) *StoreWriterRig {
+	t.Helper()
+	return newStoreWriterRig(t, "", register)
+}
+
+func newStoreWriterRig(t *testing.T, documentDeleteFile string, register RegisterServer) *StoreWriterRig {
 	t.Helper()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1064,6 +1074,7 @@ func NewStoreWriterRigWithDeleteFile(t *testing.T, documentDeleteFile string) *S
 	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
 		EnvoyURL: listener.URL, DocumentClock: clocktest.New(time.Now()), BrokerTokens: apitest.StubBrokerTokens(t, broker),
 		DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: documentDeleteFile},
+		Register:             register,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := CreateProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
@@ -1104,6 +1115,15 @@ func (r *StoreWriterRig) SettleIntents(t *testing.T, posts ...string) {
 func (r *StoreWriterRig) fresh(prefix string) string {
 	r.named++
 	return fmt.Sprintf("%s-%d", prefix, r.named)
+}
+
+func (r *StoreWriterRig) usedSession(t *testing.T, ctx context.Context, prefix string) string {
+	t.Helper()
+	session := r.fresh(prefix)
+	if _, err := store.RecordSessionUse(ctx, r.Database.Pool, store.SessionUse{Session: session}); err != nil {
+		t.Fatalf("record the first use of %s: %v", session, err)
+	}
+	return session
 }
 
 func (r *StoreWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {

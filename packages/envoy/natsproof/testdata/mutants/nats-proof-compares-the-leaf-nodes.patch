@@ -1,0 +1,14 @@
+# nats-proof-compares-the-leaf-nodes: the count of the leaf nodes of an account counts as a difference.
+# package: ./natsproof/
+# must fail: TestLiveAccountsAreComparedByTheirValues
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -79,7 +79,7 @@
+ 	}
+ 	info.Exports, info.Imports, info.Mappings = nil, nil, nil
+ 	info.AccountName, info.LastUpdate = "", time.Time{}
+-	info.LeafCnt, info.ClientCnt, info.SubCnt, info.Sublist = 0, 0, 0, nil
++	info.ClientCnt, info.SubCnt, info.Sublist = 0, 0, nil
+ 	rest, err := json.Marshal(info.AccountInfo)
+ 	if err != nil {
+ 		return nil, errors.New("its answer cannot be written again")

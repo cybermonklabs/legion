@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func boundedTransaction(ctx context.Context) (context.Context, context.CancelFunc) {
-	bounded, cancel := context.WithTimeoutCause(ctx, core.ServerTransactionBound, core.ErrTransactionPastBound)
-	return context.WithValue(bounded, core.TransactionBoundKey{}, struct{}{}), cancel
-}
-
 func commitUnderBound(ctx context.Context, tx core.Committer) error {
 	return boundedCommitError(ctx, tx.Commit(ctx))
 }

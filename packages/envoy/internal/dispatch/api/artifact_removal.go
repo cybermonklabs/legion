@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/deleteflag"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -62,7 +63,7 @@ func (s *server) markedDeleteAdmits(ctx context.Context, q core.Queryer, flag de
 	if err != nil {
 		return id, false, err
 	}
-	return id, flag.Allows(project) && core.ViewerReads(viewer.Projects, project), nil
+	return id, flag.Allows(project) && viewer.Projects.Reads(project), nil
 }
 
 func (s *server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +76,7 @@ func (s *server) deleteArtifactV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deleteArtifactRequest(w http.ResponseWriter, r *http.Request, legacyBody bool) {
 	flag, _ := r.Context().Value(documentDeleteRequestFlagKey{}).(deleteflag.Flag)
-	bounded, cancel := boundedTransaction(r.Context())
+	bounded, cancel := core.BoundedTransaction(r.Context())
 	defer cancel()
 	r = r.WithContext(bounded)
 	artifact, err := s.artifactForMarkWrite(r)
@@ -163,8 +164,8 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	removed, err := s.QueueEvent(ledger, core.OwnerForArtifact(artifact).Event(
-		"artifact.removed", actor, map[string]any{"artifact": artifact},
+	removed, err := s.QueueEvent(ledger, model.ArtifactRemoved.New(
+		core.OwnerForArtifact(artifact).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -190,7 +191,7 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flag := s.DocumentDeleteFlag()
-	bounded, cancel := boundedTransaction(r.Context())
+	bounded, cancel := core.BoundedTransaction(r.Context())
 	defer cancel()
 	r = r.WithContext(bounded)
 	found, err := s.artifactForMarkWrite(r)
@@ -242,8 +243,8 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.QueueEvent(ledger, core.OwnerForArtifact(restored).Event(
-		"artifact.restored", actor, map[string]any{"artifact": restored},
+	event, err := s.QueueEvent(ledger, model.ArtifactRestored.New(
+		core.OwnerForArtifact(restored).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: restored},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -255,6 +256,7 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Deps.Docs.Reread()
 	s.Publish(ctx, core.AppendedEvents(append(events, event)...)...)
 	core.WriteJSON(w, http.StatusOK, restored)
 }
@@ -316,6 +318,10 @@ func documentDeleteProtection(ctx context.Context, q core.Queryer, artifact mode
 	return core.Errorf(code, "artifact %s (%s) is not deletable: %s", artifact.Slug, artifact.Name, reason)
 }
 
+func lockRemovedDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return store.ExecLockWait(ctx, tx, `select from artifacts where id = $1 for update`, artifactID)
+}
+
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found model.Artifact, actor model.Actor) {
 	ctx := r.Context()
 	tx, artifact, open, ok := s.beginDocumentMarkWrite(w, r, found)
@@ -373,16 +379,6 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 		}
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
 	}
-	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
-			return
-		}
-	}
-	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var goneNode graphstore.Uncaused
 	if fits {
 		if !held {
@@ -410,6 +406,25 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 			return
 		}
 	}
+	if err := lockRemovedDocument(ctx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("lock the removed document %s: %w", artifact.ID, err))
+		return
+	}
+	for _, clear := range artifactRemovalClears(artifact) {
+		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
+			s.WriteHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
+			return
+		}
+	}
+	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
@@ -424,13 +439,8 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 			return
 		}
 	}
-	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	event, err := s.AppendCausingEvent(ctx, tx, core.OwnerForArtifact(artifact).Event(
-		"artifact.removed", actor, map[string]any{"artifact": artifact},
+	event, err := s.AppendCausingEvent(ctx, tx, model.ArtifactRemoved.New(
+		core.OwnerForArtifact(artifact).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
 	), goneNode)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -441,9 +451,9 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 		return
 	}
 	s.Publish(ctx, event)
-	s.Deps.Docs.CountRoomSyncSends(sent)
+	s.Deps.Docs.PublishRoomSignals(signals)
 	if err := s.Deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
-		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
+		slog.Error("dispatch: close the editor room of a removed document", append([]any{"artifact", artifact.ID}, apirefusal.LogFields(err)...)...)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

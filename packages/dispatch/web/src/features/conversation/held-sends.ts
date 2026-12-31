@@ -22,7 +22,7 @@ import {
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { agentMessagesQuery, inboxQuery } from "../../api/queries";
+import { agentMessagesQuery, inboxKey } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
@@ -177,7 +177,7 @@ function rereadAfter(
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
     }
-    if (!inInbox) keys.push(inboxQuery().queryKey);
+    if (!inInbox) keys.push(inboxKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {
       keys.push(
@@ -598,21 +598,34 @@ function heldUnder(
   return primary ?? movedPrimary;
 }
 
-function carriedTo(
+function addressedAs(
   { stoppedSend, ...detail }: ComposerSend,
+  refusal: Error,
+  request: SentRequest
+): ComposerSend {
+  const stopped = stoppedSend ?? (refusal instanceof SendStoppedError ? detail.request : undefined);
+  if (stopped === undefined) return { ...detail, request };
+  if (sameAddress(stopped, request)) return { ...detail, request: stopped };
+  return {
+    ...detail,
+    request: { ...request, sendKey: stoppedSend === undefined ? newSendKey() : request.sendKey },
+    stoppedSend: stopped,
+  };
+}
+
+function carriedTo(
+  detail: ComposerSend,
   refusal: Error,
   to: CarriedAddress,
   at?: Pick<SentRequest, "anchor" | "kind">
 ): ComposerSend {
-  const carried = { ...detail.request, ...to, seeds: undefined, statement: to.statement, ...at };
-  const stopped = stoppedSend ?? (refusal instanceof SendStoppedError ? detail.request : undefined);
-  if (stopped === undefined) return { ...detail, request: carried };
-  if (sameAddress(stopped, carried)) return { ...detail, request: stopped };
-  return {
-    ...detail,
-    request: { ...carried, sendKey: stoppedSend === undefined ? newSendKey() : carried.sendKey },
-    stoppedSend: stopped,
-  };
+  return addressedAs(detail, refusal, {
+    ...detail.request,
+    ...to,
+    seeds: undefined,
+    statement: to.statement,
+    ...at,
+  });
 }
 
 function holdsAlready(held: HeldSend, { ask, draft }: HeldDraft): boolean {
@@ -755,6 +768,9 @@ export class HeldSends {
       if (!sameAddress(held.request, request)) return false;
       retry = held;
       takesPlaceOf = held.id;
+      if (sendKind(request) === "comment") {
+        wire = this.#writes.requestUnderKey(held.id, request.sendKey);
+      }
     }
     const method = sendMethod(request);
     const { edit, owner } = request;
@@ -819,7 +835,9 @@ export class HeldSends {
   readdress(mutationKey: MutationKey, request: SentRequest): void {
     const held = this.get(mutationKey);
     if (held?.status === "refused") {
-      this.#writes.amend(held.id, composerSend, (detail) => ({ ...detail, request }));
+      this.#writes.amend(held.id, composerSend, (detail) =>
+        addressedAs(detail, held.refusal, request)
+      );
     }
   }
 

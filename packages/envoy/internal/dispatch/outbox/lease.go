@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -71,11 +70,11 @@ const (
 // 1.75 s from every offset and 3.25 s from the best one; at Renew 1 s, 2.75 s from every offset
 // and 3.5 s from the best one. It costs one renewal statement a second per process instead of one
 // every two seconds, on the outbox's own two-connection pool, and, during a stall, one connection
-// of that pool per renewal abandoned at its timeout: pgx cancels a statement by setting a deadline
-// on its connection, which fails the read in flight and closes it (its default
-// BuildContextWatcherHandler, which nothing here overrides), so a 3 s stall now costs up to three
-// re-dials there instead of one. That is cheap against the take-over the shorter timeout buys
-// back.
+// of that pool per renewal abandoned at its timeout. The pool takes the server's handler of an
+// ended context, which cancels only a statement of a request whose client ended it; a renewal's
+// own timeout still sets a deadline on its connection, which fails the read in flight and closes
+// it, so a 3 s stall now costs up to three re-dials there instead of one. That is cheap against
+// the take-over the shorter timeout buys back.
 //
 // It is not what makes a stalled holder keep the hold: the job this was measured from stalled for
 // about 3.1 s (run 42346322118, attempt 1), which neither setting survives from every offset. A
@@ -87,6 +86,7 @@ var publisherHoldOptions = duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Se
 
 type timerClock interface {
 	NewTimer(time.Duration) clock.Timer
+	Sleep(context.Context, time.Duration) error
 	WithTimeout(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	Now() time.Time
 }
@@ -142,47 +142,8 @@ type Outbox struct {
 	hold atomic.Pointer[duty.Hold]
 	// claims counts the batches this outbox read, one per scanBatch: how often it scanned.
 	claims atomic.Int64
-	// afterRetryArmed is given the wait serve armed its one retry timer for, each time it arms
-	// one. Nil in production; a test uses it to read the sequence the outbox went through - which
-	// wait it armed, and when - rather than measuring the wall clock the publish landed on. Set
-	// it only before Run starts, so nothing races it.
-	afterRetryArmed func(wait time.Duration)
-	// afterIntentPassArmed is given the wait until the earliest back-off of a pending intent, each
-	// time the intent pass arms its timer while an intent waits on one (intentPasses,
-	// intentPassDue.relay). The timer itself ends sooner where the next adoption is due before
-	// that. Nil in production; a test uses it to read what the pass decided to wait for, a pass
-	// that arms no wait at all being one that runs again at once, over and over. Set it only
-	// before Run starts, so nothing races it.
-	afterIntentPassArmed func(wait time.Duration)
-	// afterIntentSend and afterIntentSettle are the relay's two kill points
-	// (dispatch://INFRA-7343, plan v9 Decision 2), each given the delivery intent the relay is
-	// relaying (Deps.Intents): afterIntentSend once the listener has answered its send and before
-	// the settle that records the answer runs, and afterIntentSettle once that settle has
-	// committed and before the batch's record (recordBatch) runs. Nil in production; a test that
-	// starts a copy of its own binary has the copy send itself SIGKILL at one of them. Set them only
-	// before Run starts, so nothing races them.
-	afterIntentSend   func(intent model.DeliveryIntent)
-	afterIntentSettle func(intent model.DeliveryIntent)
-	// afterListening is called each time a LISTEN connection comes up, at the end of listen's
-	// OnConnected and after the wakes it sends. Nil in production; a test uses it to know the
-	// connection is up, so the catch-up wake that connection sends is accounted for rather than
-	// arriving later as a scan out of nowhere. Set it only before Run starts, so nothing races
-	// it.
-	afterListening func()
-	// afterServeWait is called in serve each time it is about to wait. Nil in production; a test
-	// uses it to know the holder has stopped working for now. What is pending is not handed in:
-	// serve would have to read the wake queue before the call, and a test judging rest on that
-	// reading would be judging one taken before the wake it is looking for. A test reads the
-	// queue itself, under whatever lock it holds its own facts with. Even then a wait is the
-	// outbox at rest only while its NATS connection is up: a holder whose publisher is
-	// disconnected waits here without having scanned, and says nothing about what is due. Set it
-	// only before Run starts, so nothing races it.
-	afterServeWait func()
-	// afterStandbyWait runs just before the standby waits, after any try of the hold.
-	// afterGateWait runs when a scan statement has to wait for another batch's statement.
-	// Both are nil in production and can be set only before Run starts.
-	afterStandbyWait func()
-	afterGateWait    func()
+	outboxHooks
+	laneHooks
 	// probeBeforeHold is set when this process gave the publisher hold up for NATS lost, and
 	// cleared once a probe of its connection is answered (answering). Only Run's goroutine reads
 	// and writes it.
@@ -336,12 +297,7 @@ func (o *Outbox) Run(ctx context.Context) {
 		end := o.publish(publishing, hold)
 		o.probeBeforeHold = end == natsLost
 		if end == priorSendsUnread {
-			retry := o.clock.NewTimer(holdRetry)
-			select {
-			case <-publishing.Done():
-			case <-retry.C():
-			}
-			retry.Stop()
+			_ = o.clock.Sleep(publishing, holdRetry)
 		}
 	}
 }
@@ -381,9 +337,7 @@ func (o *Outbox) listen(ctx context.Context) {
 			o.signalRankOrders()
 			o.signalIntents()
 			o.signalStandby()
-			if o.afterListening != nil {
-				o.afterListening()
-			}
+			o.runAfterListening()
 		},
 		OnNotify: func(channel, payload string) {
 			switch {
@@ -470,9 +424,7 @@ func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 			lapse = o.clock.NewTimer(wait)
 			lapsed = lapse.C()
 		}
-		if o.afterStandbyWait != nil {
-			o.afterStandbyWait()
-		}
+		o.runBeforeStandbyWait()
 		select {
 		case <-ctx.Done():
 		case <-changed:
@@ -513,9 +465,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	var remaining time.Duration
 	held := false
 	if err == nil {
-		if o.deps.StoodBy != nil {
-			o.deps.StoodBy()
-		}
+		o.deps.runAfterStoodBy()
 		remaining, held, err = duty.Expiry(ctx, pool, publisherHold)
 	}
 	if err != nil {
@@ -559,8 +509,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // it, so a read answered before stopped fell while this process still published, one answered
 // after stopped_by fell after it had stopped, and one in between is left undecided rather than
 // decided wrongly. The start of the turn already has its two bounds: started, read before the
-// store of the hold, is at or before the real start, and the took line's own time plus the
-// millisecond slog's text handler truncates it to is after it.
+// store of the hold, is at or before the real start, and the took line's own time is after it.
 //
 // Each bound is the earlier of the hold's deadline and one of the two clock reads taken around
 // the store of nil below, because neither the deadline nor a clock read alone is right on every
@@ -602,10 +551,8 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // started is read before o.hold.Store(hold) for the same reason from the other end: the
 // attribute is then at or before the moment Publishing() turned true, so a health read that
 // answered "not publishing" and fell before started agrees with the log, and one after it is a
-// real disagreement. It is logged as an RFC3339Nano string, as stopped and stopped_by are,
-// because slog's text handler writes a time.Time to the millisecond; the line's own time is
-// truncated the same way, and the log call comes after the store, so without the attribute a
-// reader cannot date the start to better than a millisecond plus whatever ran in between.
+// real disagreement. The line's own time cannot stand in for it: the log call comes after the
+// store, so a reader could not date the start to better than whatever ran in between.
 //
 // Rows wait on these messages' words (tookHold, releasedHold and lostHold in
 // cmd/dispatch/multiprocess_test.go), so a change to them is a change to those rows too.
@@ -718,7 +665,6 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				disconnected, disconnectedFor = nil, nil
 			}
 			if due {
-				due = false
 				end := o.scan(ctx, hold)
 				switch {
 				case ctx.Err() != nil:
@@ -743,9 +689,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				if wait, ok := o.nextRetry(ctx, end.failed || end.noWake || failedExpiries); ok {
 					retryTimer = o.clock.NewTimer(wait)
 					retryDue = retryTimer.C()
-					if o.afterRetryArmed != nil {
-						o.afterRetryArmed(wait)
-					}
+					o.runAfterRetryArmed(wait)
 				}
 				// The client's state is read again before waiting: a scan takes the wakes that
 				// reach it while it runs (scan), the change of this connection among them, so the
@@ -766,9 +710,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				continue
 			}
 		}
-		if o.afterServeWait != nil {
-			o.afterServeWait()
-		}
+		o.runBeforeServeWait()
 		select {
 		case <-ctx.Done():
 			return stopping
@@ -833,9 +775,7 @@ type scanEnd struct {
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
-	deps.lanes.afterGateWait = o.afterGateWait
-	deps.afterIntentSend = o.afterIntentSend
-	deps.afterIntentSettle = o.afterIntentSettle
+	deps.lanes.laneHooks = o.laneHooks
 	deps.wakeIntents = o.signalIntents
 	deps.take = hold.TakeID()
 	// The batches' own context: a hard stop ends the ones still running at once, while ctx, which

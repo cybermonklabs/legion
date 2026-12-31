@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -374,7 +373,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		select e.kind, e.id, e.type, e.at from entries e
 		order by e.at desc, e.id desc
 	)`
-	columns := []string{`array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
+	columns := []string{viewer, `array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
 	var gateKeys string
 	if asks {
 		askColumns, askCTEs, err := buildAskParts(ctx, &b, login, snoozeColumn, snoozeJoin, atCut)
@@ -542,18 +541,11 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	if atCut {
 		return append(columns, nulls(3)...), ctes, nil
 	}
-	count, kinds, excluded, err := refs.BacklinkCountRead(graphstore.KindAsk, refs.AskBacklinkExclusions)
-	if err != nil {
-		return nil, "", err
-	}
-	countArgs := []string{pageAsks + `::text[]`, b.bind(fixed(kinds)), visibility}
-	if excluded != nil {
-		countArgs = append(countArgs, b.bind(fixed(excluded)))
-	}
+	count, kinds, excluded := refs.AskBacklinkCountRead()
 	return append(columns,
 		`array(select row(parts.*) from (`+bindFragment(refs.AskPartRowsStatement, pageAsks)+`) parts)`,
 		`array(select row(rewritten.*) from (`+bindFragment(askrows.RewordingsUnchecked, pageAsks, b.bind(func(r Request) any { return intervalOf(r.RewriteBound) }))+`) rewritten)`,
-		`array(select row(counted.*) from (`+bindFragment(count, countArgs...)+`) counted)`,
+		`array(select row(counted.*) from (`+bindFragment(count, pageAsks+`::text[]`, b.bind(fixed(kinds)), visibility, b.bind(fixed(excluded)))+`) counted)`,
 	), ctes, nil
 }
 

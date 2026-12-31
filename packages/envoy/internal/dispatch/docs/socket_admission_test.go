@@ -16,6 +16,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -26,8 +27,7 @@ import (
 )
 
 func socketURL(serverURL, id string) string {
-	return "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + id +
-		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	return "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + id + "?" + schemapage.Query()
 }
 
 func admitSocket(t *testing.T, serverURL, id, what string) *gws.Conn {
@@ -447,14 +447,14 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	}
 }
 
-func TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess(t *testing.T) {
+func TestAnUpgradeHeaderReachesThe101AndItsSocketStillServes(t *testing.T) {
 	t.Parallel()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w = WithUpgradeHeader(w, ProcessHeader, "task-a")
+		w = WithUpgradeHeader(w, r, ProcessHeader, "task-a")
 		connection, err := (&gws.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return

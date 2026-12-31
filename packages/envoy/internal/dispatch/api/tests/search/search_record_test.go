@@ -123,6 +123,9 @@ func requireSearchRecordFields(t *testing.T, what string, got, want testserver.S
 	if kept := accesslog.Clip(want.CallerID); got.CallerID != kept {
 		wrong("caller_id", got.CallerID, kept)
 	}
+	if got.ActingSession != want.ActingSession {
+		wrong("acting_session", got.ActingSession, want.ActingSession)
+	}
 	if kept := accesslog.Clip(want.Client); got.Client != kept {
 		wrong("client", got.Client, kept)
 	}
@@ -602,12 +605,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 
 // Each field of a search's record that the search sends is stored as the request sent it: the
 // words, the filters, keyword-only, the page, the source, the caller's kind and id as the access
-// log names them, the client (the User-Agent), and the time, between the request's start and its
-// answer; and the results it answered, each as its kind and id in rank order. One row for each
-// kind of caller - a person at the browser, a personal token, the deployment's shared agent token
-// and a broker token - each with its own User-Agent; a keyword-only search with every filter
-// /api/v1 takes and a full one; one at a cut; and one through GET /api/v2/search-results naming
-// 12 projects, which keeps the first 10 and the count.
+// log names them, the session a broker token proved, the client (the User-Agent), and the time,
+// between the request's start and its answer; and the results it answered, each as its kind and id
+// in rank order.
 func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -632,6 +632,7 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 		}
 	}
 	person := func(_ *testing.T, target string) *http.Request { return apitest.SearchAs(target, "alice", "") }
+	everyKind := []string{"issue", "document", "comment", "ask", "message"}
 	for _, row := range []struct {
 		name      string
 		send      func(t *testing.T, target string) *http.Request
@@ -654,7 +655,7 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			send: func(t *testing.T, target string) *http.Request {
 				return caller.Presenting(t, http.MethodGet, target, brokerToken, nil)
 			},
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: apitest.BrokerTestPerson, Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: apitest.BrokerTestPerson, ActingSession: apitest.BrokerTestSession, Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
 		{name: "a person's search at a cut", send: person, agent: "claude-envoy/1.4.0", target: "/api/v1/search?" + url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {cut.String()}}.Encode(),
 			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest,
 				Filters: core.SearchRecordFiltersForTest{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
@@ -662,6 +663,19 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			target: "/api/v2/search-results?" + url.Values{"q": {"lighthouse"}, "project": twelve, "from": {"2026-01-02T03:04:05Z"}, "to": {"2026-12-02T03:04:05Z"}}.Encode(),
 			want: testserver.StoredSearchRecord{Source: "/api/v2/search-results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest,
 				Filters: core.SearchRecordFiltersForTest{Projects: twelve[:10], ProjectCount: 12, Since: "2026-01-02T03:04:05Z", Until: "2026-12-02T03:04:05Z"}}},
+		{name: "a person's run ID search naming no kind", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?q=" + searchedRunID,
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest}},
+		{name: "a person's run ID search naming every kind", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?" + url.Values{"q": {searchedRunID}, "kind": everyKind}.Encode(),
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest,
+				Filters: core.SearchRecordFiltersForTest{Kinds: everyKind}}},
+		{name: "a person's run ID search naming every kind through /api/v2", send: person, agent: "dispatch/1.4.0", target: "/api/v2/search-results?" + url.Values{"q": {searchedRunID}, "kind": everyKind}.Encode(),
+			want: testserver.StoredSearchRecord{Source: "/api/v2/search-results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest,
+				Filters: core.SearchRecordFiltersForTest{Kinds: everyKind}}},
+		{name: "a person's run ID search naming every kind at a cut", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?" + url.Values{"q": {searchedRunID}, "kind": everyKind, core.AsOfParameterForTest: {cut.String()}}.Encode(),
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest,
+				Filters: core.SearchRecordFiltersForTest{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
+		{name: "a person's prose search naming every kind", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?" + url.Values{"q": {"lighthouse"}, "kind": everyKind}.Encode(),
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.send(t, row.target)
@@ -1043,7 +1057,7 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // answers 503 SEARCH_TIMEOUT, and the record's status is timed_out. Each search runs while
 // embeddings is held (holdMeaningStatements), so its meaning statement waits rather than answers,
 // and once Postgres shows it waiting the test ends it with pg_cancel_backend, which Postgres answers
-// with SQLSTATE 57014, the error of a statement_timeout (searchStatementEnded); the keyword read,
+// with SQLSTATE 57014, the error of a statement_timeout (SearchStatementEnded); the keyword read,
 // which reads no embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read
 // beside the meaning statement (runHedgedMeaningSearch): there the test ends the meaning statement
 // only once that read has answered, and the record lists the same steps.
@@ -1189,9 +1203,11 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		{"an answer", live, bounded, nil, core.SearchOutcomeOKForTest},
 		{"an answer as its bound ended", live, ended, nil, core.SearchOutcomeOKForTest},
 		{"its statement_timeout", live, bounded, statementEnded, core.SearchOutcomeTimedOutForTest},
+		{"its projected text consumed the bound", live, bounded, fmt.Errorf("project exact-number text: %w", core.ErrSearchOutOfTimeForTest), core.SearchOutcomeTimedOutForTest},
 		{"its bound's deadline", live, ended, context.DeadlineExceeded, core.SearchOutcomeTimedOutForTest},
 		{"the search's client gone", cancelled, bounded, context.Canceled, core.SearchOutcomeCanceledForTest},
 		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, core.SearchOutcomeCanceledForTest},
+		{"a projection timeout after the search's client went", cancelled, bounded, core.ErrSearchOutOfTimeForTest, core.SearchOutcomeCanceledForTest},
 		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, core.SearchOutcomeCanceledForTest},
 		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), core.SearchOutcomeFailedForTest},
 	} {
@@ -1473,9 +1489,10 @@ func (*endsTheConnectionOf) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Trac
 func (*endsTheConnectionOf) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A search's record names, on its bm25_read step, the path its candidate read took
-// (searchBM25Path): wide for a search of every project, and narrow for one narrowed by an author or
-// by a query's condition (searchBM25PathFor). No other step names a path. The steps are read as
-// the column stores them, JSON, so a step that names no path is one whose stored object has none.
+// (searchBM25Path): wide for a search of every project, author for one narrowed by an author, and
+// narrow for one narrowed by a query's condition (searchBM25PathFor). No other step names a path. The
+// steps are read as the column stores them, JSON, so a step that names no path is one whose stored
+// object has none.
 func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -1487,7 +1504,7 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 		want  string
 	}{
 		{"every project", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, "wide"},
-		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "narrow"},
+		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "author"},
 		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, "narrow"},
 		{"every project, a word that holds a parenthesis", url.Values{"q": {"lighthouse v72(b) f(x)"}, "keywords_only": {"true"}}, "wide"},
 	} {

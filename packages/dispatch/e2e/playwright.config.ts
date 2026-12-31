@@ -8,11 +8,10 @@ import {
   clockProjectNames,
   clockSpecPattern,
   crossBuildSafeDeleteSpec,
-  crossBuildSpec,
   multiprocessSpecs,
   nestingLayoutProjectName,
   nestingLayoutSpecs,
-  sameBuildStoreTitle,
+  sameBuildStoreSuffix,
   stubProjectNames,
   stubProjects,
   stubSpecs,
@@ -69,19 +68,9 @@ const webkitPhoneRows = [
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const pageCapabilitySpecs = /\/cross-build-page-capabilities\.multiprocess\.e2e\.ts$/;
-// The rows of these cross-build specs other than the store rows whose titles end in
-// sameBuildStoreTitle, which run with both servers from this tree.
-function crossBuildRowsExceptSameBuild(specs: readonly string[]): RegExp {
-  const files = specs.map((spec) => spec.replaceAll(".", "\\.")).join("|");
-  return new RegExp(`(?:^|[ /])(?:${files}) (?!.*${sameBuildStoreTitle.source})`);
-}
-const dashboardCrossBuildExclusion = crossBuildRowsExceptSameBuild([
-  crossBuildSpec,
-  crossBuildSafeDeleteSpec,
-]);
-// With no build B named, the safe-delete spec runs only its two same-build store rows: every
-// other row of it needs a build B.
-const safeDeleteWithoutBuildB = crossBuildRowsExceptSameBuild([crossBuildSafeDeleteSpec]);
+const safeDeleteNeedingBuildB = new RegExp(
+  `(?:^|[ /])${crossBuildSafeDeleteSpec.replaceAll(".", "\\.")} (?!.*${sameBuildStoreSuffix}$|safe delete: (?:flag and capability: other callers|unknown event type):)`
+);
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";
@@ -145,12 +134,7 @@ const multiprocessProjects = [
             ...(process.env.DISPATCH_E2E_PAGE_COMPATIBILITY === "1" ? [] : [pageCapabilitySpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
-    grepInvert:
-      process.env.DISPATCH_E2E_DASHBOARD_SHARD === "1"
-        ? dashboardCrossBuildExclusion
-        : namesBuildB
-          ? undefined
-          : safeDeleteWithoutBuildB,
+    grepInvert: namesBuildB ? undefined : safeDeleteNeedingBuildB,
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },
@@ -280,6 +264,14 @@ const aloneProjects = [
     testMatch: /heavy-bodies\.e2e\.ts$/,
     grepInvert: readersPlaceRows,
     use: { ...devices["Desktop Firefox"] },
+    workers: 1,
+    retries: 0,
+  },
+  {
+    name: "iphone-alone",
+    default: false,
+    testMatch: /\/referenced-by-clocks\.e2e\.ts$/,
+    use: { ...devices["iPhone 13"], browserName: "chromium" as const },
     workers: 1,
     retries: 0,
   },

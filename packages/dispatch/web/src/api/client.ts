@@ -31,6 +31,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
+  DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -45,7 +46,7 @@ import {
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -187,7 +188,9 @@ export class ApiError extends Error {
     retryAfter?: string,
     beforeKey = false
   ) {
-    super(payload.error ?? `Dispatch request failed (${status})`);
+    super(
+      typeof payload.error === "string" ? payload.error : `Dispatch request failed (${status})`
+    );
     this.name = "ApiError";
     this.code = payload.code;
     this.status = status;
@@ -1068,6 +1071,10 @@ function statesOfList(
     });
 }
 
+export interface MyInboxRead {
+  readonly answer: MeInbox;
+  readonly asOf: string;
+}
 export class DispatchApiClient {
   constructor(
     private readonly fetchImpl: FetchImplementation,
@@ -1777,6 +1784,25 @@ export class DispatchApiClient {
     return this.read("/api/v1/inbox", {});
   }
 
+  getMyInbox(
+    query: { readonly waiting_on?: string; readonly shape?: "counts" | "list" } = {}
+  ): Promise<MyInboxRead> {
+    return this.exchange(
+      routeUrl("/api/v2/me/inbox", {}, query),
+      {},
+      undefined,
+      async (response) => {
+        const asOf = response.headers.get(DISPATCH_AS_OF_HEADER);
+        if (asOf === null) {
+          throw new Error(
+            `GET /api/v2/me/inbox answered without its ${DISPATCH_AS_OF_HEADER} header`
+          );
+        }
+        return { answer: (await response.json()) as MeInbox, asOf };
+      }
+    );
+  }
+
   getAsksWaitingCount() {
     return this.read("/api/v1/me/asks/waiting-count", {});
   }
@@ -2340,10 +2366,14 @@ export class DispatchApiClient {
     return this.send(documentReadRequest(id, version), bounds);
   }
 
-  async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
+  async getArtifactVersion(
+    id: string,
+    version: number,
+    options: { cache?: "no-store" } = {}
+  ): Promise<ArtifactVersionContent> {
     const response = await this.response(
       routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      {},
+      options,
       null
     );
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
@@ -2484,6 +2514,16 @@ export class DispatchApiClient {
     );
   }
 
+  getReferencedByPage(
+    query: Query<"/api/v1/reference-rows", "get">,
+    options: { signal?: AbortSignal } = {}
+  ) {
+    return this.read("/api/v1/reference-rows", {}, query, options);
+  }
+
+  getReferencedByCount(query: Query<"/api/v1/reference-row-count", "get">) {
+    return this.read("/api/v1/reference-row-count", {}, query);
+  }
   getGitHubSnippet(
     owner: string,
     repo: string,
