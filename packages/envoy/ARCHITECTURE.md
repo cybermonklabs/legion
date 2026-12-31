@@ -1001,8 +1001,9 @@ The four share one module, which pins their dependency versions, and one image; 
   What the checks of a close never read from the database comes from there too, such as the default branch and the listener's own CI records.
   A refusal is also confirmed with the other answers that the request holds and storage lacks; a pass never rests on those.
   An issue takes no GitHub answer that was given for another member of its group.
-  Each new attempt asks GitHub again for default branches, exact branches, check runs and each answer that was not whole.
-  So does a state write that reads an issue again because its Verification document changed.
+  Each new attempt asks GitHub again for exact branches, check runs and each answer that was not whole.
+  It takes a default branch as this process last read it, at most five minutes ago, and otherwise asks again.
+  A state write does the same for an issue that it reads again because its Verification document changed.
   The verified POST asks for each exact branch a second time before its transaction.
   A schema install that overtakes a closing transaction makes the close take both decisions again from what GitHub already answered, that second answer included; it asks again only for an answer that was not whole.
   That repeat keeps what the close stored before its transaction, and does not count as one of its attempts.
