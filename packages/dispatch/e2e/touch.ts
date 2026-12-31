@@ -10,7 +10,12 @@ export interface Finger {
   lift(): Promise<void>;
 }
 
-export async function pressFinger(page: Page, at: Point): Promise<Finger> {
+export async function pressFinger(
+  page: Page,
+  at: Point,
+  afterMove = (_point: Point) =>
+    page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+): Promise<Finger> {
   const session = await page.context().newCDPSession(page);
   let position = at;
   const dispatch = (type: "touchStart" | "touchMove" | "touchEnd", point?: Point) =>
@@ -28,11 +33,7 @@ export async function pressFinger(page: Page, at: Point): Promise<Finger> {
           y: from.y + ((point.y - from.y) * step) / steps,
         };
         await dispatch("touchMove", position);
-        await page.evaluate(() => {
-          const frame = Promise.withResolvers<void>();
-          requestAnimationFrame(() => frame.resolve());
-          return frame.promise;
-        });
+        await afterMove(position);
       }
     },
     async lift() {
@@ -53,19 +54,64 @@ async function holdFinger(page: Page, holdMs: number): Promise<void> {
   }, holdMs);
 }
 
+function observeMoveFrame(page: Page) {
+  return page.evaluateHandle(() => {
+    const listeners = new AbortController();
+    const options = { capture: true, passive: true, signal: listeners.signal };
+    const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    let latest: { point: Point; drawn: Promise<void> } | undefined;
+    window.addEventListener(
+      "touchmove",
+      (event) => {
+        const touch = event.changedTouches[0];
+        if (event.isTrusted && event.touches.length === 1 && touch !== undefined) {
+          latest = { point: { x: touch.clientX, y: touch.clientY }, drawn: frame() };
+        }
+      },
+      options
+    );
+    const stop = () => listeners.abort();
+    window.addEventListener("touchend", stop, options);
+    window.addEventListener("touchcancel", stop, options);
+    return (at: Point) => {
+      const move = latest;
+      latest = undefined;
+      if (
+        move !== undefined &&
+        Math.abs(move.point.x - at.x) < 1 &&
+        Math.abs(move.point.y - at.y) < 1
+      ) {
+        return move.drawn;
+      }
+      // Chrome can handle native scrolling without delivering this move to the DOM.
+      return frame();
+    };
+  });
+}
+
 export async function touchDrag(
   page: Page,
   from: Point,
   to: Point,
   holdMs: number,
-  steps = 12
+  steps = 12,
+  frameWait: "after-command" | "after-move-event" = "after-command"
 ): Promise<void> {
-  const finger = await pressFinger(page, from);
-  if (holdMs > 0) {
-    await holdFinger(page, holdMs);
+  const observed = frameWait === "after-move-event" ? await observeMoveFrame(page) : undefined;
+  const afterMove =
+    observed === undefined
+      ? undefined
+      : (point: Point) => observed.evaluate((drawn, at) => drawn(at), point);
+  try {
+    const finger = await pressFinger(page, from, afterMove);
+    if (holdMs > 0) {
+      await holdFinger(page, holdMs);
+    }
+    await finger.moveTo(to, steps);
+    await finger.lift();
+  } finally {
+    await observed?.dispose();
   }
-  await finger.moveTo(to, steps);
-  await finger.lift();
 }
 
 export async function touchHold(page: Page, point: Point, holdMs: number): Promise<void> {

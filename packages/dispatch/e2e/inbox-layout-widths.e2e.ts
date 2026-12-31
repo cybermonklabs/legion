@@ -420,7 +420,7 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
   const near = box.x + 40;
   const far = box.x + box.width - 40;
   const [from, to] = way === "left" ? [far, near] : [near, far];
-  await touchDrag(page, { x: from, y: down }, { x: to, y: down }, 0);
+  await touchDrag(page, { x: from, y: down }, { x: to, y: down }, 0, 12, "after-move-event");
 }
 
 // R10 (c-swipe): in the phone layout a horizontal swipe on an opened item opens the item beside
@@ -618,7 +618,14 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       const box = await boxOf(paneScroller(page), "the opened item");
       const across = box.x + box.width / 2;
       const down = box.y + box.height * 0.8;
-      await touchDrag(page, { x: across, y: down }, { x: across - 60, y: down - 320 }, 0);
+      await touchDrag(
+        page,
+        { x: across, y: down },
+        { x: across - 60, y: down - 320 },
+        0,
+        12,
+        "after-move-event"
+      );
       await nextFrames(page);
       await opened("a scroll down opens no other item", wide);
       expect(
@@ -650,7 +657,9 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
             page,
             { x: blockBox.x + blockBox.width - 8, y: middle },
             { x: blockBox.x + 8, y: middle },
-            0
+            0,
+            12,
+            "after-move-event"
           );
           await nextFrames(page);
           await opened(`a pan inside ${what} opens no other item`, wide);
