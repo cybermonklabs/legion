@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -86,6 +87,7 @@ func TestTheFrontsGapIsKeptForAHostThatConfirmsUntilItDoes(t *testing.T) {
 		back.epoch = "epoch-2"
 		rig.requireFront(t, "after the client restarted and more mail left", back, first)
 		rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+		rig.takes(t)
 		back.resume = &first
 		rig.requireFront(t, "at the next resume point, for the mail that left since", back, second)
 	})
@@ -156,7 +158,9 @@ func TestALossAndAFrontGapAtOneSequenceAreTwoNotices(t *testing.T) {
 	loss := rig.requireLoss(t, "with no resume point", expiryReturn{}, lost)
 	back := expiryReturn{resume: &rig.resume}
 	rig.requireLoss(t, "with a resume point before known-from, unconfirmed", back, lost)
-	front := rig.requireFront(t, "at the loss's confirmation", back.confirming(loss), lost)
+	rig.requireNoLoss(t, "at the loss's confirmation", back.confirming(loss))
+	rig.takes(t)
+	front := rig.requireFront(t, "after the session's next answer", back, lost)
 	rig.requireNoLoss(t, "at the front gap's confirmation", back.confirming(front))
 }
 
@@ -292,6 +296,82 @@ func TestAFrontGapWhoseNoticeCouldNotBeKeptIsToldByTheNextAnswer(t *testing.T) {
 	}
 }
 
+// beatWrites lets another writer store the record of sessionID again before each of the first n writes of it that go
+// through probe, and counts those writes.
+func beatWrites(t *testing.T, url string, probe *bucketWriteProbe, sessionID string, n int64) *atomic.Int64 {
+	t.Helper()
+	other, writes := openKnownBucket(t, url), new(atomic.Int64)
+	probe.set(func() {
+		probe.beforeSend = func(_, key string) error {
+			if key != sessionID || writes.Add(1) > n {
+				return nil
+			}
+			return putStoredAgain(other, key)
+		}
+	})
+	return writes
+}
+
+func TestAStartWhoseRecordOthersWriteTellsItsLossesOnce(t *testing.T) {
+	t.Parallel()
+	probe := &bucketWriteProbe{}
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.join(t, expirySession)
+	rig.requireNoLoss(t, "before any mail left", expiryReturn{})
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", lost)
+	gone := rig.storeBeside(t)
+	// A purge would move the consumer past both.
+	for _, sequence := range []uint64{lost, gone} {
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, sequence); err != nil {
+			t.Fatalf("remove the message at %d from the stream's front: %v", sequence, err)
+		}
+	}
+
+	writes := beatWrites(t, rig.url, probe, rig.sessionID, 5)
+	standIn := rig.attach(t, answerReceived)
+	rig.store(t, rig.inbox())
+	frame := standIn.receive(t, 1)[0]
+	rig.awaitStartJudged(t)
+	if header := frame.msg.Header; header.Get(bus.RelayHeaderGap) != "true" {
+		t.Fatalf("UNKNOWN: the first frame after the start carries the headers %v, want the front's gap", header)
+	}
+	if beaten := writes.Load(); beaten < 3 {
+		t.Fatalf("UNKNOWN: the start wrote the session's record %d times, want each of its tries beaten", beaten)
+	}
+	front := rig.frontKey(t, gone)
+	rig.requireNoLoss(t, "at the confirmation of the frame's notice, which came after both losses",
+		expiryReturn{}.confirming(&lossKey{StreamID: front.StreamID, Sequence: front.Sequence}))
+}
+
+func TestAnAnswerWhoseRecordOthersWriteIsAcknowledgedAtOnce(t *testing.T) {
+	t.Parallel()
+	probe := &bucketWriteProbe{}
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.join(t, expirySession)
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	rig.requireLoss(t, "after the loss", expiryReturn{resume: &rig.resume}, lost)
+	standIn := rig.attach(t, nil)
+	next := rig.store(t, rig.inbox())
+	frame := standIn.receive(t, 1)[0]
+	rig.awaitStartJudged(t)
+
+	writes := beatWrites(t, rig.url, probe, rig.sessionID, 5)
+	standIn.reply(frame, bus.RelayReplyDone)
+	testwait.Eventually(t, "the answer's write to meet another writer three times", func() bool { return writes.Load() >= 3 })
+	rig.awaitWorkAfterReplies(t)
+	rig.relays.framesMu.Lock()
+	held := len(rig.relays.heldAnswers[rig.sessionID])
+	rig.relays.framesMu.Unlock()
+	if held > 0 {
+		t.Fatalf("the listener holds the answer to the message at %d until the server sends that message again, want it acknowledged", next)
+	}
+	awaitAcked(t, rig.consumers, rig.sessionID, next)
+}
+
 func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
 	t.Parallel()
 	for _, framed := range []bool{false, true} {
@@ -330,6 +410,85 @@ func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
 			rig.requireNoLoss(t, "at the last confirmation", back.confirming(told))
 		})
 	}
+}
+
+func TestWhatTheFrontTakesAfterItsNoticeIsToldOnceTogether(t *testing.T) {
+	t.Parallel()
+	restarts := func(t *testing.T, rig *expiryRig, back *expiryReturn) {
+		rig.leave(t)
+		back.epoch = "epoch-2"
+	}
+	killed := func(t *testing.T, rig *expiryRig, back *expiryReturn) {
+		registry := rig.deps.registry
+		testwait.Eventually(t, "the listener to mark the session whose host is gone as stopped", func() bool {
+			gone := func(string) (bool, error) { return false, nil }
+			if _, err := registry.Reap(testwait.Context(t), gone, interestLastWrite(registry), -store.InterestRefreshAge-time.Hour); err != nil {
+				t.Fatalf("mark the session whose host is gone as stopped: %v", err)
+			}
+			row, held := registry.Cached(rig.sessionID)
+			return held && row.Stopped
+		})
+		back.epoch = "epoch-2"
+	}
+	for _, row := range []struct {
+		name       string
+		reconnects int
+		then       func(t *testing.T, rig *expiryRig, back *expiryReturn)
+	}{
+		{"at the session's start after a stop", 0, restarts},
+		{"after two reconnects and the session's next message", 2, func(t *testing.T, rig *expiryRig, _ *expiryReturn) { rig.takes(t) }},
+		{"after two reconnects and a stop", 2, restarts},
+		{"at the session's start after its host was killed", 1, killed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t)
+			topic := "notifications.team.expiry-front"
+			rig.join(t, "ses_expiry_front", topic)
+			back := expiryReturn{resume: &rig.resume, topics: []string{topic}}
+			told := rig.requireFront(t, "when the front first passes the session", back, rig.loseUnseen(t))
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+			for range row.reconnects {
+				rig.loseUnseen(t)
+				rig.requireNoLoss(t, "at a reconnect after the front moved again, with no message taken since the notice", back)
+			}
+			gone := rig.loseUnseen(t)
+			row.then(t, rig, &back)
+			told = rig.requireFront(t, row.name, back, gone)
+			rig.requireNoLoss(t, "at the second confirmation", back.confirming(told))
+			rig.requireNoLoss(t, "at the registration after that", back)
+		})
+	}
+}
+
+func TestAQuietSessionHearsNothingMoreWhereTheWalkHasSeenWhatLeft(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	back := expiryReturn{resume: &rig.resume}
+	told := rig.requireFront(t, "when the front first passes the session", back, rig.loseUnseen(t))
+	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+	for start := 2; start <= 5; start++ {
+		seen := rig.storeBeside(t)
+		rig.storeBeside(t)
+		rig.pass(t, walkedAge)
+		rig.ageOut(t, seen)
+		rig.leave(t)
+		back.epoch = fmt.Sprintf("epoch-%d", start)
+		rig.requireNoLoss(t, fmt.Sprintf("at start %d, with only others' mail gone and the walk past it", start), back)
+	}
+}
+
+func TestARegistrationSentAgainAfterALostAnswerTellsTheSameNotice(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	back := expiryReturn{resume: &rig.resume}
+	gone := rig.loseUnseen(t)
+	first := rig.requireFront(t, "at the registration whose answer is lost", back, gone)
+	if again := rig.requireFront(t, "at the same registration", back, gone); *again != *first {
+		t.Fatalf("the same registration tells the notice %+v, want %+v, which its host may have shown", *again, *first)
+	}
+	rig.requireNoLoss(t, "at the confirmation", back.confirming(first))
+	rig.requireNoLoss(t, "at the registration after that", back)
 }
 
 func TestAFrontGapBesideAReportThatCannotBeToldIsToldOnce(t *testing.T) {
@@ -820,7 +979,7 @@ func TestATellingToASessionWithNoEntryClearsNothing(t *testing.T) {
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
-	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), nil, nil)
+	notice, err := rig.relays.judgeExpiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), expiryAsk{})
 	if err != nil || notice == nil {
 		t.Fatalf("UNKNOWN: the relay's notice of the loss is %+v (%v)", notice, err)
 	}
@@ -873,7 +1032,7 @@ func TestATellingClearsNothingWhereTheLeaderHasNoAnswer(t *testing.T) {
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
-	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), nil, nil)
+	notice, err := rig.relays.judgeExpiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), expiryAsk{})
 	if err != nil || notice == nil || notice.confirms {
 		t.Fatalf("UNKNOWN: the relay's notice of the loss is %+v (%v), want one without a key", notice, err)
 	}
