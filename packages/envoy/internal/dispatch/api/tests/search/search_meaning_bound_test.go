@@ -1468,7 +1468,7 @@ func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWith
 	then := w.Comment(t, "The marigold bed needs water.")
 	changed := w.Comment(t, "The basil bed needs shade.")
 	cut := w.Cut(t)
-	time.Sleep(5 * time.Millisecond)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time())
 	written := w.Comment(t, "A second marigold bed went in by the gate.")
 	w.Edit(t, "/api/v1/comments/"+changed, "The basil and marigold beds need shade.")
 	w.Fill(t, cut)
