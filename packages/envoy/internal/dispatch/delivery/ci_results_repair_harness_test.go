@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -427,8 +428,8 @@ func (f *repairGitHub) client(limits githubapp.Limits) *githubapp.Client {
 	_, text := githubtest.Key(f.t)
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.ciresultsrepair", PEM: text}, base,
-		githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t)))
+		githubapp.WithLimits(limits), githubapptest.WithRateLimitClock(f.clock),
+		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t)))
 	if err != nil {
 		f.t.Fatalf("new client: %v", err)
 	}

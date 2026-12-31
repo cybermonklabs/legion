@@ -250,7 +250,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			reconcile = w.admission.Reconcile
 		}
-		if _, err := reconcile(ctx, tx, candidates, 0, intake.DispatchConsumerPosition{}); err != nil {
+		if _, err := reconcile(ctx, tx, candidates, intake.NoBarrier(), intake.DispatchConsumerPosition{}); err != nil {
 			return err
 		}
 		w.admission.QueueRetainedListings(ctx, retained)
@@ -335,11 +335,11 @@ func (w *workflowRuntime) recordListedPriorities(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
-func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
 	if !hint.Priority || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return nil
 	}
-	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	fact, err := intake.ReadTaskIssueFact(ctx, readEvent, hint)
 	if err != nil {
 		return err
 	}
@@ -388,7 +388,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 	if snapshot.Parent == nil {
 		return snapshot.Revision > fact.Seq, nil
 	}
-	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot)
+	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot, w.dispatch.IssueEvent)
 }
 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {

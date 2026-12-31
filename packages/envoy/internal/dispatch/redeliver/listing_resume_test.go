@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -445,6 +446,98 @@ func TestARequestLeavesOnlyUnderAClaimThatStillRuns(t *testing.T) {
 		}
 		if got := outcome(h.sweep(redeliver.Options{}), failed.GUID); got != redeliver.Redelivered || !slices.Equal(h.requests(), []int64{failed.ID}) {
 			t.Fatalf("the next sweep: outcome %q, requests %v; want %q and one request of %d, since the stopped sweep gave its claim back", got, h.requests(), redeliver.Redelivered, failed.ID)
+		}
+	})
+}
+
+type roundTrips func(*http.Request) (*http.Response, error)
+
+func (f roundTrips) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type cutOffBody struct{ stop func() }
+
+func (b cutOffBody) Read([]byte) (int, error) {
+	b.stop()
+	return 0, context.Canceled
+}
+
+func (cutOffBody) Close() error { return nil }
+
+func TestASweepThatIsStoppedLeavesItsDeliveryToTheNextOne(t *testing.T) {
+	t.Parallel()
+
+	t.Run("while its request is open", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		h.sweptUpToNow()
+		failed := h.due("guid-cut-off", "push", http.StatusServiceUnavailable, 1, time.Hour)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		sweeper := h.sweeper()
+		sweeper.GitHub = askedGitHub{h.client, func(call string) error {
+			if call == "ask" {
+				stop()
+			}
+			return nil
+		}}
+		if _, err := sweeper.Sweep(ctx, redeliver.Options{}); !errors.Is(err, context.Canceled) || len(h.requests()) != 0 {
+			t.Fatalf("the stopped sweep answered %v after requests %v; want %v and no request that arrived", err, h.requests(), context.Canceled)
+		}
+		if got := outcome(h.sweep(redeliver.Options{}), failed.GUID); got != redeliver.Redelivered {
+			t.Fatalf("the sweep that follows at once: outcome %q, want %q, since GitHub refused nothing", got, redeliver.Redelivered)
+		}
+	})
+
+	t.Run("but not once GitHub's refusal of it has arrived", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		h.sweptUpToNow()
+		failed := h.due("guid-refused", "push", http.StatusServiceUnavailable, 1, time.Hour)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		answering := roundTrips(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodPost {
+				return http.DefaultTransport.RoundTrip(r)
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: cutOffBody{stop}, Request: r}, nil
+		})
+		client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
+			githubapp.WithHTTPClient(&http.Client{Transport: answering}))
+		if err != nil {
+			t.Fatalf("App client: %v", err)
+		}
+		sweeper := h.sweeper()
+		sweeper.GitHub = client
+		_, _ = sweeper.Sweep(ctx, redeliver.Options{})
+		if ctx.Err() == nil {
+			t.Fatal("the sweep read no refusal, so nothing stopped it")
+		}
+		if h.sweep(redeliver.Options{}); len(h.requests()) != 0 {
+			t.Fatalf("the sweep that follows at once asked for %v, want nothing: GitHub refused the request, and the delivery waits its back-off", h.requests())
+		}
+		h.clock.Advance(backoffs[1])
+		if got := outcome(h.sweep(redeliver.Options{}), failed.GUID); got != redeliver.Redelivered {
+			t.Fatalf("the sweep after the back-off: outcome %q, want %q", got, redeliver.Redelivered)
+		}
+	})
+
+	t.Run("and that cannot write its claim back claims no other", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		h.sweptUpToNow()
+		for _, guid := range []string{"guid-claimed", "guid-behind-it"} {
+			h.due(guid, "push", http.StatusServiceUnavailable, 1, time.Hour)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writes := 0
+		sweeper, _ := h.sweeperOver(refusingCall{KeyValue: h.state.Legacy(), call: "Update", prefix: "guid.", when: func() bool {
+			writes++
+			stop()
+			return writes > 1
+		}})
+		if _, err := sweeper.Sweep(ctx, redeliver.Options{}); !errors.Is(err, context.Canceled) || writes != 2 {
+			t.Fatalf("the stopped sweep answered %v after %d writes of a record; want %v after its claim and the claim's undoing", err, writes, context.Canceled)
 		}
 	})
 }
