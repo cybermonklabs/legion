@@ -16,6 +16,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -40,7 +41,7 @@ const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = sessionUseBegin
+const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -765,6 +766,8 @@ const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 
 const MaxNewArtifactKeyBytesForTest = MaxNewArtifactKeyBytes
 
+const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
+
 const MeaningEveryProjectForTest = meaningEveryProject
 
 const MeaningOneProjectForTest = meaningOneProject
@@ -954,7 +957,9 @@ const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
-var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
+func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
+	return OutsideProjectScopeError(TiedTo(covers))
+}
 
 func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
 	event := own.Event(actor)
@@ -1306,11 +1311,7 @@ const SearchBM25IndexForTest = searchBM25Index
 
 var SearchBM25KindIndexForTest = searchBM25KindIndex
 
-var SearchBM25KindNameIndexForTest = searchBM25KindNameIndex
-
 const SearchBM25NameIndexForTest = searchBM25NameIndex
-
-var SearchBM25NamedForTest = searchBM25Named
 
 const SearchBM25NarrowForTest = searchBM25Narrow
 
@@ -1341,6 +1342,8 @@ var SearchFusedSQLForTest = searchFusedSQL
 const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
+
+var SearchKeyFormsForTest = searchKeyForms
 
 var SearchKeywordRankForTest = searchKeywordRank
 
@@ -1449,6 +1452,7 @@ type ServerFieldsForTest struct {
 	DeploysRefusal         string
 	Deps                   Deps
 	Lifetime               context.Context
+	ServerQuestionsState   ServerQuestionsStateFieldsForTest
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader
 }
@@ -1501,6 +1505,8 @@ type SpecFormResultFieldsForTest struct {
 }
 
 var SpecFormResultRefusalForTest = specFormResult.refusal
+
+func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
 

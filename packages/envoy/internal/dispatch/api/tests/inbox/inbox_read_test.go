@@ -90,6 +90,13 @@ func markAllProjects(t *testing.T, database *store.Store) []string {
 	return projects
 }
 
+func heldMarksUpdated(t *testing.T, handler http.Handler, login string, body map[string]any) int {
+	t.Helper()
+	response := apitest.WantStatus(t, "update the marks", apitest.PatchMarksV2(t, handler, login, body), http.StatusOK)
+	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "PATCH /api/v2/me/marks"), response)
+	return apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated
+}
+
 func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 	t.Parallel()
 	seed := testserver.SeedInboxRead(t)
@@ -111,10 +118,17 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 		map[string]any{"body": "One more thing.", "reply_to": later})
 
 	agentStates := apitest.CountEvents(t, database, "user_agent_state.updated")
-	if marked := apitest.ReadThroughV2(t, handler, "alice", cutoff, nil); marked != 5 {
+	if marked := heldMarksUpdated(t, handler, "alice", apitest.SetThroughV2("read_through", cutoff, nil)); marked != 5 {
 		t.Fatalf("marked = %d, want the four Reply threads and the Agent thread", marked)
 	}
-	if left := apitest.UnreadThreadsV2(t, handler, "alice"); !slices.Equal(left, []string{later}) {
+	unreadPage := apitest.WantStatus(t, "list the unread threads", apitest.DispatchRequest(t, handler, http.MethodGet,
+		"/api/v2/me/threads?kind=reply,agent&limit=200&state=unread", nil, "alice"), http.StatusOK)
+	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/me/threads"), unreadPage)
+	var left []string
+	for _, row := range apitest.DecodeBody[inbox.MyThreadsV2ForTest](t, unreadPage).Items {
+		left = append(left, row.ThreadID)
+	}
+	if !slices.Equal(left, []string{later}) {
 		t.Fatalf("still unread = %#v, want the thread written in after the mark alone", left)
 	}
 	for _, thread := range []string{seed.First, seed.Second, seed.Other, seed.Document} {
@@ -148,7 +162,7 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 		t.Fatalf("%d user_agent_state.updated events, want one for the session it touched", got-agentStates)
 	}
 
-	if marked := apitest.ReadThroughV2(t, handler, "alice", cutoff, nil); marked != 0 {
+	if marked := heldMarksUpdated(t, handler, "alice", apitest.SetThroughV2("read_through", cutoff, nil)); marked != 0 {
 		t.Fatalf("the second mark-all marked %d, want 0", marked)
 	}
 	if projects := markAllProjects(t, database); !slices.Equal(projects, []string{"OTHER", "TEST"}) {
@@ -585,32 +599,18 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	}
 }
 
-type batchStatementTrace struct{ *apitest.StatementTrace }
-
-func (batchStatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (b batchStatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	b.Mu.Lock()
-	defer b.Mu.Unlock()
-	b.Events = append(b.Events, apitest.StatementTraceEvent{Ended: true, Pid: conn.PgConn().PID(), Sql: data.SQL, Err: data.Err})
-}
-
-func (batchStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
 // A mark-all whose lock pass waits on a row another transaction holds is ended by its statement
 // bound (inboxReadStatementTimeout), not by the holder: the statement that locks the caller's
 // threads (inboxReadLockThreads) ends with Postgres's statement timeout, the press answers 500 and
 // it marks nothing. The test holds the row until the press has answered, so only the bound can end
 // the wait, and its server runs on production's bound, so the bound it proves is the one production
 // runs. It reads how that statement ended from a tracer of the batch its lock pass sends
-// (batchStatementTrace) once the press has answered, rather than watching the press queue, so none
+// (apitest.StatementTrace) once the press has answered, rather than watching the press queue, so none
 // of its own reads has to land inside that bound.
 func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.StatementTrace{}
-	seed := testserver.SeedInboxReadOn(t, testserver.TestServerOptions{Tracer: batchStatementTrace{trace}})
+	seed := testserver.SeedInboxReadOn(t, testserver.TestServerOptions{Tracer: trace})
 	testserver.AwaitSettledDocuments(t, seed.Database)
 	unread := []string{seed.First, seed.Second, seed.Other, seed.Document, seed.Agent}
 	slices.Sort(unread)

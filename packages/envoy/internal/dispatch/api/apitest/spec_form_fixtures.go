@@ -23,7 +23,7 @@ func CreateFormIssue(t *testing.T, handler http.Handler, parent, title, spec str
 	if parent != "" {
 		body["parent"] = parent
 	}
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
 	}
@@ -32,9 +32,7 @@ func CreateFormIssue(t *testing.T, handler http.Handler, parent, title, spec str
 
 func ReparentFormIssue(t *testing.T, handler http.Handler, issue, parent string) {
 	t.Helper()
-	if response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"parent": parent}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("move %s under %s: status=%d body=%s", issue, parent, response.Code, response.Body.String())
-	}
+	ChangeIssue(t, handler, issue, map[string]any{"parent": parent}, "alice")
 }
 
 func RequestFormApproval(t *testing.T, handler http.Handler, artifactID string, extra map[string]any) *httptest.ResponseRecorder {

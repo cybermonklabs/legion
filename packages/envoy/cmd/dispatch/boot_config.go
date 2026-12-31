@@ -63,10 +63,6 @@ type bootConfig struct {
 	BootRepairRetry               time.Duration
 	SearchFillStandbyRetry        time.Duration
 	SearchIndexRetry              time.Duration
-	LargeTableBytes               int64
-	SmallIndexBuildBudget         time.Duration
-	ExtraMigrations               string
-	RetiredIndexes                []string
 	IndexBuildRetry               time.Duration
 	IndexBuildOverdue             time.Duration
 	IndexBuildOverdueEvery        time.Duration
@@ -82,7 +78,6 @@ type bootConfig struct {
 	VersionPassInterval      time.Duration
 	ServedOrigins            []string
 	FormerOrigins            []string
-	Push                     pushSettings
 	ConversationFrameOrigins []string
 	TrustedProxyRanges       []netip.Prefix
 	FileStoreBucket          string
@@ -102,11 +97,13 @@ type bootConfig struct {
 	issuesBootConfig
 	deploysBootConfig
 	documentsBootConfig
+	versionsBootConfig
 	githubBootConfig
 	checksBootConfig
 	redeliverBootConfig
 	deliveryBootConfig
 	docsBootConfig
+	outboxBootConfig
 	apiBootConfig
 	textversionsBootConfig
 	embedqueueBootConfig
@@ -115,9 +112,9 @@ type bootConfig struct {
 	goingBootConfig
 	telemetryBootConfig
 	agentsBootConfig
-	InvocationsDeclared bool
+	invocationsBootConfig
+	pushBootConfig
 	ConversationTreeOff bool
-	OutboxLaneWindow    int
 	SessionCopyForm     subjectnames.SessionCopyForm
 }
 
