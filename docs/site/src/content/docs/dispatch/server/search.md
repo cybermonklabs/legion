@@ -117,6 +117,10 @@ A search reads every segment of a `bm25` index, and `worker` processes join segm
 
 A search of the present ranks a keyword list for each kind: the best 100 of the kind, only the first 20 of them by their exact score.
 `DISPATCH_SEARCH_KEYWORD_LIST=one` makes it rank one list instead, which the next lines describe.
+One kind of search keeps the lists of each kind also then: that of a restricted member which names no project.
+A restricted member is a person whose member kind is `restricted`, who sees only the projects that they own or that name them.
+`DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one` gives that search the one list too.
+The choice rests on who asks and on whether the search names a project (`everyProjectOfARestrictedMember`), so no project that is added or made private changes it.
 A server that ranks without pg_textsearch, or that has no index over every kind yet, reads as without the setting.
 Until the fill of the stored terms is done (`search_items_bm25_terms_fill`), a server with `one` makes a list for each kind too, because the score of a long text rests on its stored terms.
 It does so too while the table `search_items_unwritten` is missing.
@@ -125,9 +129,9 @@ A process that has seen the fill done and the table in place does not look again
 
 With `one`, a search of the present reads one keyword list: the best 300 rows over every kind (`SearchKeywordListRows`), in the order of the exact scores of their texts.
 Equal scores go to the row written last, then to the lower id.
-Where the reader may read every project, a search of every project reads the list from the index over every kind.
+A search that names no project reads the list from the index over every kind, but for a restricted member's.
 So does a search that names projects which together hold at least `SearchKeywordListWideRows` rows of `search_items`.
-A search of fewer rows, one with a condition, one with a status, author or time filter, and one of every project by a reader who may not read all of them read the own index of each kind instead, take the best 100 of each and keep the best 300 of those.
+A search of fewer rows, one with a condition, one with a status, author or time filter, and a restricted member's that names no project read the own index of each kind instead, take the best 100 of each and keep the best 300 of those.
 A search that names kinds takes the best 100 of each kind, with no cut at 300.
 A search without a word to rank by, such as `-ferry`, takes the newest 100 of each kind in place of the best, and keeps the newest 300 of those where it names no kinds.
 A search that names all five kinds is read as one that names none.

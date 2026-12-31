@@ -77,6 +77,10 @@ func (p SearchParameters) namesProjects() bool {
 	return p.Project != "" || p.projectScope() == searchSeveralProjects
 }
 
+func (p SearchParameters) everyProjectOfARestrictedMember() bool {
+	return p.Viewer.Restricted && !p.namesProjects()
+}
+
 func (p SearchParameters) projectArgument() any {
 	if p.projectScope() == searchSeveralProjects {
 		if readable := p.readableProjects(); len(readable) > 0 {

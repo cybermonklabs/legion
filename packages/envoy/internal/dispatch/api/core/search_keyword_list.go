@@ -576,9 +576,11 @@ const (
 	searchOneKeywordList
 )
 
-func (s *Server) searchKeywordLists(ctx context.Context, read store.SearchRead) searchKeywordLists {
+func (s *Server) searchKeywordLists(ctx context.Context, read store.SearchRead, parameters SearchParameters) searchKeywordLists {
 	switch {
 	case !s.Deps.SearchOneKeywordList || read.Builtin || read.Missing.Has(searchBM25Index):
+		return searchKindLists
+	case parameters.everyProjectOfARestrictedMember() && !s.Deps.SearchOneListRestricted:
 		return searchKindLists
 	case !s.searchKeywordListReady(ctx):
 		return searchKindListsByOwnRows

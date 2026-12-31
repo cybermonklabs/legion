@@ -50,7 +50,7 @@ func pathOf(lists core.SearchKeywordListsForTest, path string) string {
 }
 
 func serverOnLists(lists core.SearchKeywordListsForTest) testserver.TestServerOptions {
-	return testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SearchOneKeywordList: lists == oneList}}
+	return testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SearchOneKeywordList: lists == oneList, SearchOneListRestricted: lists == oneList}}
 }
 
 func onLists(t testing.TB, database *store.Store, parameters core.SearchParametersForTest, lists core.SearchKeywordListsForTest) core.SearchParametersForTest {

@@ -1190,10 +1190,9 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 		return searchBM25Author, nil
 	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
 		return searchBM25Narrow, nil
-	case parameters.projectScope() == searchOneProject && parameters.Project == "":
-		if parameters.Viewer.Restricted {
-			return searchBM25Narrow, nil
-		}
+	case parameters.everyProjectOfARestrictedMember():
+		return searchBM25Narrow, nil
+	case !parameters.namesProjects():
 		return searchBM25Wide, nil
 	}
 	projects := parameters.readableProjects()

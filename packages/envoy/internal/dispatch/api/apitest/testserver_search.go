@@ -17,6 +17,7 @@ type SearchTestOptions struct {
 	SearchHedgeAfter          time.Duration
 	SearchAddedIssues         bool
 	SearchOneKeywordList      bool
+	SearchOneListRestricted   bool
 	KeywordListWideRows       int
 	SlotWait                  time.Duration
 	MeaningSlots              int

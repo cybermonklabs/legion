@@ -63,7 +63,7 @@ func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
 }
 
 func (w searchIndexWorld) onLists(lists core.SearchKeywordListsForTest) searchIndexWorld {
-	w.lists, w.served.Deps.SearchOneKeywordList = lists, lists == oneList
+	w.lists, w.served.Deps.SearchOneKeywordList, w.served.Deps.SearchOneListRestricted = lists, lists == oneList, lists == oneList
 	return w
 }
 

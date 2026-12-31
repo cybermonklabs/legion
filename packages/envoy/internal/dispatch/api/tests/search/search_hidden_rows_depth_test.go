@@ -88,7 +88,7 @@ func newDepthWorld(t *testing.T, side string, filled storetest.Filled, lists cor
 
 func depthWorldOn(t *testing.T, side string, database *store.Store, options testserver.TestServerOptions, lists core.SearchKeywordListsForTest) *depthWorld {
 	t.Helper()
-	options.SearchOneKeywordList = lists == oneList
+	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 	options.Store, options.Embedder, options.SearchItemsWorkerRuns = database, hiddenRowsEmbedder{}, true
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)
 	w := &depthWorld{side: side, handler: handler, database: database, served: served, deps: deps, hidden: map[string]bool{}, crowd: map[string][]string{},
@@ -468,7 +468,7 @@ func rowsDeletedWhileReadableTakeNoPlace(t *testing.T, lists core.SearchKeywordL
 	t.Helper()
 	depth := depthsOfLists[lists]
 	options := hiddenRowsServerOptions(t, storetest.Open(t))
-	options.SearchOneKeywordList = lists == oneList
+	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	w := &depthWorld{side: "fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
 		paths: map[string]int{}, lists: lists}
@@ -623,7 +623,7 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayReadOnTheOneKeywordList(t *testing
 
 func theCountCapCountsOnlyRowsItsReaderMayRead(lists core.SearchKeywordListsForTest) func(*testing.T, testserver.TestServerOptions) {
 	return func(t *testing.T, options testserver.TestServerOptions) {
-		options.SearchOneKeywordList = lists == oneList
+		options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 		requireTheCountCapOfReadableRows(t, options, lists)
 	}
 }

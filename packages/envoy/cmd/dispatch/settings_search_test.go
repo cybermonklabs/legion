@@ -94,6 +94,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST": value}, `DISPATCH_SEARCH_KEYWORD_LIST="`+value+`" (expected one or kinds)`)
 		}
 	},
+	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": func(t *testing.T) {
+		for value, one := range map[string]bool{"": false, "one": true, "kinds": false} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value})
+			if boot.SearchOneListRestricted != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=%q: SearchOneListRestricted = %v, want %v", value, boot.SearchOneListRestricted, one)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchOneListRestricted != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=%q: the router is handed SearchOneListRestricted = %v, want %v", value, options.SearchOneListRestricted, one)
+			}
+		}
+		for _, value := range []string{"One", "KINDS", " one", "on", "off", "2"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value}, `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED="`+value+`" (expected one or kinds)`)
+		}
+	},
 })
 
 // The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, naming both

@@ -359,7 +359,7 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
-	options.SearchOneKeywordList = lists == oneList
+	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 	if meaning != hiddenRowsArmsOff {
 		options.MeaningVectorArms = true
 		options.ForceMeaningVectorWalk = meaning == hiddenRowsWholeGraphs

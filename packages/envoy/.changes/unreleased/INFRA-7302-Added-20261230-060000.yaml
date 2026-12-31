@@ -18,6 +18,13 @@ body: |-
   `one-author`, and `wide`, `narrow` or `author` with `kinds`. `dispatch search` says how many of
   the matches its pages reach, no longer that each kind lists 100.
 
+  `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED` (`kinds` by default, or `one`) chooses the same for one
+  kind of search, where the first setting is `one`: that of a restricted member which names no
+  project. A restricted member is a person whose member kind is `restricted`, who sees only the
+  projects that they own or that name them. With `kinds` that search sends the statements of the
+  release before. A restricted member who names projects, and everybody else, gets the one list, so
+  no project that is added or made private changes the list of a search.
+
   With `one`, a search of every kind on the way `one-wide` takes `total` and `total_capped` from the
   scan of its list, which reads on to 1,001 rows, so its record holds no `statement_count` step. The
   numbers are those of the separate count. A search with a condition, such as quoted words, takes
