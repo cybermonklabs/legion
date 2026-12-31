@@ -1,0 +1,14 @@
+# nats-hub-file-ending-pod-beside-the-range-skipped: a pod beside the declared range that is ending is passed over, though its server runs until its clients are gone.
+# package: ./infra/hubfile/
+# must fail: TestAPodOutsideTheDeclaredRangeIsNotPassedOver
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -132,6 +132,8 @@
+ 			continue
+ 		case err != nil:
+ 			return nil, fmt.Errorf("the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
++		case outside && pod.DeletionTimestamp != nil:
++			continue
+ 		case outside:
+ 			return nil, fmt.Errorf("the StatefulSet %s/%s does not declare %s, and this server still has a pod, so the declared servers are not the whole hub", namespace, statefulSet, name)
+ 		case !controls(hub, pod) || !selector.Matches(labels.Set(pod.Labels)):

@@ -54,7 +54,7 @@ func TestASingleNativeListingAppliesAHoldingNoticeAndTheLaterTodo(t *testing.T) 
 			r.w.bootStore = openOutboxStore(t, r.w.pool)
 			plans := &heldChildPlans{heldChildSnapshots: r.snaps}
 			var applied atomic.Int64
-			r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+			r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 				applied.Add(1)
 				return r.w.applyTaskSnapshot(ctx, snapshot, plans, nil)
 			}

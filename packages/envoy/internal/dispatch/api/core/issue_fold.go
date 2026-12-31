@@ -56,6 +56,8 @@ func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, e
 	return &issueFold{target: target, reason: reason, expectedSeq: *input.ExpectedSeq}, nil
 }
 
+const foldTargetNotFoundText = "fold target %s not found"
+
 func (fold issueFold) seesTarget(ctx context.Context, q Queryer, writer IssueWriter) (bool, error) {
 	visible, err := IssuesVisibleTo(ctx, q, writer.CallerProject, []string{fold.target})
 	return visible[fold.target], err
@@ -67,7 +69,7 @@ func (fold issueFold) verifyTarget(ctx context.Context, q Queryer, writer IssueW
 		return err
 	}
 	if fold.unseen || !sees {
-		return Errorf(apicode.InvalidIssue, "fold target %s not found", fold.target)
+		return Errorf(apicode.InvalidIssue, foldTargetNotFoundText, fold.target)
 	}
 	return nil
 }

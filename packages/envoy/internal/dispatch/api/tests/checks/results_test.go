@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,11 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -296,13 +298,157 @@ func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	}
 }
 
+func readObject(t *testing.T, handler http.Handler, target string) map[string]any {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[map[string]any](t, response)
+}
+
+func resultsByID(checks []any) map[any]any {
+	results := map[any]any{}
+	for _, check := range checks {
+		for _, result := range check.(map[string]any)["results"].([]any) {
+			results[result.(map[string]any)["id"]] = result
+		}
+	}
+	return results
+}
+
+func requireV2ReadsTheSameResults(t *testing.T, handler http.Handler, issue, check string) {
+	t.Helper()
+	v1, v2 := "/api/v1/issues/"+issue+"/results", "/api/v2/issues/"+issue+"/checks"
+	whole := resultsByID(readObject(t, handler, v1)["checks"].([]any))
+	for _, form := range []url.Values{
+		{},
+		{"results": {"standing"}},
+		{"results": {"standing"}, "comparisons": {"none"}},
+		{"results": {"standing"}, "at": {apitest.HeadCommit}},
+		{"check": {check}},
+		{"check": {check}, "at": {apitest.HeadCommit}},
+		{"check": {"no-such-block"}},
+	} {
+		query := "?" + form.Encode()
+		old := readObject(t, handler, v1+query)
+		checks := old["checks"].([]any)
+		for id, result := range resultsByID(checks) {
+			if !form.Has("at") && !reflect.DeepEqual(result, whole[id]) {
+				t.Errorf("GET %s%s answers the result %s, want it as the whole read answers it: %s", v1, query, apitest.AsJSON(t, result), apitest.AsJSON(t, whole[id]))
+			}
+			delete(result.(map[string]any), "currency")
+		}
+		for _, page := range []struct {
+			query string
+			want  []any
+		}{
+			{"", checks},
+			{"&limit=1&offset=1", checks[min(1, len(checks)):min(2, len(checks))]},
+		} {
+			answer := readObject(t, handler, v2+query+page.query)
+			items := answer["items"].([]any)
+			for _, item := range items {
+				if nothing := item.(map[string]any)["compared_nothing"]; nothing == "no_pull_request" || nothing == "no_repository" {
+					item.(map[string]any)["compared_nothing"] = "no_pull_request_or_branch"
+				}
+			}
+			if answer["total"] != float64(len(checks)) || !reflect.DeepEqual(items, page.want) {
+				t.Errorf("GET %s%s%s answers %v checks %s, want %d in all and those of GET %s%s: %s",
+					v2, query, page.query, answer["total"], apitest.AsJSON(t, items), len(checks), v1, query, apitest.AsJSON(t, page.want))
+			}
+			if answer["issue"] != old["issue"] || answer["verification_artifact_id"] != old["verification_artifact_id"] {
+				t.Errorf("GET %s%s%s names %v and %v, want %v and %v", v2, query, page.query,
+					answer["issue"], answer["verification_artifact_id"], old["issue"], old["verification_artifact_id"])
+			}
+		}
+	}
+}
+
+func TestAReadOfSomeResultsFetchesTheObservedTextOfThoseAlone(t *testing.T) {
+	t.Parallel()
+	trace := &apitest.ListReadStatements{}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: trace})
+	issue := apitest.CreateInteractionIssue(t, handler, "STANDR", "What a standing read fetches", "A spec\n")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	observed := map[string]string{}
+	for index := range 5 {
+		check, words := "k1", fmt.Sprintf("Run %d failed.", index)
+		if index == 4 {
+			check = "k2"
+		}
+		recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(check, "fail", apitest.HeadCommit, map[string]any{"failed": 1, "observed": words}))
+		observed[apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID] = words
+	}
+	for _, row := range []struct {
+		target string
+		kept   int
+	}{
+		{"/api/v1/issues/" + issue.Key + "/results?results=standing", 2},
+		{"/api/v1/issues/" + issue.Key + "/results?check=k1", 4},
+		{"/api/v2/issues/" + issue.Key + "/checks?results=standing", 2},
+		{"/api/v2/issues/" + issue.Key + "/checks?check=k2", 1},
+	} {
+		request := apitest.NewDispatchRequest(t, http.MethodGet, row.target, nil, "alice")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", row.target, response.Code, response.Body.String())
+		}
+		answer := apitest.DecodeBody[struct {
+			Checks []displaymodel.CheckBlock `json:"checks"`
+			Items  []displaymodel.CheckBlock `json:"items"`
+		}](t, response)
+		var answered []string
+		for _, check := range slices.Concat(answer.Checks, answer.Items) {
+			for _, result := range check.Results {
+				answered = append(answered, result.ID)
+				if result.Observed != observed[result.ID] {
+					t.Errorf("GET %s answers observed %q for the result %s, want %q", row.target, result.Observed, result.ID, observed[result.ID])
+				}
+			}
+		}
+		var fetched []string
+		for _, statement := range trace.Take() {
+			if !strings.Contains(statement.Sql, "observed") || !strings.Contains(statement.Sql, "from check_results") {
+				continue
+			}
+			ids, named := statement.Args[0].([]string)
+			if !named {
+				t.Errorf("GET %s fetches the observed text of each result of the document: %s", row.target, statement.Sql)
+			}
+			fetched = append(fetched, ids...)
+		}
+		if len(answered) != row.kept || !eachHeadSame(fetched, answered) {
+			t.Errorf("GET %s answers the results %v and fetches the observed text of %v, want %d results and the text of each", row.target, answered, fetched, row.kept)
+		}
+	}
+}
+
+func TestTheV2ChecksReadRefusesTheFormsTheV1ReadRefuses(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "STANDQ", "Refused forms", "A spec\n")
+	for _, query := range []string{
+		"results=all", "results=standing&results=standing", "results=standing&check=k1", "check=", "check=k1&check=k2",
+		"comparisons=none", "comparisons=none&check=k1", "comparisons=all&results=standing", "results=standing&comparisons=none&comparisons=none",
+	} {
+		for _, path := range []string{"/api/v1/issues/" + issue.Key + "/results?", "/api/v2/issues/" + issue.Key + "/checks?"} {
+			refused := apitest.DispatchRequest(t, handler, http.MethodGet, path+query, nil, "alice")
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+				t.Errorf("GET %s%s: status=%d body=%s, want 400 INVALID_QUERY", path, query, refused.Code, refused.Body.String())
+			}
+		}
+	}
+}
+
 func TestResultsStandingKeepsEachRulesNewestResult(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "STAND", "Standing results", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	for range 12 {
-		testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1}))
+		testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 1, "observed": "One case failed."}))
 	}
 	testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.HeadCommit, nil))
 	path := "/api/v1/issues/" + issue.Key + "/results"
@@ -331,6 +477,7 @@ func TestResultsStandingKeepsEachRulesNewestResult(t *testing.T) {
 			func(left, right displaymodel.CheckResult) bool { return left.ID == right.ID }) {
 		t.Fatalf("check history must return only the requested check and all its results: %+v", history)
 	}
+	requireV2ReadsTheSameResults(t, handler, issue.Key, "k1")
 	t.Logf("result response bytes: full=%d standing=%d", full.Body.Len(), small.Body.Len())
 }
 
@@ -546,6 +693,7 @@ func TestResultsStandingMayOmitComparisonsWithoutChangingVerdict(t *testing.T) {
 		len(without.Results) != 1 || without.Results[0].ID != recorded.Result.ID {
 		t.Fatalf("summary must omit the lists and keep the same pass and evidence, got %+v", without)
 	}
+	requireV2ReadsTheSameResults(t, handler, issue.Key, "k1")
 }
 
 func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) {
@@ -3110,7 +3258,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		rig, github := fixture.rig, fixture.github
 		issue := testserver.IssueInRepository(t, rig.Handler, "RORP", "acme/widgets", "Opened after the record")
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
-		recorded := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
+		recorded := apitest.DecodeBody[apiMoveIssues.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 		github.answersPulls(apitest.OpenPullAt(91, issue.Key))
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
@@ -3138,7 +3286,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n"+
 				apitest.AfterMergeAndDefaultChecks)
 		record := func(check, commit string) string {
-			return apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
+			return apitest.DecodeBody[apiMoveIssues.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
 		}
 		atHead := record("k1", apitest.HeadCommit)
 		atMerge := record("k4", apitest.BaseMergeCommit)
@@ -3328,7 +3476,12 @@ func readResultsTimed(t *testing.T, what string, at time.Time, serve func() *htt
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
-	return timedResultsRead{body: response.Body.String(), read: apitest.DecodeBody[apitest.IssueResults](t, response), at: at}
+	typed := apitest.DecodeBody[core.IssueCheckResultsForTest](t, response)
+	return timedResultsRead{
+		body: response.Body.String(),
+		read: apitest.IssueResults{Issue: typed.Issue, VerificationArtifactID: typed.VerificationArtifactID, Checks: typed.Checks},
+		at:   at,
+	}
 }
 
 func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey string, drive readOnlyDrive) (readOnly, writer timedResultsRead) {
@@ -3385,7 +3538,7 @@ func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey s
 
 func answerButReadTimes(t *testing.T, who string, answered timedResultsRead) string {
 	t.Helper()
-	var read apitest.IssueResults
+	var read core.IssueCheckResultsForTest
 	if err := json.Unmarshal([]byte(answered.body), &read); err != nil {
 		t.Fatalf("decode %s: %v", who, err)
 	}
@@ -3463,34 +3616,33 @@ func TestALinkedPullRequestDispatchCannotReadCountsAsNoLink(t *testing.T) {
 // A read of a linked pull request that did not answer leaves the record to be made again: a
 // rate limit, which GitHub tells from a refusal by its headers, and a 500 are reads that a later
 // one may answer, and the linked repository may hold the commit. So the record is refused 502
-// GITHUB_UNREADABLE, naming that repository, the commit and GitHub's own message, and telling
-// the caller to record the result again; a rate limit names GitHub's wait, in the sentence and in
-// Retry-After. Nothing is stored. Stored, the result would sit under a repository no read showed
-// to hold its commit. The installation token mint is such a read too, and a 403 on it — GitHub's
-// answer for a suspended installation — is refused the same way, the sentence naming the mint as
-// the read that failed. An error that carries GitHub's body, as the mint's does, carries it as
-// githubapp.ShownBody shows it, its first 512 characters and its size, so half a megabyte that is
-// not JSON never comes to the refusal whole. That page opens with characters of three bytes, so
-// its 512 characters take more than githubapp.ReasonBytes, and githubapp.Reason's cut, which bounds
-// the whole reason to its first 1024 bytes, is the bound that acts on it: the refusal holds the
-// start of the page and says it was cut.
+// GITHUB_UNREADABLE, naming that repository and the commit and telling the caller to record the
+// result again, in none of GitHub's words; a rate limit names GitHub's wait, in the sentence and
+// in Retry-After. Nothing is stored. Stored, the result would sit under a repository no read
+// showed to hold its commit. The installation token mint is such a read too, and a 403 on it —
+// GitHub's answer for a suspended installation — is refused the same way, the sentence naming
+// the mint as the read that failed. An error that carries GitHub's body, as the mint's does,
+// never brings that body, which may be half a megabyte that is not JSON, to the refusal: the
+// sentence is the same whatever GitHub wrote.
 func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
 	for _, row := range []struct {
 		name       string
 		unanswered func(*apitest.LinkedGitHub)
+		lacks      []string
 		retryAfter string
-		longest    int
 	}{
 		{
 			name:       "a rate-limited read",
 			unanswered: func(linked *apitest.LinkedGitHub) { linked.RateLimited = []string{"acme/tools"} },
+			lacks:      []string{"API rate limit exceeded", "installation ID 77"},
 			retryAfter: "60",
 		},
 		{
 			name:       "a read GitHub answered 500",
 			unanswered: func(linked *apitest.LinkedGitHub) { linked.Erroring = []string{"acme/tools"} },
+			lacks:      []string{"status 500", "Server Error"},
 		},
 		{
 			name: "a read whose error carries half a megabyte that is not JSON, opening with three-byte characters",
@@ -3498,7 +3650,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.Unminted = []string{"acme/tools"}
 				linked.MintStatus, linked.MintBody = http.StatusBadGateway, "<html>"+strings.Repeat("€", 280)+strings.Repeat("x", 1<<19)+"</html>"
 			},
-			longest: githubapp.ReasonBytes + 512,
+			lacks: []string{"status 502", "<html>", "€€€€", "xxxx"},
 		},
 		{
 			name: "an installation token mint GitHub refused 403",
@@ -3506,6 +3658,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.Unminted = []string{"acme/tools"}
 				linked.MintStatus, linked.MintBody = http.StatusForbidden, `{"message":"This installation has been suspended"}`
 			},
+			lacks: []string{"status 403", "suspended"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -3530,8 +3683,10 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 			if got := recorded.Header().Get("Retry-After"); got != row.retryAfter {
 				t.Errorf("the refusal carries Retry-After %q, want %q", got, row.retryAfter)
 			}
-			if row.longest > 0 && len(text) > row.longest {
-				t.Errorf("the refusal runs to %d bytes, want at most %d", len(text), row.longest)
+			for _, banned := range row.lacks {
+				if strings.Contains(text, banned) {
+					t.Errorf("the refusal reads %q, want none of GitHub's words %q", text, banned)
+				}
 			}
 			if stored := resultEventsOn(t, database, issue) - eventsBefore; stored != 0 {
 				t.Errorf("the refused result appended %d result.recorded events, want none", stored)
@@ -3548,7 +3703,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 // GitHub proved the issue's own repository does not hold the commit
 // (TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow): neither read showed any repository to
 // hold the commit, and acme/tools may hold it. So the record is 502 GITHUB_UNREADABLE naming
-// acme/tools, the commit and GitHub's message, and telling the caller to record the result
+// acme/tools and the commit, and telling the caller to record the result
 // again, and nothing is stored. Stored under acme/widgets, as a record whose every linked read
 // answered is, the result would sit at a commit no read showed any repository to hold.
 func TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {

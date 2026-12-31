@@ -42,6 +42,17 @@ func NewReportReadWorker(t *testing.T, rig *BrokerTokenRig, project, person stri
 	return TourCaller{Token: session, Broker: caller}
 }
 
+// NewPersonsAgent is a session of person whose token names the person and lists projects, as the broker answers for the
+// agents that people run. A token of ProjectScopeNamed is refused by many routes before they read anything.
+func NewPersonsAgent(t *testing.T, rig *BrokerTokenRig, person string, projects ...string) TourCaller {
+	t.Helper()
+	caller, session := NewBrokerCaller(t), "ses-persons-agent-"+uuid.NewString()
+	token := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	token.Session, token.Person, token.Projects = session, person, projects
+	rig.Broker.Says(session, token)
+	return TourCaller{Token: session, Broker: caller}
+}
+
 func SeedStepReportRead(t *testing.T, rig *BrokerTokenRig, issue, person, body string) stepReportRead {
 	t.Helper()
 	worker := NewReportReadWorker(t, rig, core.LegionProjectOfForTest(issue), person)

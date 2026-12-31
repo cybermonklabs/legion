@@ -118,14 +118,12 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	}
 	var held roomowner.Held
 	if folded.misread == nil {
-		if held, err = p.takeToCompact(ctx, pool, room); err != nil {
+		if held, err = p.takeRoom(ctx, pool, room); err != nil {
 			return refused(err)
 		}
 		defer p.giveUpUnlessOpen(pool, room)
 	}
-	if p.duringCompactionFold != nil {
-		p.duringCompactionFold(room)
-	}
+	p.persistenceSeams.onCompactionFold(room)
 	if folded.misread != nil {
 		p.recordUnfoldable(room, folded.point(), folded.misread)
 		return folded.unfoldable(), p.passRoomLock(ctx, pool, room, wait)
@@ -135,14 +133,6 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 		p.forgetUnfoldable(room)
 	}
 	return result, err
-}
-
-func (p *PgVersioned) takeToCompact(ctx context.Context, pool *pgxpool.Pool, room string) (roomowner.Held, error) {
-	claim, err := p.owners.Judge(ctx, pool, room)
-	if err != nil {
-		return roomowner.Held{}, err
-	}
-	return p.owners.Take(ctx, pool, claim)
 }
 
 func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room string, wait bool) error {
@@ -261,9 +251,7 @@ func (p *PgVersioned) mergeDeleted(ctx context.Context, state []byte, readBack *
 	if err != nil {
 		return nil, fmt.Errorf("read the state: %w", err)
 	}
-	if p.duringHistoryMerge != nil {
-		readBack = p.duringHistoryMerge(readBack)
-	}
+	readBack = p.persistenceSeams.onHistoryMerge(readBack)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -276,6 +264,9 @@ func (p *PgVersioned) mergeDeleted(ctx context.Context, state []byte, readBack *
 	doc := newCappedDocumentCopy(p.maxPendingItems)
 	if err := decodeStoredState(doc, merged); err != nil {
 		return nil, fmt.Errorf("decode the merged state: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	after, err := contentOf(doc)
 	if err != nil {

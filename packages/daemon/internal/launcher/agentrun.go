@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,14 +22,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var agentPrograms = []string{shimwire.AgentProgramClaudeCode}
 
 func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
-	if m.runAgent != nil {
-		return m.runAgent
+	if m.cfg.runAgent != nil {
+		return m.cfg.runAgent
 	}
 	return agentrun.Run
 }
@@ -88,8 +92,8 @@ func (p *agentProcess) End(ctx context.Context) error {
 		return errors.New("the agent program has no process, so nothing of it was ended")
 	}
 	_ = active.process.Signal(os.Interrupt)
-	if p.m.namespaced && p.m.cfg.MicroVM || p.m.cfg.ReapOrphans {
-		return p.m.sweep(active)
+	if p.m.seesTheEnd() {
+		return p.m.endScope(active.generation)
 	}
 	go func() { _ = p.Wait() }()
 	if p.m.namespaced {
@@ -175,17 +179,9 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 	h.active.pid, h.active.process, h.active.cmd = process.cmd.Process.Pid, process.cmd.Process, process.cmd
 	h.active.status, h.active.output, h.active.waited = process.status, process.output, running.Wait
 	if h.m.namespaced && h.m.cfg.MicroVM {
-		user, err := holdRoleNamespace(h.active.pid)
-		if err != nil {
+		if h.active.space, err = h.m.holdLocked(h.active.pid); err != nil {
 			h.active.unheld = true
-			_ = h.active.process.Signal(syscall.SIGSTOP)
-			swept := h.active.sweep()
-			if swept == nil {
-				h.active.release()
-				_ = running.Wait()
-				_ = process.status.Close()
-				flushRoleOutput(process.output)
-			}
+			h.m.child = h.active
 			h.m.mu.Unlock()
 			for _, held := range []any{process.cmd.Stdin, process.cmd.Stdout} {
 				if file, ok := held.(*os.File); ok {
@@ -193,9 +189,8 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 				}
 			}
 			_, _ = write.Close(), read.Close()
-			return nil, errors.Join(fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err), swept)
+			return nil, err
 		}
-		h.active.user = user
 	}
 	h.m.child = h.active
 	h.m.mu.Unlock()
@@ -228,6 +223,42 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 		return fmt.Errorf("%w: %s", err, said.text())
 	}
 	return nil
+}
+
+const volumeCommandBound = 30 * time.Second
+
+// prepareVolume has the role itself make the directories that its environment names for temporary files and
+// caches, and the links to the gh extensions of the image, so a link that a role left on the volume leads
+// only where a role can write.
+func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
+	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir))
+	if argv == nil {
+		return nil
+	}
+	bound := cmp.Or(h.m.cfg.volumeCommandBound, volumeCommandBound)
+	bounded, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	err := h.Run(bounded, agentrun.Command{Argv: argv, Environment: env})
+	if err != nil && ctx.Err() == nil && bounded.Err() != nil {
+		err = fmt.Errorf("the role's command, mkdir -p and ln -s, did not end in %s: %w", bound, err)
+	}
+	if err != nil {
+		return fmt.Errorf("make the directories and the gh extensions of the role on the pod's volume: %w", err)
+	}
+	return nil
+}
+
+// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
+// its settings lies in dir, the private directory of the generation, which the next start clears.
+func (h *agentHost) modelRoute(ctx context.Context, claude claudecode.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
+	run := func(ctx context.Context, argv, env []string) error {
+		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: claude.Directory})
+	}
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), run)
+	if route.File != "" {
+		route.File = filepath.Join(claude.Temporary, filepath.Base(route.File))
+	}
+	return route, env, err
 }
 
 type lastLines struct {
@@ -403,7 +434,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	if state.Conversation == "" {
 		d.active.agentRun = nil
 	} else {
-		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn}
+		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn, WantsTask: state.WantsTask}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -526,7 +557,8 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	if state == "" {
 		return agentrun.Settings{}, claudecode.Settings{}, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")
 	}
-	socket := filepath.Join(dir, agentSocketFile)
+	root := cmp.Or(m.cfg.RolesDir, m.private)
+	socket := onRealRoot(root, filepath.Join(dir, agentSocketFile))
 	roleDir := dir
 	if m.namespaced {
 		roleDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation)
@@ -556,8 +588,8 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		Log:            m.agentLog(),
 	}
 	for _, each := range []string{settings.Journal, settings.Saved} {
-		if err := os.MkdirAll(each, 0o700); err != nil {
-			return agentrun.Settings{}, claudecode.Settings{}, err
+		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
+			return agentrun.Settings{}, claudecode.Settings{}, journal.Refusal(fmt.Errorf("make the directory %s: %w", each, err))
 		}
 	}
 	servers := make([]acp.McpServer, 0, len(order.ToolServers))
@@ -576,7 +608,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		ConfigDir:   filepath.Join(state, agentConfigDir),
 		Temporary:   roleDir,
 		Socket:      roleSocket,
-		RoleText:    roleText,
+		RoleText:    onRealRoot(root, roleText),
 		Model:       order.Model,
 		Plugins:     order.PluginDirs,
 		ToolServers: servers,
@@ -653,6 +685,10 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			close(active.runEnded)
 		}
 	}()
+	host := &agentHost{m: m, generation: command.Generation, active: active}
+	if err := host.prepareVolume(life, env); err != nil {
+		return err
+	}
 	var err error
 	if env, err = active.login.Open(life, env); err != nil {
 		return fmt.Errorf("open the agent's login: %w", err)
@@ -666,7 +702,11 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	if err != nil {
 		return err
 	}
-	host := &agentHost{m: m, generation: command.Generation, active: active}
+	route, env, err := host.modelRoute(life, claude, dir)
+	if err != nil {
+		return err
+	}
+	program.UseModelRoute(route, env)
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true

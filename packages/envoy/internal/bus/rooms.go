@@ -21,6 +21,11 @@ import (
 
 const RoomSubjectPrefix = "dispatch.rooms."
 
+// RoomSealWindow is how far a room message's seal time can be from its receiver's clock, on either
+// side, for the message to open. A replay can arrive for twice as long, since a sender's clock can be
+// ahead.
+const RoomSealWindow = time.Minute
+
 var (
 	ErrNotRoomSubject = errors.New("not a room subject")
 	ErrRoomsClosed    = errors.New("bus: rooms are closed")
@@ -32,6 +37,7 @@ var (
 type RoomMessage struct {
 	Subject string
 	Data    []byte
+	Sent    time.Time
 	reply   string
 }
 
@@ -104,7 +110,6 @@ const (
 	roomStampSize   = 1 + 8
 	roomHeaderSize  = roomStampSize + chacha20poly1305.NonceSizeX
 	roomOverhead    = roomHeaderSize + chacha20poly1305.Overhead
-	roomSealWindow  = time.Minute
 )
 
 type roomSeal []cipher.AEAD
@@ -134,23 +139,23 @@ func (s roomSeal) seal(subject string, data []byte, now time.Time) []byte {
 	return s[0].Seal(wire, nonce, data, aad)
 }
 
-func (s roomSeal) open(subject string, wire []byte, now time.Time) ([]byte, bool) {
+func (s roomSeal) open(subject string, wire []byte, now time.Time) (data []byte, sent time.Time, ok bool) {
 	if len(wire) < roomOverhead || wire[0] != roomSealVersion {
-		return nil, false
+		return nil, time.Time{}, false
 	}
-	sent := time.UnixMilli(int64(binary.BigEndian.Uint64(wire[1:roomStampSize])))
-	if age := now.Sub(sent); age < -roomSealWindow || age > roomSealWindow {
-		return nil, false
+	sent = time.UnixMilli(int64(binary.BigEndian.Uint64(wire[1:roomStampSize])))
+	if age := now.Sub(sent); age < -RoomSealWindow || age > RoomSealWindow {
+		return nil, time.Time{}, false
 	}
 	aad := roomAssociatedData(wire, subject)
 	nonce, ciphertext := wire[roomStampSize:roomHeaderSize], wire[roomHeaderSize:]
 	dst := make([]byte, 0, len(wire)-roomOverhead)
 	for _, key := range s {
 		if data, err := key.Open(dst, nonce, ciphertext, aad); err == nil {
-			return data, true
+			return data, sent, true
 		}
 	}
-	return nil, false
+	return nil, time.Time{}, false
 }
 
 func roomAssociatedData(wire []byte, subject string) []byte {
@@ -186,6 +191,12 @@ func ConnectRooms(urls []string, keys [][]byte, options ...ConnectOption) (*Room
 		return nil, err
 	}
 	return newRooms(client, seal), nil
+}
+
+// CheckRoomKeys returns the error that ConnectRooms gives for keys, before a caller reads the credential to connect with.
+func CheckRoomKeys(keys [][]byte) error {
+	_, err := newRoomSeal(keys)
+	return err
 }
 
 func newRooms(client *Client, seal roomSeal) *Rooms {

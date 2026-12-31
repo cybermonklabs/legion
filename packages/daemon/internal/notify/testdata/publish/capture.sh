@@ -219,23 +219,23 @@ until_true() {
 echo "capture.sh: listener $listener_commit, capture program at $base_commit, answers: ${wanted[*]}"
 git -C "$repo" worktree add --quiet --detach --force "$work/listener" "$listener_commit"
 (cd "$work/listener/packages/envoy" && go build -o "$bin/listener" ./cmd/listener)
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$repo/scripts/e2e/lib/nats-server.sh"
 # The listener commit's own fixturebuckets, where its tree holds one (provision_buckets); empty
 # for an older commit, whose listener creates its buckets itself.
 fixturebuckets=
 if [ -d "$work/listener/packages/envoy/internal/testnats/cmd/fixturebuckets" ]; then
-	(cd "$work/listener/packages/envoy" && go build -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+	(cd "$work/listener/packages/envoy" && go build $(nats_server_stamp .) -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 	fixturebuckets=$bin/fixturebuckets
 fi
 nats_server_version=$(cd "$work/listener/packages/envoy" && GOWORK=off go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)
-# shellcheck source=scripts/e2e/lib/nats-server.sh
-source "$repo/scripts/e2e/lib/nats-server.sh"
 build_nats_server "$work/listener/packages/envoy" "$nats_server_version" "$bin/nats-server"
 "$repo/scripts/fetch-ci-tool.sh" natscli "$bin/nats"
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
 (cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
 listener_test=
 if wants 403-reserved-key; then
-	(cd "$repo/packages/envoy" && go test -tags testhooks -c -o "$bin/listener.test" ./cmd/listener)
+	(cd "$repo/packages/envoy" && go test -tags testhooks -c $(scripts/nats-server-stamp.sh) -o "$bin/listener.test" ./cmd/listener)
 	listener_test=", the listener test binary"
 fi
 echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version, the capture program, the notify test binary$listener_test, and fetched natscli v0.5.2"

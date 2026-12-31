@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package outbox
 
 import (
@@ -229,7 +231,7 @@ func (s *subjectsSent) Request(subject string, _ contracts.Envelope, _ envoybust
 	return answered(errors.New("recorded, not sent"))
 }
 
-func (s *subjectsSent) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+func (s *subjectsSent) PublishStoredAsync(subject string, _ contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	s.subjects = append(s.subjects, subject)
 	return answered(errors.New("recorded, not sent"))
 }
