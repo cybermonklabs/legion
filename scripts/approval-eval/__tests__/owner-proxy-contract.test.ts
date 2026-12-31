@@ -95,6 +95,45 @@ test("dropped delegated answers are counted once per answer and kind, and cannot
   expect([...read.cases.values()].map((value) => value.words)).toEqual(["Keep the cache."]);
 });
 
+test("the corpus picks the latest question revision even within one millisecond", () => {
+  const event = answered(4);
+  const revised = {
+    ...event,
+    payload: {
+      ...event.payload,
+      created_at: "2026-01-02T00:00:00.123451Z",
+      edited_at: "2026-01-02T00:00:00.123453Z",
+      asked_of_at: "2026-01-01T19:00:00.123452-05:00",
+      answer: { user: person, at: "2026-01-02T00:00:01Z", selected: ["Keep"] },
+    },
+  };
+  expect(corpus.caseOf(revised, person)?.decisionRequestedAt).toBe("2026-01-02T00:00:00.123453Z");
+});
+
+test("the corpus keeps an approval handed back one microsecond before the owner's answer", () => {
+  const event = answered(5, false, "approval");
+  const read = new corpus.OwnerAnswers(person);
+  read.note({
+    ...event,
+    type: "ask.handed_back",
+    created_at: "2026-01-02T00:00:00.123454Z",
+    payload: { id: event.payload.id },
+  });
+  read.note({
+    ...event,
+    created_at: "2026-01-02T00:00:00.123455Z",
+    payload: {
+      ...event.payload,
+      created_at: "2026-01-01T19:00:00.123450-05:00",
+      edited_at: "2026-01-02T00:00:00.123453Z",
+      answer: { user: person, at: "2026-01-02T00:00:00.123455Z", selected: ["Keep"] },
+    },
+  });
+  expect([...read.cases.values()].map((row) => row.decisionRequestedAt)).toEqual([
+    "2026-01-02T00:00:00.123454Z",
+  ]);
+});
+
 test("sealPacket keeps delegated acts in issue history rather than in owner words", async () => {
   const packet = await sealPacket({
     item,

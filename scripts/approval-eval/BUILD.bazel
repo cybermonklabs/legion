@@ -7,6 +7,7 @@ _CONTROL_TESTS = [
     "__tests__/c7-production.test.ts",
     "__tests__/c7-source.test.ts",
     "__tests__/judge-replay.test.ts",
+    "__tests__/owner-proxy-contract.test.ts",
     "__tests__/owner-safety-fixtures.test.ts",
     "__tests__/policy-round.test.ts",
     "__tests__/replay-read.test.ts",

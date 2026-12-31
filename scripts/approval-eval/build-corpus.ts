@@ -15,6 +15,7 @@ import {
   verdictOf,
 } from "./corpus-io";
 import { type DispatchEvent, dispatchRepliesOf, isOwnerAct, pageEventLog } from "./dispatch-read";
+import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 import {
   CLAIM_RUN_VARIABLE,
   claimRunOf,
@@ -314,9 +315,9 @@ export function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
     .filter((entry): entry is string => entry !== null);
   const words = stringOf(answer.text);
   const requestTimes = [payload.created_at, payload.edited_at, payload.asked_of_at].filter(
-    (at): at is string => typeof at === "string" && Number.isFinite(Date.parse(at))
+    (at): at is string => typeof at === "string" && replayNanoseconds(at) !== null
   );
-  const decisionRequestedAt = requestTimes.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  const decisionRequestedAt = requestTimes.sort((a, b) => compareReplayTimes(b, a))[0];
   return {
     caseId: `${askId}@${answeredAt}`,
     eventId: event.id,
@@ -334,7 +335,7 @@ export function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
     ...(artifactId ? { questionArtifactId: artifactId } : {}),
     askCreatedAt: stringOf(payload.created_at),
     decisionRequestedAt:
-      decisionRequestedAt && Date.parse(decisionRequestedAt) < Date.parse(answeredAt)
+      decisionRequestedAt && compareReplayTimes(decisionRequestedAt, answeredAt) < 0
         ? decisionRequestedAt
         : null,
     answeredAt,
@@ -356,13 +357,17 @@ export class OwnerAnswers {
   note(event: DispatchEvent): void {
     if (event.type === "ask.handed_back") {
       const id = stringOf(event.payload.id);
-      if (id && Number.isFinite(Date.parse(event.created_at))) this.handoffs.set(id, event.created_at);
+      if (id && replayNanoseconds(event.created_at) !== null)
+        this.handoffs.set(id, event.created_at);
     }
     const seed = caseOf(event, this.person);
     if (seed) {
       const handoff = this.handoffs.get(seed.askId);
-      if (handoff && Date.parse(handoff) < Date.parse(seed.answeredAt) &&
-          (!seed.decisionRequestedAt || Date.parse(handoff) > Date.parse(seed.decisionRequestedAt))) {
+      if (
+        handoff &&
+        compareReplayTimes(handoff, seed.answeredAt) < 0 &&
+        (!seed.decisionRequestedAt || compareReplayTimes(handoff, seed.decisionRequestedAt) > 0)
+      ) {
         seed.decisionRequestedAt = handoff;
       }
       if (!this.cases.has(seed.caseId)) this.cases.set(seed.caseId, seed);
