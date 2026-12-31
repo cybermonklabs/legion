@@ -243,6 +243,8 @@ const DefinitionClaimWaitForTest = definitionClaimWait
 
 var ErrSweepCutoffForTest = ErrSweepCutoff
 
+var OwnTimeErrorForTest = func(err error) error { return ownTimeError{err} }
+
 const SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
 
 const SettleUnsentSideQuestionSetForTest = SettleUnsentSideQuestionSet

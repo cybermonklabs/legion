@@ -196,6 +196,18 @@ func TestEachSweepThatTheEndOfItsPassCutsOffIsNamedInTheLogOnce(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (apitest.CaptureLog, logtest.SetDefault).
+func TestAnOwnerRepairWithTooLittleOfItsPassLeftIsNamedInTheLog(t *testing.T) {
+	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	pass, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	defer stop()
+	logged := apitest.CaptureLog(t)
+	api.MaintenancePassForTest(pass, database.Pool)
+	if named := apitest.SweepsCutOff(t, logged); !slices.Contains(named, "meaning vector owner repair") {
+		t.Errorf("a pass that began 4 s before its end names the cut-off sweeps %q, want the owner repair among them:\n%s", named, logged)
+	}
+}
+
 func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ table, seed string }{

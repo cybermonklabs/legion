@@ -4,13 +4,13 @@ package apitest
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
@@ -44,12 +44,9 @@ func (tr *SweepQueryTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 func SweepsCutOff(t *testing.T, logged *LogBuffer) []string {
 	t.Helper()
 	var named []string
-	for line := range strings.Lines(logged.String()) {
-		if _, sweep, cut := strings.Cut(strings.TrimSpace(line), core.SweepCutOffLineForTest+`" sweep=`); cut {
-			if quoted, err := strconv.Unquote(sweep); err == nil {
-				sweep = quoted
-			}
-			named = append(named, sweep)
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		if accesslogtest.Field(line, "msg") == core.SweepCutOffLineForTest {
+			named = append(named, accesslogtest.Field(line, "sweep"))
 		}
 	}
 	return named
