@@ -54,7 +54,7 @@ func TestProjectReleaseKeepsAnUnfinishedTaskPastTheBoundAndTakesItsPodOnceItsHol
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			waiting, between := startHeldTaskAgent(t, sup, "LEGION-212", true), startHeldTaskAgent(t, sup, "LEGION-213", false)
+			waiting, between := startHeldTaskAgent(t, sup, "LEGION-212", true, false), startHeldTaskAgent(t, sup, "LEGION-213", false, false)
 			ends := &taskEnds{}
 			waiting.read(ends, taskRunning)
 			between.read(ends, taskRunning)
@@ -106,9 +106,51 @@ func TestProjectReleaseKeepsAnUnfinishedTaskPastTheBoundAndTakesItsPodOnceItsHol
 	}
 }
 
+// TestProjectReleaseTakesThePodOfATaskAgentWhoseProcessEnded releases two issue pods whose implementers began a
+// task Dispatch holds no report of. The daemon recorded the end of LEGION-214's process while its idle claim still
+// names that process, as a boot restores a claim whose stored end its machine has not yet acted on: an agent whose
+// process ended holds nothing, so the release takes that pod without waiting. LEGION-212's agent, alive in a wait it
+// declared, is the control: the same release keeps its pod until Dispatch takes its report.
+func TestProjectReleaseTakesThePodOfATaskAgentWhoseProcessEnded(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	waiting, exited := startHeldTaskAgent(t, sup, "LEGION-212", true, false), startHeldTaskAgent(t, sup, "LEGION-214", false, true)
+	if c := exited.machine.View().Claim; c.State != supervise.StateIdle || c.Locator == nil || c.ProcessEndedAt().IsZero() || c.Pending == nil {
+		t.Fatalf("the premise: %s's implementer is %s at %+v with its process end at %s and the delivery %+v, want it idle, naming its process, with that process's end recorded and its begun task",
+			exited.issue, c.State, c.Locator, c.ProcessEndedAt(), c.Pending)
+	}
+	ends := &taskEnds{}
+	waiting.read(ends, taskRunning)
+	exited.read(ends, taskRunning)
+	rel := startHeldRelease(t, sup, ends, waiting, exited)
+
+	past := time.Until(rel.boundAt) + 2*time.Second
+	if !testwait.Holds(past, testwait.Poll, func() bool { return slices.Contains(rel.deleted(), exited.issue) || rel.finishWrites() != 0 }) {
+		t.Fatalf("by %s past its bound %s the release deleted the pods of %v, want %s's pod deleted: its implementer's process ended, so its task holds nothing",
+			2*time.Second, rel.boundAt.Format(time.RFC3339Nano), rel.deleted(), exited.issue)
+	}
+	if deleted, finishes := rel.deleted(), rel.finishWrites(); !slices.Equal(deleted, []string{exited.issue}) || finishes != 0 {
+		t.Fatalf("the release deleted the pods of %v and wrote its finish %d times, want only %s's pod deleted and %s's kept",
+			deleted, finishes, exited.issue, waiting.issue)
+	}
+	waiting.kept(t, ends, rel)
+
+	waiting.read(ends, taskReportTaken)
+	var result api.ProjectReleaseResult
+	if err := json.Unmarshal(testwait.Receive(t, "the release's finish", rel.finished), &result); err != nil {
+		t.Fatalf("decode the finished result: %v", err)
+	}
+	for _, a := range []*heldTaskAgent{waiting, exited} {
+		if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, a.sandbox.Name); line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
+			t.Errorf("the line of %s's pod is %s, want it deleted with nobody asked", a.issue, lineJSON(line))
+		}
+	}
+}
+
 // heldTaskAgent is the implementer of an issue pod, idle with a task it began an hour ago, whose activity report
 // is quiet: it names no subagent and no background job. When waiting, Dispatch holds the wait the agent declared
-// on the task's attempt; between turns, it holds none.
+// on the task's attempt; between turns, it holds none. When ended, the daemon recorded the end of its process while
+// its claim still names it.
 type heldTaskAgent struct {
 	issue   string
 	sandbox runtime.ProjectSandbox
@@ -118,7 +160,7 @@ type heldTaskAgent struct {
 	before  supervise.Claim
 }
 
-func startHeldTaskAgent(t *testing.T, sup *supervisor, issue string, waiting bool) *heldTaskAgent {
+func startHeldTaskAgent(t *testing.T, sup *supervisor, issue string, waiting, ended bool) *heldTaskAgent {
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleImplementer)
 	lower := strings.ToLower(issue)
@@ -127,10 +169,14 @@ func startHeldTaskAgent(t *testing.T, sup *supervisor, issue string, waiting boo
 	row.TeamRun, row.BindingID = "team-"+lower, "binding-"+lower
 	launch := row.TaskLaunch
 	begun := time.Now().Add(-time.Hour)
-	m, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+	c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RoleImplementer, Generation: row.ProcessGeneration, Session: row.Session, State: supervise.StateIdle,
 		Locator: workingPane(token), ActivityAt: time.Now(),
-		Pending: &supervise.Delivery{ID: "delivery-" + lower, TaskLaunch: &launch, Prompted: true, DeliveredAt: begun, ConfirmedAt: begun}})
+		Pending: &supervise.Delivery{ID: "delivery-" + lower, TaskLaunch: &launch, Prompted: true, DeliveredAt: begun, ConfirmedAt: begun}}
+	if ended {
+		c.ProcessEnded = supervise.EndedProcess{At: time.Now(), Generation: c.Generation, Incarnation: c.Locator.Incarnation}
+	}
+	m, _, err := createPinnedForTest(t, sup, context.Background(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
