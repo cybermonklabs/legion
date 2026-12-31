@@ -115,7 +115,7 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	}
 	document.DeletedAt, document.DeletedBy = &at, &model.Actor{Kind: "session", ID: "ses-other"}
 	response := httptest.NewRecorder()
-	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+document.ID, nil),
+	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+document.ID, nil),
 		core.ArtifactDeletedErrorForTest(document))
 	body := apitest.DecodeBody[struct {
 		Code      string      `json:"code"`
@@ -123,7 +123,7 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 		DeletedBy model.Actor `json:"deleted_by"`
 		Error     string      `json:"error"`
 	}](t, response)
-	if response.Code != http.StatusGone || body.Code != apicode.ArtifactDeleted.V1Name() || !body.DeletedAt.Equal(at) ||
+	if response.Code != http.StatusGone || body.Code != apicode.ArtifactDeleted.Name() || !body.DeletedAt.Equal(at) ||
 		body.DeletedBy.Kind != "session" || body.DeletedBy.ID != "ses-other" {
 		t.Fatalf("the refusal answered %d %s, want 410 ARTIFACT_DELETED with the mark", response.Code, response.Body.String())
 	}

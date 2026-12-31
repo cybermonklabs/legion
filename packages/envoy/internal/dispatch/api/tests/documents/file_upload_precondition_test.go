@@ -233,7 +233,7 @@ func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now())})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	file := apitest.UploadedFiles[0]
-	path := "/api/v1/issues/" + issue.Key + "/artifacts"
+	path := "/api/v2/issues/" + issue.Key + "/artifacts"
 	if created := apitest.MultipartRequest(t, handler, path, map[string]string{"name": file.Name}, file.Name, file.ContentType, file.First, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("first upload of %s = %d (want 201), body=%s", file.Name, created.Code, created.Body.String())
 	}

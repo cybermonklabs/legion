@@ -716,7 +716,7 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 
 	post("bob", issue+"/comments", map[string]any{"body": "On that question, per #q1.", "ask_id": f.id("aS"), "reply_to_block": "b1"}, http.StatusCreated)
 	post("bob", issue+"/comments", map[string]any{"body": "On that open question, per #q1.", "ask_id": f.id("bq1")}, http.StatusCreated)
-	post("bob", "/api/v1/artifacts/"+f.project+"/comments",
+	post("bob", "/api/v2/artifacts/"+f.project+"/comments",
 		map[string]any{"body": "On that question, per #p1.", "ask_id": f.id("aP"), "reply_to_block": "b1"}, http.StatusCreated)
 	post("alice", "/api/v1/issues/"+f.target+"/comments", map[string]any{"body": "See " + f.ref("cS") + "."}, http.StatusCreated)
 	conversation := func() []string {

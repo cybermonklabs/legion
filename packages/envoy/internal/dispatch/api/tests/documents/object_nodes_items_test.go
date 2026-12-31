@@ -41,7 +41,7 @@ func TestEveryAskCreateStoresItsNode(t *testing.T) {
 	requireObjectNode(t, database, graphstore.KindAsk, onIssue, graphstore.SupertagAsk, "ASKN", nil,
 		eventNaming(t, database, "ask.opened", onIssue))
 
-	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+runbook.ID+"/asks", map[string]any{
+	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+runbook.ID+"/asks", map[string]any{
 		"actor": apitest.SessionActor(), "question": "Does the document's ask name its project?",
 	})
 	if asked.Code != http.StatusCreated {
@@ -60,7 +60,7 @@ func TestEveryAskCreateStoresItsNode(t *testing.T) {
 	requireObjectNode(t, database, graphstore.KindAsk, approval, graphstore.SupertagAsk, "ASKN", nil,
 		eventNaming(t, database, "ask.opened", approval))
 
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md",
 		"content":      "Before\n\n:::ask{#node-ask urgency=\"high\" multiple=\"false\"}\nShip the decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n",
 		"precondition": apitest.UploadBaseNamed(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", "spec.md"),
@@ -144,7 +144,7 @@ func TestACommentNodeCarriesItsProject(t *testing.T) {
 	rig := testserver.NewStoreWriterRig(t)
 	for name, path := range map[string]string{
 		"an issue's comment":   "/api/v1/issues/" + rig.Issue + "/comments",
-		"a document's comment": "/api/v1/artifacts/" + rig.Document + "/comments",
+		"a document's comment": "/api/v2/artifacts/" + rig.Document + "/comments",
 	} {
 		created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"body": "A remark."}, "alice")
 		if created.Code != http.StatusCreated {

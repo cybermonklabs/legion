@@ -37,7 +37,7 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 	}
 	checkRead := func(state string, version int, hash string) {
 		t.Helper()
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id, nil, "alice")
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+id, nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read: %d %s", read.Code, read.Body)
 		}
@@ -46,7 +46,7 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 		if approval == nil || approval.State != state || approval.ContentSHA256 == nil || *approval.ContentSHA256 != h1 || approval.ContentSHA256Source == nil || *approval.ContentSHA256Source != "insert" {
 			t.Fatalf("approval = %#v", approval)
 		}
-		read = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id+"/versions/"+strconv.Itoa(version), nil, "alice")
+		read = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+id+"/versions/"+strconv.Itoa(version), nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("version: %d %s", read.Code, read.Body)
 		}

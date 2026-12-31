@@ -36,7 +36,7 @@ func TestHeavyDocumentWriteVerdicts(t *testing.T) {
 	issue := apitest.CreateArtifactIssue(t, handler)
 	write := func(t *testing.T, name, body string, stored bool) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 			"name": name, "content": body,
 		}, "alice")
 		if stored {

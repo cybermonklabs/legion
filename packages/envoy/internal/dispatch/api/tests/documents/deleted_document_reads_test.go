@@ -155,13 +155,13 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		t.Fatalf("invoke a pre-mortem on design.md: status=%d body=%s", lens.Code, lens.Body.String())
 	}
 	f.issueDoc.lens = apitest.DecodeBody[issues.LensInvokedForTest](t, lens).Address
-	if comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.projDoc.artifact.ID+"/comments",
+	if comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.projDoc.artifact.ID+"/comments",
 		map[string]any{"body": "The notes read well."}, "alice"); comment.Code != http.StatusCreated {
 		t.Fatalf("comment on notes.md: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 	for _, subject := range []*deletedSubject{&f.issueDoc, &f.projDoc} {
 		id := subject.artifact.ID
-		if review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/reviews",
+		if review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/reviews",
 			map[string]any{"state": "approved", "reason": "It reads well."}, "alice"); review.Code != http.StatusCreated {
 			t.Fatalf("review %s: status=%d body=%s", subject.name, review.Code, review.Body.String())
 		}
@@ -208,7 +208,7 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 	}
 	for _, tt := range subjects {
 		t.Run(tt.name, func(t *testing.T) {
-			const definitions = "/api/v1/definitions"
+			const definitions = "/api/v2/definitions"
 			id := rig.Define("alice", tt.input).ID
 			path := definitions + "/" + id + "/stream"
 			writeDraft := func(meaning string) {
@@ -234,7 +234,7 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 				t.Errorf("the open stream must stop showing drafts after soft deletion, got %q", body)
 			}
 			apitest.RequireDeletedAnswer(t, "the text route refuses the document",
-				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+tt.document+"/text", nil, "alice"))
+				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+tt.document+"?include=text", nil, "alice"))
 			fresh := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
 			apitest.WantStatus(t, "a new stream refuses the deleted document", fresh, http.StatusNotFound)
 		})
@@ -1187,7 +1187,7 @@ func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) 
 	issue := apitest.CreateSpecIssue(t, handler, "DELK", "A spec to decide about.\n")
 	upload := func(name, words string) model.Artifact {
 		t.Helper()
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 			"name": name, "actor": apitest.SessionActor(), "content": ":::decision{#d1}\n" + words + "\n:::\n",
 		})
 		apitest.RequireAgentWrite(t, "the agent's "+name, uploaded, http.StatusCreated)

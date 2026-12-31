@@ -318,7 +318,7 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 				request := apitest.RequestApproval(t, rig.Handler, rig.Spec)
 				apitest.ReviseDocument(t, rig.Handler, rig.Spec, "Outro.", "Outro, revised.", 2)
 				handed := apitest.SessionRequest(t, rig.Handler, http.MethodPost,
-					"/api/v1/artifacts/"+rig.Spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+					"/api/v2/artifacts/"+rig.Spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 				if handed.Code != http.StatusCreated && handed.Code != http.StatusOK {
 					t.Fatalf("hand the approval request back: status=%d body=%s", handed.Code, handed.Body.String())
 				}
@@ -366,7 +366,7 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			writer: "the ask block's edit", event: "ask.edited", options: settling,
 			run: func(t *testing.T, rig *testserver.AnchorRig, _ *testserver.AsOfThreadWorld) anchoredEventWrite {
 				issue, askID := apitest.SeedBlockAsk(t, rig.Handler, "An edited ask block", "decision", apitest.TransportAsk, "Which transport?")
-				edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+				edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 					"ops": []map[string]string{{"op": "replace", "find": "Which transport?", "with": "Which transport ships first?"}},
 				}, "alice")
 				if edited.Code != http.StatusOK {
@@ -393,8 +393,9 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 				rig.Post(t, "answer the block ask", "/api/v1/asks/"+askID+"/answer", map[string]any{
 					"selected": []string{"REST"}, "expected_edited_at": before.EditedAt,
 				})
-				deleted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-					"ops": []map[string]string{{"op": "delete", "block": "decision"}},
+				deleted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+					"ops":          []map[string]string{{"op": "delete", "block": "decision"}},
+					"precondition": apitest.UploadBase(t, rig.Handler, issue.PrimaryArtifactID),
 				}, "bob")
 				if deleted.Code != http.StatusOK {
 					t.Fatalf("delete the answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
@@ -421,7 +422,7 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 
 func restoreAskBlock(t *testing.T, handler http.Handler, artifactID string) {
 	t.Helper()
-	restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 	}, "alice")
 	if restored.Code != http.StatusOK {
