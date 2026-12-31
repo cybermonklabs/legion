@@ -1176,6 +1176,14 @@ var RowSecurityClasses = RowSecurityList{
 
 	// Whose rows these hold has to be decided before a project can be private.
 	"check_result_supersessions":             {Class: RowSecurityOpen},
+	"codegraph_attempts":                     {Class: RowSecurityOpen},
+	"codegraph_chains":                       {Class: RowSecurityOpen},
+	"codegraph_engines":                      {Class: RowSecurityOpen},
+	"codegraph_index_watermarks":             {Class: RowSecurityOpen},
+	"codegraph_lists":                        {Class: RowSecurityOpen},
+	"codegraph_runs":                         {Class: RowSecurityOpen},
+	"codegraph_sources":                      {Class: RowSecurityOpen},
+	"codegraph_withdrawals":                  {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
 	"issue_close_requests":                   {Class: RowSecurityOpen},
 	"issue_continuation_keys":                {Class: RowSecurityOpen},
