@@ -20,6 +20,7 @@ func TestStreamCarriedSubjectsAreMainsList(t *testing.T) {
 		"notifications.github.>",
 		"notifications.slack.>",
 		"notifications.legion.>",
+		"private.*.notifications.legion.wake",
 		"notifications.ghostwispr.>",
 		"notifications.whatsapp.>",
 		"notifications.team.>",
