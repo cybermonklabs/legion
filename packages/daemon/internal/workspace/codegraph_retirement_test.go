@@ -189,7 +189,7 @@ func TestCodegraphRetirementResumesPendingRecordAfterRoleCancellation(t *testing
 	awaitRetiredLegacyIndex(t, dir)
 }
 
-func configureRetirementCLI(t *testing.T) string {
+func codegraphBasesTestCLI(t *testing.T) string {
 	t.Helper()
 	binary := os.Getenv("LEGION_TEST_CODEGRAPH_BASES")
 	if binary == "" {
@@ -201,6 +201,33 @@ func configureRetirementCLI(t *testing.T) string {
 	if !filepath.IsAbs(binary) {
 		binary = filepath.Join(os.Getenv("TEST_SRCDIR"), binary)
 	}
+	return binary
+}
+
+func TestCodegraphBasesParsesTheDaemonArguments(t *testing.T) {
+	binary := codegraphBasesTestCLI(t)
+	checkout, store := t.TempDir(), t.TempDir()
+	for _, args := range [][]string{
+		codegraphRetirementOwnerArgs(store, "view", ""),
+		codegraphRetirementOwnerArgs(store, "view", checkout),
+		codegraphRetireIndexArgs(checkout, store, false),
+		codegraphRetireIndexArgs(checkout, store, true),
+		codegraphMarksArgs(store),
+		codegraphGCArgs(store, false),
+		codegraphGCArgs(store, true),
+		codegraphPrepareArgs(checkout, store, false),
+		codegraphPrepareArgs(checkout, store, true),
+	} {
+		out, err := exec.CommandContext(t.Context(), binary, append(slices.Clone(args), "-help")...).CombinedOutput()
+		if err != nil {
+			t.Errorf("codegraph-bases did not parse the daemon's arguments %q: %v\n%s", args, err, out)
+		}
+	}
+}
+
+func configureRetirementCLI(t *testing.T) string {
+	t.Helper()
+	binary := codegraphBasesTestCLI(t)
 	store, bin := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CODEGRAPH_TEST_RETIREMENT_CLI", binary)

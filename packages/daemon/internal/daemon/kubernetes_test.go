@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -103,6 +104,8 @@ func TestSandboxOptionsPropagateCodegraphBasesBuckets(t *testing.T) {
 	k := config.Kubernetes{
 		IssueVolume: "20Gi", Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
 	}
+	k.Pod.Env = map[string]string{"UNRELATED_SANDBOX_SETTING": "kept"}
+	input := maps.Clone(k.Pod.Env)
 	const pair = "us-west1=west-example,us-central1=central-example"
 	for _, value := range []string{pair, ""} {
 		cfg.CodegraphBasesBuckets = value
@@ -113,8 +116,8 @@ func TestSandboxOptionsPropagateCodegraphBasesBuckets(t *testing.T) {
 		if got, present := opts.Pod.Env["CODEGRAPH_BASES_BUCKETS"]; got != value || present != (value != "") {
 			t.Errorf("sandbox environment CODEGRAPH_BASES_BUCKETS = %q (present %v), want %q", got, present, value)
 		}
-		if _, present := k.Pod.Env["CODEGRAPH_BASES_BUCKETS"]; present {
-			t.Error("sandbox options mutated the input environment")
+		if !maps.Equal(k.Pod.Env, input) {
+			t.Errorf("sandbox options mutated the input environment: %v, want %v", k.Pod.Env, input)
 		}
 	}
 }
