@@ -245,9 +245,17 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `update delivery_pull_requests
-		set deploy_id = $4, deploy_merge_sha = $3, deploy_attributed_at = now()
-		where lower(repo) = lower($1) and number = $2 and deploy_id is null`, pr.repo, pr.number, pr.merge, deploy)
+	tag, err := tx.Exec(ctx, `update delivery_pull_requests pr
+		set deploy_id = attribution.deploy_id, deploy_merge_sha = attribution.deploy_merge_sha, deploy_attributed_at = attribution.deploy_attributed_at
+		from (
+			select deploy_id, deploy_merge_sha, deploy_attributed_at, true as stored from delivery_pull_requests
+			where lower(repo) = lower($1) and number = $2 and deploy_id is not null
+			union all
+			select $4::bigint, $3::text, now(), false
+			order by stored desc, deploy_attributed_at
+			limit 1
+		) attribution
+		where lower(pr.repo) = lower($1) and pr.number = $2 and pr.deploy_id is null`, pr.repo, pr.number, pr.merge, deploy)
 	if err != nil {
 		return err
 	}

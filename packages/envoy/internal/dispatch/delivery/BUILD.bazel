@@ -253,6 +253,7 @@ go_test(
         "deploy_attribution_cached_read_test.go",
         "deploy_attribution_no_holder_test.go",
         "deploy_attribution_not_available_test.go",
+        "deploy_attribution_spellings_test.go",
         "deploy_attribution_spent_test.go",
         "deploy_attribution_turns_test.go",
         "deploy_attribution_unanswered_test.go",
