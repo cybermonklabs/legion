@@ -1153,7 +1153,7 @@ export function heartbeat(lease: Lease, now: number): Lease {
   if (!isWaiting && (isGoing || (!isHeld && lease.claimedAt === NEVER))) return lease;
   const [open] = lease.reads;
   const beat = open === undefined ? lease.lastCall : open.call - 1;
-  return { ...lease, looks: { ...lease.looks, beat } };
+  return { ...lease, looks: { ...lease.looks, beat: Math.max(lease.looks.beat ?? 0, beat) } };
 }
 
 function isClaimHeldBack(lease: Lease, now: number): boolean {

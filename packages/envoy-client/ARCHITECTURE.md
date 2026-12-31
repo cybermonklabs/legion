@@ -299,6 +299,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   An earlier one that never gets its answer would hold them back for good.
   A `done` leaves the session no lease, so no release of another epoch has to go after it, neither of an older one nor of a newer one.
   Where a `read` went out after that release, a restore can have brought the lease back before the `done` arrives, so one more `read` goes.
+  A heartbeat never takes back a `read` that is still owed.
 
 - A claim by force for which the host names no epoch takes the role only where nobody has it.
   A `read` goes first, and the claim goes directly after the answer that nobody has the role, with no other call or word between.
