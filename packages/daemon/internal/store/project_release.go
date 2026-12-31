@@ -44,6 +44,7 @@ type ProjectRelease struct {
 	EndedAt    time.Time
 	EndedBy    ProjectReleaseEnder
 	Result     json.RawMessage
+	Cluster    string
 }
 
 func (r ProjectRelease) Runs() bool { return r.FinishedAt.IsZero() && r.EndedAt.IsZero() }
@@ -59,6 +60,13 @@ type ProjectReleaseClaim struct {
 }
 
 func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []ProjectReleaseClaim, error) {
+	return s.StartProjectReleaseIn(ctx, dispatchProject, "", now, bound)
+}
+
+// StartProjectReleaseIn records a release that runs in cluster (the cluster and namespace the daemon's boot read,
+// empty where it read none) and reads the claims it stops.
+func (s *Store) StartProjectReleaseIn(ctx context.Context, dispatchProject, cluster string, now func() time.Time,
+	bound time.Duration) (ProjectRelease, []ProjectReleaseClaim, error) {
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
 		return ProjectRelease{}, nil, fmt.Errorf("a project release needs its project: %w", err)
@@ -81,8 +89,8 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 			}
 			startedAt := now().UTC()
 			var err error
-			release, err = scanProjectRelease(tx.QueryRow(ctx, `insert into project_releases (project, started_at, bound_at)
-				values ($1, $2, $3) returning `+projectReleaseColumns, project, startedAt, startedAt.Add(bound)))
+			release, err = scanProjectRelease(tx.QueryRow(ctx, `insert into project_releases (project, started_at, bound_at, cluster)
+				values ($1, $2, $3, nullif($4, '')) returning `+projectReleaseColumns, project, startedAt, startedAt.Add(bound), cluster))
 			if err != nil {
 				return fmt.Errorf("record the release: %w", err)
 			}
@@ -258,7 +266,7 @@ func readProjectRelease(row pgx.Row, project string) (ProjectRelease, bool, erro
 	return release, true, nil
 }
 
-const projectReleaseColumns = `id, project, started_at, bound_at, finished_at, ended_at, coalesce(ended_by, ''), result`
+const projectReleaseColumns = `id, project, started_at, bound_at, finished_at, ended_at, coalesce(ended_by, ''), result, coalesce(cluster, '')`
 
 func scanProjectRelease(row pgx.Row) (ProjectRelease, error) {
 	var (
@@ -267,7 +275,7 @@ func scanProjectRelease(row pgx.Row) (ProjectRelease, error) {
 		result          []byte
 	)
 	if err := row.Scan(&release.ID, &release.Project, &release.StartedAt, &release.BoundAt, &finished, &ended,
-		&release.EndedBy, &result); err != nil {
+		&release.EndedBy, &result, &release.Cluster); err != nil {
 		return ProjectRelease{}, err
 	}
 	release.FinishedAt, release.EndedAt = orZero(finished), orZero(ended)

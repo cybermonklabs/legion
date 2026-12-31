@@ -96,3 +96,20 @@ func TestCheckInstalledNamesEveryMissingPiece(t *testing.T) {
 		})
 	}
 }
+
+func TestTheInstalledClusterIsTheSandboxCRDsUIDAndTheNamespace(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	crd := crdObject(true)
+	crd.SetUID("5f0c7d9e-crd-of-cluster-a")
+	if got, err := installedCluster(ctx, newDynamic(t, crd), productionInstall, "legion"); err != nil || got != "5f0c7d9e-crd-of-cluster-a/legion" {
+		t.Fatalf("the installed cluster = %q, %v; want the CRD's UID and the namespace", got, err)
+	}
+	if got, err := installedCluster(ctx, newDynamic(t, crdObject(true)), productionInstall, "legion"); err != nil || got != "" {
+		t.Fatalf("the installed cluster of a CRD with no UID = %q, %v; want none", got, err)
+	}
+	if got, err := installedCluster(ctx, newDynamic(t), productionInstall, "legion"); err == nil || got != "" ||
+		!strings.Contains(err.Error(), "the Sandbox CRD sandboxes.agents.x-k8s.io is not installed (404)") {
+		t.Fatalf("the installed cluster with no CRD = %q, %v; want the CRD's refusal", got, err)
+	}
+}
