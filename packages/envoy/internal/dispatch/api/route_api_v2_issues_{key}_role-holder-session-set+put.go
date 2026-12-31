@@ -22,9 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v2/issues/{key}/role-holder-set and /api/v1/issues/{key}/role-holders answer the fold of it, the "+
 			"holder whose claim works the role's step, else the newest, with no claim. An authorized Legion daemon "+
 			"must use a broker token with legion-status that proves its session. A daemon from another project "+
-			"must use a token that also names its own project. An unauthorized actor is 403 ROLE_HOLDER_FORBIDDEN. "+
-			"A credential that does not prove the authorized daemon session is 403 ROLE_HOLDER_NOT_PROVEN, "+
-			"even on replay and regardless of proven_sessions. The "+
+			"must use a token that also names its own project. "+
+			"Among actors that the route's earlier checks admit, an actor other than the authorized daemon is 403 ROLE_HOLDER_FORBIDDEN, including the shared token when it names another project's daemon. The shared token, which proves no session, is 403 ROLE_HOLDER_NOT_PROVEN when it names the issue's own daemon, even on replay and regardless of proven_sessions. The "+
 			"body is the issue's whole set by session and replaces the stored set under the issue's owner lock, so a "+
 			"session that it does not name holds no role of the issue, two writes at once store the set of the one "+
 			"that finishes last, and a pair that did not change keeps its recorded_at. A write that changes the fold "+

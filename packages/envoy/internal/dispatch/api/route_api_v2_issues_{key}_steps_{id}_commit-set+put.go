@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"every field it holds is left, so each is written once and lands before or after the run's start and " +
 			"end, and a field left out, null or empty states nothing. A daemon writes as session legion-daemon:<PROJECT> " +
 			"using a broker token that proves that session and holds legion-status, even if the request changes nothing. " +
-			"If PROJECT is not the issue's project, the token must also name PROJECT. Dispatch refuses an unauthorized " +
+			"If PROJECT is not the issue's project, the token must also name PROJECT. Among writers that the route's earlier checks admit, Dispatch refuses an unauthorized " +
 			"writer with 403 STEP_WRITER. " + stepAssigneeText + stepEventText +
 			" Answers 200 the record as it stands after the " +
 			"write, " + stepRecordText + "; a body every field of which the record holds as sent answers the record " +

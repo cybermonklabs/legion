@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"keeps the current fact but still records the run. A fail or read revokes other sources' evidence at " +
 			"equal or earlier attempts and entries for the same key. An authorized Legion daemon " +
 			"must use a broker token with legion-status that proves its session. A daemon from another project must " +
-			"use a token that also names its own project. Dispatch refuses unauthorized writers and credentials " +
+			"use a token that also names its own project. Among writers that the route's earlier checks admit, Dispatch refuses unauthorized writers and credentials " +
 			"without the required session proof with 403 STEP_WRITER, even on replay and regardless of proven_sessions. " +
 			"A closed issue takes it too, and no write appends an issue event. Answers 200 the attestation as it stands after the write: " +
 			"{issue, generation, task, attester, place, task_block_id?, attester_block_id?, repo, pull_request, " +

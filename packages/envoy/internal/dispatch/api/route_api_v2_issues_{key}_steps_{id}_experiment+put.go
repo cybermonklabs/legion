@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"returned_to, which only the write that sets the result sets, so the experiment and the variant are " +
 			"written once. Only a daemon may write, as session legion-daemon:<PROJECT> using a broker token that " +
 			"proves that session and holds legion-status, even if the request changes nothing. If PROJECT is not the " +
-			"issue's project, the token must also name PROJECT. Dispatch refuses an unauthorized writer with 403 " +
+			"issue's project, the token must also name PROJECT. Among writers that the route's earlier checks admit, Dispatch refuses an unauthorized writer with 403 " +
 			"STEP_WRITER. Only a credential proving the same daemon session can add or change repo or pull_request " +
 			"on a run made by a proven daemon session (403 STEP_WRITER otherwise). " + stepEventText + " " +
 			"Answers 200 the record as it stands after the write, " + stepRecordText + "; a body every field of " +

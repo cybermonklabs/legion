@@ -14,8 +14,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Sight:   core.SightProjectSettingsForAPI,
 	Description: "Turn on the project's proven-sessions setting. A new project has the setting off. " +
 		"Daemon role-holder publications always need session proof. With the setting on, setting a child to todo " +
-		"as architect where the child-status rule applies, filing a child with no priority under a P0 parent " +
-		"without the p0 scope, and recording a result with a role require proof of both the acting session and " +
+		"as architect where the child-status rule applies, using the architect exception to file a child with no " +
+		"priority under a P0 parent without the p0 scope, and recording a result with a role require proof of both the acting session and " +
 		"the daemon that published its holder. Existing holders without proof stay listed but grant no authority. " +
 		"Results recorded with the shared token have no role until a settings-scoped caller or the project's registered controller turns the setting off. " +
 		"After every Dispatch replica runs this release, restart the project's Legion daemon with its own broker " +

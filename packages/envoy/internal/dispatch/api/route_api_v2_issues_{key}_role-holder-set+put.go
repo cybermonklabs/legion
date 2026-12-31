@@ -18,9 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most %d bytes, or [] for an "+
 			"issue where no session holds a role. An authorized Legion daemon must use a broker token with "+
 			"legion-status that proves its session. A daemon from another project must use a token that also names "+
-			"its own project. An unauthorized actor is 403 ROLE_HOLDER_FORBIDDEN. A credential that does not prove "+
-			"the authorized daemon session is 403 ROLE_HOLDER_NOT_PROVEN, even on replay and regardless of "+
-			"proven_sessions. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+
+			"its own project. "+
+			"Among actors that the route's earlier checks admit, an actor other than the authorized daemon is 403 ROLE_HOLDER_FORBIDDEN, including the shared token when it names another project's daemon. The shared token, which proves no session, is 403 ROLE_HOLDER_NOT_PROVEN when it names the issue's own daemon, even on replay and regardless of proven_sessions. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+
 			"not name holds no role of the issue, two writes at once that name no expected_revision store the set "+
 			"of the one that finishes last, and a pair that did not change keeps its recorded_at. expected_revision, "+
 			"optional, is the revision of the fold the write replaces, as a read answered it: a whole number from 0, "+
