@@ -127,9 +127,9 @@ for file in "$turn" "$job"; do
 done
 echo "before the stop: $(wc -l <"$evidence/processes-before") processes of $issue, and both files grow"
 
-stopped=$(there 'date +%s.%N')
+stopped=$(there 'date +%s.%N' 2>>"$evidence/errors") || unknown "the clock where the agents run could not be read; see $evidence/errors"
 began=$(date +%s.%N)
-dispatch issue-update --issue "$issue" --status backlog
+dispatch issue-update --issue "$issue" --status backlog || unknown "Dispatch did not move $issue to Backlog, so nothing ordered the stop"
 echo "the person moved $issue to Backlog at $stopped"
 
 ended=''
