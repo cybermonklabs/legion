@@ -708,6 +708,7 @@ no run-wait notice.
 The check an upload runs first of a Markdown `--path` file has its own bound, whatever the file's
 size: it asks once, within five seconds, and the file goes up unchecked when that ask gets no
 answer.
+The related-item check that `dispatch issue`, `dispatch ask` and `dispatch doc-edit` run again when the write's search by meaning ran out of time has the same bound: it asks once, within five seconds, and the write's own list stays when that ask gets no answer by meaning.
 Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH` routes,
 except read-only computations declared `NoRequestKey`, such as delivery rank.
 The command asks nothing before it repeats a keyed call.
@@ -718,7 +719,9 @@ resolve, reopen, accept, reject or reply, or of an issue message's edit or reply
 it stands now.
 Any other repeat gets the first answer, or, where Dispatch gives no copy (a first
 answer over 1 MiB, or a success holding a comment or an issue message deleted before the repeat or
-a document version a delete renamed), the first answer's status and the code `ANSWER_NOT_KEPT`.
+a document version a delete renamed, or, while a project is private, an answer or a refusal that names
+no project and that your person or another of their agents got), the first answer's status and the code
+`ANSWER_NOT_KEPT`.
 When the write landed but Dispatch has no answer to give for it (`409 KEY_COMMITTED`, or a replayed
 2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it.
 `dispatch issue blocker add` and `dispatch issue blocker remove` instead exit 1 when the write's answer is lost.

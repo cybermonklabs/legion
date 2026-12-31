@@ -14,7 +14,7 @@ import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { fenceCloser } from "../dispatch-ask-input";
 import {
-  askOnceWithinDryRun,
+  askOnceWithin,
   DRY_RUN_DEADLINE_MS,
   type DryRunVerdict,
 } from "../dispatch-commands/context";
@@ -1039,7 +1039,7 @@ async function dryRun(
         config.url,
         config.credential,
         fetchImpl,
-        askOnceWithinDryRun(DRY_RUN_DEADLINE_MS)
+        askOnceWithin(DRY_RUN_DEADLINE_MS)
       ),
   });
 }
