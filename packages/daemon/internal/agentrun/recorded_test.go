@@ -161,6 +161,7 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 		"a-subagent-ends-after-the-stop-of-a-later-message":          {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read, "p2": read}},
 		"a-job-ended-and-its-turn-begins-after-the-stop":             {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
 		"a-job-ended-and-its-turn-begins-with-the-stop":              {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
+		"a-subagent-ended-and-its-turn-begins-after-the-stop":        {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
 		"a-command-and-a-subagent-that-ends-after-the-stop":          {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read}},
 
 		"not-seen/the-stopped-message-fails":                   {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read}},
@@ -191,9 +192,9 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 }
 
 // The launcher dies after any of the recorded lines between the stop and the next message. Then it starts nothing of what
-// was stopped, but for one time, which the contract names: Claude Code said that it works, and not yet on which message.
-// Its own turn for a job that ended after the stop is new work, and goes on. A job that ran at the death is named, with the
-// words that the stopped work stays stopped.
+// was stopped, but for two times, which the contract names: Claude Code said that it works, and not yet on which message;
+// and it works in a turn of its own that it began after the stop, which is new work, also when the stop cuts it off later.
+// A job that ran at the death is named, with the words that the stopped work stays stopped.
 func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 	t.Parallel()
 	directory := filepath.Join("testdata", "claude-code-stops")
@@ -206,15 +207,15 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 		name := strings.TrimSuffix(strings.TrimPrefix(file, directory+string(filepath.Separator)), ".jsonl")
 		lines := readRecorded(t, name)
 		stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
-		unnamed := false
+		goesOn := false
 		for at := stop; at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
 			switch line := lines[at]; {
-			case line.says("running"):
-				unnamed = true
+			case line.says("running"), line.says("status") && line.Claude["user_message_uuids"] == nil:
+				goesOn = true
 			case line.says("started"), line.says("idle"):
-				unnamed = false
+				goesOn = false
 			}
-			if unnamed {
+			if goesOn {
 				continue
 			}
 			said, err := json.Marshal(lines[at])
