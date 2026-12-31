@@ -542,6 +542,11 @@ func writeReleaseFixture(t *testing.T, maliciousName string) []byte {
 	return writeReleaseArchive(t, fixtureEngine, maliciousName)
 }
 
+func writeReleaseFixtureWithRuntime(t *testing.T, maliciousName, runtime string) []byte {
+	t.Helper()
+	return writeReleaseArchive(t, runtime, maliciousName)
+}
+
 // writeReleaseArchive packs engine as the release bundle's Node runtime.
 func writeReleaseArchive(t *testing.T, engine, maliciousName string) []byte {
 	t.Helper()

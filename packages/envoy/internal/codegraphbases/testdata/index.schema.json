@@ -23,7 +23,9 @@
         "properties": {
           "generation": {"$ref": "#/$defs/generation"},
           "runSequence": {"type": "integer", "minimum": 1},
-          "leftAt": {"type": "string", "format": "date-time"}
+          "leftAt": {"type": "string", "format": "date-time"},
+          "run": {"type": "string"},
+          "commit": {"type": "string"}
         }
       }
     }

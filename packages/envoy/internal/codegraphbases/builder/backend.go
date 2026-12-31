@@ -122,6 +122,17 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		})
 	}
 	reads.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	var unverified []error
+	if !req.Test {
+		for _, region := range req.ProductionBuckets.Regions() {
+			if req.Buckets[region] == "" {
+				unverified = append(unverified, fmt.Errorf("%s parent index skipped because the bucket role is unverified", region))
+			}
+		}
+	}
 	withdrawn := make(map[string]bool)
 	for i, index := range indexes {
 		if errs[i] == nil {
@@ -131,10 +142,10 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 	var candidates []parentCandidate
 	for i, index := range indexes {
 		if errs[i] != nil {
-			continue
+			unverified = append(unverified, fmt.Errorf("%s parent index: %w", regions[i], errs[i]))
 		}
 		for _, entry := range index.Entries {
-			if !withdrawn[entry.Generation] {
+			if !withdrawn[entry.Generation] && !codegraphbases.EntryWithdrawn(index, entry) {
 				candidates = append(candidates, parentCandidate{region: regions[i], entry: entry})
 			}
 		}
@@ -152,6 +163,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		return b.entry.PublishedAt.Compare(a.entry.PublishedAt)
 	})
 	transfers := make(map[string]context.Context, len(regions))
+	var missing []error
 	for _, candidate := range candidates {
 		transfer, ok := transfers[candidate.region]
 		if !ok {
@@ -163,7 +175,8 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		if ctx.Err() != nil {
 			return nil, 0, ctx.Err()
 		}
-		if transfer.Err() != nil {
+		if err := transfer.Err(); err != nil {
+			unverified = append(unverified, fmt.Errorf("%s parent %s download skipped: %w", candidate.region, candidate.entry.Generation, err))
 			continue
 		}
 		stage, err := os.MkdirTemp(scratch, "parent-")
@@ -183,7 +196,12 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 			if errors.As(err, &local) {
 				return nil, 0, err
 			}
-			errs = append(errs, fmt.Errorf("%s parent %s: %w", candidate.region, candidate.entry.Generation, err))
+			cause := fmt.Errorf("%s parent %s: %w", candidate.region, candidate.entry.Generation, err)
+			if errors.Is(err, storage.ErrObjectNotExist) && transfer.Err() == nil {
+				missing = append(missing, cause)
+			} else {
+				unverified = append(unverified, cause)
+			}
 			continue
 		}
 		base := filepath.Join(engineStore, filepath.FromSlash(req.Repo), "bases", candidate.entry.Generation)
@@ -195,13 +213,17 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		}
 		return &codegraphbases.RunParent{Generation: candidate.entry.Generation, Bucket: candidate.region}, bytes, nil
 	}
-	return nil, 0, &stageFailure{outcome: "parent-missing", err: errors.Join(append([]error{errors.New("no usable parent in either bucket")}, errs...)...)}
+	if len(unverified) != 0 {
+		return nil, 0, fmt.Errorf("could not verify parent absence: %w", errors.Join(append(unverified, missing...)...))
+	}
+	return nil, 0, &stageFailure{outcome: "parent-missing", err: errors.Join(append([]error{errors.New("no usable parent in either bucket")}, missing...)...)}
 }
 
 // addWithdrawals adds each generation the index withdraws, by either mark.
 // Parent selection skips a generation that any index it read withdraws, also
 // when the other bucket lists the generation as usable (ruling 196). An index
-// that could not be read supplies no withdrawal.
+// read with an error supplies no withdrawal to that set; installParent still
+// skips an entry that its own index withdraws.
 func addWithdrawals(withdrawn map[string]bool, index codegraphbases.Index) {
 	for _, generation := range index.Withdrawn {
 		withdrawn[generation] = true

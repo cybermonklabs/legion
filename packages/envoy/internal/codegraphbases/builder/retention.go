@@ -39,7 +39,9 @@ func Prune(ctx context.Context, store *codegraphbases.Store, bucket, repo string
 				listed = append(listed, entry)
 				continue
 			}
-			index.Retired = append(index.Retired, codegraphbases.RetiredEntry{Generation: entry.Generation, RunSequence: entry.RunSequence, LeftAt: now})
+			index.Retired = append(index.Retired, codegraphbases.RetiredEntry{
+				Generation: entry.Generation, RunSequence: entry.RunSequence, Run: entry.Run, Commit: entry.Commit, LeftAt: now,
+			})
 		}
 		changed := len(listed) != len(index.Entries)
 		index.Entries = listed
@@ -54,7 +56,9 @@ func Retire(ctx context.Context, store *codegraphbases.Store, bucket, repo strin
 			return false, nil
 		}
 		for _, entry := range index.Entries {
-			index.Retired = append(index.Retired, codegraphbases.RetiredEntry{Generation: entry.Generation, RunSequence: entry.RunSequence, LeftAt: now.UTC()})
+			index.Retired = append(index.Retired, codegraphbases.RetiredEntry{
+				Generation: entry.Generation, RunSequence: entry.RunSequence, Run: entry.Run, Commit: entry.Commit, LeftAt: now.UTC(),
+			})
 		}
 		index.Entries = nil
 		return true, nil
