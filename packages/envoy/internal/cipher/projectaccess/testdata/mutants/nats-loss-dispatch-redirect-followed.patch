@@ -1,0 +1,13 @@
+# nats-loss-dispatch-redirect-followed: the broker takes the answer of an address that Dispatch redirects to.
+# package: ./internal/cipher/dispatchread/
+# must fail: TestARedirectIsAnAnswerAndTheTokenGoesNoFurther
+--- a/packages/envoy/internal/cipher/dispatchread/dispatchread.go
++++ b/packages/envoy/internal/cipher/dispatchread/dispatchread.go
+@@ -43,7 +43,6 @@
+ 		httpClient = http.DefaultClient
+ 	}
+ 	direct := *httpClient
+-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+ 	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: &direct, clock: clk, timeout: timeout, limit: limit}
+ }
+ 

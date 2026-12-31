@@ -387,6 +387,8 @@ const HELD_PRESSES = 8;
 
 const BODY_PRESSES = 2;
 
+const TEXT_THAT_KEEPS_TAB = '.ProseMirror[contenteditable="true"]:focus';
+
 export async function walkTabStops(
   page: Page,
   {
@@ -399,6 +401,9 @@ export async function walkTabStops(
   let held: number | null = null;
   let presses = 0;
   for (let pressed = 1; pressed <= bound; pressed += 1) {
+    if ((await page.locator(TEXT_THAT_KEEPS_TAB).count()) > 0) {
+      await page.keyboard.press("Control+m");
+    }
     await page.keyboard.press("Tab");
     const stop = await askPage(page, "focus", `the focus after Tab ${pressed}`);
     const id = stop === null ? null : stop.id;

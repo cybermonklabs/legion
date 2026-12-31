@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -42,9 +42,9 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	for _, row := range []struct {
 		name, key, blockID, v2 string
 	}{
-		{"a before_merge check of an issue holding no pull request", inRepository.Key, "k1", api.ReasonNoPullRequestForTest},
-		{"a before_merge check of an issue in no repository", inNone.Key, "k1", api.ReasonNoRepositoryForTest},
-		{"an after_merge check of an issue in no repository", inNone.Key, "k2", api.ReasonNoRepositoryForTest},
+		{"a before_merge check of an issue holding no pull request", inRepository.Key, "k1", checks.ReasonNoPullRequestForTest},
+		{"a before_merge check of an issue in no repository", inNone.Key, "k1", checks.ReasonNoRepositoryForTest},
+		{"an after_merge check of an issue in no repository", inNone.Key, "k2", checks.ReasonNoRepositoryForTest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := v2Reason(t, row.key, row.blockID); got != row.v2 {
