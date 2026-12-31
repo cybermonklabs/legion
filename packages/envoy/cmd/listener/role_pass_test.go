@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1013,12 +1014,17 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
 			require(t, "the first sender's send", http.StatusOK)
 		rig.logsRead = rig.harness.logs.Len()
+		awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+		rig.holdDrains(t)
 		rig.released(t, passHolder, passRole)
 		letTheRelayRead()
 		testwait.Eventually(t, "the relay's copy of the first message in the role's kept lane", func() bool { return len(rig.keptCopies(t, passRole)) == 1 })
 		const next = "ses_pass_next"
 		rig.claimed(t, next, passRole, "INFRA")
-		testwait.Eventually(t, "the drain's forward of the first message to the next holder", func() bool { return len(rig.forwards(t, next)) == 1 })
+		testwait.Eventually(t, "the relay's drain and the claim's drain to be under way behind the hold", func() bool {
+			started, begun := rig.deps.delivery.roleKeepDrains.started.Load(passRole)
+			return begun && started.(*atomic.Int64).Load() >= 2
+		})
 		stored, release := rig.loseAForwardsAck(t)
 		request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words"))
 		answered := rig.start(t, request)
