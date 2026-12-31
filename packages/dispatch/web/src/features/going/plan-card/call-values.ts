@@ -22,9 +22,15 @@ export function valueName(name: string): string {
   return name.replaceAll("_", " ");
 }
 
-export function valueLabel(name: string): string {
+function valueLabel(name: string): string {
   const words = valueName(name);
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+}
+
+export function valueTitle(value: PlanValue): string {
+  return value.label === undefined || value.label === ""
+    ? valueLabel(value.name)
+    : valueLabel(value.label);
 }
 
 export function isProse(value: PlanValue): boolean {
@@ -92,7 +98,7 @@ export function valueProblem(row: PlanRow, value: PlanValue, edit: unknown): str
   const input = valueInput(row, value);
   if (edit === undefined || input === undefined) return undefined;
   const now = editedValue(value, edit);
-  const label = valueLabel(value.name);
+  const label = valueTitle(value);
   if (input === "number" && value.type === "integer" && !Number.isInteger(now)) {
     return `${label} needs a whole number.`;
   }
