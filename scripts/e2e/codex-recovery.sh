@@ -428,8 +428,11 @@ def extend_event_history(history, page, after, phase):
 
 def event_status_change(event, phase):
     kind, payload = event["type"], event.get("payload")
-    if kind != "issue.closed" and not (kind == "issue.updated" and isinstance(payload, dict)
-                                      and isinstance(payload.get("changed"), list) and "status" in payload["changed"]):
+    explicit = kind in ("issue.created", "issue.updated") and isinstance(payload, dict) and (
+        (kind == "issue.created" and "status" in payload)
+        or (isinstance(payload.get("changed"), list) and "status" in payload["changed"])
+    )
+    if kind != "issue.closed" and not explicit:
         return None
     require(isinstance(payload, dict) and payload.get("status") in STOPPED + PENDING_STOP,
             f"missing native status in {phase} event history for {event['issue_key']}")
@@ -1111,7 +1114,7 @@ def remember_cleanup_history(work, *, issue=None, page=None, after=0, allow_stal
         error = CleanupReopened if refusal["reopened"] else CleanupContradiction
         raise error(refusal["message"])
     if stale and not allow_stale:
-        raise CleanupContradiction("cleanup retry read an older native issue sequence")
+        raise Unknown("cleanup retry read an older native issue sequence")
     return history
 
 
@@ -1401,14 +1404,14 @@ def run_case(case, args, fault_bin, bun, lean, settle, project, repo):
             stop_signal = signum
 
     def runner(action, *options, label=None, env=None):
-        if action in ("capture", "cleanup"):
+        if action in ("start", "capture", "cleanup"):
             env = dict(os.environ if env is None else env, CODEX_RECOVERY_OBSERVE_NATIVE="1")
         try:
             call([bun, str(RUNNER), action, "--run-dir", str(run_dir), *options],
                  f"staging-run {action}", STAGING_RUN_TIMEOUT, log=work / f"{label or action}.log",
                  reap_children=True, env=env)
         finally:
-            if action == "capture":
+            if action in ("start", "capture"):
                 identity = dict(key=issue, title=title, project=project, repo=repo)
                 import_runner_observations(work, run_dir, identity)
 

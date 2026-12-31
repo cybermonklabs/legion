@@ -830,7 +830,9 @@ async function main() {
     const observeNative =
       target.mode === "staging" &&
       env.CODEX_RECOVERY_OBSERVE_NATIVE === "1" &&
-      (action === "capture" || (action === "cleanup" && recoveryHook !== undefined));
+      (action === "start" ||
+        action === "capture" ||
+        (action === "cleanup" && recoveryHook !== undefined));
     const readIssue = () =>
       observeNative ? readRecoveryIssue(dir, target, run, () => api(path)) : api(path);
     const issue = await readIssue();
