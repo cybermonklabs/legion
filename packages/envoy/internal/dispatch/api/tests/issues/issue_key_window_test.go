@@ -184,10 +184,14 @@ func namedValue(table, column, text string) string {
 
 type keyNaming struct {
 	key     string
+	literal string
 	pattern *regexp.Regexp
 }
 
-func (n keyNaming) in(text string) bool { return n.pattern.MatchString(strings.ToLower(text)) }
+func (n keyNaming) in(text string) bool {
+	folded := strings.ToLower(text)
+	return strings.Contains(folded, n.literal) && n.pattern.MatchString(folded)
+}
 
 func (n keyNaming) Values(t *testing.T, database *store.Store, tables []string) []string {
 	t.Helper()

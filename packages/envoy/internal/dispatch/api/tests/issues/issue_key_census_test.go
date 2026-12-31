@@ -1385,5 +1385,6 @@ func openKeyWindow(t *testing.T, key string, writes []string, served *api.Server
 }
 
 func newKeyNaming(key string) keyNaming {
-	return keyNaming{key: key, pattern: regexp.MustCompile(`(^|[^a-z0-9]|\\u[0-9a-f]{4}|\\[bfnrt])` + regexp.QuoteMeta(strings.ToLower(key)) + `($|[^0-9])`)}
+	literal := strings.ToLower(key)
+	return keyNaming{key: key, literal: literal, pattern: regexp.MustCompile(`(^|[^a-z0-9]|\\u[0-9a-f]{4}|\\[bfnrt])` + regexp.QuoteMeta(literal) + `($|[^0-9])`)}
 }
