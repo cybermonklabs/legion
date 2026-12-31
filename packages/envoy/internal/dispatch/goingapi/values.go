@@ -1,6 +1,7 @@
 package goingapi
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -11,12 +12,16 @@ import (
 )
 
 // Value is one value a call gives its route, as the row the person approves shows it: where it
-// goes, the member or path parameter it fills, the value, the type the route's schema gives it, the
-// values that schema allows where it lists them, and whether the person may change it at review.
+// goes, the member or path parameter it fills, what that holds in a person's words, the value, the
+// value in a person's words where a read of the record it names gives them, the type the route's
+// schema gives it, the values that schema allows where it lists them, and whether the person may
+// change it at review.
 type Value struct {
 	In       string          `json:"in" enum:"path,body,query"`
 	Name     string          `json:"name"`
+	Label    string          `json:"label,omitempty"`
 	Value    json.RawMessage `json:"value"`
+	Shown    string          `json:"shown,omitempty"`
 	Type     string          `json:"type,omitempty" enum:"string,integer,number,boolean,array"`
 	Allowed  []any           `json:"allowed,omitempty"`
 	Editable bool            `json:"editable"`
@@ -48,7 +53,7 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	var values []Value
 	for _, name := range slices.Sorted(maps.Keys(path)) {
 		raw, _ := json.Marshal(path[name])
-		values = append(values, Value{In: "path", Name: name, Value: raw, Type: "string"})
+		values = append(values, Value{In: "path", Name: name, Label: cmp.Or(operation.Word(name), c.Noun(operation.Pattern, name)), Value: raw, Type: "string"})
 	}
 	var properties map[string]any
 	var schema map[string]any
@@ -57,7 +62,7 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	}
 	for _, name := range slices.Sorted(maps.Keys(call.Body)) {
 		raw, _ := json.Marshal(call.Body[name])
-		value := Value{In: "body", Name: name, Value: raw}
+		value := Value{In: "body", Name: name, Label: operation.Word(name), Value: raw}
 		if member, declared := properties[name].(map[string]any); declared {
 			value.Type, value.Allowed = c.valueType(member)
 		}
@@ -73,7 +78,7 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 		if !given {
 			continue
 		}
-		value := Value{In: "query", Name: parameter.Name}
+		value := Value{In: "query", Name: parameter.Name, Label: operation.Word(parameter.Name)}
 		var member map[string]any
 		if json.Unmarshal(parameter.Schema, &member) == nil {
 			value.Type, value.Allowed = c.valueType(member)
@@ -142,14 +147,18 @@ func refers(value any) bool {
 	return false
 }
 
-// Said is the row in words: what the operation does, then each value the call gives it, a list as
-// its items, a record as its members, an earlier change's record as what that change makes and an
-// absent value as none, so the person reads no JSON.
+// Said is the row in words: what the operation does, then each value the call gives it by what it
+// holds, a list as its items, a record as its members, an earlier change's record as what that
+// change makes and an absent value as none, so the person reads no JSON.
 func Said(operation Operation, values []Value) string {
-	said := operation.Says()
+	said := operation.Head()
 	parts := make([]string, 0, len(values))
 	for _, value := range values {
-		parts = append(parts, strings.ReplaceAll(value.Name, "_", " ")+" "+valueWords(value.Value))
+		words := value.Shown
+		if words == "" {
+			words = valueWords(value.Value)
+		}
+		parts = append(parts, cmp.Or(value.Label, strings.ReplaceAll(value.Name, "_", " "))+" "+words)
 	}
 	switch {
 	case len(parts) == 0:

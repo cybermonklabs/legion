@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" an issue's document is 400 ARTIFACT_LINKED, its asks being GET " +
 			"/api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listDocumentAsksV2,
-		Going:    goingapi.Declared{Label: "question"},
+		Going:    goingapi.Declared{Label: "question", Of: "/asks/{id}", Noun: "ask"},
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:       askroutes.IssueAsksV2Query{},
 		List:        core.V2AskList,

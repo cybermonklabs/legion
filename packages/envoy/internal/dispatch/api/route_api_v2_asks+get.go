@@ -39,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().ListV2(w, r, core.V2Query[askroutes.AskListV2Query](r))
 		},
-		Going:    goingapi.Declared{Label: "question"},
+		Going:    goingapi.Declared{Label: "question", Of: "/asks/{id}", Noun: "ask"},
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		TimeFields:   []string{"created_at"},
 		CrossProject: true,

@@ -1,0 +1,201 @@
+package changeplan
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+)
+
+const (
+	editDocument      = "POST /api/v2/artifacts/{id}/edits"
+	issueDocuments    = "GET /api/v2/issues/{key}/artifacts"
+	projectDocuments  = "GET /api/v2/projects/{key}/artifacts"
+	readDocument      = "GET /api/v2/artifacts/{id}"
+	commentBody       = "PUT /api/v2/comments/{id}/body"
+	issueCommentsList = "GET /api/v2/issues/{key}/comments"
+	issueAsksList     = "GET /api/v2/issues/{key}/asks"
+	documentPath      = "/api/v2/issues/DEMO-7/artifacts"
+	specMarkdown      = "# Board columns\n\nThe board shows columns.\n\n## Goals\n\nFast to read.\n"
+	columnSentence    = "Column order is saved for each person."
+	specWords         = "In the spec of DEMO-7, add this sentence at its end: “" + columnSentence + "”"
+)
+
+func listedCatalogue(t *testing.T) goingapi.Catalogue {
+	t.Helper()
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: editDocument, Method: "POST", Pattern: "/api/v2/artifacts/{id}/edits", Group: "artifacts", Edits: goingapi.EditOps, Row: "Edit",
+			Description: "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor.",
+			Body: json.RawMessage(`{"type":"object","properties":{"ops":{"type":["array","null"],"items":{"$ref":"#/components/schemas/EditOp"}},` +
+				`"precondition":{"anyOf":[{"$ref":"#/components/schemas/EditPrecondition"},{"type":"null"}]},"delete_count":{"type":["null","integer"]}}}`)},
+		{Name: issueDocuments, Method: "GET", Pattern: "/api/v2/issues/{key}/artifacts", Group: "issues", Description: "List an issue's documents.",
+			Of: "/api/v2/artifacts/{id}", Noun: "document", Label: "name", Query: []goingapi.Parameter{{Name: "limit"}}},
+		{Name: projectDocuments, Method: "GET", Pattern: "/api/v2/projects/{key}/artifacts", Group: "projects", Description: "List a project's documents.",
+			Of: "/api/v2/artifacts/{id}", Noun: "document", Label: "name"},
+		{Name: readDocument, Method: "GET", Pattern: "/api/v2/artifacts/{id}", Group: "artifacts", Description: "Read one artifact.",
+			Query: []goingapi.Parameter{{Name: "include"}}},
+		{Name: readIssue, Method: "GET", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Read an issue."},
+		{Name: commentBody, Method: "PUT", Pattern: "/api/v2/comments/{id}/body", Group: "comments", Description: "Replace a comment's body with {body}.",
+			Words: map[string]string{"body": "comment"},
+			Body:  json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"string"}}}`)},
+		{Name: issueCommentsList, Method: "GET", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Description: "List an issue's comments.",
+			Of: "/api/v2/comments/{id}", Noun: "comment", Label: "body"},
+		{Name: resolveAsk, Method: "PUT", Pattern: "/api/v2/asks/{id}/state", Group: "asks", Description: "Move an ask to a state.", Picks: map[string]any{"state": "resolved"},
+			Body: json.RawMessage(`{"type":"object","required":["state"],"properties":{"state":{"type":"string","enum":["resolved"]}}}`)},
+		{Name: issueAsksList, Method: "GET", Pattern: "/api/v2/issues/{key}/asks", Group: "issues", Description: "List an issue's asks.",
+			Of: "/api/v2/asks/{id}", Noun: "ask", Label: "question"},
+	}, nil, map[string]json.RawMessage{
+		"EditOp":           json.RawMessage(`{"type":"object","properties":{"op":{"type":"string"},"find":{"type":"string"},"with":{"type":"string"},"markdown":{"type":"string"},"after":{"type":"string"},"before":{"type":"string"}}}`),
+		"EditPrecondition": json.RawMessage(`{"type":"object","properties":{"document":{"type":"string"}}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalogue
+}
+
+const (
+	specEntry = `{"id":"a-spec","issue_key":"DEMO-7","slug":"spec","name":"spec.md","kind":"doc","created_by":{"kind":"person","id":"ana@example.com"}}`
+	planEntry = `{"id":"a-plan","issue_key":"DEMO-7","slug":"plan","name":"plan.md","kind":"doc","created_by":{"kind":"person","id":"bo@example.com"}}`
+)
+
+func documented(entries ...string) scripted {
+	return scripted{
+		issues: map[string]Issue{"DEMO-7": {Key: "DEMO-7", Project: "DEMO", Title: "Board columns"}},
+		yes:    map[string]bool{"instructs": true},
+		choices: map[string]string{"group": "artifacts", "route": editDocument, editPlace: placeEnd,
+			editText: columnSentence},
+		reads: map[string]string{
+			documentPath:               `{"items":[` + strings.Join(entries, ",") + `]}`,
+			"/api/v2/artifacts/a-spec": `{"id":"a-spec","issue_key":"DEMO-7","slug":"spec","name":"spec.md","kind":"doc","markdown":` + quotedJSON(specMarkdown) + `,"version":3}`,
+			"/api/v2/artifacts/a-plan": `{"id":"a-plan","issue_key":"DEMO-7","slug":"plan","name":"plan.md","kind":"doc","markdown":"# Plan\n","version":1}`,
+		},
+		notes: &[]string{},
+	}
+}
+
+func quotedJSON(text string) string {
+	raw, _ := json.Marshal(text)
+	return string(raw)
+}
+
+func plannedListed(t *testing.T, source Source, request Request) (Outcome, []string) {
+	t.Helper()
+	outcome, err := PlanChosen(t.Context(), source, request, listedCatalogue(t))
+	switch {
+	case err != nil:
+		return outcome, []string{"error: " + err.Error()}
+	case outcome.Proposal == nil:
+		return outcome, []string{outcome.Question}
+	}
+	var changes []string
+	for _, change := range outcome.Proposal.Changes {
+		changes = append(changes, shownCall(t, change))
+	}
+	return outcome, changes
+}
+
+const specAtEnd = `POST artifacts/a-spec/edits {"ops":[{"after":"end","markdown":"` + columnSentence + `","op":"insert"}]}`
+
+func TestTheDocumentTheWordsNameIsFoundAmongTheDocumentsOfTheirIssue(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		entries []string
+		page    string
+	}{
+		"its one document, on its page":           {[]string{specEntry}, "DEMO-7"},
+		"the spec beside the plan, on its page":   {[]string{planEntry, specEntry}, "DEMO-7"},
+		"the spec beside the plan, from anywhere": {[]string{planEntry, specEntry}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(documented(tc.entries...), "")
+			outcome, got := plannedListed(t, source, Request{Words: specWords, Issue: tc.page, Project: "DEMO"})
+			if want := []string{specAtEnd}; !slices.Equal(got, want) {
+				t.Fatalf("plan = %s, want %s", got, want)
+			}
+			if !slices.Contains(*source.notes, "Read "+documentPath) {
+				t.Errorf("notes = %q; want the read of the issue's documents", *source.notes)
+			}
+			if strings.Contains(outcome.Proposal.Summary, "a-spec") || strings.Contains(outcome.Proposal.Summary, "batch") {
+				t.Errorf("summary = %q; want words a person reads, with no id and no route words", outcome.Proposal.Summary)
+			}
+		})
+	}
+}
+
+func TestADocumentTheWordsDoNotSettleIsAskedForByTheDocumentsOfItsIssue(t *testing.T) {
+	t.Parallel()
+	source := hearing(documented(specEntry, planEntry), "")
+	words := "add this sentence at the end of the document: “" + columnSentence + "”"
+	_, got := plannedListed(t, source, Request{Words: words, Issue: "DEMO-7", Project: "DEMO"})
+	if want := []string{"Which document of DEMO-7: the spec or the plan?"}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+	var judged bool
+	for _, questions := range *source.asked {
+		if question, held := questions["path:id"]; held && same(offered(t, question), "a-spec", "a-plan", none) {
+			judged = true
+		}
+	}
+	if !judged {
+		t.Errorf("no typed judgment chose among the documents of DEMO-7; asked %v", *source.asked)
+	}
+
+	answered := hearing(documented(specEntry, planEntry), "")
+	request := Request{Words: "the spec", Issue: "DEMO-7", Project: "DEMO",
+		Earlier: []Turn{{Words: words, Reply: "Which document of DEMO-7: the spec or the plan?"}}}
+	if _, got := plannedListed(t, answered, request); !slices.Equal(got, []string{specAtEnd}) {
+		t.Fatalf("after the answer, plan = %s, want %s", got, specAtEnd)
+	}
+}
+
+func TestAnIssueWithNoDocumentIsSaidSo(t *testing.T) {
+	t.Parallel()
+	source := hearing(documented(), "")
+	_, got := plannedListed(t, source, Request{Words: specWords, Issue: "DEMO-7", Project: "DEMO"})
+	if want := []string{"I found no document of DEMO-7. Which document do you mean?"}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+}
+
+func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
+	t.Parallel()
+	comments := `{"items":[{"id":"c-1","body":"Is the login done?","author":{"kind":"person","id":"ana@example.com"}},` +
+		`{"id":"c-2","body":"Ship it","author":{"kind":"person","id":"bo@example.com"}}]}`
+	source := hearing(scripted{
+		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
+		yes:     map[string]bool{"instructs": true},
+		choices: map[string]string{"group": "comments", "route": commentBody, "path:id": "c-2"},
+		reads:   map[string]string{"/api/v2/issues/DEMO-1/comments": comments},
+		notes:   &[]string{},
+	}, `{"body":"Ship it on Monday"}`)
+	_, got := plannedListed(t, source, Request{Words: "change the comment that says ship it to ship it on Monday", Issue: "DEMO-1", Project: "DEMO"})
+	if want := []string{`PUT comments/c-2/body {"body":"Ship it on Monday"}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+
+	asks := `{"items":[{"id":"q-1","question":"Ship on Tuesday?","state":"open"},{"id":"q-2","question":"Which login provider?","state":"open"}]}`
+	resolve := hearing(scripted{
+		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
+		yes:     map[string]bool{"instructs": true},
+		choices: map[string]string{"group": "asks", "route": resolveAsk, "path:id": "q-2"},
+		reads:   map[string]string{"/api/v2/issues/DEMO-1/asks": asks},
+		notes:   &[]string{},
+	}, "")
+	if _, got := plannedListed(t, resolve, Request{Words: "resolve the ask about the login provider on DEMO-1", Project: "DEMO"}); !slices.Equal(got, []string{`PUT asks/q-2/state {"state":"resolved"}`}) {
+		t.Fatalf("plan = %s, want the ask the judgment chose", got)
+	}
+	unsure := hearing(scripted{
+		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
+		yes:     map[string]bool{"instructs": true},
+		choices: map[string]string{"group": "asks", "route": resolveAsk},
+		reads:   map[string]string{"/api/v2/issues/DEMO-1/asks": asks},
+		notes:   &[]string{},
+	}, "")
+	if _, got := plannedListed(t, unsure, Request{Words: "resolve the ask on DEMO-1", Project: "DEMO"}); !slices.Equal(got, []string{"Which ask of DEMO-1: “Ship on Tuesday?” or “Which login provider?”"}) {
+		t.Fatalf("plan = %s, want a question that names the two asks", got)
+	}
+}
