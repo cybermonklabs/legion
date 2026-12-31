@@ -2447,8 +2447,8 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		}
 	}
 	judgment.before = sparse.markdown
-	beforeMarks, beforeSum := anchorMarkSum()
-	before, err := sparse.tokenWithMarks(beforeMarks)
+	marksBefore := sparse.doc.AnchorMarkBytes(sparse.census)
+	before, err := sparse.token()
 	if err != nil {
 		return writtenOperation{}, err
 	}
@@ -2581,8 +2581,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	if batch.tree, err = sparse.asStored(batch.tree, runs); err != nil {
 		return writtenOperation{}, err
 	}
-	afterMarks, afterSum := anchorMarkSum()
-	after, err := sparse.tokenWithMarks(afterMarks)
+	after, err := sparse.token()
 	if err != nil {
 		return writtenOperation{}, err
 	}
@@ -2626,7 +2625,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	judgment.batch, judgment.valid = batch, valid
 	judgment.before, judgment.from = sparse.markdown, sparse.layout
 	judgment.written, judgment.stamped, judgment.outsideSchema = *rendered, stamped, outsideSchema
-	judgment.anchors = anchorWatch{beforeSum: beforeSum(), afterSum: afterSum(), summed: true}
+	judgment.anchors = anchorWatch{beforeSum: marksBefore, afterSum: batch.tree.AnchorMarkBytes(sparse.census), summed: true}
 	prior := sparse.doc
 	switch {
 	case outsideSchema:

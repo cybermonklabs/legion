@@ -32,8 +32,7 @@ func underSparseBatch(t *testing.T, tree *pmdoc.Node, use func(sparse *sparseBat
 		if err != nil {
 			return err
 		}
-		marks, _ := anchorMarkSum()
-		before, err := sparse.tokenWithMarks(marks)
+		before, err := sparse.token()
 		if err != nil {
 			return err
 		}
