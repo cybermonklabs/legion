@@ -52,6 +52,8 @@ func TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemo
 	}
 
 	item := envelopeFor(contracts.AgentTopicPrefix+sessionID, "dispatch-16", "dispatch")
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	item = item.ForBroker()
 	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 
 	count, _ := handoffs(t, harness.client, sessionID)

@@ -89,9 +89,13 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 		t.Errorf("a copy on Dispatch's form for %s, whose consumer holds it, is %v, want held for that consumer", recorded, verdict)
 	}
 
-	deliver(formSubject(t, "INFRA", agent), envelopeFor(contracts.AgentSubject("INFRA", agent), "form-copy-"+id.New(), "dispatch"))
+	formCopy := envelopeFor(contracts.AgentSubject("INFRA", agent), "form-copy-"+id.New(), "dispatch")
+	formCopy.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	deliver(formSubject(t, "INFRA", agent), formCopy.ForBroker())
 	requireHandoffs(1, "a copy on Dispatch's form for the stopped agent")
-	deliver(formSubject(t, "INFRA", agent), envelopeFor(contracts.RoleTopicPrefix+"INFRA.form-role", "form-forward-"+id.New(), "dispatch"))
+	formForward := envelopeFor(contracts.RoleTopicPrefix+"INFRA.form-role", "form-forward-"+id.New(), "dispatch")
+	formForward.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	deliver(formSubject(t, "INFRA", agent), formForward.ForBroker())
 	requireHandoffs(2, "a keep-again forward on Dispatch's form whose topic is a role's")
 
 	deliver(formSubject(t, contracts.NoProject, stranger), envelopeFor(contracts.AgentSubject(contracts.NoProject, stranger), "form-stranger-"+id.New(), "dispatch"))

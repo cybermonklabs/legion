@@ -91,6 +91,18 @@ func historicalStoredDirectMail(stored bus.StoredMessage) (bus.HistoricalDispatc
 	return mail, historical
 }
 
+func owesHistoricalCustody(message deliveryMessage, sessionID string) bool {
+	if addressed, direct := bus.HistoricalDirectMailboxSession(message.subject); !direct || addressed != sessionID {
+		return false
+	}
+	var header nats.Header
+	if message.msg != nil {
+		header = message.msg.Header
+	}
+	mail, historical, _ := bus.ReadHistoricalDispatchMail(message.subject, message.data, header)
+	return historical && !mail.Deliberate
+}
+
 func recordHistoricalStoredMail(ctx context.Context, client *bus.Client, request bus.ControllerHistoricalMailRequest) (bus.ControllerHistoricalMailAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, bus.PublishBound)
 	defer cancel()
