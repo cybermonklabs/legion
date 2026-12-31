@@ -261,12 +261,14 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing
 			t.Helper()
 			read.RequireIssue(t, tree.Child, status, tree.Root)
 			read.RequireIssue(t, tree.Root, "in_progress", "")
+			read.RequireStatusRights(t, tree.Child)
 		}
 	}
 	rootMoved := func(status string) func(*testing.T, testserver.RuleRig, apitest.ManagedTree, childStatusRoute) {
 		return func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
 			t.Helper()
 			read.RequireIssue(t, tree.Root, status, "")
+			read.RequireStatusRights(t, tree.Root)
 		}
 	}
 	parked := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, route childStatusRoute) {
