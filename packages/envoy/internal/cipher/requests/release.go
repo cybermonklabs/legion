@@ -28,7 +28,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -967,7 +966,6 @@ func readReleaseVersions(ctx context.Context, q rowQuerier, grants map[string]st
 }
 
 func (m *Machine) holdPersons(ctx context.Context, tx pgx.Tx, held releaseVersions) error {
-	reads := oauthstore.WithTx(ctx, tx)
 	for _, p := range held.persons {
 		locked, err := store.TryLockPersonShared(ctx, tx, p.person)
 		if err != nil {
@@ -975,17 +973,6 @@ func (m *Machine) holdPersons(ctx context.Context, tx pgx.Tx, held releaseVersio
 		}
 		if !locked {
 			return errPersonKeyBusy
-		}
-		subject, err := m.Store.LiveVerifiedSubject(reads, p.person, p.issuer)
-		if err != nil {
-			return err
-		}
-		replaced, err := m.Store.PersonSubjectReplaced(reads, p.person, p.issuer, p.subject)
-		if err != nil {
-			return err
-		}
-		if subject == "" || subject != p.subject || replaced {
-			return podperson.ErrManagedPodUnverified
 		}
 	}
 	return nil
