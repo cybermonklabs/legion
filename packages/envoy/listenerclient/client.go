@@ -21,10 +21,10 @@
 // after an answer that may come from a server that did not act (no answer, a 5xx or a 408); an
 // unkeyed write takes it only when its first attempt reached nothing, since sending it again could
 // act twice. A session read answered 503 with a Retry-After of whole seconds, as a listener whose
-// session copy is refilling answers (code refilling), takes its second attempt after that many
-// seconds, at most 5, and never past the context; a second such answer is a retryable refusal
-// with Applied "no". The listener's subscribe route merges the topics it names into the session's topics,
-// so a subscribe that names one topic adds it and keeps the rest.
+// session copy is refilling answers (code refilling), takes its next attempt after that many
+// seconds, at most 5, and never past the context, up to three attempts; a third such answer is a
+// retryable refusal with Applied "no". The listener's subscribe route merges the topics it names
+// into the session's topics, so a subscribe that names one topic adds it and keeps the rest.
 package listenerclient
 
 import (
@@ -255,7 +255,7 @@ func call[T any](ctx context.Context, c *Client, method, target string, input an
 			return Result[T]{}, localError("INVALID_REQUEST", "the listener request could not be encoded")
 		}
 	}
-	raw, fault := c.request(ctx, method, target, body, key, shortPause)
+	raw, fault := c.request(ctx, method, target, body, key, shortPause, 0)
 	return decode[T](c, method, key, raw, fault)
 }
 
@@ -278,14 +278,16 @@ func decode[T any](c *Client, method, key string, raw Result[struct{}], fault *E
 	return result, nil
 }
 
-func (c *Client) request(ctx context.Context, method, target string, body []byte, key string, wait func(Result[struct{}]) time.Duration) (Result[struct{}], *Error) {
+// request makes at most two attempts, or up to refills attempts while the listener answers that
+// its session copy is refilling.
+func (c *Client) request(ctx context.Context, method, target string, body []byte, key string, wait func(Result[struct{}]) time.Duration, refills int) (Result[struct{}], *Error) {
 	attempts := 2
 	if c.noRetry {
-		attempts = 1
+		attempts, refills = 1, 0
 	}
 	var latest Result[struct{}]
 	var fault, unknown *Error
-	for attempt := range attempts {
+	for attempt := 1; ; attempt++ {
 		latest, fault = c.attempt(ctx, method, target, body, key)
 		if fault == nil || !fault.Retryable {
 			break
@@ -296,7 +298,11 @@ func (c *Client) request(ctx context.Context, method, target string, body []byte
 				break
 			}
 		}
-		if attempt+1 == attempts || !pause(ctx, wait(latest)) {
+		limit := attempts
+		if fault.Code == codeRefilling {
+			limit = max(limit, refills)
+		}
+		if attempt >= limit || !pause(ctx, wait(latest)) {
 			break
 		}
 	}
@@ -310,7 +316,11 @@ func shortPause(Result[struct{}]) time.Duration {
 	return time.Duration(125+rand.IntN(126)) * time.Millisecond
 }
 
-const maxRetryAfter = 5 * time.Second
+const (
+	maxRetryAfter       = 5 * time.Second
+	sessionReadAttempts = 3
+	codeRefilling       = "refilling"
+)
 
 func retryAfterPause(latest Result[struct{}]) time.Duration {
 	if latest.Status == http.StatusServiceUnavailable {
