@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `listenerwire/native` reads and writes a session's heartbeat to the read service and its answer
+  (`HeartbeatRequest`, `HeartbeatAnswer`), the twin of `src/envoy-native-heartbeat.ts` in
+  `packages/contracts`: both run the same vectors. `presence.ReadServiceRecord` reads the record that
+  the service keeps of itself, and its `AbsenceKnown` says whether a missing or old presence means
+  that a session is away, or whether the service itself was.
+time: 2026-12-27T23:30:00Z
+custom:
+  Issue: INFRA-8632
