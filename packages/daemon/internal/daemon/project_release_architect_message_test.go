@@ -100,7 +100,6 @@ func TestAMessageToAReleasedRootArchitectWaitsOnlyForAStartThatComes(t *testing.
 				}
 				board.work[root.Key] = dispatch.WorkflowSnapshot{Plan: &dispatch.WorkflowPlan{ID: "settled-plan"}}
 				if tc.rosterStarts {
-					// The ready slot's current attempt last ran on the owner claim, so the roster launches it there.
 					task := dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner"}
 					board.work[root.Key] = dispatch.WorkflowSnapshot{Plan: &dispatch.WorkflowPlan{ID: "plan", Tasks: []dispatch.WorkflowTask{task}},
 						Tasks: []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: "build", TeamRun: team, Attempt: attempt, LaunchReady: true,

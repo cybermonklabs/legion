@@ -572,7 +572,6 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 			case !ok:
 				forecast.leaves[c.Token] = true
 			case record.InWorkflow(issue) && claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
-				// The decision the message wait makes too (releasedArchitectStartComes).
 				released := releasedAsTheReleaseLeavesIt(held[c.Token])
 				route, err := releasedArchitectRouteTx(ctx, tx, issue, runs, c.Token, released, false)
 				if err != nil {
@@ -657,10 +656,6 @@ func releasedAsTheReleaseLeavesIt(c *record.RoleClaim) *record.RoleClaim {
 	return &left
 }
 
-// nativeArchitectBootStarts forecasts whether the task roster starts the root architect native custody holds, its
-// claim as released: a task the roster launches runs on its claim, as selectedTaskWorkerOf resolves it, where no stop
-// of a person or the controller holds the start. When only Dispatch can tell the worker of a ready task, or only
-// admission can tell when the issue gets the slot the roster needs, it reports why instead of a start.
 func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Issue, token claim.Token,
 	released *record.RoleClaim) (bool, string, error) {
 	client, ok := r.dispatch.(dispatch.TaskWorkflowClient)
@@ -714,8 +709,6 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		if taskSlotTakes(slot, pending) {
 			architect, why := takenTaskWorkerIsArchitect(snapshot, slot)
 			unknown = cmp.Or(unknown, why)
-			// The attempt Dispatch opens keeps its take's outbox position, at which the roster's launch lifts a stop
-			// or keeps it (LiftStopBefore). A take the roster reserves now comes after every stop.
 			if architect && !(pending && marks.StopHoldsTake(take.ReservedOutboxRow)) {
 				return starts()
 			}
@@ -750,9 +743,6 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 	return false, unknown, nil
 }
 
-// takenTaskWorkerIsArchitect says whether the attempt Dispatch opens when the roster takes slot runs on the root
-// architect, as taskAgentKey resolves its worker. Where only Dispatch can tell, it reports why instead: which of
-// several newest attempts it links, or which results it picks for a task that attests one the architect reported.
 func takenTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, string) {
 	opened, planned, linked := taskAttemptDispatchOpens(snapshot, slot)
 	architect := string(claim.RoleArchitect)
