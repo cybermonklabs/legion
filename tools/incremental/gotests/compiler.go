@@ -579,7 +579,7 @@ func (l *looking) header(file string, lists [][]string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		// In its own directory a header that somebody compiled beforehand would take its place (x.h.gch).
+		// Its own directory counts too: a header that somebody compiled beforehand takes the place of its text there.
 		for _, dir := range dirs[:of+1] {
 			l.ask("dir", dir)
 			for part := range strings.SplitSeq(name, "/") {
@@ -591,7 +591,20 @@ func (l *looking) header(file string, lists [][]string) (string, error) {
 			}
 		}
 	}
-	return l.content(file)
+	sum, err := l.content(file)
+	if err != nil {
+		return "", err
+	}
+	if compiled := file + ".gch"; exists(compiled) {
+		own, err := l.content(compiled)
+		return digest(sum, own), err
+	}
+	return sum, nil
+}
+
+func exists(name string) bool {
+	_, err := os.Stat(name)
+	return err == nil
 }
 
 // compiled is what the go command's cache holds of C, as far as this plug-in has seen it. The go command finds an object there

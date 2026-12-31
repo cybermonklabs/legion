@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
-	"go/build"
+	gobuild "go/build"
 	"go/parser"
 	"go/token"
 	"io"
@@ -44,14 +44,14 @@ func headOf(file string) string {
 		return "it can't be read"
 	}
 	dir, name := filepath.Split(file)
-	alone := build.Default
+	alone := gobuild.Default
 	alone.UseAllFiles = true
 	alone.ReadDir = func(string) ([]fs.FileInfo, error) {
 		one, err := os.Stat(file)
 		return []fs.FileInfo{one}, err
 	}
 	alone.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
-	var none *build.NoGoError
+	var none *gobuild.NoGoError
 	if _, err := alone.ImportDir(dir, 0); err != nil && !errors.As(err, &none) {
 		return "whole: " + string(src)
 	}

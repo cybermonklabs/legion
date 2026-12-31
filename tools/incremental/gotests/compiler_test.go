@@ -114,7 +114,9 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 		{"a linker that comes earlier on PATH", func() { copied(t, linker, at("bin/ld"), "x") }, true, true},
 		{"a file where a program starts, in an earlier directory", func() { copied(t, strings.TrimSpace(string(begin)), at("lib/crt1.o"), "x") }, true, true},
 		{"another one of these", func() { copied(t, strings.TrimSpace(string(begin)), at("lib/crt1.o"), "y") }, true, true},
+		{"a library of gcc in the directory where the go command runs", write("module/libgcc_s.so.1", "x"), true, true},
 		{"another header", write("include/count.h", "2"), true, true},
+		{"the header compiled beforehand", write("include/count.h.gch", "x"), true, true},
 		// The next analysis asks the compiler which of the two it reads.
 		{"a header of the same name in an earlier directory", write("early/count.h", "3"), true, false},
 	}
