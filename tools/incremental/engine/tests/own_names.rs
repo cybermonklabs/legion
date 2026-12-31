@@ -105,6 +105,36 @@ fn a_name_made_elsewhere_costs_one_read_and_no_start() {
     assert_eq!(second, 0, "and then no more");
 }
 
+/// While `u` runs, its output becomes one more name of its own input, as where the output has the input's bytes and the host
+/// links a cache entry of them in its place, and the input's rights are set as they were: its time of a change moves after its
+/// read, by nobody but the host. The next run reads it against its digest and keeps the unit, and the one after reads no more.
+#[test]
+fn an_output_that_its_run_links_to_its_own_input_costs_a_read_and_no_start() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    input(&scratch, true);
+    let run = |name: &str| {
+        fs::read(scratch.path("in")).unwrap();
+        // Of a run before, if there was one.
+        fs::remove_file(scratch.path("out")).ok();
+        fs::hard_link(scratch.path("in"), scratch.path("out")).unwrap();
+        set_mode(&scratch.path("in"), 0o444);
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "out", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    let first = scratch.drive(&mut plugin);
+    assert!(matches!(first["u"], End::Ran(..)), "{first:?}");
+    sleep(Duration::from_millis(60));
+    let mut ends = None;
+    let second = reads(&scratch, || ends = Some(scratch.drive(&mut plugin)));
+    assert_eq!(ends.unwrap()["u"], KEPT, "the run after the link");
+    assert!(second >= 1, "the input's time of a change moved by a name that the store did not make: it is read");
+    let mut ends = None;
+    let third = reads(&scratch, || ends = Some(scratch.drive(&mut plugin)));
+    assert_eq!(ends.unwrap()["u"], KEPT, "the run after that");
+    assert_eq!(third, 0, "and then no more");
+}
+
 /// `u` makes `a`, `b` and `c`, and the plug-in has each put back as a name of the store's object.
 fn three_by_link(scratch: &Scratch) -> Closures<'_> {
     let run = move |name: &str| {
