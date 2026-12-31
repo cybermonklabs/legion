@@ -31,11 +31,6 @@ type settlementCopiesPublisher interface {
 	PublishEachWithin(context.Context, contracts.Envelope, func(string, bool, bool)) error
 }
 
-type SummaryObserver interface {
-	SummaryScheduled(key string, revision uint64, reason string)
-	SummaryPassEnded()
-}
-
 func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) <-chan struct{} {
 	if tick <= 0 {
 		panic("cistore: non-positive tick for StartSummaryLoop")
@@ -45,7 +40,6 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 	clk := store.clock
 	start := clk.Now()
 	z := newSummarizer(store, debounce)
-	z.observer = store.summaryObserver
 	backlog := &backlogHeld{gauge: held}
 	done := make(chan struct{})
 	go func() {
@@ -75,9 +69,7 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 				if ok {
 					arm(max(passed+1, gridIndexAtOrAfter(clk.Now(), start, tick, next)))
 				}
-				if z.observer != nil {
-					z.observer.SummaryPassEnded()
-				}
+				store.summaryPassEnded()
 			}
 		}
 	}()
@@ -191,30 +183,6 @@ func (r scheduleReason) verdict() verdict {
 	}
 }
 
-func (r scheduleReason) String() string {
-	switch r {
-	case reasonIdle:
-		return "idle"
-	case reasonRetry:
-		return "retry"
-	case reasonNotReady:
-		return "not-ready"
-	case reasonDebounce:
-		return "debounce"
-	case reasonHeld:
-		return "held"
-	case reasonStuck:
-		return "stuck"
-	case reasonClaim:
-		return "claim"
-	case reasonVerify:
-		return "verify"
-	case reasonAttempt:
-		return "attempt"
-	}
-	return "unknown"
-}
-
 func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReason, int64) {
 	if st.SettledEmitted {
 		return reasonIdle, 0
@@ -306,7 +274,6 @@ func (q *deadlineQueue) remove(key string) {
 type summarizer struct {
 	store    *Store
 	debounce time.Duration
-	observer SummaryObserver
 
 	mu         sync.Mutex
 	queue      deadlineQueue
@@ -415,9 +382,7 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 		return cachedRecord{}, false
 	}
 	reason, at := schedule(st, now, z.debounce)
-	if z.observer != nil {
-		z.observer.SummaryScheduled(key, st.Revision, reason.String())
-	}
+	z.store.summaryScheduled(key, st.Revision, reason)
 	switch reason.verdict() {
 	case verdictIdle:
 		delete(z.heldLogged, key)
