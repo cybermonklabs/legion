@@ -215,8 +215,13 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 		}
 		queued := false
 		for _, summary := range summaries {
-			if held, found := a.retainedListings[summary.Key]; found && summary.Seq < held.summary.Seq {
+			held, found := a.retainedListings[summary.Key]
+			if found && summary.Seq < held.summary.Seq {
 				continue
+			}
+			if found && summary.Seq > held.summary.Seq {
+				// A newer listing is another listing: its failures in a row start at none.
+				delete(a.retainedFailures, summary.Key)
 			}
 			a.stamps++
 			a.retainedListings[summary.Key] = heldSummary{summary: summary, stamp: a.stamps}
@@ -253,6 +258,11 @@ func (a *Admission) clearRetainedListings(listings map[string]heldSummary, faile
 	a.mu.Lock()
 	for key, applied := range listings {
 		err, fails := failed[key]
+		if current, found := a.retainedListings[key]; fails && (!found || current.stamp != applied.stamp) {
+			// A newer listing replaced the failed one while the pass ran: the failure is not the newer one's.
+			delete(a.retainedFailures, key)
+			continue
+		}
 		count := 0
 		if fails {
 			if a.retainedFailures == nil {

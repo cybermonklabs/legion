@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -16,19 +17,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow holds two retained listings in one owed
-// pass, each moving a queued root into a tree. The store refuses the move of one of them. That listing rolls back
+// TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow holds three retained listings in one owed
+// pass, each moving a done root, as a finished run leaves it, back to todo into a live tree (the listings production
+// retains: NeedsRetainedListing holds for each). The store refuses the move of one of them. That listing rolls back
 // alone: the other moves its issue, the pass admits the tree, and the refused listing stays retained for the next owed
 // pass, with a warning per failure. At its sixth failure in a row it is dropped with one error naming the issue, the
 // error and the count, admission tells the daemon of the drop once so it lists the issue again, and the owed pass pays.
 // The listing after that queues it again, and it applies once the store takes it (INFRA-9179).
 func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow(t *testing.T) {
 	t.Parallel()
-	const tree, good, bad = "LEGION-168", "LEGION-214", "LEGION-215"
+	const tree, good, bad, after = "LEGION-168", "LEGION-214", "LEGION-215", "LEGION-216"
 	const refused = "the test refuses to move LEGION-215 into a tree"
 	listing := func(key, rank string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: key, Parent: tree,
-			Rank: rank, HandedOver: handed}
+			Rank: rank, HandedOver: handed, StatusChanged: true}
 	}
 	pool := migratedPool(t)
 	logs := &testlog.Buffer{}
@@ -48,8 +50,14 @@ func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow
 		return slices.Clone(told.drops)
 	}
 	putIssue(t, pool, queuedRoot(tree, "", "A", 1))
-	putIssue(t, pool, queuedRoot(good, "", "B", 1))
-	putIssue(t, pool, queuedRoot(bad, "", "C", 1))
+	for _, seed := range []struct{ key, rank string }{{good, "B"}, {bad, "C"}, {after, "D"}} {
+		done := queuedRoot(seed.key, "", seed.rank, 1)
+		done.Phase, done.Generation, done.Status, done.DispatchStatus = phase.Done, 2, record.DoneStatus, record.DoneStatus
+		if !NeedsRetainedListing(&done, listing(seed.key, seed.rank)) {
+			t.Fatalf("the listing of %s is not one production retains", seed.key)
+		}
+		putIssue(t, pool, done)
+	}
 	seedNoRankRoute(t, pool)
 	for _, statement := range []string{
 		`create function refuse_listing_move() returns trigger language plpgsql as $$ begin raise exception '` + refused + `'; end $$`,
@@ -60,7 +68,7 @@ func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow
 			t.Fatalf("make the store refuse the move of %s: %v", bad, err)
 		}
 	}
-	admission.QueueRetainedListings(context.Background(), []intake.DispatchIssue{listing(good, "B"), listing(bad, "C")})
+	admission.QueueRetainedListings(context.Background(), []intake.DispatchIssue{listing(good, "B"), listing(bad, "C"), listing(after, "D")})
 	pass := func(n int) {
 		t.Helper()
 		if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(),

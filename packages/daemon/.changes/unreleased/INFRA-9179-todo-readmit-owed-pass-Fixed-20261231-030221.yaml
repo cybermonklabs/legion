@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   The owed pass now settles each retained listing as a fact of its own. Before, it settled them outside a fact, so a listing that moved an issue to a new parent failed in the engine, stayed retained, and failed every owed pass after it.
-  A retained listing that fails rolls back alone and the others apply; one that fails in 6 owed passes in a row is dropped with an error and queued again by the next listing pass. An owed pass that keeps failing now waits a doubling rest, up to five minutes, between tries, where before it tried again after each rest.
+  A retained listing that fails rolls back alone and the others apply; one that fails in 6 owed passes in a row is dropped with an error, and five minutes later the daemon reads its issue again, which queues the listing again if the issue still differs. Drops within those five minutes join the one read. An owed pass that keeps failing now waits a doubling rest, up to five minutes, between tries, where before it tried again after each rest. Its failures end, with one line, when it applies or when another pass pays the count it failed on, so the next owed pass starts at the plain rest.
 time: 2026-12-31T03:02:21Z
 custom:
     Issue: INFRA-9179

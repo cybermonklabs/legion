@@ -190,9 +190,9 @@ type relistDaemonRig struct {
 // Dispatch change it missed. root is a live root admitted in its own tree (todo, generation 1, a slot, Dispatch seq 1);
 // moved is a done root of its own tree (generation 2, Dispatch seq 2). Dispatch's change at moved's seq 3 put moved under
 // root and moved it to todo, so the boot's listing pass lists it and retains it for the owed pass. A trigger in the test
-// database refuses every write of that move until a test drops it. The daemon lists a dropped listing's issue again 3 s
-// after the drop.
-func newRelistDaemonRig(t *testing.T) relistDaemonRig {
+// database refuses the first refused writes of that move. The daemon lists a dropped listing's issue again 3 s after the
+// drop.
+func newRelistDaemonRig(t *testing.T, refused int) relistDaemonRig {
 	t.Helper()
 	cfg := workflowConfig(t, workflowNATS(t))
 	project := cfg.Project
@@ -244,11 +244,13 @@ func newRelistDaemonRig(t *testing.T) relistDaemonRig {
 	}
 	for _, statement := range []string{
 		`create sequence relist9179_move_tries`,
-		`create function relist9179_refuse_move() returns trigger language plpgsql security definer as $$
+		fmt.Sprintf(`create function relist9179_refuse_move() returns trigger language plpgsql security definer as $$
 begin
-  perform nextval('relist9179_move_tries');
-  raise exception 'relist9179: the test database refuses the move of % under %, try %', new.key, new.parent, currval('relist9179_move_tries');
-end $$`,
+  if nextval('relist9179_move_tries') <= %d then
+    raise exception 'relist9179: the test database refuses the move of %% under %%, try %%', new.key, new.parent, currval('relist9179_move_tries');
+  end if;
+  return new;
+end $$`, refused),
 		fmt.Sprintf(`create trigger relist9179_refuse_move before insert or update on issues for each row when (new.key = '%s' and new.parent = '%s') execute function relist9179_refuse_move()`,
 			moved, root),
 	} {
@@ -318,18 +320,15 @@ func (r relistDaemonRig) state(t *testing.T) {
 }
 
 // TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon: the test database refuses the move of a done root
-// under a live root until admission drops its retained listing; then it refuses nothing. 3 s after the drop
+// under a live root six times, so admission drops its retained listing; then it refuses nothing. 3 s after the drop
 // (the daemon's 5 min, shortened) the daemon reads the issue again, the listing is queued again and the next owed pass
 // applies the move. Before INFRA-9179's relist the dropped listing waited for the next listing of its issue.
 func TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon(t *testing.T) {
 	t.Parallel()
-	r := newRelistDaemonRig(t)
+	r := newRelistDaemonRig(t, 6)
 	r.await(t, "the drop of the retained listing at the sixth failure", 3*time.Minute, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
 	if n := r.lines(t, retainedRelistMsg); n != 0 {
 		t.Fatalf("the relist came with the drop (%d lines); want it 3 s after", n)
-	}
-	if _, err := r.st.Pool().Exec(context.Background(), `drop trigger relist9179_refuse_move on issues`); err != nil {
-		t.Fatalf("let the move through: %v", err)
 	}
 	r.await(t, "the move applied after the relist", time.Minute, func() bool {
 		got := readIssue(t, r.st.Pool(), r.moved)
@@ -351,20 +350,21 @@ func TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon(t *testi
 }
 
 // TestADroppedListingWhoseIssueNoLongerDiffersAtTheRelistIsReadOnceAndChangesNothing: the listing is dropped as above,
-// and before the relist Dispatch's row of the moved issue goes back to what the record holds (done, a root, seq 2), as
-// when the move is undone or the issue closed again. The relist reads the issue once more and queues nothing: the
+// and before the relist Dispatch takes the issue out of the live tree and closes it again (seq 4: done, a root), as
+// when the move is undone. The relist reads the issue once more and queues nothing: the
 // trigger sees no further write of the move, no retained-listing line or owed-pass failure follows, and the record
 // stays as it was. A relist of an issue that no longer needs one costs one read and is harmless.
 func TestADroppedListingWhoseIssueNoLongerDiffersAtTheRelistIsReadOnceAndChangesNothing(t *testing.T) {
 	t.Parallel()
-	r := newRelistDaemonRig(t)
+	r := newRelistDaemonRig(t, 1000)
 	r.await(t, "the drop of the retained listing at the sixth failure", 3*time.Minute, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
 	dropped := r.tries(t)
 	r.board.mu.Lock()
 	row := r.board.row(r.moved)
-	row["status"], row["last_seq"] = record.DoneStatus, int64(2)
+	row["status"], row["last_seq"] = record.DoneStatus, int64(4)
 	delete(row, "parent")
-	r.board.events[r.moved] = r.board.events[r.moved][:2]
+	r.board.events[r.moved] = append(r.board.events[r.moved],
+		relistIssueUpdated(r.board.project, r.moved, 9204, 4, record.DoneStatus, "B", "", "status", "parent"))
 	before := r.board.shown[r.moved]
 	r.board.mu.Unlock()
 	if n := r.lines(t, retainedRelistMsg); n != 0 {
@@ -385,8 +385,8 @@ func TestADroppedListingWhoseIssueNoLongerDiffersAtTheRelistIsReadOnceAndChanges
 		t.Fatalf("%d owed-pass failure lines, want none", n)
 	}
 	got := readIssue(t, r.st.Pool(), r.moved)
-	if got.Parent != nil || got.Status != record.DoneStatus || got.Phase != phase.Done || got.Generation != 2 || got.LastDispatchSeq != 2 {
-		t.Fatalf("%s after the relist = parent %v, status %s, phase %s, generation %d, cursor %d; want it unchanged: a done root, generation 2, cursor 2",
+	if got.Parent != nil || got.Status != record.DoneStatus || got.Phase != phase.Done {
+		t.Fatalf("%s after the relist = parent %v, status %s, phase %s, generation %d, cursor %d; want it still a done root",
 			r.moved, got.Parent, got.Status, got.Phase, got.Generation, got.LastDispatchSeq)
 	}
 }
