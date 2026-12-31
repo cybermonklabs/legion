@@ -261,10 +261,10 @@ const NOT_REPORTED = {
 } as const
 
 const isOver = ({ deadline, isRefused }: ArmedComposer): boolean =>
-  isRefused === true || Date.now() >= deadline
+  !(process.env["LEGION_CONTROL"] === "send-over") && (isRefused === true || Date.now() >= deadline)
 
 function refuseSend(armed: ArmedComposer, reason: string = NOT_REPORTED.reason): void {
-  if (armed.isEntering === true) return
+  if (!(process.env["LEGION_CONTROL"] === "send-entering") && armed.isEntering === true) return
   armed.isRefused = true
   armed.result.resolve({ kind: "refused", reason })
 }
@@ -278,7 +278,7 @@ function leaveRow(armed: ArmedComposer): void {
 const sameBox = (a: PromptBox, b: PromptBox): boolean => a.text === b.text && a.cursor === b.cursor
 
 function holdsText({ content }: ModAppendMessage, text: string): boolean {
-  return content.some((block) => typeof block["text"] === "string" && block["text"].includes(text))
+  return content.some((block) => typeof block["text"] === "string" && (process.env["LEGION_CONTROL"] === "send-words" ? block["text"] === text : block["text"].includes(text)))
 }
 
 function stoppedCommand(error: unknown): boolean {
@@ -593,7 +593,7 @@ function createLink(): SessionLink {
         return { drop: "the prompt changed before the guarded Dispatch Send" }
       }
       if (sending !== undefined && isOver(sending) && input.text.includes(sending.recovery.text)) {
-        sending = undefined
+        if (!(process.env["LEGION_CONTROL"] === "send-typed")) sending = undefined
       }
       return await next(input)
     }
@@ -844,7 +844,8 @@ function createLink(): SessionLink {
     if (arrived.origin.kind !== "composer") {
       return isOwn(arrived.origin) ? writer.claimRow(arrived.message.content) : undefined
     }
-    const armed = sending
+    if (process.env["LEGION_CONTROL"] === "send-door" && arrived.door !== "prompt") return undefined
+    const armed = process.env["LEGION_CONTROL"] === "send-kept" ? composer : sending
     const recovery = armed?.recovery
     if (
       armed === undefined ||
@@ -911,7 +912,7 @@ function createLink(): SessionLink {
     const stored = await next({ ...e, message })
     if (stored.deny === undefined) {
       const { uuid } = stored
-      row({ uuid, door, origin: e.origin, message: stored.message }, undefined, stamp)
+      row({ uuid, door, origin: e.origin, message: stored.message }, undefined, process.env["LEGION_CONTROL"] === "quote-stamp" ? undefined : stamp)
     }
     return stored
   }
@@ -930,10 +931,10 @@ function createLink(): SessionLink {
     const claim = claimAppended(arrived)
     if (claim !== undefined && !writer.isNeeded(claim)) {
       writer.rowRefused(claim, "refused")
-      return await withText(READ_ROW, given, claim.stamp)
+      return process.env["LEGION_CONTROL"] === "quote-deny" ? { deny: "read before" } : await withText(READ_ROW, given, claim.stamp)
     }
     const armed = claim?.armed
-    if (armed !== undefined && isOver(armed)) {
+    if (!(process.env["LEGION_CONTROL"] === "send-late") && armed !== undefined && isOver(armed)) {
       refuseSend(armed)
       return await withText(UNTAKEN_ROW, given)
     }
@@ -945,11 +946,11 @@ function createLink(): SessionLink {
     if (claim !== undefined && token !== undefined) {
       const submitted = wasSubmitted(arrived)
       const answer = await attribute({ token, uuid: e.uuid, door, submitted, phase: "before-next" })
-      if (!answer.saved || (armed !== undefined && isOver(armed))) {
+      if (!answer.saved || (!(process.env["LEGION_CONTROL"] === "send-save-late") && armed !== undefined && isOver(armed))) {
         writer.rowRefused(claim, "unsaved")
         if (armed !== undefined) refuseSend(armed)
         const text = armed === undefined ? UNSAVED_ROW : UNTAKEN_ROW
-        return await withText(answer.stopped === true ? STOPPED_ROW : text, given)
+        return process.env["LEGION_CONTROL"] === "unsaved-deny" ? { deny: "not saved" } : await withText(!(process.env["LEGION_CONTROL"] === "stopped-row") && answer.stopped === true ? STOPPED_ROW : text, given)
       }
     }
     if (armed !== undefined) armed.isEntering = true
@@ -1109,7 +1110,7 @@ export function register(on: On): void {
   })
 
   on("turn.start", async ($, e, next) => {
-    if (ofSubagent(e)) return await next(e)
+    if (!(process.env["LEGION_CONTROL"] === "agent-turn") && ofSubagent(e)) return await next(e)
     link.turnStarted(e.turnId)
     if (link.endsForeignTurn()) void $.turn.abort({ turnId: e.turnId }).catch(() => undefined)
     return await next(e)

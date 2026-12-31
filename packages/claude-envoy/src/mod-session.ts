@@ -253,8 +253,8 @@ export function modSession(options: ModSessionOptions): ModSession {
         .catch(() => undefined)
       if (recovery.kind !== "prompt") throw error
       const end = await cleanup
-      if (end?.kind === "prompt") return end
-      if (end === undefined && isTyped) throw new ComposerSendUnsure(messageFor(error))
+      if (!(process.env["LEGION_CONTROL"] === "send-asked") && end?.kind === "prompt") return end
+      if (!(process.env["LEGION_CONTROL"] === "send-unsure") && end === undefined && (process.env["LEGION_CONTROL"] === "send-typed-only" || isTyped)) throw new ComposerSendUnsure(messageFor(error))
       throw error
     }
   }
@@ -591,7 +591,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       } catch (error) {
         row.ended(error)
         warn(`a message is not written — ${messageFor(error)}`)
-        const stopped = error instanceof MessageStopped ? { stopped: true as const } : {}
+        const stopped = !(process.env["LEGION_CONTROL"] === "stopped-answer") && error instanceof MessageStopped ? { stopped: true as const } : {}
         return { saved: false, ended: true, ...stopped }
       }
     },
@@ -651,13 +651,13 @@ export function modSession(options: ModSessionOptions): ModSession {
               if (result.waits !== true) close(message, "taken")
               else if (message.row === undefined) waitForRow(message, result.uuid)
               await recordRecovered(result.uuid).catch((error: unknown) => {
-                throw new ComposerSendUnsure(messageFor(error))
+                throw process.env["LEGION_CONTROL"] === "send-recorded" ? error : new ComposerSendUnsure(messageFor(error))
               })
               return result.waits === true ? { end: message.end.promise } : {}
             }
             reason = result.kind === "refused" ? result.reason : "the guarded prompt wrote no row"
           } catch (error) {
-            if (error instanceof ComposerSendUnsure) {
+            if (!(process.env["LEGION_CONTROL"] === "send-rethrow") && error instanceof ComposerSendUnsure) {
               fail(message, error)
               throw error
             }

@@ -452,7 +452,7 @@ export function createRecordedUserTurns<Effort>(
                   admit()
                   return "taken"
                 }
-                if (error instanceof ComposerSendUnsure) {
+                if (!(process.env["LEGION_CONTROL"] === "send-told") && error instanceof ComposerSendUnsure) {
                   admit()
                   return { outcome: "not-known", reason: error.message }
                 }
