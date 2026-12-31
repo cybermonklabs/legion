@@ -1,0 +1,24 @@
+-- 20261231101630_claims_end_cause.up.sql — a claim records the cause of its last end.
+--
+-- A failed start, a lost process, an agent's voluntary exit and a requested end (an end, a stop, a
+-- close, a fresh session, a pause or the project release, with what asked and the reason the
+-- request carried) are four different ends. claims.ended_work records only what an end cut off, so
+-- an end that cut no turn or background work left no record of why it happened. end_cause holds
+-- the cause of the claim's last end (supervise.Claim.EndCause): each end writes it, a later end
+-- replaces it, and the store reads it back after a restart. A row no end has written since this
+-- migration holds null, which reads as no recorded cause.
+--
+-- The column is nullable with no default, so adding it rewrites no row, and no index reads it. The
+-- release before this one names each column of claims it reads and writes (the claim store's
+-- claimSelect and upsertClaim), so it boots with the column standing, reads none of it, and leaves
+-- it as it is on every write: a rollback needs nothing taken off. What it costs is the causes of the
+-- ends that release makes: after the roll forward, a claim it ended shows the cause of an earlier
+-- end until its next end.
+--
+-- To drop the column anyway, run this transaction with every daemon sharing the database stopped:
+--
+-- begin;
+-- alter table claims drop column if exists end_cause;
+-- delete from schema_version where version = 20261231101630;
+-- commit;
+alter table claims add column end_cause jsonb;
