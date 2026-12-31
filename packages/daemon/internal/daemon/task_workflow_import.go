@@ -554,13 +554,19 @@ func runPreceded(earlier, later store.LegacyTaskRun) bool {
 	return earlier.StartedAt != nil && later.StartedAt != nil && !earlier.StartedAt.After(*later.StartedAt)
 }
 
+// hasAttestationInput reports whether the check's run attests the input's run. An attestation row
+// of the check decides, and else the commit the check started at. A check that names no start
+// commit was left running by a release that kept no commit for it (step_starts took start_commit
+// later, and WithUncountedRunStarts found no earlier head for it): its steps ran in the task's order,
+// so it read the work of the pass before it, which inputs picks.
 func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun) bool {
+	end := cmp.Or(input.EndCommit, input.Record.EndCommit)
 	for _, a := range s.Attestations {
 		if a.Generation == check.Generation && a.Task == input.Task && a.Attester == check.Task && a.Position == check.Place && a.Entry == check.Entry {
-			return a.SourceHead != "" && a.SourceHead == cmp.Or(input.EndCommit, input.Record.EndCommit)
+			return a.SourceHead != "" && a.SourceHead == end
 		}
 	}
-	return check.StartCommit != "" && check.StartCommit == cmp.Or(input.EndCommit, input.Record.EndCommit)
+	return check.StartCommit == "" || check.StartCommit == end
 }
 
 func (s legacyTaskWorkflow) placement(issue string, task legacyTaskDefinition, run store.LegacyTaskRun) *report.Placement {
