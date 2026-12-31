@@ -1694,9 +1694,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Three registrations write before that admission, and none of them changes the recorded principal.
   At an edge listener the renewal through an outage (`edgeTopicHold.renewThroughOutage`, `cmd/listener/project_scope.go`) judges no principal; any other listener first checks from the session's known-session record whether the caller may register the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`).
   The other two are first judged as the admission would judge them (`session.KnownSessions.JudgeRegistration`).
-  A refused registration reads an entry stored after a record that names no principal as a newer registration's (`listenerDeps.storedUnderWay`, `cmd/listener/private_projects.go`).
+  A registration of another principal clears the record and names there the entry that stands, by the admission token (`scope.registration`), so a refused registration reads an entry with another token as a later registration's (`session.UnnamedRecord.Precedes`, `listenerDeps.storedUnderWay`, `cmd/listener/private_projects.go`).
+  Where the cleared record names no entry, because there was none or because the read failed, each entry stored since counts as newer.
   That sign counts for as long as a registration can take, by the listener's clock, since one that fails in between leaves the record without a principal.
-  An edge admission says until its registration or claim ends that the entry may be missing (`edgeAdmissions.admitUnstored`), so a refused registration counts it as a sign of a newer one (`narrowRecorded`).
+  An edge admission says until its registration ends that the entry may be missing (`edgeAdmissions.admitUnstored`), so a refused registration counts it as a sign of a newer one (`narrowRecorded`).
+  A role claim counts as newer only once it has landed: it then counts as the edge admission's next turn (`edgeAdmissions.admitClaim`), or, where a registration of the session is under way there, once that has ended (`edgeAdmissions.admitClaimedMeanwhile`).
+  One that is refused does neither.
   Before the 503 `private_projects_unknown` answer a listener that is not an edge checks who may register the session, and refuses a caller that may not with 403.
   Where that check cannot be read either, the session's own broker token still has the session's entry and roles renewed, and any other caller whose request needs the list changes nothing (`subscribeHandler`).
   An answer to that outage renews nothing for a caller without the session's own broker token, the shared key included, whose request itself needs the list, for a topic or a holder epoch that it states, while the session's known-session record cannot be read either: the listener cannot tell whether that caller may register the session, so it writes nothing and records no missed renewal.
