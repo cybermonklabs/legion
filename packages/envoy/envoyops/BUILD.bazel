@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "envoyops",
+    srcs = ["envoyops.go"],
+    importpath = "github.com/sjawhar/envoy/envoyops",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/clikit/problem",
+        "//packages/envoy/envoysettings",
+        "//packages/envoy/listenerclient",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/slackpost",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "envoyops_test",
+    srcs = ["envoyops_test.go"],
+    deps = [
+        ":envoyops",
+        "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/agentsocket/agentsockettest",
+        "//packages/envoy/envoyops/envoyopstest",
+        "//packages/envoy/listenerclient",
+        "//packages/envoy/listenerclient/listenerclienttest",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/slackpost",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

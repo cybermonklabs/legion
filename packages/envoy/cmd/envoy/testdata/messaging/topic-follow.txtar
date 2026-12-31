@@ -1,0 +1,62 @@
+# topic follow with a socket: an added topic in text and JSON, a refused topic, a registration
+# error kept distinct; without a socket and session, the reason; without a socket and with a
+# session, the listener's subscribe route.
+env ENVOY_TEST_ANCESTRY=omp
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+fake-start socket ENVOY_AGENT_SOCKET unix
+fake-route socket GET /session session.route
+fake-route socket POST /subscribe added.route
+
+envoy-exit 0 topic follow notifications.team.example
+stdout '^Added: notifications.team.example$'
+
+envoy-exit 0 topic follow notifications.team.example --json
+cmp stdout added.json
+
+fake-route socket POST /subscribe refused.route
+envoy-exit 0 topic follow notifications.team.closed
+stdout '^Refused: notifications.team.closed \(not allowed\)$'
+stdout '^Registration error: the listener refused the registration$'
+
+fake-expect socket socket-expect.json
+
+env ENVOY_AGENT_SOCKET=
+env ENVOY_TEST_ANCESTRY=timer
+envoy-exit 1 topic follow notifications.team.example --json
+! stdout .
+stderr '"code":"NO_SESSION"'
+
+env ENVOY_TEST_ANCESTRY=omp
+env OMP_SESSION_ID=5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/interests/subscribe interest.route
+envoy-exit 0 topic follow notifications.team.example --json
+stdout '"added":\["notifications.team.example"\]'
+fake-expect listener listener-expect.json
+
+-- session.route --
+[{"body_file":"session.json"}]
+-- session.json --
+{"session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","title":"Alpha","machine_id":"machine-1","dir":"/work/a","connected":true,"topics":[{"topic":"notifications.team.example","source":"both"}],"refused":[{"topic":"notifications.team.closed","reason":"not allowed"}]}
+-- added.route --
+[{"body_file":"added.json"}]
+-- added.json --
+{"added":["notifications.team.example"],"already":[],"refused":[],"warnings":[]}
+-- refused.route --
+[{"body_file":"refused.json"}]
+-- refused.json --
+{"added":[],"already":[],"refused":[{"topic":"notifications.team.closed","reason":"not allowed"}],"warnings":[],"registration_error":"the listener refused the registration"}
+-- interest.route --
+[{"body_file":"interest.json"}]
+-- interest.json --
+{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","machine_id":"machine-1","dir":"/work/a","topics":["notifications.team.example","notifications.team.other"],"updated_at":1}
+-- socket-expect.json --
+[
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.closed"]}}
+]
+-- listener-expect.json --
+[
+  {"method":"POST","path":"/v1/interests/subscribe","body":{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","topics":["notifications.team.example"],"capabilities":null}}
+]

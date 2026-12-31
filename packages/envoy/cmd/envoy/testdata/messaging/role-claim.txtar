@@ -1,0 +1,50 @@
+# role claim: with a socket, its role answer in text and JSON; without a socket and with a
+# session, the listener's role route; with neither, the reason.
+env ENVOY_TEST_ANCESTRY=omp
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+fake-start socket ENVOY_AGENT_SOCKET unix
+fake-route socket GET /session session.route
+fake-route socket POST /role claimed.route
+
+envoy-exit 0 role claim example-lead
+stdout '^Claimed example-lead$'
+stdout '^Released: old-lead$'
+
+envoy-exit 0 role claim example-lead --json
+cmp stdout claimed.json
+
+fake-expect socket socket-expect.json
+
+env ENVOY_AGENT_SOCKET=
+env OMP_SESSION_ID=5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/roles/set set.route
+envoy-exit 0 role claim example-lead --json
+stdout '"role":"example-lead"'
+stdout '"holder_epoch":4'
+fake-expect listener listener-expect.json
+
+env OMP_SESSION_ID=
+env ENVOY_TEST_ANCESTRY=timer
+envoy-exit 1 role claim example-lead --json
+stderr '"code":"NO_SESSION"'
+
+-- session.route --
+[{"body_file":"session.json"}]
+-- session.json --
+{"session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","title":"Alpha","machine_id":"machine-1","dir":"/work/a","connected":true,"topics":[{"topic":"notifications.team.example","source":"both"}],"refused":[{"topic":"notifications.team.closed","reason":"not allowed"}]}
+-- claimed.route --
+[{"body_file":"claimed.json"}]
+-- claimed.json --
+{"role":"example-lead","released":"old-lead","warnings":[]}
+-- set.route --
+[{"body_file":"set.json"}]
+-- set.json --
+{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","machine_id":"machine-1","dir":"/work/a","topics":[],"updated_at":1,"holder_epoch":4}
+-- socket-expect.json --
+[
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}}
+]
+-- listener-expect.json --
+[{"method":"POST","path":"/v1/roles/set","body":{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","role":"example-lead"}}]

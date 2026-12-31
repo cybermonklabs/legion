@@ -1,0 +1,71 @@
+# session broadcast: --dry-run shows the snapshot and writes nothing; every target read is the
+# whole matching array (no limit, no page token, no total); a send keys each recipient
+# from the invocation id and sends the bytes the file held at the start; a failed step exits 1
+# with every step in the problem; an unknown step exits 75; the invocation id refusal.
+env ENVOY_TEST_ANCESTRY=timer
+env ENVOY_MACHINE_ID=machine-1
+fake-start listener ENVOY_URL
+fake-route listener GET /v1/sessions page.route
+fake-route listener POST /v1/messages/send sent.route
+
+envoy-exit 0 session broadcast --dry-run
+stdout '^5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f\tconnected\tmachine-1\t/work/a\tAlpha$'
+stdout '^Would send to 2 sessions'
+
+envoy-exit 0 session broadcast --message-file body.txt --invocation-id 0f8fad5b-d9cb-469f-a165-70867728950e
+stdout '^Sent to 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f \(key 0d5db34e-498b-5c79-90c5-d05ccd69cf5d\)$'
+stdout '^Sent to 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 \(key 54984824-4698-58c1-8211-4f252df87bac\)$'
+
+fake-route listener POST /v1/messages/send refused-then-sent.route
+envoy-exit 1 session broadcast --message hello --invocation-id 0f8fad5b-d9cb-469f-a165-70867728950e --json
+! stdout .
+stderr '"code":"BROADCAST_INCOMPLETE"'
+stderr '"invocation_id":"0f8fad5b-d9cb-469f-a165-70867728950e"'
+stderr '"steps":\[\{"step":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","applied":"yes"'
+stderr '\{"step":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","applied":"no"'
+
+fake-route listener POST /v1/messages/send busy.route
+envoy-exit 75 session broadcast --message hello --invocation-id 0f8fad5b-d9cb-469f-a165-70867728950e
+! stdout .
+stderr 'Applied: unknown'
+stderr 'Invocation ID: 0f8fad5b-d9cb-469f-a165-70867728950e'
+
+envoy-exit 2 session broadcast --message hello --invocation-id not-a-uuid
+! stdout .
+stderr 'invocation-id must be a UUID'
+
+fake-expect listener expect.json
+
+-- body.txt --
+the bytes at the start
+-- page.route --
+[{"body_file":"page.json"}]
+-- page.json --
+[{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","state":"connected","machine_id":"machine-1","host":"h1","dir":"/work/a","port":0,"title":"Alpha","capabilities":[],"self_subscribed":false,"topics":[],"roles":[],"updated_at":1,"last_seen":2,"delivery":"stream"},{"session_id":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"idle","machine_id":"machine-2","host":"h2","dir":"/work/b","port":0,"title":"","capabilities":[],"self_subscribed":false,"topics":[],"roles":[],"updated_at":1,"last_seen":2,"delivery":"stream"}]
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
+-- refused-then-sent.route --
+[{"status":400,"body_file":"refused.json"},{"body_file":"sent.json"}]
+-- refused.json --
+{"error":"the recipient refuses messages"}
+-- busy.route --
+[{"status":503,"body_file":"busy.json"}]
+-- busy.json --
+{"error":"busy"}
+-- expect.json --
+[
+  {"method":"GET","path":"/v1/sessions","query":{"machine":["machine-1"],"subagents":["false"],"untitled":["false"]}},
+  {"method":"GET","path":"/v1/sessions","query":{"machine":["machine-1"],"subagents":["false"],"untitled":["false"]}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"the bytes at the start\n","idempotency_key":"0d5db34e-498b-5c79-90c5-d05ccd69cf5d","target_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"the bytes at the start\n","idempotency_key":"54984824-4698-58c1-8211-4f252df87bac","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"GET","path":"/v1/sessions","query":{"machine":["machine-1"],"subagents":["false"],"untitled":["false"]}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"0d5db34e-498b-5c79-90c5-d05ccd69cf5d","target_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"54984824-4698-58c1-8211-4f252df87bac","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"GET","path":"/v1/sessions","query":{"machine":["machine-1"],"subagents":["false"],"untitled":["false"]}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"0d5db34e-498b-5c79-90c5-d05ccd69cf5d","target_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"0d5db34e-498b-5c79-90c5-d05ccd69cf5d","target_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"54984824-4698-58c1-8211-4f252df87bac","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"54984824-4698-58c1-8211-4f252df87bac","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}}
+]

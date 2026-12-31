@@ -1,0 +1,48 @@
+# topic publish: success in text and JSON with a payload and --keep, the listener's refusal of an
+# agent topic (cmd/listener/api.go answers 400 "cannot publish to agent topics; use
+# /v1/messages/send for direct agent messages"), an unknown outcome, and the payload refusal.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/publish published.route
+
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-1
+stdout '^Published e-2 to notifications.team.example: 2 recipients$'
+
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-2 --payload-json '{"n":1}' --keep --json
+cmp stdout published.json
+
+fake-route listener POST /v1/messages/publish agent.route
+envoy-exit 1 topic publish notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-3 --json
+! stdout .
+stderr '"code":"SERVER_REFUSED"'
+stderr 'Cannot publish to agent topics; use /v1/messages/send for direct agent messages.'
+
+fake-route listener POST /v1/messages/publish lost.route
+envoy-exit 75 topic publish notifications.team.example --message hello --idempotency-key key-4 --json
+! stdout .
+stderr '"applied":"unknown"'
+stderr '"idempotency_key":"key-4"'
+
+envoy-exit 2 topic publish notifications.team.example --message hello --payload-json '{bad'
+stderr 'payload-json must contain valid JSON'
+
+fake-expect listener expect.json
+
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e-2","source":"agent","source_event_id":"","topic":"notifications.team.example","dedupe_key":"","payload_summary":"","trace_id":"","recipients":2}
+-- agent.route --
+[{"status":400,"body_file":"agent.json"}]
+-- agent.json --
+{"error":"cannot publish to agent topics; use /v1/messages/send for direct agent messages"}
+-- lost.route --
+[{"drop":true}]
+-- expect.json --
+[
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-1","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-2","topic":"notifications.team.example","payload":"{\"n\":1}","keep":true}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-3","topic":"notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-4","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-4","topic":"notifications.team.example"}}
+]
