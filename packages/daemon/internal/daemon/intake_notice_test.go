@@ -47,14 +47,15 @@ func TestAGiveUpOfALegionIssuesEventReachesItsArchitectAndNoOtherGiveUpReachesAn
 	if given[0].NoticeID == 0 || given[0].Dropped {
 		t.Fatalf("the give-up of LEGION-1's event = %+v, want its record kept and named in a notice", given[0])
 	}
-	for _, other := range given[1:] {
-		if other.NoticeID != 0 || !other.Dropped {
-			t.Fatalf("the give-up of %s = %+v, want no notice and no record: no Legion issue owns it", other.Subject, other)
-		}
+	if github := given[1]; github.NoticeID != 0 || github.Dropped {
+		t.Fatalf("the give-up of %s = %+v, want its record kept for an operator and no notice", github.Subject, github)
+	}
+	if unowned := given[2]; unowned.NoticeID != 0 || !unowned.Dropped {
+		t.Fatalf("the give-up of %s = %+v, want no notice and no record: no Legion issue owns it", unowned.Subject, unowned)
 	}
 	var kept int
-	if err := pool.QueryRow(ctx, `select count(*) from intake_failures`).Scan(&kept); err != nil || kept != 1 {
-		t.Fatalf("intake_failures holds %d records (%v), want LEGION-1's alone", kept, err)
+	if err := pool.QueryRow(ctx, `select count(*) from intake_failures`).Scan(&kept); err != nil || kept != 2 {
+		t.Fatalf("intake_failures holds %d records (%v), want LEGION-1's and the GitHub event's", kept, err)
 	}
 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

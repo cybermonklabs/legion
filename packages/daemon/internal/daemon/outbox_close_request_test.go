@@ -292,13 +292,12 @@ func TestARefusedCloseStartsARootWhoseSessionEndedAndNoStoppedOne(t *testing.T) 
 		name    string
 		stopped int64
 		queued  bool
-		toRoot  bool
 		starts  int
 	}{
-		{name: "its session ended", toRoot: true, starts: 1},
+		{name: "its session ended", starts: 1},
 		{name: "somebody stopped it", stopped: -1},
 		{name: "a start waits that was queued before the stop", stopped: 1 << 40, queued: true, starts: 1},
-		{name: "a start waits that was queued after the stop", stopped: -1, queued: true, toRoot: true, starts: 1},
+		{name: "a start waits that was queued after the stop", stopped: -1, queued: true, starts: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -330,12 +329,8 @@ func TestARefusedCloseStartsARootWhoseSessionEndedAndNoStoppedOne(t *testing.T) 
 
 			waiting := queuedNotices(t, pool)
 			_, delivered := publisher.snapshot()
-			if tc.toRoot {
-				if len(delivered) != 0 || len(waiting) != 1 || !strings.HasPrefix(waiting[0], root.Key+" ") || !strings.Contains(waiting[0], "close-refused") {
-					t.Fatalf("published %+v, waiting %q; want the close-refused notice waiting for the root's architect", delivered, waiting)
-				}
-			} else if len(waiting) != 0 || len(delivered) != 1 || delivered[0].topic != controllerRoleTopic {
-				t.Fatalf("published %+v, waiting %q; want one notice on %s and none waiting", delivered, waiting, controllerRoleTopic)
+			if len(delivered) != 0 || len(waiting) != 1 || !strings.HasPrefix(waiting[0], root.Key+" ") || !strings.Contains(waiting[0], "close-refused") {
+				t.Fatalf("published %+v, waiting %q; want the close-refused notice waiting for the root's architect and nothing for the controller", delivered, waiting)
 			}
 			if starts := architectStartsOf(t, pool, root.Key); len(starts) != tc.starts {
 				t.Fatalf("starts of the root architect = %+v, want %d", starts, tc.starts)
