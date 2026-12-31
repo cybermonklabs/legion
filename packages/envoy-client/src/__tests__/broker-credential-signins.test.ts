@@ -572,7 +572,7 @@ test("a sign-in whose token holds approve has no approve route and trades no pla
 });
 
 test("a review and an ask's answer by a sign-in holding approve reach Dispatch with the session's own DPoP headers", async () => {
-  const reviewPath = "/api/v1/artifacts/artifact-1/versions/3/reviews";
+  const reviewPath = "/api/v2/artifacts/artifact-1/reviews";
   const answerPath = "/api/v1/asks/ask-1/answer";
   const asked: { method: string; pathname: string; authorization: string | null; proof: string }[] =
     [];

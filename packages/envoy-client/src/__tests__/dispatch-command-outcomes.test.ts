@@ -154,8 +154,8 @@ async function failed(
   );
 }
 
-const UPLOAD = "POST /api/v1/issues/DSP-1/artifacts";
-const ROUND_TRIP = "POST /api/v1/markdown/round-trip";
+const UPLOAD = "POST /api/v2/issues/DSP-1/artifacts";
+const ROUND_TRIP = "POST /api/v2/markdown-round-trips";
 const ASK = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
 const ASK_READ = `GET /api/v1/asks/${ASK}`;
 const FOLLOW = `PUT /api/v1/asks/${ASK}/followers/session-1`;

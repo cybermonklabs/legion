@@ -178,7 +178,7 @@ const posted = routeAnswer<CommentWriteResponse>("POST /api/v1/issues/{key}/comm
   issue_key: "DSP-1",
   body: "Shipped.",
 });
-const uploaded = routeAnswer("POST /api/v1/issues/{key}/artifacts", {
+const uploaded = routeAnswer("POST /api/v2/issues/{key}/artifacts", {
   artifact: { id: "artifact-1" },
 });
 
@@ -370,7 +370,7 @@ describe("DispatchClient's writes", () => {
     const { fetchImpl, sent } = scripted([
       new TypeError("fetch failed"),
       refusal(503, "UNAVAILABLE", "dispatch is restarting"),
-      json(routeAnswer("POST /api/v1/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
+      json(routeAnswer("POST /api/v2/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
       json(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1 })),
       json(posted),
     ]);
@@ -1027,14 +1027,14 @@ describe("DispatchClient's writes", () => {
     for (const [call, url, answer, result] of [
       [
         (dispatch: DispatchClient) => dispatch.markdownRoundTrip("# Notes\n", false),
-        "http://dispatch.test/api/v1/markdown/round-trip",
+        "http://dispatch.test/api/v2/markdown-round-trips",
         { markdown: "# Notes\n" },
         "# Notes\n",
       ],
       [
         (dispatch: DispatchClient) =>
           dispatch.fileRoundTrip(new TextEncoder().encode("# Notes\n"), false),
-        "http://dispatch.test/api/v1/markdown/file-round-trip",
+        "http://dispatch.test/api/v2/markdown-file-round-trips",
         { markdown: "# Notes\n" },
         "# Notes\n",
       ],

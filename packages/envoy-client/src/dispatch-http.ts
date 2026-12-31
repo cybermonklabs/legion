@@ -10,11 +10,9 @@ import type {
   ApprovalRequestResponse,
   Artifact,
   ArtifactBlock,
-  ArtifactReferences,
   ArtifactReview,
   ArtifactReviewRead,
   ArtifactText,
-  ArtifactUploadResponse,
   ArtifactVersionText,
   AskMentionResponse,
   AskRead,
@@ -38,7 +36,6 @@ import type {
   CreateIssueInput,
   CreateMessageInput,
   CreateProjectInput,
-  CreateVersionInput,
   DeliveryRankDecision,
   DeliveryRankOrder,
   DeliveryRankOrderRequest,
@@ -116,7 +113,6 @@ import type {
   Subscriber,
   Suggestions,
   UpdateIssueInput,
-  Version,
   WhoamiResponse,
   WithWriteRecipients,
   WriteValue,
@@ -160,6 +156,7 @@ import {
 } from "@legion/contracts";
 import {
   type ArchitectureSource,
+  type ArtifactUploadV2,
   type ArtifactV2,
   type CredentialPendingRow,
   type FinishedIssue,
@@ -170,6 +167,7 @@ import {
   type NodeOperationsInput,
   type NodeOperationsWritten,
   type PageOfArchitectureSource,
+  type PageOfArtifactReviewRead,
   type PageOfArtifactV2,
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
@@ -613,6 +611,8 @@ function listMoved(path: readonly string[]): Error {
 
 const PROJECT_DOCUMENT_PAGE = 200;
 
+const ARTIFACT_REVIEW_PAGE = 200;
+
 const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
 
 const PROJECT_DOCUMENT_READINGS = 3;
@@ -676,7 +676,7 @@ export interface ArtifactListOptions {
   readonly includeDeleted?: boolean;
 }
 
-export type DocumentArtifact = Artifact | (ArtifactV2 & { readonly versions?: never });
+export type DocumentArtifact = Artifact | ArtifactV2;
 
 export interface ProjectDocumentListOptions extends ArtifactListOptions {
   readonly reference?: string | undefined;
@@ -742,20 +742,15 @@ function asOfRefusalWords(
   }
 }
 
-function reviewNoRouteRefusal(
-  baseUrl: string,
-  route: string,
-  version: number
-): DispatchServiceError {
+function reviewNoRouteRefusal(baseUrl: string, route: string): DispatchServiceError {
   const shown = urlForText(baseUrl, DISPATCH_URL_SETTING);
   const health = isCleanUrl(baseUrl) ? `${baseUrl}/healthz` : "/healthz on that server";
   return new DispatchServiceError(
     "NOT_FOUND",
     404,
     `Dispatch at ${shown} answered no route for ${route} each time the review was sent, and an ` +
-      "answer of no route records no review. This build is older than that route. No other review " +
-      "route was asked: the review route an older build serves takes no version, and it " +
-      `would record the review at a version that build chooses, which may not be version ${version}. ` +
+      "answer of no route records no review. This build is older than that route, and no other " +
+      "review route was asked. " +
       `The no-route answer does not name the build; GET ${health} names the commit of the ` +
       "build that answers it, when that build was stamped with one."
   );
@@ -995,6 +990,7 @@ interface WriteCall {
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
+  readonly refusals: readonly RefusalWording[];
 }
 
 interface ProxyTransport {
@@ -1110,6 +1106,53 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
     queryKey: typeof shape.key === "string" ? shape.key : undefined,
   };
+}
+
+interface RefusalWording {
+  readonly answered: {
+    readonly code: string;
+    readonly error?: string;
+    readonly errorStart?: string;
+  };
+  readonly printed: { readonly code: string; readonly error?: string };
+}
+
+const PLAN_DOCUMENT_REFUSALS: readonly RefusalWording[] = [
+  { answered: { code: "RUN_REPORT_CONFLICT" }, printed: { code: "STATE_STALE" } },
+  { answered: { code: "RUN_REPORT_FORBIDDEN" }, printed: { code: "ROLE_HOLDER_FORBIDDEN" } },
+];
+
+const ROUND_TRIP_REFUSALS: readonly RefusalWording[] = [
+  { answered: { code: "REQUEST_TOO_LARGE" }, printed: { code: "CAP_EXCEEDED" } },
+];
+
+const DOCUMENT_COMMENT_REFUSALS: readonly RefusalWording[] = [
+  {
+    answered: { code: "REQUEST_TOO_LARGE", errorStart: "document too large to store" },
+    printed: { code: "CAP_EXCEEDED" },
+  },
+];
+
+const UPLOAD_REFUSALS: readonly RefusalWording[] = [
+  ...PLAN_DOCUMENT_REFUSALS,
+  ...ROUND_TRIP_REFUSALS,
+];
+
+function missingIssueRefusal(issue: string, error: string): RefusalWording {
+  return {
+    answered: { code: "ISSUE_NOT_FOUND", error: `no issue ${issue}` },
+    printed: { code: "NOT_FOUND", error },
+  };
+}
+
+function inWords(refusal: DispatchRefusal, words: readonly RefusalWording[]): DispatchRefusal {
+  const wording = words.find(
+    ({ answered }) =>
+      answered.code === refusal.code &&
+      (answered.error ?? refusal.error) === refusal.error &&
+      refusal.error.startsWith(answered.errorStart ?? "")
+  );
+  return { ...refusal, ...wording?.printed };
 }
 
 const WAIT_OUT_RETRIES = 2;
@@ -1298,6 +1341,11 @@ function bodyInterruption(
   };
 }
 
+const PROXY_REQUEST_NOT_ALLOWED = "REQUEST_NOT_ALLOWED";
+
+const REVIEW_NOT_IN_APPROVE_RULE =
+  ". The secrets broker's `approve` rule must hold POST /api/v2/artifacts/, and until it does, a new `dispatch review` is refused in the same way.";
+
 const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
 
 export async function tokenNotLive(response: Response): Promise<boolean> {
@@ -1390,6 +1438,7 @@ interface WriteOptions {
   readonly key?: string | undefined;
   readonly via?: ProxyTransport | undefined;
   readonly beforeSend?: (() => void) | undefined;
+  readonly refusals?: readonly RefusalWording[] | undefined;
 }
 
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
@@ -1705,7 +1754,7 @@ export class DispatchClient {
 
   async markdownRoundTrip(markdown: string, newDocument = false): Promise<string> {
     return this.#roundTrip(
-      ["api", "v1", "markdown", "round-trip"],
+      ["api", "v2", "markdown-round-trips"],
       WRITE_ROWS.markdownRoundTrip,
       { markdown },
       newDocument
@@ -1715,7 +1764,7 @@ export class DispatchClient {
   async fileRoundTrip(bytes: Uint8Array, newDocument = false): Promise<string> {
     const file = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
     return this.#roundTrip(
-      ["api", "v1", "markdown", "file-round-trip"],
+      ["api", "v2", "markdown-file-round-trips"],
       WRITE_ROWS.fileRoundTrip,
       { file },
       newDocument
@@ -1731,7 +1780,8 @@ export class DispatchClient {
     const answer: MarkdownRoundTripResponse = await this.#writingNothing(
       path,
       row,
-      newDocument ? { ...body, new_document: true } : body
+      newDocument ? { ...body, new_document: true } : body,
+      ROUND_TRIP_REFUSALS
     );
     return answer.markdown;
   }
@@ -1811,9 +1861,9 @@ export class DispatchClient {
     project: string,
     input: CreateArtifactInput,
     key?: string
-  ): Promise<DocumentAdvised<ArtifactUploadResponse>> {
+  ): Promise<DocumentAdvised<ArtifactUploadV2>> {
     return this.#upload(
-      ["api", "v1", "projects", project, "artifacts"],
+      ["api", "v2", "projects", project, "artifacts"],
       input,
       WRITE_ROWS.projectArtifact,
       key
@@ -1831,9 +1881,9 @@ export class DispatchClient {
   async agentArtifact(
     sessionId: string,
     input: CreateArtifactInput
-  ): Promise<Advised<ArtifactUploadResponse>> {
+  ): Promise<Advised<ArtifactUploadV2>> {
     return this.#upload(
-      ["api", "v1", "agents", sessionId, "artifacts"],
+      ["api", "v2", "agents", sessionId, "artifacts"],
       input,
       WRITE_ROWS.agentArtifact
     );
@@ -2146,7 +2196,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<ArtifactReview>> {
     return this.#write(
       "POST",
-      ["api", "v1", "artifacts", artifactID, "plan-reviews"],
+      ["api", "v2", "artifacts", artifactID, "plan-reviews"],
       WRITE_ROWS.planApprove,
       input
     );
@@ -2161,17 +2211,15 @@ export class DispatchClient {
       readonly reason?: string;
     }
   ): Promise<WithWriteRecipients<ArtifactReview>> {
-    const path = ["api", "v1", "artifacts", artifactID, "versions", String(version), "reviews"];
-    const body = { actor: input.actor, state: input.state, reason: input.reason };
+    const path = ["api", "v2", "artifacts", artifactID, "reviews"];
+    const body = { actor: input.actor, state: input.state, reason: input.reason, version };
     try {
       const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
     } catch (error) {
       throw scrubError(
-        this.#refusalOfNoRoute(error, path, (route) =>
-          reviewNoRouteRefusal(this.#baseUrl, route, version)
-        )
+        this.#refusalOfNoRoute(error, path, (route) => reviewNoRouteRefusal(this.#baseUrl, route))
       );
     }
   }
@@ -2352,7 +2400,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
     return this.#write(
       "POST",
-      ["api", "v1", "artifacts", id, "asks"],
+      ["api", "v2", "artifacts", id, "asks"],
       WRITE_ROWS.artifactAsk,
       input
     );
@@ -2387,9 +2435,10 @@ export class DispatchClient {
   ): Promise<Advised<CommentWriteResponse>> {
     return this.#write(
       "POST",
-      ["api", "v1", "artifacts", id, "comments"],
+      ["api", "v2", "artifacts", id, "comments"],
       WRITE_ROWS.artifactComment,
-      input
+      input,
+      { refusals: DOCUMENT_COMMENT_REFUSALS }
     );
   }
 
@@ -2403,12 +2452,13 @@ export class DispatchClient {
     const { replace_with, ...comment } = input;
     return this.#write(
       "POST",
-      ["api", "v1", "artifacts", id, "comments"],
+      ["api", "v2", "artifacts", id, "comments"],
       WRITE_ROWS.artifactSuggest,
       {
         ...comment,
         suggestion: { replace_with },
-      }
+      },
+      { refusals: DOCUMENT_COMMENT_REFUSALS }
     );
   }
 
@@ -2602,14 +2652,17 @@ export class DispatchClient {
     issue: string,
     input: CreateArtifactInput
   ): Promise<
-    Advised<ArtifactUploadResponse> & {
-      readonly artifact: Artifact & { readonly issue_key: string };
+    Advised<ArtifactUploadV2> & {
+      readonly artifact: { readonly issue_key: string };
     }
   > {
+    const key = await this.#resolveIssue(issue);
     return this.#upload(
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "artifacts"],
+      ["api", "v2", "issues", key, "artifacts"],
       input,
-      WRITE_ROWS.artifact
+      WRITE_ROWS.artifact,
+      undefined,
+      [...UPLOAD_REFUSALS, missingIssueRefusal(key, "not found")]
     );
   }
 
@@ -2620,7 +2673,7 @@ export class DispatchClient {
   async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
     const answer = await this.#json<"" | WriteValue<null>>(
       "DELETE",
-      ["api", "v1", "artifacts", id],
+      ["api", "v2", "artifacts", id],
       { actor },
       undefined,
       undefined,
@@ -2633,7 +2686,7 @@ export class DispatchClient {
   async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
     return this.#write(
       "POST",
-      ["api", "v1", "artifacts", id, "restores"],
+      ["api", "v2", "artifacts", id, "restores"],
       WRITE_ROWS.restoreArtifact,
       { actor }
     );
@@ -2709,7 +2762,15 @@ export class DispatchClient {
   }
 
   async artifactBlocks(id: string): Promise<ArtifactBlock[]> {
-    return this.#json("GET", ["api", "v1", "artifacts", id, "blocks"]);
+    const { blocks } = await this.#json<{ readonly blocks?: ArtifactBlock[] }>(
+      "GET",
+      ["api", "v2", "artifacts", id],
+      undefined,
+      { include: "blocks" }
+    );
+    if (blocks === undefined)
+      throw new DispatchServiceError("NOT_DOCUMENT", 400, "artifact is not a document");
+    return blocks;
   }
 
   async issueArtifactBlocks(
@@ -2759,20 +2820,13 @@ export class DispatchClient {
     });
   }
 
-  async nameArtifactVersion(id: string, input: CreateVersionInput): Promise<Version> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "artifacts", id, "versions"],
-      WRITE_ROWS.nameArtifactVersion,
-      input
-    );
-  }
-
   async renameArtifact(
     id: string,
     input: { readonly name: string; readonly actor: Actor }
-  ): Promise<WithWriteRecipients<Artifact>> {
-    return this.#write("PATCH", ["api", "v1", "artifacts", id], WRITE_ROWS.renameArtifact, input);
+  ): Promise<WithWriteRecipients<ArtifactV2>> {
+    return this.#write("PATCH", ["api", "v2", "artifacts", id], WRITE_ROWS.renameArtifact, input, {
+      refusals: PLAN_DOCUMENT_REFUSALS,
+    });
   }
 
   async getArtifactEvents(
@@ -2785,11 +2839,18 @@ export class DispatchClient {
   }
 
   async getArtifactReviews(id: string): Promise<ArtifactReviewRead[]> {
-    return this.#json("GET", ["api", "v1", "artifacts", id, "reviews"]);
-  }
-
-  async getArtifactReferences(id: string): Promise<ArtifactReferences> {
-    return this.#json("GET", ["api", "v1", "artifacts", id, "references"]);
+    const reviews: ArtifactReviewRead[] = [];
+    for (;;) {
+      const page = await this.#json<PageOfArtifactReviewRead>(
+        "GET",
+        ["api", "v2", "artifacts", id, "reviews"],
+        undefined,
+        { limit: ARTIFACT_REVIEW_PAGE, offset: reviews.length }
+      );
+      const items = page.items ?? [];
+      reviews.push(...items);
+      if (items.length === 0 || reviews.length >= page.total) return reviews;
+    }
   }
 
   async getAsk(id: string, read: AsOfRead = {}): Promise<AskRead> {
@@ -3173,11 +3234,13 @@ export class DispatchClient {
     issue: string,
     input: LensInvocationInput
   ): Promise<WithWriteRecipients<LensInvoked>> {
+    const key = await this.#resolveIssue(issue);
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "lenses"],
+      ["api", "v2", "issues", key, "lenses"],
       WRITE_ROWS.invokeLens,
-      input
+      input,
+      { refusals: [missingIssueRefusal(key, `no node ${JSON.stringify(input.on)} under ${key}`)] }
     );
   }
 
@@ -3251,7 +3314,13 @@ export class DispatchClient {
   }
 
   async lenses(on: string): Promise<NodeLenses> {
-    return this.#json("GET", ["api", "v1", "lenses"], undefined, { on });
+    if (on.trim() === "")
+      throw new DispatchServiceError(
+        "INVALID_QUERY",
+        400,
+        "on is required: the dispatch:// address of the node whose lenses are read"
+      );
+    return this.#json("GET", ["api", "v2", "lenses"], undefined, { on });
   }
 
   async writeNodeState(
@@ -3355,7 +3424,7 @@ export class DispatchClient {
     if (!answer.response.ok) {
       if (!stores && answer.echoed && answer.code === IDEMPOTENCY_KEY_COMMITTED)
         throw this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
-      return this.#payloadOf<T>(method, url, answer, stores);
+      return this.#payloadOf<T>(method, url, answer, stores, write.refusals);
     }
     if (NULL_BODY_STATUSES.has(answer.response.status) && !stores)
       return this.#payloadOf<T>(method, url, answer, stores);
@@ -3421,7 +3490,7 @@ export class DispatchClient {
     options: WriteOptions = {}
   ): Promise<{ readonly status: number; readonly payload: T }> {
     const url = this.#url(path, options.query);
-    const write = this.#writeCall(method, url, row, options.key);
+    const write = this.#writeCall(method, url, row, options);
     const answer = await this.#sendWrite(
       method,
       url,
@@ -3680,9 +3749,15 @@ export class DispatchClient {
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 
-  #writeCall(method: WriteMethod, url: string, row: WriteRow, key: string | undefined): WriteCall {
+  #writeCall(
+    method: WriteMethod,
+    url: string,
+    row: WriteRow,
+    { key, refusals = [] }: Pick<WriteOptions, "key" | "refusals">
+  ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
+      refusals,
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
       row,
       progress: { sent: 0, running: false, toldRunning: false },
@@ -3693,10 +3768,11 @@ export class DispatchClient {
     path: readonly string[],
     input: CreateArtifactInput,
     row: WriteRow,
-    key?: string
+    key?: string,
+    refusals: readonly RefusalWording[] = UPLOAD_REFUSALS
   ): Promise<T> {
     if (input.file === undefined) {
-      return this.#write("POST", path, row, input, { key });
+      return this.#write("POST", path, row, input, { key, refusals });
     }
     const form = new FormData();
     form.set("name", input.name);
@@ -3706,28 +3782,33 @@ export class DispatchClient {
     if (input.delete_count !== undefined) form.set("delete_count", String(input.delete_count));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
     form.set("file", input.file, input.name);
-    return this.#form(path, form, row, key);
+    return this.#form(path, form, row, { key, refusals });
   }
 
   async #form<T>(
     path: readonly string[],
     form: FormData,
     row: WriteRow,
-    key: string | undefined
+    options: Pick<WriteOptions, "key" | "refusals">
   ): Promise<T> {
     const url = this.#url(path);
     const encoded = new Response(form);
     const type = encoded.headers.get("Content-Type") ?? "multipart/form-data";
     const body: EncodedBody = { content: new Uint8Array(await encoded.arrayBuffer()), type };
-    const write = this.#writeCall("POST", url, row, key);
+    const write = this.#writeCall("POST", url, row, options);
     const answer = await this.#sendWrite("POST", url, body, "application/json", undefined, write);
     return this.#writePayload<T>("POST", url, answer, write);
   }
 
-  async #writingNothing<T>(path: readonly string[], row: WriteRow, body: unknown): Promise<T> {
+  async #writingNothing<T>(
+    path: readonly string[],
+    row: WriteRow,
+    body: unknown,
+    refusals: readonly RefusalWording[] = []
+  ): Promise<T> {
     for (let keys = 1; ; keys++) {
       try {
-        return await this.#write<T>("POST", path, row, body);
+        return await this.#write<T>("POST", path, row, body, { refusals });
       } catch (error) {
         if (!(error instanceof DispatchAnswerNotKeptError) || keys === 2) throw error;
       }
@@ -4502,7 +4583,7 @@ export class DispatchClient {
       own =
         event === "no-route" && routeSpent
           ? new DispatchNoRouteError()
-          : this.#payloadOrError(method, url, answer, rowStores(write.row));
+          : this.#payloadOrError(method, url, answer, rowStores(write.row), write.refusals);
     }
     if (state === "nothing-sent" && event === "silence" && own instanceof Error) {
       return new Error(`${request} ${own.message}.`, { cause: own });
@@ -4552,7 +4633,7 @@ export class DispatchClient {
           : `${by} before this attempt left the proxy, after an earlier attempt of the review may have reached Dispatch`
         : event === "proxy-failed"
           ? `${by} before any of it left the proxy, so nothing reached Dispatch. The proxy is the secrets broker's, and a new \`dispatch review\` trades a new grant once the broker answers.`
-          : `${by} before any of it left the proxy, so nothing reached Dispatch, and a new \`dispatch review\` trades a new grant.`;
+          : `${by} before any of it left the proxy, so nothing reached Dispatch${code === PROXY_REQUEST_NOT_ALLOWED ? REVIEW_NOT_IN_APPROVE_RULE : ", and a new `dispatch review` trades a new grant."}`;
     return new DispatchProxyRefusalError(code, status, message);
   }
 
@@ -4611,7 +4692,8 @@ export class DispatchClient {
     method: string,
     url: string,
     answer: { readonly response: Response; readonly text: string; readonly json: ParsedJson },
-    writes: boolean
+    writes: boolean,
+    refusals: readonly RefusalWording[] = []
   ): T {
     const { response, text, json } = answer;
     const payload: unknown = json === undefined ? text : json.value;
@@ -4626,7 +4708,7 @@ export class DispatchClient {
             requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
           );
         }
-        throw refusalError(response, refusal);
+        throw refusalError(response, inWords(refusal, refusals));
       }
       throw this.#gatewayError(method, url, response, text, "Dispatch's error JSON", writes);
     }
@@ -4645,9 +4727,15 @@ export class DispatchClient {
     return payload as T;
   }
 
-  #payloadOrError(method: string, url: string, answer: WriteAnswer, writes: boolean): unknown {
+  #payloadOrError(
+    method: string,
+    url: string,
+    answer: WriteAnswer,
+    writes: boolean,
+    refusals: readonly RefusalWording[]
+  ): unknown {
     try {
-      return this.#payloadOf(method, url, answer, writes);
+      return this.#payloadOf(method, url, answer, writes, refusals);
     } catch (error) {
       return error;
     }
