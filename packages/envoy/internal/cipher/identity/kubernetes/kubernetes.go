@@ -260,7 +260,7 @@ func New(c Config) (*Provider, error) {
 	}
 	for i, entry := range c.Accounts {
 		where := fmt.Sprintf("account entry %d, %q", i+1, entry.Account)
-		if !oauthwire.AccountSubject.MatchString(entry.Account) {
+		if !accountSubjectForm(entry.Account) {
 			return nil, fmt.Errorf("exchange: %s: an account is system:serviceaccount:<namespace>:<name>", where)
 		}
 		if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, entry.Session, true); err != nil {
@@ -291,7 +291,7 @@ func New(c Config) (*Provider, error) {
 	}
 	for i, entry := range c.Reads {
 		where := fmt.Sprintf("read entry %d, %q", i+1, entry.Account)
-		if !oauthwire.AccountSubject.MatchString(entry.Account) {
+		if !accountSubjectForm(entry.Account) {
 			return nil, fmt.Errorf("exchange: %s: an account is system:serviceaccount:<namespace>:<name>", where)
 		}
 		if strings.TrimSpace(entry.Service) == "" {

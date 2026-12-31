@@ -251,18 +251,20 @@ func parseNATSHoldClusterReaders(raw string, identities boot.Settings) ([]api.Ho
 			return nil, err
 		case err != nil || !boot.IsPodKind(account.Kind) || !named || issuer == "":
 			return nil, fmt.Errorf("%s must be system:serviceaccount:<namespace>:<name>=<issuer name> entries, each with the name of an issuer in BROKER_K8S_OIDC_ISSUER, got %q", setting, text)
-		case strings.Contains(issuer, ","):
-			return nil, fmt.Errorf("%s names more than one issuer, got %q: an account of two clusters is two ServiceAccounts, so name one issuer", setting, text)
 		case slices.ContainsFunc(readers, func(listed api.HoldClusterReader) bool { return listed.Account == account }):
 			return nil, fmt.Errorf("%s names the same account twice, got %q", setting, text)
 		}
 		if err := identities.Serves(account.Kind, identity.UseNATS, identity.Site{Setting: setting, Entry: text}); err != nil {
 			return nil, err
 		}
-		if _, err := identities.EntryIssuers(account, setting, text, issuer); err != nil {
+		issuers, err := identities.EntryIssuers(account, setting, text, issuer)
+		if err != nil {
 			return nil, err
 		}
-		readers = append(readers, api.HoldClusterReader{Account: account, Issuer: issuer})
+		if len(issuers) != 1 {
+			return nil, fmt.Errorf("%s names more than one issuer, got %q: an account of two clusters is two ServiceAccounts, so name one issuer", setting, text)
+		}
+		readers = append(readers, api.HoldClusterReader{Account: account, Issuer: issuers[0]})
 	}
 	return readers, nil
 }

@@ -85,6 +85,7 @@ type mappedAccountRefusalCase struct {
 
 func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 	natsUser, natsIssuer, natsCurve, _ := natsSeeds(t)
+	holdReaders := clusterReadersEnv(t, adaAccount+"=other-cluster")
 	return []mappedAccountRefusalCase{
 		{
 			name: "BROKER_SERVICE_LOGINS does not name it",
@@ -235,6 +236,20 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 					cfg.NATS.Enabled() && entryTexts(cfg.NATS.Services) == "jsread/-/*="+adaAccount+" stepdown/-/*="+adaAccount && cfg.ServiceLogins[adaAccount].Service == adaLoginService
 			},
 			names: []string{"the BROKER_NATS_SERVICES entries " + strconv.Quote("jsread/-/*="+adaAccount) + " and " + strconv.Quote("stepdown/-/*="+adaAccount) + " name it"},
+		},
+		{
+			name: "a BROKER_NATS_HOLD_CLUSTER_READERS entry names it",
+			env: func() map[string]string {
+				e := maps.Clone(holdReaders)
+				e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount + "=example-cluster"
+				return e
+			},
+			reachable: func(cfg Config) (string, bool) {
+				return "BROKER_NATS_HOLD_CLUSTER_READERS names " + adaAccount + " of other-cluster",
+					len(cfg.NATSHoldClusterReaders) == 1 && cfg.NATSHoldClusterReaders[0].Account.Address == adaAccount &&
+						cfg.NATSHoldClusterReaders[0].Issuer == "other-cluster" && cfg.ServiceLogins[adaAccount].Service == adaLoginService
+			},
+			names: []string{"the BROKER_NATS_HOLD_CLUSTER_READERS entry " + strconv.Quote(adaAccount+"=other-cluster") + " names it"},
 		},
 		{
 			name: "a BROKER_API_ACCOUNTS entry names it",

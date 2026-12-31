@@ -3,12 +3,12 @@
 # must fail: TestNoOperatorRouteTakesTheTokenOfAnEndedPod
 --- a/packages/envoy/internal/cipher/api/nats_hold_reader.go
 +++ b/packages/envoy/internal/cipher/api/nats_hold_reader.go
-@@ -15,7 +15,7 @@
- func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
- 	operator, operatorErr := s.verifyHoldOperator(r)
- 	if operatorErr == nil {
--		return s.admitOperator(w, r, operator)
-+		return caller{operator: operator.Account.Address}, true
- 	}
- 	if r.Method != http.MethodGet || errors.Is(operatorErr, oidc.ErrIssuerUnavailable) {
- 		s.refuseHoldCaller(w, "verify the operator's platform token", operatorErr)
+@@ -17,7 +17,7 @@
+ 	verified, err := s.verifyHoldCaller(r)
+ 	switch {
+ 	case err == nil && hold.namesOperator(verified):
+-		return s.admitOperator(w, r, verified)
++		return caller{operator: verified.Account.Address}, true
+ 	case err == nil && r.Method == http.MethodGet && slices.Contains(hold.ClusterReaders, HoldClusterReader{Account: verified.Account, Issuer: verified.Issuer}):
+ 		return caller{holdReader: verified.Account.Address}, true
+ 	case err == nil:

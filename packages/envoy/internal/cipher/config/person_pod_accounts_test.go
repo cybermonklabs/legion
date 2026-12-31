@@ -15,6 +15,7 @@ const (
 // If this test fails because it is brittle, delete it.
 func TestNoSettingGivesARoleNamespacesSessionAccountARole(t *testing.T) {
 	natsUser, natsIssuer, natsCurve, _ := natsSeeds(t)
+	holdReaders := clusterReadersEnv(t, "")
 	const daemon = "system:serviceaccount:legion-system:legion-daemon"
 	handover := func(from, to string) string {
 		return `[{"session":"example-session","from":"` + from + `","to":"` + to + `","registrar":"system:serviceaccount:example-ns:example-daemon"}]`
@@ -56,6 +57,14 @@ func TestNoSettingGivesARoleNamespacesSessionAccountARole(t *testing.T) {
 			e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
 			e["BROKER_NATS_SERVICES"] = "daemon/-/*=" + account + "=" + secondIssuer.Name
 		}, []string{"BROKER_NATS_SERVICES", `"daemon/-/*=` + engineeringSessionAccount + `=second"`}},
+		{"a BROKER_NATS_HOLD_CLUSTER_READERS entry", func(e map[string]string, account string) {
+			for name, value := range holdReaders {
+				if strings.HasPrefix(name, "BROKER_NATS_") {
+					e[name] = value
+				}
+			}
+			e["BROKER_NATS_HOLD_CLUSTER_READERS"] = account + "=" + secondIssuer.Name
+		}, []string{`the BROKER_NATS_HOLD_CLUSTER_READERS entry "` + engineeringSessionAccount + `=second" names it`}},
 		{"a BROKER_POD_REGISTRARS registrar", func(e map[string]string, account string) {
 			e["BROKER_POD_REGISTRARS"] = account + "=system:serviceaccount:legion:legion-worker"
 		}, []string{"BROKER_POD_REGISTRARS", "registrar"}},

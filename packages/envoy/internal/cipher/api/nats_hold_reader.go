@@ -13,34 +13,30 @@ import (
 )
 
 func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	operator, operatorErr := s.verifyHoldOperator(r)
-	if operatorErr == nil {
-		return s.admitOperator(w, r, operator)
+	hold := s.deps.NATSHold
+	verified, err := s.verifyHoldCaller(r)
+	switch {
+	case err == nil && hold.namesOperator(verified):
+		return s.admitOperator(w, r, verified)
+	case err == nil && r.Method == http.MethodGet && slices.Contains(hold.ClusterReaders, HoldClusterReader{Account: verified.Account, Issuer: verified.Issuer}):
+		return caller{holdReader: verified.Account.Address}, true
+	case err == nil:
+		err = errNotOperator
 	}
-	if r.Method != http.MethodGet || errors.Is(operatorErr, oidc.ErrIssuerUnavailable) {
-		s.refuseHoldCaller(w, "verify the operator's platform token", operatorErr)
+	if r.Method != http.MethodGet || errors.Is(err, oidc.ErrIssuerUnavailable) {
+		s.refuseHoldCaller(w, "verify the caller's platform token", err)
 		return caller{}, false
 	}
-	hold := s.deps.NATSHold
-	refusal := operatorErr
-	if len(hold.ClusterReaders) > 0 {
-		verified, err := verifyPlatformToken(r, hold.ClusterReaderToken)
-		if errors.Is(err, oidc.ErrIssuerUnavailable) {
-			s.refuseHoldCaller(w, "verify the hold reader's platform token", err)
-			return caller{}, false
-		}
-		if err == nil && slices.Contains(hold.ClusterReaders, HoldClusterReader{Account: verified.Account, Issuer: verified.Issuer}) {
-			return caller{holdReader: verified.Account.Address}, true
-		}
-		refusal = errNotHoldReader
-	}
 	if hold.ReaderToken == nil || len(hold.Readers) == 0 {
-		s.refuseHoldCaller(w, "", refusal)
+		if len(hold.ClusterReaders) > 0 {
+			err = errNotHoldReader
+		}
+		s.refuseHoldCaller(w, "", err)
 		return caller{}, false
 	}
 	keysDeadline, release := identityKeysContext(r.Context())
 	defer release()
-	verified, err := hold.ReaderToken(oidc.WithKeysDeadline(r.Context(), keysDeadline), bearer(r))
+	verified, err = hold.ReaderToken(oidc.WithKeysDeadline(r.Context(), keysDeadline), bearer(r))
 	if err == nil && (verified.IssuedAt.IsZero() || verified.Expiry.Sub(verified.IssuedAt) > longestOperatorToken ||
 		!verified.Expiry.After(time.Now()) || !slices.Contains(hold.Readers, verified.Account)) {
 		err = errNotHoldReader

@@ -940,12 +940,14 @@ type Config struct {
 	// mapped account that a BROKER_API_ACCOUNTS entry names, because that caller's routes relay
 	// decisions in the name the caller gives. It refuses a mapped account that a
 	// BROKER_NATS_SERVICES entry names, because the NATS auth service would then answer a
-	// connection of the person's pod with a service's NATS grant. It refuses a mapped account that
-	// either side of a BROKER_SESSION_ACCOUNT_PAIRS pair names, because a pair lets the session
-	// names the token exchange binds for the account and for the other account cross. It refuses
-	// a mapped account that a BROKER_SESSION_HANDOVERS entry names as its to or, when it is a pod
-	// principal, its from, because a handover lets the person's account's session names cross
-	// with another principal's. Unset, the setting maps no account.
+	// connection of the person's pod with a service's NATS grant. It refuses a mapped account that a
+	// BROKER_NATS_HOLD_CLUSTER_READERS entry names, because the person's pod would then read the NATS
+	// writer hold's row as a service. It refuses a mapped account that either side of a
+	// BROKER_SESSION_ACCOUNT_PAIRS pair names, because a pair lets the session names the token
+	// exchange binds for the account and for the other account cross. It refuses a mapped account
+	// that a BROKER_SESSION_HANDOVERS entry names as its to or, when it is a pod principal, its from,
+	// because a handover lets the person's account's session names cross with another principal's.
+	// Unset, the setting maps no account.
 	PodOperators map[string]string
 	// BROKER_PERSON_ROSTER_GROUPS: the role namespaces of the cluster a person's pods run on, each
 	// with the Google group whose members are that role's people, whitespace-separated
@@ -967,10 +969,10 @@ type Config struct {
 	// BROKER_PERSON_POD_ACCOUNT, BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the
 	// namespace trial. It refuses too a BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS,
 	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES,
-	// BROKER_POD_REGISTRARS, BROKER_SESSION_ACCOUNT_PAIRS or BROKER_SESSION_HANDOVERS entry that
-	// names a roster namespace's agent-session account, since every member of that role can run a
-	// pod as it (personPodAccountRefusal). Unset, no pod acts for a person but by
-	// BROKER_POD_OPERATORS.
+	// BROKER_NATS_HOLD_CLUSTER_READERS, BROKER_POD_REGISTRARS, BROKER_SESSION_ACCOUNT_PAIRS or
+	// BROKER_SESSION_HANDOVERS entry that names a roster namespace's agent-session account, since
+	// every member of that role can run a pod as it (personPodAccountRefusal). Unset, no pod acts for
+	// a person but by BROKER_POD_OPERATORS.
 	PersonRosters map[string]string
 	// BROKER_PERSON_POD_ATTESTED_AFTER: whitespace-separated namespace=RFC3339 entries of
 	// roster namespaces on the person pods' issuer. An entry starts Sandbox attestation for Pods
@@ -1378,7 +1380,8 @@ type Config struct {
 	// /v1/nats-hold. Empty or unset admits none. Each entry names one issuer of
 	// BROKER_K8S_OIDC_ISSUER, also where that holds one alone: the same account name in another
 	// cluster is another ServiceAccount. An entry of another form, an account named twice, and an
-	// entry that names no issuer, two issuers or an unknown one refuse startup. Needs
+	// entry that names no issuer, two issuers or an unknown one refuse startup. So does an account
+	// of people's own pods (mappedAccountRefusal, personPodAccountRefusal). Needs
 	// BROKER_NATS_K8S_AUDIENCE, and so the NATS auth service; a token for that audience reads only
 	// a verified hold row, never records, cutovers, writes or another broker API, and signs in to
 	// NATS only where BROKER_NATS_SERVICES lists its account.
@@ -2446,6 +2449,9 @@ func mappedAccountRefusal(cfg *Config) error {
 			}
 			return fmt.Errorf("%s maps the service account %s to %s, and %s; the person's pod would be answered as %s, by the NATS auth service with its NATS grant and, for an edge-listener entry, also by GET /v1/project-repositories, so take the account out of BROKER_NATS_SERVICES or out of %s", setting, account, person, natsEntriesNaming(quoted), answered, setting)
 		}
+		if entry, reads := entries.holdReaders[podAccount]; reads {
+			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_NATS_HOLD_CLUSTER_READERS entry %q names it; the person's pod would read the NATS writer hold's row as a service, so take the account out of BROKER_NATS_HOLD_CLUSTER_READERS or out of %s", setting, account, person, entry, setting)
+		}
 		if pair, paired := entries.pairs[account]; paired {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_ACCOUNT_PAIRS pair %q names it; a pair lets either account take the session names the other holds, so the session names the token exchange binds for the person's account and for the other account would cross, and a person's account shares no session name with another account, so take the account out of the pair or out of %s", setting, account, person, pair, setting)
 		}
@@ -2458,6 +2464,7 @@ func mappedAccountRefusal(cfg *Config) error {
 
 type accountEntries struct {
 	nats                   map[identity.Account][]string
+	holdReaders            map[identity.Account]string
 	pairs                  map[string]string
 	registrars, registered map[string]string
 	handovers              map[string]handoverNaming
@@ -2469,14 +2476,18 @@ type handoverNaming struct {
 
 func readAccountEntries(cfg *Config) accountEntries {
 	entries := accountEntries{
-		nats:       make(map[identity.Account][]string, len(cfg.NATS.Services)),
-		pairs:      make(map[string]string, 2*len(cfg.SessionAccountPairs)),
-		registrars: make(map[string]string, len(cfg.PodRegistrars)),
-		registered: make(map[string]string, len(cfg.PodRegistrars)),
-		handovers:  make(map[string]handoverNaming, len(cfg.SessionHandovers)),
+		nats:        make(map[identity.Account][]string, len(cfg.NATS.Services)),
+		holdReaders: make(map[identity.Account]string, len(cfg.NATSHoldClusterReaders)),
+		pairs:       make(map[string]string, 2*len(cfg.SessionAccountPairs)),
+		registrars:  make(map[string]string, len(cfg.PodRegistrars)),
+		registered:  make(map[string]string, len(cfg.PodRegistrars)),
+		handovers:   make(map[string]handoverNaming, len(cfg.SessionHandovers)),
 	}
 	for _, entry := range cfg.NATS.Services {
 		entries.nats[entry.Account] = append(entries.nats[entry.Account], strconv.Quote(entry.Text))
+	}
+	for _, reader := range cfg.NATSHoldClusterReaders {
+		entries.holdReaders[reader.Account] = reader.Account.Address + "=" + reader.Issuer
 	}
 	for _, pair := range cfg.SessionAccountPairs {
 		for _, side := range pair {
@@ -2549,6 +2560,9 @@ func personPodAccountRefusal(cfg *Config) error {
 		}
 		if quoted, names := entries.nats[account]; names {
 			return refuse("BROKER_NATS_SERVICES", natsEntriesNaming(quoted), "the NATS grant of each service an entry names")
+		}
+		if entry, reads := entries.holdReaders[account]; reads {
+			return refuse("BROKER_NATS_HOLD_CLUSTER_READERS", fmt.Sprintf("the BROKER_NATS_HOLD_CLUSTER_READERS entry %q names it", entry), "a service's read of the NATS writer hold's row")
 		}
 		if entry, registers := entries.registrars[subject]; registers {
 			return refuse("BROKER_POD_REGISTRARS", fmt.Sprintf("the BROKER_POD_REGISTRARS entry %q names it as a registrar", entry), "a registrar's choice of the session names the pods it registers exchange under")

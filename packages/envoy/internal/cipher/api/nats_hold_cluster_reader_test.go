@@ -32,8 +32,9 @@ func (r *holdRig) withClusterReader() (*oidctest.Issuer, *oidctest.Key) {
 	}
 	tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{holdNATSAudience})}}
 	r.deps.NATSHold.OperatorToken, r.deps.NATSHold.OperatorIssuers = tokens.Verify, []string{"example-cluster"}
-	r.deps.NATSHold.ClusterReaders = []api.HoldClusterReader{{Account: inCluster(holdClusterReader), Issuer: "example-cluster"}}
-	r.deps.NATSHold.ClusterReaderToken = tokens.Verify
+	r.deps.NATSHold.ClusterReaders = []api.HoldClusterReader{
+		{Account: inCluster(holdOperatorAccount), Issuer: "example-cluster"}, {Account: inCluster(holdClusterReader), Issuer: "example-cluster"},
+	}
 	r.deps.Callers = []identity.CallerVerifier{provider.CallerVerifier([]string{holdReaderAudience})}
 	r.deps.Proof = &proof.Verifier{Skew: time.Minute}
 	r.restart()
@@ -104,6 +105,7 @@ func TestHoldClusterReaderReadsOnlyTheVerifiedRow(t *testing.T) {
 	if _, err := rig.pool.Exec(context.Background(), `update nats_hold set sig = ''`); err != nil {
 		t.Fatal(err)
 	}
+	rig.do(http.MethodGet, "/v1/nats-hold", rig.operator(), nil).require(t, "a row no key signed, to the operator that is a listed reader too", http.StatusOK, "")
 	unsigned := rig.do(http.MethodGet, "/v1/nats-hold", token, nil).require(t, "a row no key signed", http.StatusConflict, "bad_signature")
 	if unsigned.fields["gen"] != nil {
 		t.Fatalf("the reader was answered a row no key signed: %s", unsigned.body)
@@ -115,7 +117,7 @@ func TestHoldClusterReaderNeedsNoOperatorAndLeavesTheGoogleReader(t *testing.T) 
 	google, googleKey := rig.withGoogleReader()
 	googleReaders, googleToken := rig.deps.NATSHold.Readers, rig.deps.NATSHold.ReaderToken
 	rig.withClusterReader()
-	rig.deps.NATSHold.OperatorToken, rig.deps.NATSHold.OperatorAccount = nil, identity.Account{}
+	rig.deps.NATSHold.OperatorAccount = identity.Account{}
 	rig.deps.NATSHold.Readers, rig.deps.NATSHold.ReaderToken = nil, nil
 	rig.restart()
 	rig.do(http.MethodGet, "/v1/nats-hold", rig.token(holdClusterReader), nil).require(t, "the cluster's reader alone", http.StatusNotFound, "no_row")
@@ -132,7 +134,7 @@ func TestHoldClusterReaderNeedsNoOperatorAndLeavesTheGoogleReader(t *testing.T) 
 func TestHoldClusterReaderAnswersAnUnreadableKeySet503(t *testing.T) {
 	rig := newHoldRig(t)
 	rig.withClusterReader()
-	rig.deps.NATSHold.OperatorToken, rig.deps.NATSHold.OperatorAccount = nil, identity.Account{}
+	rig.deps.NATSHold.OperatorAccount = identity.Account{}
 	rig.restart()
 	rig.issuer.FailKeys(http.StatusServiceUnavailable)
 	answeredHoldIssuerUnavailable(t, "the reader's token", bearerCall(t, rig.url, http.MethodGet, "/v1/nats-hold", rig.token(holdClusterReader)))
