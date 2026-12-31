@@ -79,7 +79,12 @@ func issueBlockerDeliveryJoin(target, enabled string) string {
 			                 where delivery_reporter.issue_key = ` + target + `.key
 			                   and delivery_reported.repo = lower(delivery_open.repo)
 			                   and delivery_reported.number = delivery_open.number)) as owed,
-			       ` + issueBlockerCloseDisposition(target) + ` as close_disposition
+			       (select delivery_close.payload #>> '{close,disposition}'
+			          from events delivery_close
+			         where ` + target + `.status = 'done' and delivery_close.issue_key = ` + target + `.key
+			           and delivery_close.type = 'issue.closed'
+			           and delivery_close.seq <= ` + target + `.last_seq
+			         order by delivery_close.seq desc limit 1) as close_disposition
 			  from (
 			    select delivery_planned.merges and not delivery_planned.cancelled as merging,
 			           delivery_planned.merges is null and not delivery_planned.cancelled
@@ -108,15 +113,6 @@ func issueBlockerDeliveryJoin(target, enabled string) string {
 			  ) delivery_slot
 			  having ` + enabled + `
 		) ` + target + `_delivery on true`
-}
-
-func issueBlockerCloseDisposition(target string) string {
-	return `(select delivery_close.payload #>> '{close,disposition}'
-	          from events delivery_close
-	         where ` + target + `.status = 'done' and delivery_close.issue_key = ` + target + `.key
-	           and delivery_close.type = 'issue.closed'
-	           and delivery_close.seq <= ` + target + `.last_seq
-	         order by delivery_close.seq desc limit 1)`
 }
 
 func joinedTaskDeliveryOf(slot string) string {
@@ -178,35 +174,8 @@ func taskAcceptedReportOf(slot string) string {
 // so a read at a past time reads the shadows of both (asof.Bind).
 func IssueUnmetBlockersOf(key string) string {
 	return `issue_unmet_blockers((select jsonb_object_agg(unmet_link.target_key, ` +
-		IssueBlockerFact("unmet_target", "unmet_target_delivery", key) + `) ` +
-		issueBlockersFrom(key, IssueBlockerDecisionJoin("unmet_target")) + `))`
-}
-
-// TaskAdmissionBlockersQuery reads the compatibility decision and its display evidence in one
-// statement. Before cutover, a native workflow also judges delivery for a blocker whose recorded
-// close was ordinary or cancelled. It keeps the status fence on open blockers. After cutover,
-// issue_unmet_blockers applies the planned-delivery rule to all blockers.
-func TaskAdmissionBlockersQuery(key string) string {
-	const target = "unmet_target"
-	enabled := `issue_planned_blocker_delivery_enabled() or ` +
-		issueBlockerCloseDisposition(target) + ` in ('ordinary', 'cancelled')`
-	return `select issue_unmet_blockers(facts), closed,
-		case when issue_planned_blocker_delivery_enabled() then '{}'::text[]
-		     else issue_unmet_planned_blockers(closed_facts) end
-		from (
-			select jsonb_object_agg(key, fact) as facts,
-			       coalesce(array_agg(key order by key) filter (where status = 'done'), '{}') as closed,
-			       jsonb_object_agg(key, fact) filter (where status = 'done') as closed_facts
-			from (
-				select unmet_target.key, unmet_target.status,
-				       ` + IssueBlockerFact(target, target+"_delivery", key) + ` as fact
-				` + issueBlockersFrom(key, issueBlockerDeliveryJoin(target, enabled)) + `
-			) blockers
-		) admission`
-}
-
-func issueBlockersFrom(key, deliveryJoin string) string {
-	return `from issue_links unmet_link join issues unmet_target on unmet_target.key = unmet_link.target_key` +
-		deliveryJoin + `
-		where unmet_link.issue_key = ` + key + ` and unmet_link.kind = 'blocked_by'`
+		IssueBlockerFact("unmet_target", "unmet_target_delivery", key) + `)
+		from issue_links unmet_link join issues unmet_target on unmet_target.key = unmet_link.target_key` +
+		IssueBlockerDecisionJoin("unmet_target") + `
+		where unmet_link.issue_key = ` + key + ` and unmet_link.kind = 'blocked_by'))`
 }
