@@ -465,6 +465,13 @@ func (r *outbox) settleBeforeMove(ctx context.Context, machine *supervise.Machin
 	if searched != nil {
 		why += ": " + searched.Error()
 	}
+	// The move waits on a start that nothing proves ended, as the launch path does, so the architect hears of it as
+	// from that path (noticeUnprovedTaskEnd), once it has stayed unproved for unprovedEndNoticeAfter.
+	if held := (unprovedEnd{}); errors.As(searched, &held) && r.noticeUnprovedEnd != nil {
+		if err := r.noticeUnprovedEnd(ctx, held.launch, searched); err != nil {
+			why += "; the architect is not told of it: " + err.Error()
+		}
+	}
 	return why, nil
 }
 
