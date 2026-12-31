@@ -429,13 +429,17 @@ func TestAuthStartDrawsAStateAndANonceOfTwentyFourBytesEach(t *testing.T) {
 // callbackOn delivers the issuer's redirect, code and state, to handler from a browser holding
 // cookie (none when nil).
 func callbackOn(handler http.Handler, code, state string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, callbackRequest(code, state, cookie))
+	return response
+}
+
+func callbackRequest(code, state string, cookie *http.Cookie) *http.Request {
 	callback := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil)
 	if cookie != nil {
 		callback.AddCookie(cookie)
 	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, callback)
-	return response
+	return callback
 }
 
 // signIn runs a whole sign-in as the person claims names: start, the pool's sign-in, callback.
