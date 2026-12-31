@@ -38,11 +38,11 @@ func accessTourSteps() []TourStep {
 			Setup: onProject(nil, map[string]any{"visibility": model.ProjectPublic}), Missing: projectMissing,
 		},
 		{
-			Method: http.MethodPut, Pattern: "/projects/{key}/access", Name: "a private project made public", Status: http.StatusOK,
+			Method: http.MethodPut, Pattern: "/projects/{key}/access", Name: "a new owner", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				project := tour.Project(t)
-				MakeProjectPrivate(t, tour.Database, (*api.ServerDepsForTest(tour.Served)), project)
-				return TourRequest{Path: map[string]string{"key": project}, Body: map[string]any{"visibility": model.ProjectPublic}, As: alice}
+				const successor = "successor@example.com"
+				SeedMember(t, tour.Database, (*api.ServerDepsForTest(tour.Served)), successor, "full", "")
+				return TourRequest{Path: map[string]string{"key": tour.Project(t)}, Body: map[string]any{"owner": successor}, As: alice}
 			},
 		},
 		{

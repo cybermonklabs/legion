@@ -72,6 +72,14 @@ func keyedWriteTests() []func(*testing.T) {
 		TestEveryKeyedWriteLandsOnceThroughARetry14,
 		TestEveryKeyedWriteLandsOnceThroughARetry15,
 		TestEveryKeyedWriteLandsOnceThroughARetry16,
+		TestEveryKeyedWriteLandsOnceThroughARetry17,
+		TestEveryKeyedWriteLandsOnceThroughARetry18,
+		TestEveryKeyedWriteLandsOnceThroughARetry19,
+		TestEveryKeyedWriteLandsOnceThroughARetry20,
+		TestEveryKeyedWriteLandsOnceThroughARetry21,
+		TestEveryKeyedWriteLandsOnceThroughARetry22,
+		TestEveryKeyedWriteLandsOnceThroughARetry23,
+		TestEveryKeyedWriteLandsOnceThroughARetry24,
 	}
 }
 
@@ -155,11 +163,51 @@ func TestEveryKeyedWriteLandsOnceThroughARetry16(t *testing.T) {
 	walkDealtKeyedWrites(t)
 }
 
+func TestEveryKeyedWriteLandsOnceThroughARetry17(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry18(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry19(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry20(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry21(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry22(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry23(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry24(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
 func TestEachKeyedWriteIsDealtToOneNumberedTest(t *testing.T) {
 	t.Parallel()
 	visits := apptest.VisitsOf(t, false, keyedWrite)
 	walkedBy := map[string][]string{}
-	for at, part := range dealtKeyedWrites() {
+	for at, part := range dealtKeyedWrites(t) {
 		if want := fmt.Sprintf("TestEveryKeyedWriteLandsOnceThroughARetry%d", at+1); part.test != want {
 			t.Errorf("keyedWriteTests lists %s at place %d, want %s", part.test, at+1, want)
 		}
@@ -206,22 +254,31 @@ type keyedPart struct {
 	routes []core.ApiRouteForTest
 }
 
-func dealtKeyedWrites() []keyedPart {
+// dealtKeyedWrites gives each test about as many requests as the others: the route with the most
+// requests goes first, and each goes to the test that has the fewest.
+func dealtKeyedWrites(t *testing.T) []keyedPart {
+	t.Helper()
 	tests := keyedWriteTests()
 	parts := make([]keyedPart, len(tests))
 	for at, test := range tests {
 		parts[at].test = callerPart{test: test}.Name()
 	}
-	for at, route := range keyedRoutes(keyedWrite) {
-		part := &parts[at%len(parts)]
-		part.routes = append(part.routes, route)
+	routes := keyedRoutes(keyedWrite)
+	inputs := keyedInputs(t, routes)
+	requests := func(route core.ApiRouteForTest) int { return len(inputs[apptest.RouteName(route)]) }
+	slices.SortStableFunc(routes, func(a, b core.ApiRouteForTest) int { return cmp.Compare(requests(b), requests(a)) })
+	dealt := make([]int, len(parts))
+	for _, route := range routes {
+		at := slices.Index(dealt, slices.Min(dealt))
+		parts[at].routes = append(parts[at].routes, route)
+		dealt[at] += max(requests(route), 1)
 	}
 	return parts
 }
 
 func walkDealtKeyedWrites(t *testing.T) {
 	t.Helper()
-	parts := dealtKeyedWrites()
+	parts := dealtKeyedWrites(t)
 	at := slices.IndexFunc(parts, func(part keyedPart) bool { return part.test == t.Name() })
 	if at < 0 {
 		t.Fatalf("keyedWriteTests does not list %s, so nothing says which keyed writes it sends", t.Name())

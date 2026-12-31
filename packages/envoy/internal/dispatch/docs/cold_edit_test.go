@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -276,48 +278,6 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 	if read, err := treeOf(fork); err != nil || len(read.Children) != versions*added {
 		t.Fatalf("the fork reads %v (%v), want the %d paragraphs of the stored history", read, err, versions*added)
 	}
-}
-
-func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	if service.srv.GetDoc(artifactID) == nil {
-		return
-	}
-	if err := closeRoomJoined(t, service, artifactID, true); err != nil {
-		t.Fatalf("close the document's room: %v", err)
-	}
-	waitForNoLiveDocument(t, service, artifactID)
-}
-
-type forkReadsMode struct {
-	name string
-	cold bool
-}
-
-func (m forkReadsMode) prepare(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	if !m.cold {
-		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-			t.Fatalf("load the document's room: %v", err)
-		}
-		return
-	}
-	closeDocumentRoom(t, service, artifactID)
-	if service.srv.GetDoc(artifactID) != nil {
-		t.Fatal("a room still holds the document")
-	}
-}
-
-func (m forkReadsMode) requireForkedAs(t *testing.T, ctx context.Context, artifactID string) *liveWrite {
-	t.Helper()
-	write := joinedLiveWrite(ctx, artifactID)
-	if write == nil {
-		t.Fatal("the transaction holds no write")
-	}
-	if write.cold != m.cold && write.fork != nil {
-		t.Fatalf("the write forked cold = %t, want %t", write.cold, m.cold)
-	}
-	return write
 }
 
 func documentToken(t *testing.T, service *Service, artifactID string) string {
