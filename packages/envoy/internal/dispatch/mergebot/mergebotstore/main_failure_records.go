@@ -2,6 +2,7 @@ package mergebotstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/jackc/pgx/v5"
@@ -108,7 +109,7 @@ func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, r
 		return nil
 	}
 	e := mergebot.BuildEvent{Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildEvidence, MainFailureWritten: true}
-	payload, err := buildEventPayload(e)
+	payload, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}

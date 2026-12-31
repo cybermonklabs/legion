@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // ErrBuildNoAnswer is a create whose outcome is unknown: the call sent the Job and got no answer
@@ -79,7 +81,7 @@ func (p BuildPod) progress() int {
 func (p BuildPod) sameEnd(o BuildPod) bool {
 	end, ended := p.end(buildTestContainer)
 	other, otherEnded := o.end(buildTestContainer)
-	end.Message, other.Message = journalText(end.Message), journalText(other.Message)
+	end.Message, other.Message = text.StorableReplacement(end.Message), text.StorableReplacement(other.Message)
 	return p.Phase == o.Phase && ended == otherEnded && end == other
 }
 

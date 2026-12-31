@@ -301,7 +301,12 @@ func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 			return err
 		}
 	}
-	j.events = append(j.events, keptAsTheStoreKeepsIt(e))
+	kept, err := journaled(e)
+	if err != nil {
+		j.mu.Unlock()
+		return err
+	}
+	j.events = append(j.events, kept)
 	after := j.afterAppend
 	j.mu.Unlock()
 	if after != nil {
@@ -310,17 +315,14 @@ func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 	return nil
 }
 
-func keptAsTheStoreKeepsIt(e BuildEvent) BuildEvent {
-	if e.Pod == nil {
-		return e
+func journaled(e BuildEvent) (BuildEvent, error) {
+	payload, err := json.Marshal(e)
+	if err != nil {
+		return BuildEvent{}, err
 	}
-	pod := *e.Pod
-	pod.Ended = slices.Clone(pod.Ended)
-	for i := range pod.Ended {
-		pod.Ended[i].Message = strings.ReplaceAll(pod.Ended[i].Message, "\x00", "\uFFFD")
-	}
-	e.Pod = &pod
-	return e
+	var kept BuildEvent
+	err = json.Unmarshal(payload, &kept)
+	return kept, err
 }
 
 func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error) {
@@ -629,8 +631,12 @@ func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, e
 		}
 	}
 	e.Kind = BuildEvidence
-	j.events = append(j.events, e)
-	return *e.Cause, nil
+	kept, err := journaled(e)
+	if err != nil {
+		return Cause{}, err
+	}
+	j.events = append(j.events, kept)
+	return *kept.Cause, nil
 }
 
 func (j *memJournal) kinds(kind string) []BuildEvent {
