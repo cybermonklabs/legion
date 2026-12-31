@@ -327,7 +327,6 @@ func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
 		"GET /api/v2/priorities",
 		"GET /api/v2/related-check-stats",
 		"GET /api/v2/search-records: the newest page below a position",
-		"GET /api/v2/search-results: several projects within a window",
 	)
 }
 
