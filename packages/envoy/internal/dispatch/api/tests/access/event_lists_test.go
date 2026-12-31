@@ -27,7 +27,7 @@ import (
 
 type plantedEvent struct {
 	name, project, issue, document string
-	kind                           string
+	kind, maker                    string
 	actor, payload                 map[string]any
 	id                             int64
 	seq                            int
@@ -68,11 +68,12 @@ func plantMessage(t *testing.T, f *testserver.SightFixture, author, target strin
 
 type eventReader struct {
 	name    string
+	marks   string
 	request func(path string) *http.Request
 }
 
 func personReader(t *testing.T, login string) eventReader {
-	return eventReader{name: login, request: func(path string) *http.Request {
+	return eventReader{name: login, marks: login, request: func(path string) *http.Request {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		for name, values := range apitest.AsUser(login) {
 			request.Header[name] = values
@@ -98,9 +99,13 @@ func tokenReaderOf(t *testing.T, f *testserver.SightFixture, person string, form
 	token := "an agent of " + person + " with a token of the form " + answer.ProjectScope + " on " + project
 	answer.Session, answer.Person, answer.Projects = uuid.NewString(), person, []string{project}
 	f.Rig.Broker.Says(token, answer)
-	return eventReader{name: token, request: func(path string) *http.Request {
+	reader := eventReader{name: token, request: func(path string) *http.Request {
 		return caller.Presenting(t, http.MethodGet, path, token, nil)
 	}}
+	if answer.ProjectScope == ciphertoken.ProjectScopePerson {
+		reader.marks = person
+	}
+	return reader
 }
 
 func sharedTokenReader(t *testing.T) eventReader {
@@ -149,13 +154,16 @@ func eventRows(t *testing.T, f *testserver.SightFixture, path string, reader eve
 // an agent of it. A full member who once wrote in the project and is no longer on its list gets none of the hidden ones and each of
 // the visible ones, and the pages of the list count only what that member gets. The same holds for an agent of a
 // member who is on the list, whose token names only another project, whether the token was issued for that person or for one project,
-// for an agent of the outsider whose token names the hidden project itself, and for a program with the shared token.
+// for an agent of the outsider whose token names the hidden project itself, and for a program with the shared token. A person's own
+// mark on a hidden agent is the exception: that person gets it, and so does an agent of theirs whose token holds the person's scope.
 // Controls: that member gets every event, so does an agent of theirs with either token on the project itself, and so do the others
 // once the project is public.
 func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
+	const seen = "session-in-seen-0001"
 	apitest.SeedExec(t, f.Rig.Database, "tie the hidden agent to its owner", `insert into session_owners (session_id, login) values ($1, $2)`, f.HiddenSession, apitest.SightControl)
+	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, f.Seen.Key)
 	after := apitest.EventHead(t, f.Rig.Database)
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", f.Hidden.Key)
 	wrote := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues/"+f.Hidden.Issue+"/comments", map[string]any{"body": "Words of a former member"}, apitest.SightOutsider)
@@ -179,7 +187,10 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 		{name: "a conversation with a hidden agent", kind: "message.created", payload: map[string]any{"id": plantMessage(t, f, "person:alice", "session:"+f.HiddenSession)}},
 		{name: "an event that reached no holder of a role", issue: f.Seen.Issue, kind: model.RoleUndeliveredEventType, payload: map[string]any{contracts.UndeliveredProjectsField: []string{f.Hidden.Key}}},
 		{name: "a conversation with a hidden agent that is kept as a comment", kind: "comment.created",
-			payload: map[string]any{"id": plantMessage(t, f, "person:alice", "session:"+f.HiddenSession)}},
+			payload: map[string]any{"id": uuid.NewString(), "direct_session_id": f.HiddenSession}},
+		{name: "another person's mark on a hidden agent", kind: "user_agent_state.updated", payload: map[string]any{"session_id": f.HiddenSession, "login": "alice"}},
+		{name: "the outsider's own mark on a hidden agent", kind: "user_agent_state.updated", maker: apitest.SightOutsider,
+			payload: map[string]any{"session_id": f.HiddenSession, "login": apitest.SightOutsider}},
 		{name: "an event that nothing places", kind: "access_group.changed"},
 	}
 	visible := []plantedEvent{
@@ -189,7 +200,8 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 		{name: "a visible child", issue: f.Seen.Issue, kind: contracts.DispatchChildEventTypes()[0], payload: map[string]any{child: f.SeenWaiting}},
 		{name: "a result of the visible issue", issue: f.Seen.Issue, kind: "result.recorded", payload: map[string]any{second: f.Seen.Issue}},
 		{name: "a priority of the deployment", kind: "priority.updated"},
-		{name: "a person's mark on a hidden agent", kind: "user_agent_state.updated", payload: map[string]any{"session_id": f.HiddenSession, "login": apitest.SightOutsider}},
+		{name: "a person's mark on a visible agent", kind: "user_agent_state.updated", payload: map[string]any{"session_id": seen, "login": "alice"}},
+		{name: "a conversation with a visible agent that is kept as a comment", kind: "comment.created", payload: map[string]any{"id": uuid.NewString(), "direct_session_id": seen}},
 	}
 	planted := slices.Concat(hidden, visible)
 	for index := range planted {
@@ -208,8 +220,9 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 			t.Errorf("%s as %s holds what the outsider wrote in the project: %t, want %t", path, reader.name, words, sees)
 		}
 		for _, event := range hidden {
-			if _, held := rows[event.id]; held != sees {
-				t.Errorf("%s as %s holds %s (%s): %t, want %t", path, reader.name, event.name, event.kind, held, sees)
+			want := sees || event.maker != "" && event.maker == reader.marks
+			if _, held := rows[event.id]; held != want {
+				t.Errorf("%s as %s holds %s (%s): %t, want %t", path, reader.name, event.name, event.kind, held, want)
 			}
 		}
 		for _, event := range visible {
