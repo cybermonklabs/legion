@@ -64,11 +64,11 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	var err error
 	switch kind {
 	case natsgrant.KindDispatch:
-		grant = natsgrant.FamilyDeny(natsgrant.Dispatch(rigDispatch), natsgrant.FamilyGrantListener)
+		grant = natsgrant.FamilyDeny(natsgrant.Dispatch(rigDispatch, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 	case natsgrant.KindListener:
-		grant = natsgrant.FamilyDeny(natsgrant.Listener(rigListener), natsgrant.FamilyGrantListener)
+		grant = natsgrant.FamilyDeny(natsgrant.Listener(rigListener, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 	case natsgrant.KindWebhookListener:
-		grant = natsgrant.FamilyDeny(natsgrant.WebhookListener(rigWebhook), natsgrant.FamilyGrantListener)
+		grant = natsgrant.FamilyDeny(natsgrant.WebhookListener(rigWebhook, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 	case natsgrant.KindDaemon:
 		grant = natsgrant.Daemon()
 	case natsgrant.KindMeasure:
