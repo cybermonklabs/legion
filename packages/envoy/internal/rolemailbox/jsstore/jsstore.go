@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 )
@@ -88,7 +87,7 @@ func (s *Store) send(ctx context.Context, msg *nats.Msg) (answer, error) {
 	}
 	if a.Error != nil {
 		if api, asked := strings.CutPrefix(msg.Subject, jsAPI); asked {
-			eventline.APIError("Store.send", strings.TrimSuffix(api, "."+s.stream), a.Error)
+			_ = api
 		}
 		return answer{}, fmt.Errorf("%w: %s: %w", meaning(a.Error), msg.Subject, a.Error)
 	}

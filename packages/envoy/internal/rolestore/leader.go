@@ -9,17 +9,16 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
+	leaderTry  = time.Second
 	storeLimit = 5 * time.Second
-	leaderTry  = storeLimit / 4
 )
 
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(bus.ShareLeaderAsks(ctx), storeLimit)
+	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
 	return bus.AskLeader(ctx, func(ctx context.Context) (T, error) { return untilAnswered(ctx, ask) })
 }
@@ -58,7 +57,6 @@ func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.
 			return jetstream.StreamInfo{}, err
 		}
 		if answer.Error != nil {
-			eventline.APIError("streamInfo", "STREAM.INFO", answer.Error)
 			return jetstream.StreamInfo{}, answer.Error
 		}
 		return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
