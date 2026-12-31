@@ -16,22 +16,25 @@ import {
   capAgentStreamText,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
+import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { followRollout } from "../src/codex/codex-history"
+import { CodexRollout, followRollout } from "../src/codex/codex-history"
 import {
   type CodexInboxItem,
   inboxContext,
+  NO_DELIVERIES,
   putInbox,
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexRowDrawing } from "../src/codex/codex-rows"
 import { CODEX_CALLS_KEPT } from "../src/codex/codex-tool-kinds"
-import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import { type TranscriptFollower, transcriptReader } from "../src/codex/codex-transcript"
 import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 import { withoutToolFields } from "./codex-tool-fields"
@@ -693,6 +696,52 @@ test("a result drawn again counts the later results from its last draw, not its 
   } finally {
     await host.stop()
   }
+})
+
+test("a result drawn again keeps its first timestamp in the rollout's list, whatever timestamp the new row carries, so the live view's kept walk answers as a fresh walk", () => {
+  const rollout = new CodexRollout(
+    "rollout.jsonl",
+    NO_DELIVERIES,
+    () => undefined,
+    async () => undefined,
+  )
+  const publisher = new AgentStreamPublisher({
+    now: () => NOW,
+    publish: () => undefined,
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+  })
+  publisher.attachHistory(SESSION, rollout)
+  publisher.noteViewer()
+  const drawnAt: number[] = []
+  const drawing = codexRowDrawing((drawnRow, source, place) => {
+    const row =
+      place === undefined
+        ? drawnRow
+        : { ...drawnRow, message: { ...drawnRow.message, timestamp: place + 0.5 } }
+    const position = place === undefined ? undefined : { at: place }
+    const subject = agentStreamFramesSubject(SESSION)
+    if (!publisher.record(subject, row.message, false, row.dispatchMessageId, position)) return
+    if (row.message["toolCallId"] === "background") drawnAt.push(row.message.timestamp)
+    rollout.drawn(row, source)
+  })
+  const read = transcriptReader()
+  const encoder = new TextEncoder()
+  let start = 0
+  for (const line of backgroundCommand(3, true)) {
+    const body = encoder.encode(line)
+    const events = read(line)
+    const where = rollout.line({ body, file: { dev: 1, ino: 1 }, start }, events)
+    start += body.length + 1
+    for (const event of events) drawing.event(event, where)
+    const check = publisher.coverageForTests()
+    if (check === undefined) throw new Error("the rollout was not attached")
+    expect(new Map(check.kept.walk)).toEqual(new Map(check.fresh.walk))
+    expect(check.kept.held).toEqual(check.fresh.held)
+  }
+  const [first = Number.NaN, ...again] = drawnAt
+  expect(again).toEqual([first + 0.5, first + 0.5])
+  const entry = rollout.read()?.messages.find(({ toolCallId }) => toolCallId === "background")
+  expect(entry?.timestamp).toBe(first)
 })
 
 test("a result longer than a frame shows is cut the same way when its failure comes later, live and on a page of earlier turns", async () => {

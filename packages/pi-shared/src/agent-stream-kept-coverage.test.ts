@@ -233,6 +233,20 @@ test.each([
         },
       ],
       [
+        3,
+        "redraw in place",
+        () => {
+          const index = pick(messages.length);
+          const drawn = messages[index];
+          if (typeof drawn !== "object" || drawn === null) return;
+          const text = `redrawn ${serial++}`;
+          const content = "content" in drawn && Array.isArray(drawn.content);
+          const redrawn = { ...drawn, content: content ? [{ text, type: "text" }] : text };
+          messages[index] = redrawn;
+          commit(redrawn);
+        },
+      ],
+      [
         2,
         "branch and restore",
         () => {
