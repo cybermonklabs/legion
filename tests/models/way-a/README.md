@@ -144,7 +144,8 @@ Files that end in `_test.qnt` hold scripted runs, and files that end in `_checks
 
 All of them come from one source file, cut by the names of its modules.
 Four test files also hold a run of their own, which [Planted faults](#planted-faults) names: `way_a_gap_1_test.qnt`, `way_a_gap_3_test.qnt`, `way_a_gap_4_test.qnt` and `way_a_writes_5_test.qnt`.
-[`parts.json`](parts.json) records the SHA-256 of that source and of each file that came from it.
+`way_a_stays.qnt` and `way_a_stays_test.qnt` hold more than the source: a new cut from it would take away their numbered gaps, the copy whose answer is lost, and `NoRepeatInStay`.
+[`parts.json`](parts.json) records the SHA-256 of that source, and of each file as it is here.
 
 ## Models
 
@@ -244,7 +245,10 @@ Not covered:
 
 ## Planted faults
 
-Each fault changes one rule of the form, and three change a second one: `handover-only` and `link-before-dead` also take away the word at the sign-in, and `noindex-readable` also takes upstream nats-server's answer, which is 0 where the index is lost.
+Each fault changes one rule of the form.
+Some change a second rule too, where that one alone would cover what the first leaves.
+Among them, `handover-only` and `link-before-dead` also take away the word at the sign-in, `no-tail-read` also leaves out rule B, and `list-not-kept` also counts a list that is written again by its own number.
+`noindex-readable` also takes upstream nats-server's answer, which is 0 where the index is lost.
 The script of `handover-only` ends at its property only with both changes.
 Its patch in [`faults/`](faults) sets `FAULT`.
 The manifest names the scripted runs that end with the broken property, or leaves the fault to the model's search.
