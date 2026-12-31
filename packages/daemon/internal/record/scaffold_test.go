@@ -96,7 +96,7 @@ func written(t *testing.T, got *Issue) *Issue {
 		t.Fatalf("issue %s reads back with the merge %+v, want none: PutStanding writes none", got.Key, got.Merge)
 	}
 	bare := *got
-	bare.MovedAt, bare.TreeGeneration = time.Time{}, 0
+	bare.MovedAt, bare.TreeGeneration, bare.RowVersion = time.Time{}, 0, 0
 	bare.CloseWait = nil
 	return &bare
 }

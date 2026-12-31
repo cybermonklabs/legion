@@ -227,6 +227,22 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		}
 	})
 
+	t.Run("refused before its commit", func(t *testing.T) {
+		claim, tokens := claimed(t, "refused")
+		ctx, cancel := context.WithCancel(t.Context())
+		refusal := errors.New("the sign-in ended")
+		err := connections.CompleteLink(WithBeforeWriteCommit(ctx, func(context.Context, pgx.Tx) error {
+			cancel()
+			return refusal
+		}), claim, user, tokens, nil)
+		if !errors.Is(err, refusal) || errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
+			t.Fatalf("a completion refused before its COMMIT, whose outcome no read can settle: %v, want the refusal alone", err)
+		}
+		if held := holding(t, claim.Principal); held != "unlinked" {
+			t.Fatalf("the connection after a refused completion: %q, want unlinked", held)
+		}
+	})
+
 	t.Run("unsent", func(t *testing.T) {
 		principal, _, err := complete(t, "unsent", commitfaulttest.Unsent, t.Context())
 		if err == nil || errors.Is(err, ErrGitHubLinkOutcomeUnknown) {

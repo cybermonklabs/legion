@@ -509,8 +509,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // it, so a read answered before stopped fell while this process still published, one answered
 // after stopped_by fell after it had stopped, and one in between is left undecided rather than
 // decided wrongly. The start of the turn already has its two bounds: started, read before the
-// store of the hold, is at or before the real start, and the took line's own time plus the
-// millisecond slog's text handler truncates it to is after it.
+// store of the hold, is at or before the real start, and the took line's own time is after it.
 //
 // Each bound is the earlier of the hold's deadline and one of the two clock reads taken around
 // the store of nil below, because neither the deadline nor a clock read alone is right on every
@@ -552,10 +551,8 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // started is read before o.hold.Store(hold) for the same reason from the other end: the
 // attribute is then at or before the moment Publishing() turned true, so a health read that
 // answered "not publishing" and fell before started agrees with the log, and one after it is a
-// real disagreement. It is logged as an RFC3339Nano string, as stopped and stopped_by are,
-// because slog's text handler writes a time.Time to the millisecond; the line's own time is
-// truncated the same way, and the log call comes after the store, so without the attribute a
-// reader cannot date the start to better than a millisecond plus whatever ran in between.
+// real disagreement. The line's own time cannot stand in for it: the log call comes after the
+// store, so a reader could not date the start to better than whatever ran in between.
 //
 // Rows wait on these messages' words (tookHold, releasedHold and lostHold in
 // cmd/dispatch/multiprocess_test.go), so a change to them is a change to those rows too.
