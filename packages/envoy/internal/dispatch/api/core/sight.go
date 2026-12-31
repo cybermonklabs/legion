@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -187,43 +188,39 @@ func seenIssueKeysOf(ctx context.Context, q store.Queryer, viewer model.Viewer, 
 	return seen, nil
 }
 
-func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
-	viewer, held := ViewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) {
-		return true, nil
+// LegionWaitsSeen reads which of the questions and documents that waits name the reader sees. The function that it
+// answers says of one of waits whether they see the question and the document that it names.
+func LegionWaitsSeen(ctx context.Context, q store.Queryer, reader model.Viewer, waits []*legion.WaitDetail) (func(*legion.WaitDetail) bool, error) {
+	var asks, documents []string
+	for _, wait := range waits {
+		if wait.Ask != "" {
+			asks = append(asks, wait.Ask)
+		}
+		if wait.ArtifactID != "" {
+			documents = append(documents, wait.ArtifactID)
+		}
 	}
-	defer AuthTimeOf(ctx).Span()()
-	var sees bool
-	err := q.QueryRow(ctx, `select a.sees from `+askrows.Sight("$2")+` a where a.id::text = $1`,
-		id, access.VisibilityArgument(viewer)).Scan(&sees)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+	seen := map[string]bool{"": true}
+	if len(asks)+len(documents) != 0 {
+		defer AuthTimeOf(ctx).Span()()
+		rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id)
+				join `+askrows.Sight("$3")+` a on a.id = `+store.CastableUUID("named.id")+` where a.sees
+			union all
+			select named.id from unnest($2::text[]) named(id)
+				join artifacts a on a.id = `+store.CastableUUID("named.id")+` where `+access.DocumentClause("a", "$3"),
+			asks, documents, access.VisibilityArgument(reader))
+		if err != nil {
+			return nil, fmt.Errorf("read which asks and documents the caller sees: %w", err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("read which asks and documents the caller sees: %w", err)
+		}
+		for _, id := range found {
+			seen[id] = true
+		}
 	}
-	if err != nil {
-		return false, fmt.Errorf("read whether the caller sees the ask %s: %w", id, err)
-	}
-	return sees, nil
-}
-
-func AsksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, ids []string) (map[string]bool, error) {
-	seen := make(map[string]bool, len(ids))
-	if len(ids) == 0 {
-		return seen, nil
-	}
-	defer AuthTimeOf(ctx).Span()()
-	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join `+askrows.Sight("$2")+` a on a.id = `+store.CastableUUID("named.id")+`
-		where a.sees`, ids, access.VisibilityArgument(reader))
-	if err != nil {
-		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
-	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
-	}
-	for _, id := range found {
-		seen[id] = true
-	}
-	return seen, nil
+	return func(wait *legion.WaitDetail) bool { return seen[wait.Ask] && seen[wait.ArtifactID] }, nil
 }
 
 func SeenIssues(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
