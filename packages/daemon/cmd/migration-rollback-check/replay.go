@@ -235,7 +235,7 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	baseline, baselineErr := runReplayTests(out, tree, overlay, binary, "", pending)
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
 	migrated, migratedErr := runReplayTests(out, tree, overlay, binary, migrationsDir, pending)
-	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated, files))
+	return errors.Join(baselineErr, migratedErr, compareReplayFiles(out, release, baseline, migrated, files))
 }
 
 func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir string, pending int) (replaySuite, error) {
@@ -798,7 +798,11 @@ func replayTestFiles(tree string) (map[string]string, error) {
 	return files, nil
 }
 
-func compareReplay(out io.Writer, release string, baseline, migrated replaySuite, files map[string]string) error {
+func compareReplay(out io.Writer, release string, baseline, migrated replaySuite) error {
+	return compareReplayFiles(out, release, baseline, migrated, nil)
+}
+
+func compareReplayFiles(out io.Writer, release string, baseline, migrated replaySuite, files map[string]string) error {
 	fmt.Fprintf(out, "%s not covered: asserts no newer migration exists\n", exactCatalogTest)
 	fmt.Fprintf(out, "%s not covered: exact catalog-equivalence assertion\nThe private database is upgraded only through the old catalog, so it lacks candidate columns and migration versions.\n", catalogEquivalenceTest)
 	var problems []error
