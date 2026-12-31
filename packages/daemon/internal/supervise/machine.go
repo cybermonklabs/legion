@@ -1916,6 +1916,7 @@ func (m *Machine) unlock() {
 		m.settleRefusal(m.worker())
 	}
 	m.armWindowEnd()
+	m.armPauseOwedRetry()
 	m.armRestoredResult()
 	m.endRefreshLane()
 	m.endPodPark()
