@@ -764,6 +764,33 @@ func expiryWideTopics(count int) []string {
 	return topics
 }
 
+func (r *expiryRig) comeBackUntilItsConsumerIsMade(t *testing.T, back expiryReturn) expiryAnswer {
+	t.Helper()
+	body := r.registration(t, back)
+	return testwait.Until(t, "a registration of "+r.sessionID+" to be answered with its consumer made", func() (expiryAnswer, bool) {
+		recorder := r.send(t, body)
+		if recorder.Code == http.StatusServiceUnavailable {
+			return expiryAnswer{raw: recorder.Body.String()}, false
+		}
+		answer := expiryAnswerOf(t, recorder)
+		if creating := r.deps.consumers.inFlight(r.sessionID); creating != nil {
+			testwait.Receive(t, "the create of the consumer of "+r.sessionID+" to end", creating.done)
+			return answer, false
+		}
+		return answer, r.deps.consumers.keptStart(r.sessionID).start == 0
+	})
+}
+
+func (r *expiryRig) joinUntilItsConsumerIsMade(t *testing.T, sessionID string, topics ...string) {
+	t.Helper()
+	r.sessionID = sessionID
+	answer := r.comeBackUntilItsConsumerIsMade(t, expiryReturn{topics: topics})
+	if answer.start == 0 {
+		t.Fatalf("the registration's answer names no consumer start: %s", answer.raw)
+	}
+	r.resume = answer.start - 1
+}
+
 func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
 	t.Parallel()
 	const wide, other, otherTopic = "ses_expiry_wide", "ses_expiry_beside_wide", "notifications.team.expiry-beside-wide"
@@ -777,7 +804,7 @@ func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
 			rig.join(t, other, otherTopic)
 			rig.leave(t)
 			topics := expiryWideTopics(row.topics)
-			rig.join(t, wide, topics...)
+			rig.joinUntilItsConsumerIsMade(t, wide, topics...)
 			first := rig.store(t, topics[0])
 			if err := rig.walkAt(ctx, rig.aged(t, walkedAge)); err != nil {
 				t.Fatalf("the walk past the first message: %v", err)
@@ -807,7 +834,7 @@ func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
 	}
 }
 
-func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.T) {
+func TestASessionWithManyTopicsIsToldOfItsLossOnceItsConsumerIsMade(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		topics    int
@@ -816,7 +843,7 @@ func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.
 		t.Run(fmt.Sprintf("%d topics at %s", row.topics, row.roundTrip), func(t *testing.T) {
 			rig, proxy := expiryWideRig(t)
 			topics := expiryWideTopics(row.topics)
-			rig.join(t, "ses_expiry_wide", topics...)
+			rig.joinUntilItsConsumerIsMade(t, "ses_expiry_wide", topics...)
 			rig.leave(t)
 			lost := rig.store(t, topics[0])
 			if err := rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
@@ -825,7 +852,8 @@ func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.
 			rig.ageOut(t, lost)
 			rig.storeBeside(t)
 			proxy.SetLatency(row.roundTrip)
-			rig.requireLoss(t, "at the first registration after the loss", expiryReturn{topics: topics, resume: &rig.resume}, lost)
+			back := expiryReturn{topics: topics, resume: &rig.resume, confirms: true}
+			rig.requireLossIn(t, "at the first answer with its consumer made", rig.comeBackUntilItsConsumerIsMade(t, back), lost)
 			proxy.SetLatency(0)
 		})
 	}
