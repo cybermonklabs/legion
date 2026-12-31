@@ -307,6 +307,7 @@ export function IssueMarginPanel({
   const pullRequests = (issue.external_links ?? []).filter((link) => link.kind === "github_pr");
   const otherLinks = (issue.external_links ?? []).filter((link) => link.kind !== "github_pr");
   const labels = issue.labels ?? [];
+  const removeLabelsOnly = isClosed && issue.status === "done";
   const advances = issue.advances ?? [];
   const artifacts = issue.artifacts ?? [];
   const componentChips = componentChipIds(issue.components).length;
@@ -355,12 +356,14 @@ export function IssueMarginPanel({
           {labels.length === 0 ? none : null}
           <IssueLabels
             chip="details"
-            disabled={isClosed}
+            disabled={isClosed && !removeLabelsOnly}
             externalLinks={issue.external_links ?? []}
             issueKey={issue.key}
+            key={removeLabelsOnly ? "remove-only" : "normal"}
             labels={labels}
             onSave={(next) => writes.labels.mutateAsync({ issueKey: issue.key, labels: next })}
             project={issue.project}
+            removeOnly={removeLabelsOnly}
             saving={writes.labels.isPending}
             variant="rail"
           />
@@ -379,7 +382,13 @@ export function IssueMarginPanel({
           </Row>
         )}
         {}
-        <Row glyph="↑" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
+        <Row
+          clearsPresses
+          glyph="↑"
+          label={PROPERTY_LABELS.parent}
+          row="parent"
+          valueRef={parentValue}
+        >
           {isClosed || editingField === "parent" ? null : (
             <PageButton
               onClick={() => onEditingField("parent")}
@@ -529,10 +538,16 @@ export function IssueMarginPanel({
             ) : null}
           </Row>
         )}
-        <Row glyph={FLAG} label={PROPERTY_LABELS.claim}>
+        <Row clearsPresses glyph={FLAG} label={PROPERTY_LABELS.claim}>
           <IssueClaimControl issue={issue} writes={writes} />
         </Row>
-        <Row glyph="→" label={PROPERTY_LABELS.route} row="route" valueRef={routeValue}>
+        <Row
+          clearsPresses
+          glyph="→"
+          label={PROPERTY_LABELS.route}
+          row="route"
+          valueRef={routeValue}
+        >
           <IssueRouteControl
             controlRef={routeControl}
             editing={editingField === "route"}

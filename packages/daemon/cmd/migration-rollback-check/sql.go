@@ -33,6 +33,12 @@ type columnChange struct {
 	column   column
 	renameTo string
 	risk     string
+	finding  string
+}
+
+type statementRefusal struct {
+	finding string
+	err     error
 }
 
 type indexCheck struct {
@@ -118,7 +124,9 @@ func classifyMigration(sql string) (migration, error) {
 		}
 		text := strings.TrimSpace(sql[start:end])
 		if refusal != nil {
-			problems = append(problems, fmt.Errorf("%w: %s", refusal, text))
+			problem := fmt.Errorf("%w: %s", refusal, text)
+			problems = append(problems, problem)
+			result.refusals = append(result.refusals, statementRefusal{finding: triggerFinding(stmt), err: problem})
 		}
 		for _, index := range part.indexes {
 			index.SQL = text
@@ -127,6 +135,14 @@ func classifyMigration(sql string) (migration, error) {
 		}
 	}
 	return result, errors.Join(problems...)
+}
+
+func triggerFinding(stmt *pgquery.Node) string {
+	trigger := stmt.GetCreateTrigStmt()
+	if trigger == nil {
+		return ""
+	}
+	return fmt.Sprintf("CREATE TRIGGER %s ON %s", trigger.GetTrigname(), column{relation: tableOf(trigger.GetRelation())})
 }
 
 func classifyStatement(node *pgquery.Node) (migration, error) {
@@ -245,7 +261,12 @@ func classifyCreatedTable(create *pgquery.CreateStmt) ([]columnChange, bool) {
 		}
 		parent := column{relation: tableOf(constraint.GetPktable())}
 		if parent != table {
-			changes = append(changes, columnChange{column: parent, risk: fmt.Sprintf("%s adds a FOREIGN KEY referencing %s", table, parent)})
+			var columns []string
+			for _, attribute := range constraint.GetPkAttrs() {
+				columns = append(columns, attribute.GetString_().GetSval())
+			}
+			changes = append(changes, columnChange{column: parent, risk: fmt.Sprintf("%s adds a FOREIGN KEY referencing %s", table, parent),
+				finding: fmt.Sprintf("FOREIGN KEY %s REFERENCES %s (%s)", table, parent, strings.Join(columns, ", "))})
 		}
 	})
 	return changes, true

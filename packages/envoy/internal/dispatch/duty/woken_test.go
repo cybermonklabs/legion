@@ -188,6 +188,72 @@ func TestADueTimeAPassReturnsFiresOnce(t *testing.T) {
 	})
 }
 
+type retimedClock struct {
+	*clocktest.Fake
+	retimeTo atomic.Pointer[time.Time]
+}
+
+func (c *retimedClock) NewTimer(d time.Duration) clock.Timer {
+	return retimedTimer{Timer: c.Fake.NewTimer(d), clock: c}
+}
+
+func (c *retimedClock) NewTimerAt(at time.Time) clock.Timer {
+	return retimedTimer{Timer: c.Fake.NewTimerAt(at), clock: c}
+}
+
+func (c *retimedClock) retime() {
+	if to := c.retimeTo.Swap(nil); to != nil {
+		c.Set(*to)
+	}
+}
+
+type retimedTimer struct {
+	clock.Timer
+	clock *retimedClock
+}
+
+func (t retimedTimer) Reset(d time.Duration) bool {
+	t.clock.retime()
+	return t.Timer.Reset(d)
+}
+
+func (t retimedTimer) ResetAt(at time.Time) bool {
+	t.clock.retime()
+	return t.Timer.ResetAt(at)
+}
+
+func TestAClockMovedAsTheLoopSetsItsTimerStillRunsTheOwedPass(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		booted := time.Now()
+		due := booted.Add(time.Hour)
+		c := &retimedClock{Fake: clocktest.New(booted)}
+		wake := make(chan struct{}, 1)
+		var passes []time.Duration
+		cancel, done := runLoop(duty.WokenLoop{
+			Clock:  c,
+			Wake:   wake,
+			MinGap: 5 * time.Second,
+			Pass: func(context.Context) time.Time {
+				passes = append(passes, c.Now().Sub(booted))
+				if len(passes) == 1 {
+					return due
+				}
+				return time.Time{}
+			},
+		}, noLease(t))
+		synctest.Wait()
+
+		c.retimeTo.Store(&due)
+		signal(wake)
+		synctest.Wait()
+		stop(t, "WokenLoop", cancel, done)
+		if want := []time.Duration{0, time.Hour}; !slices.Equal(passes, want) {
+			t.Fatalf("passes started at %v after boot, want %v: the clock moved to %v as the loop set its timer for 5s", passes, want, time.Hour)
+		}
+	})
+}
+
 // Each pass's due time replaces the one before: a pass woken before the first due time that
 // returns a later one moves the timer there, and nothing fires at the first.
 func TestALaterPassesDueTimeReplacesTheEarlierOne(t *testing.T) {

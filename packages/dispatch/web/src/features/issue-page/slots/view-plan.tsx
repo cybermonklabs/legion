@@ -19,7 +19,7 @@ import { StepHistory, TaskSection } from "../../steps/StepsTab";
 import { useStepsCatchUp } from "../../steps/steps-catch-up";
 import { useAddressTarget } from "../address-target";
 import { drawnLine, firstLineOf } from "../first-line";
-import { useOutlineEditing } from "../IssuePresetPanels";
+import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
 import { landOnRow } from "../IssueTree";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
@@ -199,8 +199,7 @@ export function ViewPlanSlot({
                   key={node.id}
                   label="Steps and runs"
                   replaced={id === task && otherTask !== undefined}
-                  taskId={id}
-                  taskLine={drawnLine(firstLineOf(nodeWords(node))) || id}
+                  task={{ id, words: drawnLine(firstLineOf(nodeWords(node))) || id }}
                 >
                   <AddressedRuns acts={acts} arrival={addressed ? arrival : undefined}>
                     <TaskSection task={rows ?? { needs: null, planned: [], rows: [], task: id }} />
@@ -243,7 +242,7 @@ export function ViewPlanSlot({
           }}
         </PlanFilterBody>
       </div>
-      {panels}
+      <IssuePresetPanels {...panels} />
     </NoTooltips>
   );
 }
@@ -253,15 +252,13 @@ function RunDetails({
   children,
   label,
   replaced,
-  taskId,
-  taskLine,
+  task,
 }: {
   arrival: string | undefined;
   children: ReactNode;
   label: string;
   replaced: boolean;
-  taskId?: string;
-  taskLine?: string;
+  task?: { id: string; words: string };
 }): ReactNode {
   const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(
     arrival === undefined ? null : "address"
@@ -274,7 +271,7 @@ function RunDetails({
   return (
     <details
       className="min-w-0 space-y-2"
-      data-plan-task={taskId}
+      data-plan-task={task?.id}
       onToggle={({ currentTarget }) => {
         if (currentTarget.open) {
           setOpenedBy((source) => source ?? (arrival === undefined ? "reader" : "address"));
@@ -285,11 +282,11 @@ function RunDetails({
       open={open}
     >
       <summary className="w-fit cursor-pointer break-words text-sm font-medium">
-        {taskLine === undefined ? (
+        {task === undefined ? (
           label
         ) : (
           <>
-            <span>{label}</span> · {taskLine}
+            <span>{label}</span> · {task.words}
           </>
         )}
       </summary>
