@@ -58,6 +58,7 @@ import { issueKeyPattern } from "../../refs/page-routes";
 import { PlainText } from "../../refs/plain-text";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlock } from "../blocks/AnswerBlock";
+import { type ApprovalMode, MODE_LABELS } from "../RunControls";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
 import { type Editor, rowEditors } from "./plan-edits";
@@ -88,6 +89,7 @@ import {
   type Part,
   partsText,
   planCount,
+  planTitle,
   type RowBody,
   type RowEdits,
   type RowView,
@@ -1275,6 +1277,49 @@ function PlanFoot({
   );
 }
 
+function sameWords(one: string, other: string): boolean {
+  const plain = (words: string) =>
+    words
+      .replace(/[.!?]+$/u, "")
+      .trim()
+      .toLowerCase();
+  return plain(one) === plain(other);
+}
+
+function approvalsTrigger(from: HTMLElement | null): HTMLElement | null {
+  for (let node = from?.parentElement ?? null; node !== null; node = node.parentElement) {
+    const found = node.querySelector<HTMLElement>("[data-run-mode] button");
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+function ApprovalLink({ mode }: { readonly mode: ApprovalMode }): ReactNode {
+  const place = useRef<HTMLSpanElement>(null);
+  const [reachable, setReachable] = useState(false);
+  useLayoutEffect(() => {
+    const found = approvalsTrigger(place.current) !== null;
+    setReachable((was) => (was === found ? was : found));
+  });
+  const words = `Approval: ${MODE_LABELS[mode]}`;
+  return (
+    <span className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`} data-plan-mode="" ref={place}>
+      {reachable ? (
+        <button
+          className="cursor-pointer hover:underline"
+          onClick={() => approvalsTrigger(place.current)?.click()}
+          type="button"
+        >
+          {words}
+          <span aria-hidden="true"> ›</span>
+        </button>
+      ) : (
+        words
+      )}
+    </span>
+  );
+}
+
 export function PlanList({
   model,
   now = false,
@@ -1314,18 +1359,20 @@ export function PlanList({
     }
   };
   const { asked, made } = madeCounts(rows);
+  const reviewing = model.phase === "review";
+  const title = planTitle(rows);
+  const summary = plan.summary.trim();
+  const summaryShown = reviewing && summary !== "" && !sameWords(summary, title);
   const header =
-    model.phase === "review"
-      ? "Plan"
-      : model.undo !== undefined
-        ? UNDO_HEADERS[undoStateOf(rows, plan, model.undo)]
-        : model.phase === "rejected" || plan.state === "rejected"
-          ? "Plan · rejected"
-          : model.phase === "landing"
-            ? model.waitsForChanges
-              ? "Plan · approved · waiting"
-              : "Plan · approved · making the changes"
-            : "Plan · approved";
+    model.undo !== undefined
+      ? UNDO_HEADERS[undoStateOf(rows, plan, model.undo)]
+      : model.phase === "rejected" || plan.state === "rejected"
+        ? "Plan · rejected"
+        : model.phase === "landing"
+          ? model.waitsForChanges
+            ? "Plan · approved · waiting"
+            : "Plan · approved · making the changes"
+          : "Plan · approved";
   return (
     <section
       aria-label="Plan"
@@ -1333,16 +1380,36 @@ export function PlanList({
       data-plan-now={now ? `${plan.plan}:${plan.version}` : undefined}
       onKeyDown={onKeyDown}
     >
-      <header
-        className={`flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-t-md border-b px-3 py-2 text-xs ${borderDefault} ${surfaceMutedBg}`}
-      >
-        <span className={`font-semibold ${textSecondaryOnSurface}`}>{header}</span>
-        <span className={textMutedOnSurfaceMuted}>
-          {model.phase === "landing" && !model.waitsForChanges
-            ? `${made} of ${asked} made`
-            : planCount(rows)}
-        </span>
-      </header>
+      {reviewing ? (
+        <header className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 pt-3 pb-2">
+          <span
+            className={`min-w-0 text-sm font-semibold ${textPrimaryOnSurface}`}
+            data-plan-title=""
+          >
+            {title}
+          </span>
+          <ApprovalLink mode={plan.mode} />
+        </header>
+      ) : (
+        <header
+          className={`flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-t-md border-b px-3 py-2 text-xs ${borderDefault} ${surfaceMutedBg}`}
+        >
+          <span className={`font-semibold ${textSecondaryOnSurface}`}>{header}</span>
+          <span className={textMutedOnSurfaceMuted}>
+            {model.phase === "landing" && !model.waitsForChanges
+              ? `${made} of ${asked} made`
+              : planCount(rows)}
+          </span>
+        </header>
+      )}
+      {summaryShown ? (
+        <p
+          className={`min-w-0 break-words px-3 pb-2 text-sm ${textSecondaryOnSurface}`}
+          data-plan-summary=""
+        >
+          {summary}
+        </p>
+      ) : null}
       <ol className="min-w-0">
         {rows.map((row) => (
           <PlanRowItem key={row.row} model={model} plan={plan} row={row} running={running} />

@@ -165,6 +165,9 @@ func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operatio
 	segment := pattern[strings.LastIndex(pattern, "/")+1:]
 	name, placeholder := strings.CutPrefix(segment, "{")
 	called := lookups.Catalogue.CalledAt(pattern, item)
+	if operation.Own == goingapi.OwnAnswer {
+		called = lookups.Catalogue.QuotedAt(pattern, item)
+	}
 	if !placeholder || called == "" {
 		return
 	}

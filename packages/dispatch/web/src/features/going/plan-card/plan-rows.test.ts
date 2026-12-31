@@ -14,6 +14,7 @@ import {
   type Part,
   partsText,
   planCount,
+  planTitle,
   rowView,
   type ValueChange,
   type ValueView,
@@ -274,6 +275,41 @@ test("a plan counts its changes and the issues they touch, a new issue as one", 
   ];
   expect(planCount(rows)).toBe("5 changes on 3 issues");
   expect(planCount([planRow(0)])).toBe("1 change on 1 issue");
+});
+
+test("a plan's title is a sentence made from its rows", () => {
+  const filed = (row: number) => newIssueCall(row, { title: `New ${row}` });
+  const moved = (row: number, key: string) =>
+    planRow(row, {
+      after: { parent: "DEMO-1" },
+      before: { parent: null },
+      fields: ["parent"],
+      issue: key,
+      item: key,
+    });
+  const message = callRow(0, "POST", "/api/v2/issues/DEMO-18/messages", [
+    { editable: true, in: "body", name: "body", type: "string", value: "Look at the board." },
+  ]);
+  expect(planTitle([planRow(0, { issue: "DEMO-10", item: "DEMO-10" })])).toBe("Change DEMO-10");
+  expect(
+    planTitle([filed(0), filed(1), moved(2, "DEMO-4"), moved(3, "DEMO-5"), moved(4, "DEMO-6")])
+  ).toBe("File 2 issues and move 3");
+  expect(planTitle([moved(0, "DEMO-4"), moved(1, "DEMO-5")])).toBe("Move 2 issues");
+  expect(planTitle([moved(0, "DEMO-4")])).toBe("Move DEMO-4");
+  expect(planTitle([message])).toBe("Send 1 message");
+  expect(planTitle([broadcastCall])).toBe("Send 1 message");
+  expect(
+    planTitle([
+      filed(0),
+      planRow(1, { issue: "DEMO-3", item: "DEMO-3" }),
+      planRow(2, { issue: "DEMO-4", item: "DEMO-4" }),
+      { ...message, row: 3 },
+    ])
+  ).toBe("File 1 issue, change 2 and send 1 message");
+  expect(planTitle([filed(0), planRow(1), moved(2, "DEMO-15")])).toBe(
+    "File 1 issue and change DEMO-15"
+  );
+  expect(planTitle([commentCall, { ...documentEditCall, row: 1 }])).toBe("Make 2 changes");
 });
 
 test("parts keep the key apart so it can be linked", () => {
