@@ -224,6 +224,9 @@ export const issueFieldWrites = ({
               "when the child has no other proven architect, run dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>. " +
               "The tree of the child, and of each ancestor, is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. " +
               "The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, and before an ancestor whose tree differs from the child's. " +
+              "An ancestor whose key is the child's tree counts as reporting that tree. While the child's tree is known, an ancestor whose tree is unknown, " +
+              "as neither it nor any issue above it reports one, counts as another tree: it stops the walk, and as the parent it bars the parent's architect. " +
+              "While the child's own tree is unknown, no tree stops the walk. " +
               "The parent's architect may not cancel a child that reports itself as a tree root, " +
               "or one whose tree differs from the parent's. The reason needs a visible character: a letter, digit, punctuation mark or symbol. " +
               "The CLI sends one request to POST /api/v2/issues/{key}/close with a new request_id, expected_revision and the reason, posts no separate message, " +

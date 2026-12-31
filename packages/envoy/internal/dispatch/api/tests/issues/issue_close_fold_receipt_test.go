@@ -449,6 +449,109 @@ func TestAReasonedCloseReadsTheTreeOfAnArchitectsIssueThatReportsNone(t *testing
 	read.RequireIssue(t, c, "in_progress", p)
 }
 
+// TestAReasonedCloseCountsAnAncestorOfUnknownTreeAsAnotherTree: while the closed issue's tree is
+// known, an ancestor whose tree is unknown, as neither it nor any issue above it reports one, counts
+// as another tree. C and its parent P, and D, report tree X, and a person moves P and D under A. A's
+// architect may not cancel C, two levels below A, nor D, directly below it, where A is a Legion root
+// that has not reported, a Legion root whose report is null, or an issue below a Legion root Y where
+// neither A nor Y has reported; once A has no architect of its own, neither may Y's architect. An
+// ancestor whose key is the closed issue's tree counts as reporting that tree: where a leaf reports
+// its root's tree R and neither R nor the issue between them has reported, R's architect cancels the
+// leaf and a direct child that reports R. Where nobody on the chain has reported, the issue's tree is
+// unknown and stops nothing: the root's architect cancels a grandchild and a direct child.
+func TestAReasonedCloseCountsAnAncestorOfUnknownTreeAsAnotherTree(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
+	const reason = "The work was superseded."
+	past := time.Now().Add(-time.Minute)
+	observe := func(key, value string) {
+		apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, key, legion.FieldTree, value, past)
+	}
+	report := func(key, tree string) { observe(key, fmt.Sprintf("%q", tree)) }
+	read := testserver.RuleRig{Database: rig.Database}
+	treeX := newFoldParentAtTesting(t, rig, "ses-architect-of-tree-x")
+	report(treeX, treeX)
+	moveUnder := func(a string) (p, c, d string) {
+		t.Helper()
+		p = rig.Issue(t, nil, treeX, "in_progress")
+		c = rig.Issue(t, nil, p, "in_progress")
+		d = rig.Issue(t, nil, treeX, "in_progress")
+		for _, key := range []string{p, c, d} {
+			report(key, treeX)
+		}
+		for _, key := range []string{p, d} {
+			apitest.RequireTaken(t, "a person moves "+key+" under "+a, rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key,
+				map[string]any{"parent": a}), http.StatusOK)
+		}
+		return p, c, d
+	}
+	refused := func(architect, key, what string) {
+		t.Helper()
+		response, _ := closeWithReason(t, rig, rig.ProvenSession(t, architect), key, reason)
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusForbidden || refusal.Code != "CLOSE_CALLER_FORBIDDEN" {
+			t.Errorf("%s's close of %s, %s, answered %d %s, want 403 CLOSE_CALLER_FORBIDDEN", architect, key, what, response.Code, response.Body)
+		}
+	}
+	closes := func(architect, key, parent, what string) {
+		t.Helper()
+		response, _ := closeWithReason(t, rig, rig.ProvenSession(t, architect), key, reason)
+		if response.Code != http.StatusOK {
+			t.Errorf("%s's close of %s, %s, answered %d %s, want 200 closed", architect, key, what, response.Code, response.Body)
+			return
+		}
+		testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+		read.RequireIssue(t, key, "done", parent)
+	}
+
+	const unreported = "ses-architect-of-a-root-that-has-not-reported"
+	a := newFoldParentAtTesting(t, rig, unreported)
+	p, c, d := moveUnder(a)
+	refused(unreported, c, "two levels below a Legion root that has not reported")
+	refused(unreported, d, "directly below a Legion root that has not reported")
+	read.RequireIssue(t, c, "in_progress", p)
+	read.RequireIssue(t, d, "in_progress", a)
+
+	const nullReport = "ses-architect-of-a-root-whose-report-is-null"
+	a = newFoldParentAtTesting(t, rig, nullReport)
+	observe(a, "null")
+	p, c, d = moveUnder(a)
+	refused(nullReport, c, "two levels below a Legion root whose report is null")
+	refused(nullReport, d, "directly below a Legion root whose report is null")
+	read.RequireIssue(t, c, "in_progress", p)
+	read.RequireIssue(t, d, "in_progress", a)
+
+	const silentY, silentA = "ses-architect-of-a-silent-tree-y", "ses-architect-of-an-issue-in-a-silent-tree"
+	y := newFoldParentAtTesting(t, rig, silentY)
+	a = rig.Issue(t, nil, y, "testing")
+	rig.PublishRoles(t, a, testserver.ArchitectOf(silentA))
+	p, c, d = moveUnder(a)
+	refused(silentA, c, "two levels below an issue of a tree in which nothing has reported")
+	refused(silentA, d, "directly below an issue of a tree in which nothing has reported")
+	rig.PublishRoles(t, a)
+	refused(silentY, c, "three levels below a Legion root in which nothing has reported")
+	refused(silentY, d, "two levels below a Legion root in which nothing has reported")
+	read.RequireIssue(t, c, "in_progress", p)
+	read.RequireIssue(t, d, "in_progress", a)
+
+	const rootR = "ses-architect-of-a-root-r-that-has-not-reported"
+	r := newFoldParentAtTesting(t, rig, rootR)
+	between := rig.Issue(t, nil, r, "testing")
+	leaf := rig.Issue(t, nil, between, "in_progress")
+	direct := rig.Issue(t, nil, r, "in_progress")
+	report(leaf, r)
+	report(direct, r)
+	closes(rootR, leaf, between, "a leaf that reports R below an issue and R that have not reported")
+	closes(rootR, direct, r, "a direct child that reports R, which has not reported")
+
+	const noReport = "ses-architect-of-a-tree-with-no-report"
+	r = newFoldParentAtTesting(t, rig, noReport)
+	between = rig.Issue(t, nil, r, "testing")
+	leaf = rig.Issue(t, nil, between, "in_progress")
+	direct = rig.Issue(t, nil, r, "in_progress")
+	closes(noReport, leaf, between, "a grandchild where nobody on the chain has reported")
+	closes(noReport, direct, r, "a direct child where nobody on the chain has reported")
+}
+
 // TestAReasonedCloseByTheTreeArchitectWaitsForEachDirectChild: the nearest tree architect's
 // reasoned close of an issue with a direct child that is not done is refused 409 CLOSE_CHILD_OPEN,
 // naming the child. Once that architect cancels the child, the same close is taken.

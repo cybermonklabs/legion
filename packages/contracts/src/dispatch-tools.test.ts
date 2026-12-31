@@ -869,7 +869,10 @@ describe("dispatchToolSpecs", () => {
       for (let place = "/api/v2".length; place <= spelling.length; place++) {
         for (const character of printable) {
           const other = spelling.slice(0, place) + character + spelling.slice(place);
-          if (servedAsSessionMove(other) && schema.safeParse({ path: other, method: "POST" }).success)
+          if (
+            servedAsSessionMove(other) &&
+            schema.safeParse({ path: other, method: "POST" }).success
+          )
             sent.push(other);
         }
       }

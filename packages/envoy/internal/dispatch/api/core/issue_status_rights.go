@@ -140,10 +140,11 @@ var treeCloseBoundsSQL = `with recursive ` + issueChainSQL(`
 ), tree_root as (
 	select min(depth) as depth from reported where tree = key
 ), effective as (
-	select r.depth, (select t.tree from reported t where t.depth >= r.depth and t.tree is not null order by t.depth limit 1) as tree
+	select r.depth, (select coalesce(t.tree, t.key) from reported t, own
+		where t.depth >= r.depth and (t.tree is not null or t.key = own.tree) order by t.depth limit 1) as tree
 	from reported r
 ), other_tree as (
-	select min(a.depth) as depth from effective a, own where a.tree is not null and a.tree <> own.tree
+	select min(a.depth) as depth from effective a, own where a.tree is distinct from own.tree
 ), reach as (
 	select least(root.depth, coalesce((select depth from tree_root), root.depth),
 		coalesce((select depth from other_tree) - 1, root.depth)) as depth
@@ -158,7 +159,7 @@ var treeCloseBoundsSQL = `with recursive ` + issueChainSQL(`
 select exists (select 1 from managing m where m.session = $3 and m.depth = (select min(depth) from managing))
 		and not exists (select 1 from architects a where a.depth = 0 and a.session <> $3),
 	exists (select 1 from reported where depth = 0 and tree = key)
-		or exists (select 1 from effective p, own where p.depth = 1 and p.tree is not null and p.tree <> own.tree)`
+		or exists (select 1 from effective p, own where p.depth = 1 and p.tree is distinct from own.tree)`
 
 type treeCloseBounds struct {
 	nearest, parentOutside bool
@@ -179,7 +180,9 @@ func authorizeManagingParentClose(ctx context.Context, q Queryer, writer IssueWr
 			"A close with a reason also takes the proven architect of the nearest issue above %s in its Legion tree that has one, when %s has no other proven architect. "+
 			"Its tree, and each ancestor's, is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. "+
 			"The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, and before an ancestor whose tree differs from %s's. "+
-			"The parent's architect may not cancel an issue that reports itself as a tree root, or one whose tree differs from the parent's", key, key, key, key)
+			"An ancestor whose key is %s's tree counts as reporting that tree. While %s's tree is known, an ancestor whose tree is unknown, as neither it nor any issue above it reports one, "+
+			"counts as another tree: it stops the walk, and as the parent it bars the parent's architect. While %s's own tree is unknown, no tree stops the walk. "+
+			"The parent's architect may not cancel an issue that reports itself as a tree root, or one whose tree differs from the parent's", key, key, key, key, key, key, key)
 	}
 	if parent == nil || !provesManagingCloseSession(writer, project) {
 		return refuse()
