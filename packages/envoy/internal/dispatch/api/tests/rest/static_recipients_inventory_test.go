@@ -550,7 +550,7 @@ func atCommitRepliedMessage(eventType string) func(t *testing.T) testserver.AtCo
 			message := model.Message{
 				ID: uuid.NewString(), IssueKey: &key, Author: alice, Body: "Thanks.", InReplyTo: &root, CreatedAt: time.Now().UTC(),
 			}
-			event = w.BrokerAppend(t, core.MessageEventForTest(message, eventType, alice,
+			event = w.BrokerAppend(t, core.MessageEventForTest(message, model.MessageCreated, alice,
 				core.MessageReplyThreadPayloadForTest(core.MessageReplyThreadForTest{ReplyBody: core.MessageReplyPreviewForTest("Status: green.")}, message, model.ReferenceChanges{})))
 		case "message.answered":
 			since := w.Since(t)
