@@ -2,6 +2,7 @@ package cipherclient
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -28,6 +29,8 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 		{name: "refresh redirect", wantRefresh: 1},
 		{name: "HTTP token endpoint"},
 		{name: "issuer mismatch"},
+		{name: "uppercase issuer field"},
+		{name: "uppercase field shadows issuer mismatch"},
 		{name: "matching HTTPS issuer and endpoint", wantRefresh: 1, wantIdentity: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,6 +69,13 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 						metadata["token_endpoint"] = away.URL + "/token"
 					case "issuer mismatch":
 						metadata["issuer"] = away.URL
+					case "uppercase issuer field":
+						delete(metadata, "issuer")
+						metadata["ISSUER"] = origin
+					case "uppercase field shadows issuer mismatch":
+						_, _ = fmt.Fprintf(w, `{"issuer":%q,"token_endpoint":%q,"jwks_uri":%q,"ISSUER":%q}`,
+							away.URL, origin+"/token", origin+"/keys", origin)
+						return
 					}
 					_ = json.NewEncoder(w).Encode(metadata)
 				case "/device-metadata":
