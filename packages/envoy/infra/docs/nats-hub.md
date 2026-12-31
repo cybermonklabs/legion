@@ -337,8 +337,8 @@ other's standby rather than deliver for its own machine. The later one is refuse
 `… as the hub's own listener`.
 Every `dispatchMachineId` user also reserves Dispatch's fixed durables
 (`core.DispatchReservedDurables()`): `delivery-events`, `delivery-jobs`, `legion-state-events`,
-`dispatch-ci`, `dispatch-ci-notifications` and `merge-bot-runner-events`, so a second one is refused the same
-way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
+`delivery-pull-requests`, `dispatch-ci`, `dispatch-ci-notifications` and `merge-bot-runner-events`,
+so a second one is refused the same way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
 Dispatch creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` itself and binds the
 `dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant permits deleting neither.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
@@ -2362,8 +2362,14 @@ in at that level can publish on a subject of the list, except one with an exempt
 `packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers.
 
+The `delivery-pull-requests` durable needs the current Dispatch grant.
+Login level 3 guarantees that the other login grants cannot operate that durable.
+To raise the hub to level 3, deploy the `envoy-infra` release that holds its record and each auth service that offers level 3 before applying the new hub setting.
+A hub below level 3 can run the intake with the current Dispatch grant.
+Its login policy can still admit an older auth service whose grants lack the durable's protections.
+
 An auth service says which levels it offers in two places: in the name of its connection, as in
-`envoy-broker-callout levels=0-2`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+`envoy-broker-callout levels=0-3`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
 also names the broker setting that a level needs. An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own. On each new connection it asks for the
 queue of each level that it offers, and keeps the one that the hub accepts.

@@ -20,14 +20,15 @@ A key that is already taken is refused, whoever asks.
 A limited member can work in a project they can see but cannot change its settings, even
 through a personal agent token.
 
-A project page has up to three tabs:
+The project page has these tabs.
 
-- **Issues**: the project's issues, as a List or a Board.
-- **Documents**: the project's documents that belong to no single issue. Pick or drop a file here to
-  upload it.
-- **Architecture**: the project's components and how much tracked work each has. This tab appears
-  only when the project has an architecture source, which you add in **Settings → Architecture
-  sources**.
+- **Issues** shows the project's issues as a List or a Board.
+- **Documents** holds documents that belong to the project. Pick or drop a file here to upload it.
+- **Finished** lists closed, completed issues with their recorded plan selections, elapsed time,
+  attempts, failures, fixes and ratings.
+- **Architecture** shows the project's components and how much tracked work each has. The tab
+  appears when you add an architecture source in **Settings → Architecture sources**.
+- **Access** shows who can see the project.
 
 Opening a project from the sidebar takes you to Architecture when the project has a source, and to
 Issues otherwise. When an ask in the project is waiting on you — its next move a person's, and

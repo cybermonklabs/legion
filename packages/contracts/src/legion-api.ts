@@ -101,6 +101,7 @@ export const LEGION_CLAIM_STATES = [
   "starting",
   "running",
   "failed to start",
+  "exhausted",
   "launch_uncertain",
   "launching",
   "shim_connected",
@@ -260,6 +261,13 @@ const legionClaimView = /* @__PURE__ */ lazySchema("legionClaimView", () =>
     registrationDeadline: optionalTimestamp,
     launchFailures: optionalNonnegativeInt,
     launchFailureLimit: optionalPositiveInt,
+  })
+);
+
+// An architect never spends a retry budget, so the daemon serves no architect `exhausted`.
+const legionArchitectClaimView = /* @__PURE__ */ lazySchema("legionArchitectClaimView", () =>
+  legionClaimView.extend({
+    state: z.enum(LEGION_CLAIM_STATES).exclude(["exhausted"]),
   })
 );
 
@@ -713,7 +721,7 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     ancestry: z.array(issueKey).optional(),
     waits: z.array(legionWaitView).optional(),
     submittedReviews: z.array(legionSubmittedReview).optional(),
-    architect: legionClaimView.optional(),
+    architect: legionArchitectClaimView.optional(),
     priority: dispatchPriority,
     resolvedPriority: dispatchPriority,
     priorityFrom: issueKey.optional(),
@@ -1056,6 +1064,7 @@ export const LEGION_RELEASED_CLAIM_ENDS = [
   "working",
   "idle",
   "failed",
+  "exhausted",
   "retired",
   "unknown",
   "operator",

@@ -98,6 +98,12 @@ func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.sendBroadcast(w, r, actor, body, delivery, sessionIDs)
+		})
+		return
+	}
 	body = lineending.ToLF(body)
 	apiform.WarnLoneCR(r.Context(), "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)

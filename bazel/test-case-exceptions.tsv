@@ -220,7 +220,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestClaimsRefusesAnOperatorTokenFileItCannotRead"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestClaimsRefusesAnOperatorTokenFileItCannotRead"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestClaimsReleaseNamesPostsToTheClaimRoute"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestClaimsReleaseNamesPostsToTheClaimRoute"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestClaimsRetryFailedPagesToTheEnd"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestClaimsRetryFailedPagesToTheEnd"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestClaimsRetryFailedRetriesEveryFailedClaim"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestClaimsRetryFailedRetriesEveryFailedClaim"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestClaimsRetryFailedRetriesEveryFailedOrExhaustedClaim"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestClaimsRetryFailedRetriesEveryFailedClaim"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestClaimsRetryPostsToTheClaimsRetryRoute"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestClaimsRetryPostsToTheClaimsRetryRoute"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestClaimsSpawnPostsTheClaimWithTheOperatorBearer"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestClaimsSpawnPostsTheClaimWithTheOperatorBearer"]]
@@ -1518,7 +1518,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestAStampNumbersTheEntriesInItsOrder"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestAStampNumbersTheEntriesInItsOrder"]]
 //packages/daemon/internal/api:api_test	go	["TestAStampOfAnotherSetOfEntriesIsRefused"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestAStampOfAnotherSetOfEntriesIsRefused"]]
 //packages/daemon/internal/api:api_test	go	["TestAStartRefusalWithNULAndAnInvalidByteIsStoredWithReplacementCharacters"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestAStartRefusalWithNULAndAnInvalidByteIsStoredWithReplacementCharacters"]]
-//packages/daemon/internal/api:api_test	go	["TestAStartThatFailsAfterTheAnswerReachesTheClaimsState"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestAStartThatFailsAfterTheAnswerReachesTheClaimsState"]]
+//packages/daemon/internal/api:api_test	go	["TestAStartThatFailsAfterTheAnswerReachesTheClaimsStateWhileTheArchitectRetries"]	300	["//packages/daemon/internal/api:api_test","go",["TestAStartThatFailsAfterTheAnswerReachesTheClaimsState"]]
 //packages/daemon/internal/api:api_test	go	["TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError"]]
 //packages/daemon/internal/api:api_test	go	["TestAStateSeqOfZeroIsServedAtItsContract"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestAStateSeqOfZeroIsServedAtItsContract"]]
 //packages/daemon/internal/api:api_test	go	["TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim"]]
@@ -6100,7 +6100,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStateEventsTakeTheirSequenceInCommitOrder"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepStandsReadsTheJoinedStepsStandingAndReport"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepWorkerOfRunningKeepsItsOwnRowsClaim"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows"]	300	-
@@ -7422,7 +7421,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestACompactionTheStoreWouldNotTakeSaysNothingWasAsked"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTurn"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestACompactionWhoseClaimItsDeathFailedGivesItBackNothing"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestACompactionWhoseClaimItsDeathExhaustedGivesItBackNothing"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestACompactionWhoseClaimItsDeathFailedGivesItBackNothing"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestACompactionWhoseClaimLosesItsProcessLeavesTheOwedTaskToTheRelaunch"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestACompactionWhoseDisplacedRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestACompactionWhoseEndTheStoreWouldNotWriteSaysTheClaimWasNotGivenBack"]	300	-
@@ -7475,9 +7474,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAFailedClaimCarriesItsCause"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAFailedClaimKeepsThePodEndThatRanItsBudgetOut"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAFailedClaimSuspendsTheProcessItStillRecords"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAFailedClaimWhoseSuspendFailsStillFails"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAFailedConfirmIsWrittenAgainWholeBeforeARestartReadsIt"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAFailedRevocationIsRetriedThenLeftToTheLease"]	300	-
@@ -7534,6 +7530,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestALateUnpromptedRefusalDoesNotReviveACleanProviderErrorRun"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestALateUnpromptedRefusalThatCannotClearStillFailsTheClaim"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestALaterReadOfADeathDecidedFirstWritesNoRecordOfAnEndFromOutsideThePod"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestALaunchAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestALaunchCountsItsGitHubCallsUnderTheLaunchKind"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestALaunchRecordsTheRepositoryItsProcessWorks"]	300	-
@@ -7796,7 +7793,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithoutAProcess"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARetriedReadyAfterAClaimWriteFailureStaysReadyAcrossARestart"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARetroAndALookOfOneClaimAreServedInTurn"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused"]	300	-
@@ -7847,7 +7843,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestASpawnTheRuntimeRefusesIsALaunchFailure"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestASpentRegistrationDeadlineFailsTheClaimWhateverALaterLaunchCheckSays"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestASpentRegistrationDeadlineExhaustsTheClaimWhateverALaterLaunchCheckSays"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestASpentRegistrationDeadlineFailsTheClaimWhateverALaterLaunchCheckSays"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAStaleAddressRelaunchesTheClaimChargingNothing"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHoldsItsTaskForTheRelaunch"]	300	-
@@ -7870,7 +7866,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAStalePluginRelaunchesTheClaimChargingNothing"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAStaleRefusalLeavesARunningTurnsRun"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilExhausted"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestAStaleRegistrationTheReleaseHoldsIsRefusedStaleAndRelaunchesNothing"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAStaleRegistrationWithNoDeclaredContractNamesIt"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten"]	300	-
@@ -7981,7 +7977,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAfterARestartATurnThatEndedMeanwhileIsEnded"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAfterARestartAnIdleAgentIsSentTheSameDelivery"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAfterARestartTheMarkingPromptsRefusalStillClearsTheMark"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAgentsThatNeverSayReadyFailTheClaimAtTheLaunchFailureLimit"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestAgentsThatNeverSayReadyExhaustTheClaimAtTheLaunchFailureLimit"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAgentsThatNeverSayReadyFailTheClaimAtTheLaunchFailureLimit"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAbandonedSessionsSentenceIsToldAtConfirmation"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAckWithNoTurnChargesOneFailureAndKeepsTheDeliveryID"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAcknowledgementAfterItsPromptsResultUnderTheCompactionIsDropped"]	300	-
@@ -7990,7 +7986,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAcknowledgementThatLandsInsideItsOwnTurnStillAwaitsItsResult"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAcknowledgementThatLandsUnderTheCompactionIsTheTaskSent"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestAnAgentThatDiesWithWorkOutstandingIsExhaustedAtTheLimit"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAliveSweepSendsAWaitingDelivery"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask"]	300	-
@@ -8022,7 +8018,10 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnEvictedMachineDecidesNothing"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnEvictedPodsRoleIsContinuedChargingNoDeathAndSentItsTaskAgain"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnEvictionReportedAgainOverTheKeptProcessIsChargedNoDeath"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndFailsTheClaimAtTheThird"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndExhaustsTheClaimAtTheThird"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndFailsTheClaimAtTheThird"]]
+//packages/daemon/internal/supervise:supervise_test	go	["TestAnExhaustedClaimKeepsThePodEndThatRanItsBudgetOut"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAFailedClaimKeepsThePodEndThatRanItsBudgetOut"]]
+//packages/daemon/internal/supervise:supervise_test	go	["TestAnExhaustedClaimSuspendsTheProcessItStillRecords"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAFailedClaimSuspendsTheProcessItStillRecords"]]
+//packages/daemon/internal/supervise:supervise_test	go	["TestAnExhaustedClaimWhoseSuspendFailsIsStillExhausted"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAFailedClaimWhoseSuspendFailsStillFails"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnExitAfterTheDaemonEndedTheProcessIsAccepted"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnIdleRefusalWhoseWriteFailsDropsTheReadMark"]	300	-
@@ -8082,7 +8081,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnotherAgentsReasonForLeavingASessionWinsOverANewSessions"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnotherRolesTaskMovesNoHandshake"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnotherSessionIsRefusedTheClaim"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAstraAFailedClaimStaysFailedAcrossARestart"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestAstraAnExhaustedClaimStaysExhaustedAcrossARestart"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAstraAFailedClaimStaysFailedAcrossARestart"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestAstraCrashBetweenTurnStartAndDeliveryPersistence"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAstraDuplicateObservations"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAstraStaleIncarnationAfterAGenerationChange"]	300	-
@@ -8135,7 +8134,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestIsSessionHeldElsewhereMatchesTheHeldRefusalAlone"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestKeptStartRetainsItsOriginalObligation"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestLaunchFailuresRunOutIntoFailed"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestLaunchFailuresRunOutIntoExhausted"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestLaunchFailuresRunOutIntoFailed"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestNewMachineRefusesADepsWithAnUnsetBound"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestNoClaimWriteLeavesAnOwedTakeBackBehind"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestNoTaskIsSentWhilePausedButTheControllersAndTheResumeSendsIt"]	300	-
@@ -8172,7 +8171,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestPodUpdateAnUnansweredClaimRelaunchedIntoAnotherPodIsAskedNothingMore"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestPodUpdateEndedOnAClaimInNoRoundDecidesNothing"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestPodUpdateEndedOnAFailedClaimClearsTheRoundAndSendsNothing"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestPodUpdateEndedOnAnExhaustedClaimClearsTheRoundAndSendsNothing"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestPodUpdateEndedOnAFailedClaimClearsTheRoundAndSendsNothing"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestPodUpdateHoldsTheNextTaskUntilTheRoundEnds"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestPodUpdateKeepsTheRepositoryItsRoundOpenedWithUntilTheRoundEnds"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestPodUpdateLeavesTheTaskAWorkingClaimHolds"]	300	-
@@ -8190,7 +8189,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestPodUpdateTheRoundsEndClearsTheRoundTheClaimLeft"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestPodUpdateTheRoundsEndLeavesNoQuestionArmedForTheNextTask"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestProcessLifetimeNormalizationFencesOlderWriters"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestPromptFailuresRetireAndRelaunchThenFail"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestPromptFailuresRetireAndRelaunchThenExhaust"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestPromptFailuresRetireAndRelaunchThenFail"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestPromptOutcomesAndTimersForAStaleDeliveryAreDropped"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestRateZeroLaunchesEveryClaimAtOnce"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestReadProcessAnswersEachVerdictAndRecordsProcessGone"]	300	-
@@ -8216,7 +8215,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestSpawnPersistsTheBootTokenHashBeforeItLaunches"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestSpawnsTheRuntimeKeepsRefusingEndInFailed"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestSpawnsTheRuntimeKeepsRefusingEndInExhausted"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestSpawnsTheRuntimeKeepsRefusingEndInFailed"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestStartFailureRecorderIgnoresSuccessWaitAndMissingIdentity"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestStartLeftAloneReadsAnAnswerOfTheStartLeftAndNothingMore"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestStopReleasesAndRetiresTheClaim"]	300	-
@@ -23121,7 +23120,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test	go	["TestDropHoldsTheListenerHubsRedialUntilItsRelease"]	300	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate"]	1800	-
-//packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestCopyOfCopiesOnlyATestsDatabaseOfThisServer"]	1800	-
@@ -23654,12 +23652,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestAGithubRatePublishIsTheMessageTheIntakePlanDefines"]	300	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestAHeldInsertsHeldUntilIsNoLaterThanItsRelease"]	300	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestSameCaseFollowsRunfilesSymlinksAndNoCopy"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_2_test	go	["TestTheMigrationsApplyBeforeTheCIStreamExists"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_2_test	go	["TestTwoRunnersApplyEachVersionOnceUnderTheKey"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_3_test	go	["TestGithubUseViewsGiveTheHandCount"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_49_test	go	["TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_5_test	go	["TestTheReaderRolesReadTheStoreUnderTheirLimits"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_5_test	go	["TestTheRunnerRecordsWhenItAppliedEachVersion"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_7_test	go	["TestLegionReaderReadsTheTimelineOfAPublicProjectAlone"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_issue_prs_test	go	["TestAnIssuesPullRequestsKeepEveryCreditedPullRequest"]	120	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	go	["TestNoLossControls"]	480	-
