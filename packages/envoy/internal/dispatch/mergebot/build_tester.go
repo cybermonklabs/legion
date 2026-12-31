@@ -85,7 +85,7 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 				if part.DecodeError != "" {
 					evidence = FailedTargetEvidence{DecodeError: errors.New(part.DecodeError)}
 				}
-				read.Failures.Jobs = append(read.Failures.Jobs, FailedJob{Name: part.Job, Evidence: evidence})
+				read.Failures.Jobs = append(read.Failures.Jobs, FailedJob{Name: part.Job, Evidence: evidence, Failed: part.failedTargets()})
 			}
 			for _, recorded := range events[i+1:] {
 				if recorded.Kind == BuildEvidence && recorded.Job == "" && recorded.Cause != nil {
@@ -147,7 +147,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	plan := run.plan()
 	if plan == nil {
-		job := preparedBuildJob{req: buildJobRequest{Role: BuildRolePlan, Arch: "amd64"}}
+		job := preparedBuildJob{req: buildJobRequest{Role: BuildRolePlan, Arch: "amd64", Named: push.Named}}
 		if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
 			return BuildRead{}, err
 		}
@@ -285,7 +285,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		for i, part := range p.Parts {
 			job := &prepared[i]
 			job.req = buildJobRequest{Role: BuildRolePart, Part: part.Part, Arch: part.Arch, PlanJob: plan.name,
-				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets}
+				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets, Named: push.Named}
 			if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
 				return BuildRead{}, err
 			}
@@ -351,7 +351,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 			return t.abandon(ctx, s, push.N, jobs, "a part is inconsistent: "+why)
 		}
 		if len(outcome.failed) > 0 {
-			failures.Jobs = append(failures.Jobs, FailedJob{Name: j.name, Evidence: outcome.evidence})
+			failures.Jobs = append(failures.Jobs, FailedJob{Name: j.name, Evidence: outcome.evidence, Failed: outcome.failed})
 			if outcome.setupClass != "" {
 				if setupFailures == 0 {
 					firstSetupPart, firstSetupClass, firstSetupPhase = j.part, outcome.setupClass, outcome.setupPhase
@@ -410,7 +410,11 @@ func (t *BuildTester) jobLimit(jobs []*buildJobState, seen map[string]BuildJob, 
 
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *preparedBuildJob, now time.Time) error {
 	req := &job.req
-	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}); err != nil {
+	intent := BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}
+	if len(req.Named) > 0 {
+		intent.Named, intent.Commit = req.Named, req.Commit
+	}
+	if err := t.append(ctx, s, push, intent); err != nil {
 		if errors.Is(err, ErrBuildJobIntentExists) {
 			return nil
 		}
@@ -651,7 +655,7 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		}
 	}
 	for _, job := range read.Failures.Jobs {
-		part := BuildFailedPart{Job: job.Name, File: job.Evidence.File}
+		part := BuildFailedPart{Job: job.Name, File: job.Evidence.File, Failed: job.Failed}
 		if job.Evidence.DecodeError != nil {
 			part.DecodeError = job.Evidence.DecodeError.Error()
 		}
@@ -721,9 +725,12 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	if !judged {
 		return false, nil
 	}
-	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, NotReady: notReady, Passed: read.State == BuildPassed}
+	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, NotReady: notReady, Passed: read.State == BuildPassed, SecondRun: len(push.Named) > 0}
 	if read.State != BuildPassed {
 		result.RunAgain, result.RunAgainNamed = []string{BuildServiceWork}, []int{}
+	}
+	for _, job := range read.Failures.Jobs {
+		result.Failed = append(result.Failed, job.Failed...)
 	}
 	switch read.State {
 	case BuildFailed:

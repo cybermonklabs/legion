@@ -25,11 +25,37 @@ func (t *MergeBotTeller) MainFailureWriter(document string, lastPackageCommit fu
 		if document == "" {
 			return errors.New("the merge bot's main failure document is not configured")
 		}
-		return t.writeMainFailures(ctx, document, lastPackageCommit, staging, push, commit, failures)
+		return t.writeMainFailures(ctx, document, lastPackageCommit, staging, push, commit, failures,
+			mainFailureEntry{ownerAt: commit, label: "Build evidence", commitColumn: "Main commit"})
 	}
 }
 
-func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string, lastPackageCommit func(context.Context, string, string, string) (string, error), staging mergebot.Staging, push int, commit string, failures map[string]string) error {
+// FlakyTestWriter writes the flaky tests of a staging's second run (R5) on main's failure document:
+// each row names the second run, the staging commit, the first run's evidence and the owner of the
+// fix, read from the package history at the staging's base.
+func (t *MergeBotTeller) FlakyTestWriter(document string, lastPackageCommit func(context.Context, string, string, string) (string, error)) func(context.Context, mergebot.Staging, int, string, map[string]string) error {
+	return func(ctx context.Context, staging mergebot.Staging, push int, commit string, flaky map[string]string) error {
+		if len(flaky) == 0 {
+			return nil
+		}
+		if document == "" {
+			return errors.New("the merge bot's main failure document is not configured")
+		}
+		if staging.BaseSHA == "" {
+			return errors.New("a flaky test record needs the staging's base")
+		}
+		return t.writeMainFailures(ctx, document, lastPackageCommit, staging, push, commit, flaky,
+			mainFailureEntry{ownerAt: staging.BaseSHA, label: "Flaky: failed, then passed when run once more", commitColumn: "Staging commit"})
+	}
+}
+
+// mainFailureEntry is how the rows of one write read: the commit whose package history names each
+// fix owner, the label of the evidence link and the header of the commit column.
+type mainFailureEntry struct {
+	ownerAt, label, commitColumn string
+}
+
+func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string, lastPackageCommit func(context.Context, string, string, string) (string, error), staging mergebot.Staging, push int, commit string, failures map[string]string, entry mainFailureEntry) error {
 	s := t.s
 	pool := s.Deps.Store.Pool
 	artifact, err := core.LoadArtifactRowByID(ctx, pool, document)
@@ -68,7 +94,7 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 		if pkg, _, ok := strings.Cut(strings.TrimPrefix(Target, "//"), ":"); ok && strings.HasPrefix(Target, "//") {
 			person, seen := packageOwners[pkg]
 			if !seen {
-				changed, err := lastPackageCommit(ctx, staging.Repo, commit, pkg)
+				changed, err := lastPackageCommit(ctx, staging.Repo, entry.ownerAt, pkg)
 				if err != nil {
 					return err
 				}
@@ -90,7 +116,7 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 	if len(rows) == 0 {
 		return nil
 	}
-	return (&Server{Server: s}).appendMainFailureRows(ctx, artifact, run, group, commit, rows)
+	return (&Server{Server: s}).appendMainFailureRows(ctx, artifact, run, group, commit, rows, entry)
 }
 
 const mainFailurePerson = `coalesce(
@@ -142,7 +168,7 @@ func failureMarkdownCell(value string) string {
 	return strings.NewReplacer("\\", "\\\\", "|", "\\|", "`", "\\`", "<", "&lt;", ">", "&gt;", "\r", " ", "\n", " ").Replace(value)
 }
 
-func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artifact, run, group, commit string, rows []mainFailureRow) error {
+func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artifact, run, group, commit string, rows []mainFailureRow, entry mainFailureEntry) error {
 	text, token, err := s.Deps.Docs.TextWithToken(ctx, artifact.ID)
 	if err != nil {
 		return err
@@ -150,8 +176,8 @@ func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 	var entries strings.Builder
 	for _, row := range rows {
 		if !row.present(text, run, commit) {
-			fmt.Fprintf(&entries, "| `%s` | `%s` | `%s` | `%s` | [Build evidence](<%s>) | %s |\n",
-				row.Target, run, group, commit, row.evidence, failureMarkdownCell(row.owner))
+			fmt.Fprintf(&entries, "| `%s` | `%s` | `%s` | `%s` | [%s](<%s>) | %s |\n",
+				row.Target, run, group, commit, entry.label, row.evidence, failureMarkdownCell(row.owner))
 		}
 	}
 	if entries.Len() == 0 {
@@ -175,7 +201,7 @@ func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	actor := model.Actor{Kind: "system", ID: "merge-bot"}
-	markdown := "| Target | Staging run | Group | Main commit | Evidence | Fix owner |\n| --- | --- | --- | --- | --- | --- |\n" + entries.String()
+	markdown := "| Target | Staging run | Group | " + entry.commitColumn + " | Evidence | Fix owner |\n| --- | --- | --- | --- | --- | --- |\n" + entries.String()
 	_, err = s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, &model.EditPrecondition{Document: token})
 	if err != nil {
 		return err

@@ -47,7 +47,7 @@ type dispatchStagingPush struct {
 	closedObject
 	N          int                 `json:"n"`
 	Ref        string              `json:"ref"`
-	Reason     string              `json:"reason" enum:"first|outside_cancel|runs_again|retry"`
+	Reason     string              `json:"reason" enum:"first|outside_cancel|runs_again|retry|second_run"`
 	IntendedAt time.Time           `json:"intended_at"`
 	SentAt     *time.Time          `json:"sent_at"`
 	Run        int64               `json:"run"`
@@ -55,6 +55,8 @@ type dispatchStagingPush struct {
 	Retry      []dispatchRetryPair `json:"retry"`
 	BaseRuns   []dispatchBaseRun   `json:"base_runs"`
 	Build      *dispatchBuildRun   `json:"build,omitempty"`
+	Named      []string            `json:"named,omitempty"`
+	NamedOf    int                 `json:"named_of,omitempty"`
 }
 
 type dispatchMainRun struct {

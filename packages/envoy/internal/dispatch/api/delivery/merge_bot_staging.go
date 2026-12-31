@@ -40,10 +40,12 @@ type mergeBotStagingV2 struct {
 	MainRuns  []mergeBotMainRunV2       `json:"main_runs,omitzero" nullable:"false"`
 }
 
+// mergeBotStagingPushV2 is one push of a staging. Named and NamedOf are those of a named-test run,
+// the second run of a failed group's failed tests: its targets and the push whose run failed them.
 type mergeBotStagingPushV2 struct {
 	N          int                   `json:"n"`
 	Ref        string                `json:"ref"`
-	Reason     string                `json:"reason" enum:"first,outside_cancel,runs_again,retry"`
+	Reason     string                `json:"reason" enum:"first,outside_cancel,runs_again,retry,second_run"`
 	IntendedAt time.Time             `json:"intended_at"`
 	SentAt     *time.Time            `json:"sent_at"`
 	Run        int64                 `json:"run"`
@@ -51,6 +53,8 @@ type mergeBotStagingPushV2 struct {
 	Retry      []mergeBotRetryPairV2 `json:"retry" nullable:"false"`
 	BaseRuns   []mergebot.BaseRun    `json:"base_runs" nullable:"false"`
 	Build      *mergeBotBuildRunV2   `json:"build,omitempty"`
+	Named      []string              `json:"named,omitempty"`
+	NamedOf    int                   `json:"named_of,omitempty"`
 }
 
 type mergeBotMainRunV2 struct {
@@ -231,7 +235,7 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 		}
 		for j, push := range staging.Pushes {
 			p := mergeBotStagingPushV2{N: push.N, Ref: push.Ref, Reason: push.Reason, IntendedAt: push.IntendedAt.UTC(), SentAt: mergeBotTime(push.SentAt), Run: push.Run, Retry: make([]mergeBotRetryPairV2, len(push.Retry))}
-			p.BaseRuns = push.BaseRuns
+			p.BaseRuns, p.Named, p.NamedOf = push.BaseRuns, slices.Clone(push.Named), push.NamedOf
 			if p.BaseRuns == nil {
 				p.BaseRuns = []mergebot.BaseRun{}
 			}

@@ -97,6 +97,9 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 		return GroupOutcome{Verdict: StagingPassed, Left: notReady}
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: run, Attempt: max(r.Attempt, 1), GroupSHA: s.SHA, At: r.At}, r.Cause)
+	if tests := secondRunTests(r); verdict != CauseRunsAgain && len(tests) > 0 {
+		return GroupOutcome{SecondRun: tests}
+	}
 	o := GroupOutcome{Record: record}
 	switch verdict {
 	case CauseLands:
@@ -165,6 +168,19 @@ func memberNumbers(members []Member) []int {
 	return numbers
 }
 
+// secondRunTests is each failed test of a first run that runs once more at the same commit (R5),
+// in sorted order: each of r.Failed less the failures that the group's base already has. It is
+// empty for a second run, which no third run follows.
+func secondRunTests(r GroupResult) []string {
+	if r.SecondRun {
+		return nil
+	}
+	tests := slices.DeleteFunc(slices.Clone(r.Failed), func(label string) bool {
+		return slices.ContainsFunc(r.Cause.Omitted, func(o OmittedTarget) bool { return o.Label == label })
+	})
+	return slices.Compact(slices.Sorted(slices.Values(tests)))
+}
+
 func noResultRuns(s Staging, n int) int {
 	runs := 1
 	for _, p := range s.Pushes {
@@ -179,8 +195,16 @@ func (b *Bot) endRun(ctx context.Context, s Staging, r GroupResult) (bool, error
 	return b.applyGroupOutcome(ctx, s, r, DecideGroupOutcome(s, r))
 }
 
+// applyGroupOutcome carries out o. A second run of the failed tests is the next push at the same
+// commit, which names them and the push whose run failed. Before a run again, and before the
+// third run with no result ends the group, it records the run's works (ObserveCancels): the first
+// works stored for a push are its recovery, and a pod that stored none of its own ends nothing. A
+// run again of a named-test run names the same tests.
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o GroupOutcome) (bool, error) {
 	push := r.Push
+	if len(o.SecondRun) > 0 {
+		return b.intendPush(ctx, s, push.N, push.Run, StagingPush{Reason: PushSecondRun, Named: o.SecondRun, NamedOf: push.N})
+	}
 	reason := PushRunsAgain
 	if o.OutsideCancel {
 		reason = PushOutsideCancel
@@ -198,7 +222,7 @@ func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o
 	var err error
 	switch o.Verdict {
 	case "":
-		return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+		return b.intendPush(ctx, s, push.N, push.Run, StagingPush{Reason: reason, Named: push.Named, NamedOf: push.NamedOf})
 	case StagingUnknown:
 		ended, err = b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, o.Unknown, o.UnknownNamesOnlyMembers, b.endMode(s), b.departureIssueChanges(s))
 	case StagingStalled:

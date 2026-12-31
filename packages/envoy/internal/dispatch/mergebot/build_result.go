@@ -285,6 +285,9 @@ func targetsSHA256(labels []string) string {
 	return sha256Hex([]byte(b.String()))
 }
 
+// checkPlan answers why plan p of s's run cannot stand, or "". The plan of a run of the full list
+// lists or drops each target of the inventory all. The plan of a named-test run lists exactly the
+// named targets, and the full run's coverage rules do not apply to it.
 func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int, named []string) string {
 	labels := make([]string, len(p.Targets))
 	for i, target := range p.Targets {
@@ -341,7 +344,11 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		delete(inventory, d.Label)
 		dropped[d.Label] = target
 	}
-	if len(inventory) != 0 {
+	if len(named) > 0 {
+		if why := checkNamedPlan(listed, named); why != "" {
+			return why
+		}
+	} else if len(inventory) != 0 {
 		return fmt.Sprintf("the plan omits targets in the inventory: %q", slices.Sorted(maps.Keys(inventory)))
 	}
 	seen := map[string]int{}
@@ -370,6 +377,9 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 	for l := range seen {
 		return fmt.Sprintf("the plan's parts hold target %s, which its list does not", l)
 	}
+	if len(named) > 0 {
+		return ""
+	}
 	var coverage []string
 	for _, d := range p.Dropped {
 		target := dropped[d.Label]
@@ -384,6 +394,20 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		}
 	}
 	return strings.Join(coverage, "; ")
+}
+
+func checkNamedPlan(listed map[string]bool, named []string) string {
+	for _, label := range slices.Sorted(maps.Keys(listed)) {
+		if !slices.Contains(named, label) {
+			return fmt.Sprintf("the plan lists %s, which is not a named target", label)
+		}
+	}
+	for _, label := range slices.Sorted(slices.Values(named)) {
+		if _, ok := listed[label]; !ok {
+			return fmt.Sprintf("the plan leaves out the named target %s", label)
+		}
+	}
+	return ""
 }
 
 type buildTargetResult int

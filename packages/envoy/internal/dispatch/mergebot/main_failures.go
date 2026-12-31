@@ -13,13 +13,21 @@ import (
 )
 
 // A failed staging verdict has no group failure obligation. Its actual main build is separate.
+// A Flaky batch is a named-test run, R5's second run of a group's failed tests: each named test
+// that did not fail there is flaky, and goes on main's failure document at the staging commit
+// Commit, with the evidence of the first run, FirstRun, and an owner read at the group's base,
+// BaseSHA.
 type MainFailureBatch struct {
-	ID     int64
-	Group  uuid.UUID
-	Run    BuildRunRef
-	Commit string
-	Tree   string
-	Main   bool
+	ID       int64
+	Group    uuid.UUID
+	Run      BuildRunRef
+	Commit   string
+	Tree     string
+	Main     bool
+	Flaky    bool
+	FirstRun int
+	BaseSHA  string
+	Named    []string
 }
 
 type mainFailureRecords interface {
@@ -27,6 +35,8 @@ type mainFailureRecords interface {
 	PendingMainFailureRecords(context.Context, string, int64, int) ([]MainFailureBatch, error)
 	RecordMainFailures(context.Context, Staging, int, string, map[string]string) error
 	AcknowledgeMainFailureRecord(context.Context, string, BuildRunRef) error
+	RecordFlakyTests(context.Context, Staging, int, string, map[string]string) error
+	AcknowledgeFlakyTestRecord(context.Context, string, BuildRunRef) error
 }
 
 func failedTargetObjectLink(settings BuildSettings, job string, object BuildObjectRef) string {
@@ -44,18 +54,7 @@ func mainFailureEvidence(ctx context.Context, tester *BuildTester, events []Buil
 	if !fromMain && verdict != CauseLands {
 		return nil, errors.New("the recorded build cause does not permit landing")
 	}
-	parts := map[string]BuildEvent{}
-	for _, event := range events {
-		if event.ReplayableResult() {
-			break
-		}
-		if event.Kind == BuildResult {
-			clear(parts)
-		}
-		if event.Kind == BuildEvidence && event.Job != "" {
-			parts[event.Job] = event
-		}
-	}
+	parts := acceptedParts(events)
 	want := make(map[string]bool, len(read.Cause.Targets))
 	for _, target := range read.Cause.Targets {
 		want[target.Label] = true
@@ -89,6 +88,76 @@ func mainFailureEvidence(ctx context.Context, tester *BuildTester, events []Buil
 		}
 	}
 	return links, nil
+}
+
+// acceptedParts is the evidence of each part Job of the run that the accepted result decided.
+func acceptedParts(events []BuildEvent) map[string]BuildEvent {
+	parts := map[string]BuildEvent{}
+	for _, event := range events {
+		if event.ReplayableResult() {
+			break
+		}
+		if event.Kind == BuildResult {
+			clear(parts)
+		}
+		if event.Kind == BuildEvidence && event.Job != "" {
+			parts[event.Job] = event
+		}
+	}
+	return parts
+}
+
+// flakyTestEvidence links each flaky test of a second run to the accepted evidence of the first
+// run, where that run failed it: each of named that the second run's accepted result does not
+// fail. It is empty where a failed part of the second run does not show its failed targets.
+func flakyTestEvidence(ctx context.Context, tester *BuildTester, named []string, first, second []BuildEvent) (map[string]string, error) {
+	again, ok := replayResult(second)
+	if !ok || again.State != BuildPassed && again.State != BuildFailed {
+		return nil, errors.New("the second run has no accepted result")
+	}
+	failedAgain := map[string]bool{}
+	for _, job := range again.Failures.Jobs {
+		if len(job.Failed) == 0 {
+			return nil, nil
+		}
+		for _, label := range job.Failed {
+			failedAgain[label] = true
+		}
+	}
+	read, ok := replayResult(first)
+	if !ok || read.State != BuildFailed {
+		return nil, errors.New("the run that the second run follows has no accepted failure")
+	}
+	parts := acceptedParts(first)
+	links := map[string]string{}
+	for _, label := range named {
+		if failedAgain[label] {
+			continue
+		}
+		at := slices.IndexFunc(read.Failures.Jobs, func(job FailedJob) bool { return slices.Contains(job.Failed, label) })
+		if at < 0 {
+			return nil, fmt.Errorf("the first run has no failed part for %s", label)
+		}
+		link, err := flakyTestLink(ctx, tester, parts[read.Failures.Jobs[at].Name])
+		if err != nil {
+			return nil, err
+		}
+		links[label] = link
+	}
+	return links, nil
+}
+
+// flakyTestLink is the accepted failed-target object of a part, or its BEP where it stored none.
+func flakyTestLink(ctx context.Context, tester *BuildTester, event BuildEvent) (string, error) {
+	if event.FailedTargetsURL != "" || slices.ContainsFunc(event.Objects, func(o BuildObjectRef) bool { return o.Name == BuildFailedObject }) {
+		return acceptedFailureLink(ctx, tester, event)
+	}
+	for _, object := range event.Objects {
+		if object.Name == BuildBEPObject && object.Generation > 0 && tester != nil {
+			return failedTargetObjectLink(tester.Settings, event.Job, object), nil
+		}
+	}
+	return "", fmt.Errorf("the accepted evidence of Job %s has no object for a flaky test", event.Job)
 }
 
 func acceptedFailureLink(ctx context.Context, tester *BuildTester, event BuildEvent) (string, error) {
@@ -169,6 +238,9 @@ func (b *Bot) recordMainFailurePage(ctx context.Context, repo string, after int6
 }
 
 func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecords, repo string, batch MainFailureBatch) error {
+	if batch.Flaky {
+		return b.writeFlakyTestBatch(ctx, store, repo, batch)
+	}
 	events, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
 	if err != nil {
 		return err
@@ -184,4 +256,26 @@ func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecord
 		}
 	}
 	return store.AcknowledgeMainFailureRecord(ctx, repo, batch.Run)
+}
+
+func (b *Bot) writeFlakyTestBatch(ctx context.Context, store mainFailureRecords, repo string, batch MainFailureBatch) error {
+	second, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
+	if err != nil {
+		return err
+	}
+	first, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.FirstRun)
+	if err != nil {
+		return err
+	}
+	flaky, err := flakyTestEvidence(ctx, b.BuildTester, batch.Named, first, second)
+	if err != nil {
+		return err
+	}
+	if len(flaky) != 0 {
+		staging := Staging{Repo: repo, ID: batch.Run.Staging, Group: batch.Group, BaseSHA: batch.BaseSHA, SHA: batch.Commit, Tree: batch.Tree}
+		if err := store.RecordFlakyTests(ctx, staging, batch.Run.Push, batch.Commit, flaky); err != nil {
+			return err
+		}
+	}
+	return store.AcknowledgeFlakyTestRecord(ctx, repo, batch.Run)
 }

@@ -32,7 +32,7 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
  'CancelReason',coalesce(p.cancel_reason,(select 'outside_cancel' from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n limit 1)),
- 'CancelNamed',p.cancel_named_pull_requests`
+ 'CancelNamed',p.cancel_named_pull_requests,'Named',p.named,'NamedOf',coalesce(p.named_of,0)`
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
@@ -306,7 +306,16 @@ func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after
 		if push.Reason == mergebot.PushRetry || push.HasRetry {
 			return false, errors.New("the merge bot does not start keyed retries")
 		}
-		tag, err := tx.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason) values($1,$2,$3,$4,$5) on conflict do nothing`, repo, id, push.N, push.Ref, push.Reason)
+		if (len(push.Named) == 0) != (push.NamedOf == 0) || push.NamedOf >= push.N {
+			return false, errors.New("a named-test run names its targets and an earlier push of the staging")
+		}
+		var named []string
+		var namedOf *int
+		if len(push.Named) > 0 {
+			named, namedOf = push.Named, &push.NamedOf
+		}
+		tag, err := tx.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,named,named_of) values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`,
+			repo, id, push.N, push.Ref, push.Reason, named, namedOf)
 		return tag.RowsAffected() == 1, err
 	})
 }

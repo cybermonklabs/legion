@@ -577,6 +577,16 @@ Use the UUID of a private project document or a document on an open issue.
 If the bot cannot attribute a failure to a package owner, it uses the project's default assignee for a project document, or the issue's holder or assignee for an issue document.
 The document records failures only after a confirmed landing has finished or its full run on `main` reports a failure.
 
+When a build-service run fails, the bot first runs the failed targets once more at the same staging commit, before it judges a cause.
+A failure that the base already has, where the bot leaves it out of the verdict as below, does not run again.
+The second run is the staging's next push, with the reason `second_run`, the targets in `named` and the first run's push in `named_of`.
+Its plan Job's journal intent holds the targets and the commit before the Job starts, and each Job of the run tests only those targets (`MB_TARGETS`).
+The plan must list exactly those targets.
+A target that passes on the second run is flaky: the record worker writes it on the same document, with the second run, the staging commit, the first run's evidence and the owner of its fix read at the staging's base, in stage, drain and land mode.
+The bot judges the second run's failures by the rules below, and no target runs a third time.
+When the second run passes, the group merges; the landing proves each check from the second run where it ran that target, and from the first run otherwise.
+A failure of the build service itself in either run runs the same run again, as before.
+
 A `FAILED` target with one or more failure records leaves the verdict when the base contains every record at least as many times.
 The bot reads each failed-target file with each NUL as U+FFFD, as the build journal keeps it, so a group's failure compares equal to main's journaled failure with the same text.
 Record order can differ.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -250,6 +251,9 @@ func (s BuildSettings) command(req buildJobRequest) string {
 	}
 	if pin, ok := s.WriterPin[req.Arch]; ok {
 		vars = append(vars, [2]string{"MB_WRITER_URL", pin.URL}, [2]string{"MB_WRITER_SHA256", pin.SHA256})
+	}
+	if len(req.Named) > 0 {
+		vars = append(vars, [2]string{"MB_TARGETS", strings.Join(slices.Sorted(slices.Values(req.Named)), " ")})
 	}
 	var b strings.Builder
 	for _, v := range vars {
