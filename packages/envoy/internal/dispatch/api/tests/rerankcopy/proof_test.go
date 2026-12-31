@@ -257,6 +257,9 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	}
 	apitest.CreateSearchIssue(t, handler, "ACME", "Osprey ledger", "The osprey ledger token is "+proofPlant+" for the ledger.")
 	apitest.CreateSearchIssue(t, handler, "ACME", "Osprey ledger notes", "More osprey ledger notes.")
+	kestrel := apitest.CreateSearchIssue(t, handler, "ACME", "Kestrel roost tally", "The kestrel roost tally of the cliff.")
+	cleanComment := readerSeedRow(t, database, "a comment on an ACME issue",
+		`insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}'::jsonb, $2) returning id::text`, issues[1], "A "+proofWord+" note on the count.")
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "VLX", "name": "Left out"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project VLX: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -287,9 +290,9 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	}
 	searchDir := filepath.Join(dir, "searches")
 	_ = os.Mkdir(searchDir, 0o700)
-	searchTexts := map[string]string{"s-plain": proofWord + " survey", "s-marker": proofMarker + " " + proofWord, "s-shore": "shore nests " + proofWord, "s-leak": "osprey ledger"}
+	searchTexts := map[string]string{"s-plain": proofWord + " survey", "s-marker": proofMarker + " " + proofWord, "s-shore": "shore nests " + proofWord, "s-leak": "osprey ledger", "s-kestrel": "kestrel roost"}
 	var searchLines, argLines, vectorLines []string
-	for _, id := range []string{"s-plain", "s-marker", "s-shore", "s-leak"} {
+	for _, id := range []string{"s-plain", "s-marker", "s-shore", "s-leak", "s-kestrel"} {
 		raw, _ := json.Marshal(map[string]string{"id": id, "text": searchTexts[id]})
 		searchLines = append(searchLines, string(raw))
 		raw, _ = json.Marshal(map[string]string{"id": id, "ranked": "yes"})
@@ -339,6 +342,58 @@ func TestRerankCopyLocalProof(t *testing.T) {
 		"COMPARE_RERANK_TIMEOUT": "1000ms", "COMPARE_GITLEAKS": gitleaks, "COMPARE_PUBLIC_KEY": publicPath,
 	}}
 
+	withoutReader := tableCounts(t, database)
+	readerPsql(t, database, filepath.Join(readerSQLDir(t), "add_reader.sql"), "left_out=VLX,VLXB")
+	before := tableCounts(t, database)
+	p.env["COMPARE_PERSON"] = readerEmail
+	counts := p.run("count", map[string]string{"COMPARE_WRITE_CANDIDATES": "1", "COMPARE_GONE_SQL": filepath.Join(readerSQLDir(t), "gone.sql")})
+	if why := stopped(counts); why != "" {
+		t.Fatalf("the reader's count stopped: %s\n%s", why, p.logs[len(p.logs)-1])
+	}
+	raw, err := os.ReadFile(filepath.Join(stay, "candidates.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates := strings.Fields(string(raw))
+	if !slices.Contains(candidates, "issue/"+kestrel) || !slices.Contains(candidates, "comment/"+cleanComment) {
+		t.Fatalf("the reader's count does not answer the kestrel issue and the clean comment")
+	}
+	sentinelLine := "gone\t" + strings.Replace(goneSentinel, "/", "\t", 1)
+	clean := strings.Split(strings.TrimSpace(readerPsql(t, database, filepath.Join(stay, "gone_query.sql"))), "\n")
+	if want := []string{sentinelLine, fmt.Sprintf("checked\t%d\t1", len(candidates)+1)}; !slices.Equal(clean, want) {
+		t.Fatalf("CONTROL: on the database the copy was made from, the query must find the control id gone and nothing else: got %q, want %q", clean, want)
+	}
+	t.Logf("the query read %d candidates and the control id, and found only the control id gone", len(candidates))
+	goneFile := filepath.Join(dir, "gone.tsv")
+	if err := os.WriteFile(goneFile, []byte(fmt.Sprintf("gone\tissue\t%s\n%s\nchecked\t%d\t2\n", kestrel, sentinelLine, len(candidates)+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"empty":                  "",
+		"cut":                    "gone\tissue\t" + kestrel + "\n" + sentinelLine + "\n",
+		"without the control id": fmt.Sprintf("gone\tissue\t%s\nchecked\t%d\t1\n", kestrel, len(candidates)+1),
+		"of another count":       fmt.Sprintf("%s\nchecked\t%d\t1\n", sentinelLine, len(candidates)),
+		"naming every item": func() string {
+			lines := []string{}
+			for _, item := range candidates {
+				lines = append(lines, "gone\t"+strings.Replace(item, "/", "\t", 1))
+			}
+			return strings.Join(append(lines, sentinelLine, fmt.Sprintf("checked\t%d\t%d", len(candidates)+1, len(candidates)+1)), "\n") + "\n"
+		}(),
+	} {
+		path := filepath.Join(dir, "gone-"+strings.ReplaceAll(name, " ", "-")+".tsv")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		why := stopped(p.run("record", map[string]string{"COMPARE_GONE": path}))
+		t.Logf("CONTROL: a gone list %s stops the record: %q", name, why)
+		if !strings.HasPrefix(why, "UNKNOWN") {
+			t.Errorf("CONTROL: a gone list %s gave %q, want a stop that starts with UNKNOWN", name, why)
+		}
+	}
+	p.env["COMPARE_GONE"] = goneFile
+
+	p.env["COMPARE_PERSON"] = readerControl
 	control := p.run("record", nil)
 	why := stopped(control)
 	seen, counted, blocked := map[string]bool{}, 0.0, 0.0
@@ -361,10 +416,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 		t.Fatalf("CONTROL: a reader who sees the comment of no project and the left-out issue must stop the record with nothing written")
 	}
 
-	withoutReader := tableCounts(t, database)
-	readerPsql(t, database, filepath.Join(readerSQLDir(t), "add_reader.sql"), "left_out=VLX,VLXB")
 	p.env["COMPARE_PERSON"] = readerEmail
-	before := tableCounts(t, database)
 	recorded := p.run("record", nil)
 	for _, line := range recorded {
 		if n, _ := line["forbidden_rows"].(float64); n > 0 {
@@ -379,6 +431,26 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	}
 	if why := stopped(recorded); why != "" {
 		t.Fatalf("record stopped: %s\n%s", why, p.logs[len(p.logs)-1])
+	}
+	kestrelAnswered, leftAsGone := false, -1.0
+	for _, line := range recorded {
+		if n, ok := line["searches_left_out_as_gone"].(float64); ok {
+			leftAsGone = n
+		}
+		if line["search"] == "s-kestrel" {
+			rows, _ := line["rows"].([]any)
+			for _, row := range rows {
+				kestrelAnswered = kestrelAnswered || row.([]any)[2] == kestrel
+			}
+		}
+	}
+	raw, _ = os.ReadFile(filepath.Join(stay, "gone.json"))
+	var goneSearches []string
+	_ = json.Unmarshal(raw, &goneSearches)
+	recordText, _ := os.ReadFile(filepath.Join(stay, "record.jsonl"))
+	t.Logf("searches left out as gone: %v %v; the kestrel search answered the gone issue %v", leftAsGone, goneSearches, kestrelAnswered)
+	if !kestrelAnswered || leftAsGone != 1 || !slices.Equal(goneSearches, []string{"s-kestrel"}) || bytes.Contains(recordText, []byte(`"search":"s-kestrel"`)) {
+		t.Errorf("CONTROL: the search that answers a gone item must run, be left out of the record and be counted")
 	}
 	record, err := os.ReadFile(filepath.Join(stay, "record.jsonl"))
 	if err != nil || !bytes.Contains(record, []byte(proofMarker)) {
@@ -406,7 +478,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	t.Logf("seal: %v", sealedRun[len(sealedRun)-1])
 	sealed := openSealed(t, private, filepath.Join(stay, "requests.dxrr"))
 	var flagged []string
-	raw, _ := os.ReadFile(filepath.Join(stay, "flagged.json"))
+	raw, _ = os.ReadFile(filepath.Join(stay, "flagged.json"))
 	_ = json.Unmarshal(raw, &flagged)
 	t.Logf("searches left out by the credential scan: %v; requests sealed: %d", flagged, len(sealed))
 	if !slices.Equal(flagged, []string{"s-leak"}) {
@@ -428,6 +500,12 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	reversed := p.run("replay", map[string]string{"COMPARE_ANSWERS": answers, "COMPARE_READINGS": "1"})
 	if why := stopped(reversed); why != "" {
 		t.Fatalf("replay stopped: %s\n%s", why, p.logs[len(p.logs)-1])
+	}
+	for _, line := range reversed {
+		if line["search"] == "s-kestrel" {
+			t.Errorf("the replay asked the search left out as gone")
+			break
+		}
 	}
 	plain, rer := pageRows(reversed, armPlain), pages(reversed, armPlainReranked)
 	checked := 0
@@ -486,15 +564,18 @@ func TestRerankCopyLocalProof(t *testing.T) {
 
 	for i, out := range p.outputs {
 		text, _ := os.ReadFile(out)
-		for _, secret := range []string{proofMarker, proofPlant, "shore nests", "osprey"} {
+		for _, secret := range []string{proofMarker, proofPlant, "shore nests", "osprey", "roost"} {
 			if bytes.Contains(text, []byte(secret)) || strings.Contains(p.logs[i], secret) {
 				t.Errorf("run %d's output or log holds %q", i, secret)
 			}
 		}
 	}
-	for _, name := range []string{"index.jsonl", "flagged.json"} {
+	for _, name := range []string{"index.jsonl", "flagged.json", "gone.json", "candidates.txt", "gone_query.sql"} {
 		text, _ := os.ReadFile(filepath.Join(stay, name))
-		if bytes.Contains(text, []byte(proofMarker)) {
+		if len(text) == 0 {
+			t.Errorf("%s is empty or missing, so the check of it proves nothing", name)
+		}
+		if bytes.Contains(text, []byte(proofMarker)) || bytes.Contains(text, []byte(proofWord)) || bytes.Contains(text, []byte("roost")) {
 			t.Errorf("%s holds the marker", name)
 		}
 	}
@@ -505,4 +586,26 @@ func TestRerankCopyLocalProof(t *testing.T) {
 		}
 	}
 
+	apitest.SeedExec(t, database, "delete the clean comment", `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1::uuid`, cleanComment)
+	apitest.SeedExec(t, database, "hide an issue's node", `update graph_nodes set visibility = 'author' where kind = 'issue' and id = $1`, issues[2])
+	absent := "comment/00000000-0000-4000-8000-0000000000aa"
+	asked := []string{"issue/" + issues[0], "comment/" + cleanComment, "issue/" + issues[2], absent, "issue/" + leftOutIssue}
+	query, err := os.ReadFile(filepath.Join(readerSQLDir(t), "gone.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlQuery := filepath.Join(dir, "gone-control.sql")
+	if err := os.WriteFile(controlQuery, append([]byte("\\set ids '{"+strings.Join(asked, ",")+"}'\n\\set left_out '{VLX,VLXB}'\n"), query...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantGone := []string{}
+	for _, item := range asked[1:] {
+		wantGone = append(wantGone, "gone\t"+strings.Replace(item, "/", "\t", 1))
+	}
+	slices.Sort(wantGone)
+	got := strings.Split(strings.TrimSpace(readerPsql(t, database, controlQuery)), "\n")
+	t.Logf("CONTROL of the query: one deleted, one hidden, one absent and one left-out item, and one clean issue: %q", got)
+	if want := append(wantGone, "checked\t5\t4"); !slices.Equal(got, want) {
+		t.Errorf("CONTROL: the query found %q, want %q", got, want)
+	}
 }

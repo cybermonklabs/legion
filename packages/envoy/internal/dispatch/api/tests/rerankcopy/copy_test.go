@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -256,6 +258,15 @@ func TestRerankCopy(t *testing.T) {
 		stop("COMPARE_FORBIDDEN_SQL names no statement")
 	}
 	about["forbidden_items"], about["left_out_projects"] = len(forbidden), len(leftOut)
+	var candidates, gone map[string]bool
+	if mode == "record" {
+		var why string
+		if candidates, gone, why = readGone(filepath.Join(stay, "candidates.txt"), os.Getenv("COMPARE_GONE")); why != "" {
+			stop("UNKNOWN: " + why)
+		}
+		about["candidates"], about["gone_items"] = len(candidates), len(gone)
+	}
+	answered := map[string]bool{}
 
 	words := map[string]string{}
 	for _, one := range comparedLines[comparedSearch](t, os.Getenv("COMPARE_SEARCHES")+"/searches.jsonl") {
@@ -314,13 +325,15 @@ func TestRerankCopy(t *testing.T) {
 		}
 		stand.replay = scores
 		about["answers"], about["answers_failed"], about["texts_scored"] = answered, failed, len(scores)
-		var flagged []string
-		raw, err := os.ReadFile(filepath.Join(stay, "flagged.json"))
-		if err != nil || json.Unmarshal(raw, &flagged) != nil {
-			stop("the list of searches left out by the credential scan does not read")
-		}
-		for _, id := range flagged {
-			skipped[id] = true
+		for _, name := range []string{"flagged.json", "gone.json"} {
+			var left []string
+			raw, err := os.ReadFile(filepath.Join(stay, name))
+			if err != nil || json.Unmarshal(raw, &left) != nil {
+				stop("the list of searches left out in " + name + " does not read")
+			}
+			for _, id := range left {
+				skipped[id] = true
+			}
 		}
 	}
 	if n, err := strconv.Atoi(os.Getenv("COMPARE_READINGS")); err == nil && n > 0 {
@@ -352,6 +365,7 @@ func TestRerankCopy(t *testing.T) {
 	began := time.Now()
 	total := map[string]int{}
 	missing := map[string]int{}
+	goneSearches := map[string]bool{}
 	for reading := 1; reading <= readings; reading++ {
 		for n, one := range searches {
 			if skipped[one.ID] {
@@ -425,6 +439,16 @@ func TestRerankCopy(t *testing.T) {
 					if forbidden[row.Kind+"/"+row.ID] {
 						bad++
 					}
+					item := row.Kind + "/" + row.ID
+					answered[item] = true
+					if candidates != nil && !candidates[item] {
+						total["unchecked_rows"]++
+						goneSearches[one.ID] = true
+					}
+					if gone[item] {
+						total["gone_rows"]++
+						goneSearches[one.ID] = true
+					}
 					rows = append(rows, []any{place + 1, row.Kind, row.ID, issue, artifact, row.Rank})
 				}
 				total["forbidden_rows"] += bad
@@ -450,28 +474,125 @@ func TestRerankCopy(t *testing.T) {
 			say(ended)
 			stop("a search failed, so the record would be incomplete")
 		}
-		written, err := writeRecord(filepath.Join(stay, "record.jsonl"), stand)
+		left := slices.Sorted(maps.Keys(goneSearches))
+		raw, _ := json.Marshal(left)
+		if err := os.WriteFile(filepath.Join(stay, "gone.json"), raw, 0o600); err != nil {
+			stop("the list of searches left out as gone was not written")
+		}
+		written, err := writeRecord(filepath.Join(stay, "record.jsonl"), stand, goneSearches)
 		if err != nil {
 			stop("the record was not written: " + bareError(err))
 		}
-		ended["recorded"] = written
+		ended["recorded"], ended["searches_left_out_as_gone"] = written, len(left)
+	}
+	if mode == "count" && os.Getenv("COMPARE_WRITE_CANDIDATES") == "1" {
+		if why := writeCandidates(stay, os.Getenv("COMPARE_GONE_SQL"), answered, leftOut); why != "" {
+			stop(why)
+		}
+		ended["candidates_written"] = len(answered)
 	}
 	say(ended)
 }
 
-func writeRecord(path string, stand *standIn) (int, error) {
+var candidateShape = regexp.MustCompile(`^(issue|document|comment|ask|message)/[A-Za-z0-9-]{1,80}$`)
+
+const goneSentinel = "comment/00000000-0000-4000-8000-000000000000"
+
+func writeCandidates(stay, template string, answered, leftOut map[string]bool) string {
+	query, err := os.ReadFile(template)
+	if err != nil || len(answered) == 0 {
+		return "COMPARE_GONE_SQL does not read, or no answer held an item"
+	}
+	items := slices.Sorted(maps.Keys(answered))
+	for _, item := range items {
+		if !candidateShape.MatchString(item) {
+			return "an answer's kind and id do not have the shape of an id"
+		}
+	}
+	keys := slices.Sorted(maps.Keys(leftOut))
+	for _, key := range keys {
+		if !regexp.MustCompile(`^[A-Z][A-Z0-9]{0,15}$`).MatchString(key) {
+			return "a left-out key does not have the shape of a project key"
+		}
+	}
+	if os.WriteFile(filepath.Join(stay, "candidates.txt"), []byte(strings.Join(items, "\n")+"\n"), 0o600) != nil {
+		return "the candidates were not written"
+	}
+	head := "\\set ids '{" + strings.Join(append(slices.Clone(items), goneSentinel), ",") + "}'\n\\set left_out '{" + strings.Join(keys, ",") + "}'\n"
+	if os.WriteFile(filepath.Join(stay, "gone_query.sql"), append([]byte(head), query...), 0o600) != nil {
+		return "the query was not written"
+	}
+	return ""
+}
+
+func readGone(candidatesPath, gonePath string) (candidates, gone map[string]bool, why string) {
+	candidates, gone = map[string]bool{}, map[string]bool{}
+	if err := eachLine(candidatesPath, false, func(raw []byte) error {
+		if item := strings.TrimSpace(string(raw)); candidateShape.MatchString(item) {
+			candidates[item] = true
+			return nil
+		}
+		return errors.New("a candidate does not have the shape of an id")
+	}); err != nil || len(candidates) == 0 {
+		return nil, nil, "the candidates of the reader's count do not read"
+	}
+	var lines [][]string
+	if err := eachLine(gonePath, false, func(raw []byte) error {
+		lines = append(lines, strings.Split(strings.TrimRight(string(raw), "\r\n"), "\t"))
+		return nil
+	}); err != nil || len(lines) == 0 {
+		return nil, nil, "the gone list does not read or is empty"
+	}
+	last := lines[len(lines)-1]
+	if len(last) != 3 || last[0] != "checked" {
+		return nil, nil, "the gone list does not end with its checked line, so it may be cut"
+	}
+	read, readErr := strconv.Atoi(last[1])
+	said, saidErr := strconv.Atoi(last[2])
+	if readErr != nil || saidErr != nil || said != len(lines)-1 {
+		return nil, nil, "the gone list's checked line does not match its lines"
+	}
+	if read != len(candidates)+1 {
+		return nil, nil, fmt.Sprintf("the gone list checked %d ids, and the reader's count gave %d and the control id", read, len(candidates))
+	}
+	sentinel := false
+	for _, fields := range lines[:len(lines)-1] {
+		if len(fields) != 3 || fields[0] != "gone" || !candidateShape.MatchString(fields[1]+"/"+fields[2]) {
+			return nil, nil, "a line of the gone list is not a gone line"
+		}
+		if item := fields[1] + "/" + fields[2]; item == goneSentinel {
+			sentinel = true
+		} else {
+			gone[item] = true
+		}
+	}
+	if !sentinel {
+		return nil, nil, "the gone list does not name the control id that cannot exist, so the query could not report an item gone"
+	}
+	if len(gone) >= len(candidates) {
+		return nil, nil, "the gone list names every candidate, so the query could not see the items that are there"
+	}
+	return candidates, gone, ""
+}
+
+func writeRecord(path string, stand *standIn, leftOut map[string]bool) (int, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, err
 	}
 	defer file.Close()
+	written := 0
 	for _, use := range stand.uses {
+		if leftOut[use.Search] {
+			continue
+		}
+		written++
 		line, _ := json.Marshal(recordLine{Search: use.Search, Arm: use.Arm, Hash: use.Hash, Body: string(stand.bodies[use.Hash])})
 		if _, err := file.Write(append(line, '\n')); err != nil {
 			return 0, err
 		}
 	}
-	return len(stand.uses), file.Sync()
+	return written, file.Sync()
 }
 
 func sealRecord(t *testing.T, say func(map[string]any), stop func(string), stay string) {
