@@ -147,6 +147,14 @@ type RequestKeyClaim struct {
 
 type RequestKeyClaimKey struct{}
 
+type DropKeyedAnswerKey struct{}
+
+func DropKeyedAnswer(ctx context.Context) {
+	if drop, ok := ctx.Value(DropKeyedAnswerKey{}).(*atomic.Bool); ok {
+		drop.Store(true)
+	}
+}
+
 type ReadCheckPassedKey struct{}
 
 func markReadCheckPassed(ctx context.Context) {
@@ -294,8 +302,6 @@ type HeldRequestKey struct {
 	Kept             bool                              `json:"-" dispatch:"private"`
 	Recovery         json.RawMessage                   `json:"-" dispatch:"private"`
 	Finished         bool                              `json:"-" dispatch:"private"`
-	Outside          bool                              `json:"-" dispatch:"private"`
-	NameSteps        NameSteps                         `json:"-" dispatch:"private"`
 	Committed        bool                              `json:"-" dispatch:"private"`
 	Lapsed           bool                              `json:"-" dispatch:"private"`
 	Expired          bool                              `json:"-" dispatch:"private"`
@@ -326,8 +332,6 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyAnswered
 	case route.Resumes:
 		return held.resumedState()
-	case held.Outside && held.Status == nil && held.Lapsed && !held.Committed:
-		return KeyAbandoned
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
 		return KeyRecovered
 	case held.Status != nil:
@@ -365,7 +369,7 @@ func (held HeldRequestKey) Succeeded() bool {
 }
 
 func (held HeldRequestKey) keptForm() apirefusal.Form {
-	if held.Problem != nil || held.Headers.Get("Content-Type") == apirefusal.ProblemContentType {
+	if held.Problem != nil || apirefusal.IsProblem(held.Headers) {
 		return apirefusal.V2Problem
 	}
 	return apirefusal.V2
@@ -418,8 +422,8 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Set("Content-Type", form.ContentType())
 		}
 		body = replayed
-		if held.NameSteps != nil && *held.Status >= http.StatusBadRequest {
-			if refusal, named := held.NameSteps(r, headers, body); named {
+		if s.NameSteps != nil && *held.Status >= http.StatusBadRequest {
+			if refusal, named := s.NameSteps(r, headers, body); named {
 				body = refusal
 			}
 		}
@@ -702,7 +706,7 @@ func (s *Server) BeforeOutsideWrite(ctx context.Context) error {
 	if !keyed || claim.Generation == "" {
 		return nil
 	}
-	tx, err := s.Begin(ctx)
+	tx, err := s.Begin(withKeyRecord(ctx))
 	if err != nil {
 		return err
 	}

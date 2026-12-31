@@ -18,11 +18,7 @@ func referenceReadsMux(s *server, routes []core.ApiRoute) *http.ServeMux {
 		if !held {
 			panic("api.Register: the read of several records names " + name + ", a route the table does not hold")
 		}
-		var read http.Handler = withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(route))
-		if gate := s.Deps.ReferenceReadGate; gate != nil {
-			read = gate(read)
-		}
-		mux.Handle(name, read)
+		mux.Handle(name, withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(route)))
 	}
 	return mux
 }

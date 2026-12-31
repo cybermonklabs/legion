@@ -133,6 +133,8 @@ var AuthTimeOfForTest = AuthTimeOf
 
 func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
 
+func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
+
 type AuthorityRuleForTest = AuthorityRuleForAPI
 
 type AuthorityWhereForTest = AuthorityWhereForAPI
@@ -487,6 +489,8 @@ type DeliveryWriteForTest = DeliveryWrite
 var DepsCiEvidenceForTest = Deps.CiEvidence
 
 var DerefForTest = Deref
+
+var DetachedFromForTest = DetachedFrom
 
 var DocumentOwnerForTest = DocumentOwner
 
@@ -951,7 +955,11 @@ const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
 var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
 
-var OwnerEventForTest = Owner.Event
+func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
+	event := own.Event(actor)
+	event.Type, event.Payload = eventType, payload
+	return event
+}
 
 type OwnerForTest = Owner
 

@@ -38,7 +38,7 @@ They answer `201` with `Idempotency-Replayed` and the resource read afresh in th
 The outbox sends what a recipient is still owed, so a recipient can still read `pending` in that answer.
 A repeat after a lost answer is that replay too, never `409 KEY_COMMITTED`.
 
-A repeat of a `POST /api/v1/definitions` that stored its definition answers with that definition as it stands now.
+A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
 
 `POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
@@ -104,8 +104,12 @@ An id used again after that starts a new invocation, which cannot reach the step
 A refused step names every other step of its invocation that was answered with success, computations included, and every step that may have landed.
 Each has the state that the read gives it.
 The list is never cut.
+They are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
+Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
+A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
-Where the steps would take the refusal past that size, which takes several thousand of them, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
+Where the steps would take the refusal past that size, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
+A refusal that is larger than that by itself is not kept, and its repeat with `ANSWER_NOT_KEPT` reads the steps again too: it also names its own step where that step's write committed.
 Before a step changes something outside Dispatch's database, such as a revoke in the secrets broker or a stop of a session's turn, the server stores a recovery point for it.
 The route asks for that point with `core.BeforeOutsideWrite`, before the outside change.
 A stored success removes the point.
