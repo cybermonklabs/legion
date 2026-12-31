@@ -109,29 +109,9 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if session.newCodexHome || another {
 		c.authorizeFreshCodexLaunch()
 	}
-	bound, err := Claim{}, m.withheld()
-	if err == nil {
-		bound, err = m.deps.Store.AdmitClaim(ctx, c)
-	}
-	switch {
-	case errors.Is(err, treelifecycle.ErrCleanupReserved), errors.Is(err, treelifecycle.ErrLifecycleAbsent),
-		errors.Is(err, treelifecycle.ErrLifecycleClosed):
+	if err := m.admitClaim(ctx, request, c, session.retryAdmission || m.claim.BootRelaunchOwed); err != nil {
 		return err
-	case err != nil:
-		m.recorded(ctx, err)
-		if m.sortWriteFailure("AdmitClaim", err) == WriteOwed && (session.retryAdmission || m.claim.BootRelaunchOwed) {
-			return fmt.Errorf("%w: admit claim %s: %w", ErrRetryOwedRelaunch, m.claim.Token, err)
-		}
-		return m.clearRefused(request, err)
 	}
-	m.confirmWork(c.WorkAdvance)
-	m.rowState, m.claim.Over = bound.State, bound.Over
-	m.settleOwedWrite(ctx, "AdmitClaim")
-	m.recorded(ctx, nil)
-	if m.claim.Tree != bound.Tree {
-		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
-	}
-	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
 	m.claim.Start = start.kept()
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
@@ -245,32 +225,51 @@ func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunc
 	return errors.Join(err, m.persist(ctx))
 }
 
-// bindToTree admits a claim its tree's lifecycle never bound (a task-only process, whose claim the task roster
-// admitted itself) to that lifecycle's current epoch (Store.AdmitClaim), as an operator's retry admits it (revive),
-// so that the launch check of its relaunch reads a bound claim. It is the decision's first write, made before the
-// decision plans any act, and it acts on nothing: what the decision then asks of the world waits for the decision's
-// own record (writefirst.go). A lifecycle that refuses it (its tree's cleanup reserved, say) refuses the relaunch as
-// the launch check refuses a bound claim's.
-func (m *Machine) bindToTree(ctx context.Context) error {
-	if until, waits := m.writesWait(); waits {
-		return fmt.Errorf("admit claim %s to the lifecycle of tree %s: its writes wait until %s after a refused write", m.claim.Token, m.claim.Tree, until)
+// admitClaim admits c to its tree's lifecycle (Store.AdmitClaim) and takes the epoch the lifecycle bound it to. A
+// lifecycle that refuses the admission (its tree's cleanup reserved, say) answers its refusal as it is. Any other
+// failure is a failed claim write: it is recorded and sorted as any claim write is (recorded, sortWriteFailure), so a
+// refused admission rebuilds the claim from the store. A caller that retries an owed admission (retryOwed) gets
+// ErrRetryOwedRelaunch for one.
+func (m *Machine) admitClaim(ctx context.Context, request string, c Claim, retryOwed bool) error {
+	bound, err := Claim{}, m.withheld()
+	if err == nil {
+		bound, err = m.deps.Store.AdmitClaim(ctx, c)
 	}
-	if err := m.writeCarried(ctx); err != nil {
+	switch {
+	case errors.Is(err, treelifecycle.ErrCleanupReserved), errors.Is(err, treelifecycle.ErrLifecycleAbsent),
+		errors.Is(err, treelifecycle.ErrLifecycleClosed):
 		return err
-	}
-	if err := m.withheld(); err != nil {
-		return err
-	}
-	c := m.stored()
-	bound, err := m.deps.Store.AdmitClaim(ctx, c)
-	if err != nil {
-		return err
+	case err != nil:
+		m.recorded(ctx, err)
+		if m.sortWriteFailure("AdmitClaim", err) == WriteOwed && retryOwed {
+			return fmt.Errorf("%w: admit claim %s: %w", ErrRetryOwedRelaunch, m.claim.Token, err)
+		}
+		return m.clearRefused(request, err)
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState, m.claim.Over = bound.State, bound.Over
 	m.settleOwedWrite(ctx, "AdmitClaim")
+	m.recorded(ctx, nil)
+	if m.claim.Tree != bound.Tree {
+		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
+	}
 	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
 	return nil
+}
+
+// bindToTree admits a claim its tree's lifecycle never bound (a task-only process, whose claim the task roster
+// admitted itself) to that lifecycle's current epoch, as an operator's retry admits it (revive, admitClaim), so
+// that the launch check of its relaunch reads a bound claim. A lifecycle that refuses it (its tree's cleanup
+// reserved, say) refuses the relaunch as the launch check refuses a bound claim's. In the window after a refused
+// claim write it writes nothing and answers a routine wait until the window ends, as a spawn does.
+func (m *Machine) bindToTree(ctx context.Context) error {
+	if until, waits := m.writesWait(); waits {
+		return wait.Routine(fmt.Errorf("admit claim %s to the lifecycle of tree %s: %w", m.claim.Token, m.claim.Tree, writesHeldUntil(until)))
+	}
+	if err := m.writeCarried(ctx); err != nil {
+		return err
+	}
+	return m.admitClaim(ctx, "bind", m.stored(), m.claim.BootRelaunchOwed)
 }
 
 const relaunchWaitLine = "supervise: the relaunch waits: the launch check holds it; trying it again at the probe interval"
