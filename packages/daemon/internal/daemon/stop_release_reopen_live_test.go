@@ -25,7 +25,7 @@ func TestAStoppedRootsUnfinishedTaskReopensOnItsTodoAfterARestartBetweenTheStopA
 func checkStoppedTaskReopens(t *testing.T, restart bool) {
 	t.Helper()
 	natsURL := workflowNATS(t)
-	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, env: createsStaged}), 1, config.Project{})
 	root := r.key
 	if status, body := r.registerPlan(r.document("plan.md", implementedThenReviewed(root)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
