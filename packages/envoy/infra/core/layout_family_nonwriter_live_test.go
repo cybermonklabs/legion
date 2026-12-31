@@ -98,7 +98,7 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	case natsgrant.KindProbe:
 		grant = natsgrant.HoldProbe()
 	case natsgrant.KindConsumerAge:
-		grant, err = natsgrant.ConsumerAge([]string{"PROJ", "P1"})
+		grant, err = natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: []string{"PROJ", "P1"}, Copier: true})
 	case natsgrant.KindConsumerDrill:
 		grant = natsgrant.ConsumerDrill()
 	case natsgrant.KindCaptureRead:

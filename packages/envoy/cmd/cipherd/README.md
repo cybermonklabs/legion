@@ -59,12 +59,21 @@ Machine ids use that form for service ids, or `json=` followed by a JSON string 
 `json=["example-machine", "example host"]` for static ids with interior spaces.
 Only the `json=` prefix selects JSON; a value beginning with `[` alone keeps the space/comma form.
 Malformed selected JSON is refused without printing its value.
-The first list includes each `proof-frontier` entry's projects; the second includes every listener,
-webhook-listener, dispatch and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
+The first list includes each `proof-frontier` entry's projects and each `consumer-age` entry's listed
+projects; the second includes every listener, webhook-listener, dispatch and edge-listener entry's
+machine id in `BROKER_NATS_SERVICES`.
 Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
-The `consumer-age` grant reads the info of each wake reader of each project in the first list
+The `consumer-age/-/*` grant reads the info of each wake reader of each project in the first list
 (`legion-go-<project>-wake`, `legion-go-<project>-private-wake` and `legion-go-<project>-wake-project`)
 and of `theorem-session-watch-wake`; it permits no read of the wake readers of a project that the list omits.
+It also reads the info of ClickHouse's two durables and the stored messages of `ENVOY_NOTIFICATIONS`
+and `ENVOY_CI_EVENTS`.
+A `consumer-age/-/<KEY>[,<KEY>...]` entry holds the job to the projects it lists, for a stack that runs
+only some daemons: it reads the info of those projects' wake readers and of `theorem-session-watch-wake`,
+and the stored messages of `ENVOY_NOTIFICATIONS`. It reads nothing of ClickHouse's durables, no reader
+of a project that it does not list, and no stored message of `ENVOY_CI_EVENTS`.
+A broker image that takes this form must run before a stack renders it; remove the entry before a
+rollback to an older image, which refuses it.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
 With the auth service off, it reads neither list.
 The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.

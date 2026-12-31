@@ -4,6 +4,7 @@ package natscallout
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -260,6 +261,68 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 	})
 }
 
+// The entry consumer-age/-/* reads the wake readers of each project of the hub's inventory and the
+// ClickHouse copier's durables. An entry that lists projects reads the wake readers of its own
+// projects, theorem-session's watch reader and the notification stream's stored messages, and
+// nothing else. Both decisions run on the service's initialized path (hubDeps), and the issued grants
+// are checked against subjects written out as the spec and the wire contract name them (INFRA-9380,
+// R23). A list whose project builds no grant refuses the login.
+func TestConsumerAgeEntriesOnTheServicesPathReadWhatTheirScopeNames(t *testing.T) {
+	const allAccount = "system:serviceaccount:example-ns:consumer-age"
+	const listAccount = "system:serviceaccount:example-ns:consumer-age-list"
+	const badAccount = "system:serviceaccount:example-ns:consumer-age-bad"
+	inventory := protectedInventory(t, []string{"INFRA", "AB2"}, []string{"example-machine"})
+	services, err := config.ParseNATSServices("consumer-age/-/*="+allAccount+" consumer-age/-/INFRA="+listAccount, boot.Settings{})
+	require.NoError(t, err)
+	// The parser refuses a key that is not a project key, so this entry is built here to reach the
+	// grant's own refusal.
+	services = append(services, config.NATSService{Kind: config.NATSConsumerAge, Account: inCluster(badAccount), Projects: []string{"acme"}})
+	now := time.Now()
+	deps := hubDeps(Settings{Protected: inventory}, Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"all":  {account: allAccount, issued: now, expiry: now.Add(time.Hour)},
+		"list": {account: listAccount, issued: now, expiry: now.Add(time.Hour)},
+		"bad":  {account: badAccount, issued: now, expiry: now.Add(time.Hour)},
+	})})
+	readers := func(project string) []string {
+		return []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-" + project + "-wake",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-" + project + "-private-wake",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-" + project + "-wake-project",
+		}
+	}
+	const watch = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.theorem-session-watch-wake"
+	const notificationsGet = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
+	copier := []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+		"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
+		"$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS",
+	}
+	for _, row := range []struct {
+		name, token      string
+		permits, refuses []string
+	}{
+		{"consumer-age/-/*", "all", slices.Concat(readers("INFRA"), readers("AB2"), []string{watch, notificationsGet}, copier), nil},
+		{"consumer-age/-/INFRA", "list", slices.Concat(readers("INFRA"), []string{watch, notificationsGet}), slices.Concat(readers("AB2"), copier)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, services, Request{User: natscred.ServiceUser, Password: row.token, Received: now})
+			require.NoError(t, err)
+			grant := issued(inventory, decision)
+			for _, read := range row.permits {
+				require.True(t, matchesAny(grant.Publish, read, true) && !matchesAny(grant.PublishDeny, read, false), "%s's issued grant refuses %s", row.name, read)
+			}
+			for _, read := range row.refuses {
+				require.False(t, matchesAny(grant.Publish, read, true) && !matchesAny(grant.PublishDeny, read, false), "%s's issued grant permits %s", row.name, read)
+			}
+		})
+	}
+	_, err = Decide(t.Context(), deps, services, Request{User: natscred.ServiceUser, Password: "bad", Received: now})
+	var refused *Refusal
+	require.True(t, errors.As(err, &refused), "a consumer-age list whose project builds no grant was admitted: %v", err)
+	require.Equal(t, labelHeldToProjects, refused.Label)
+	require.ErrorContains(t, refused.Cause, `invalid daemon project "acme"`)
+}
+
 func TestProtectedConsumerCalloutRefusesToStartWithout(t *testing.T) {
 	settings := serviceSettings(t, "nats://hub-b:4222/%zz", testnats.NewCalloutKeys(t))
 	settings.Protected = nil
@@ -395,6 +458,11 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 		services = append(services, entry)
 		tokens[string(kind)] = platformToken{account: account, issued: now, expiry: now.Add(time.Hour)}
 	}
+	// A consumer-age entry that lists INFRA alone, as a stack that runs only INFRA's daemon renders it.
+	listed, err := config.ParseNATSServices("consumer-age/-/INFRA=system:serviceaccount:example-ns:consumer-age-list", boot.Settings{})
+	require.NoError(t, err)
+	services = append(services, listed...)
+	tokens["consumer-age-list"] = platformToken{account: "system:serviceaccount:example-ns:consumer-age-list", issued: now, expiry: now.Add(time.Hour)}
 	settings := serviceSettings(t, url, keys)
 	settings.Services, settings.Protected = services, protectedInventory(t, projects, machines)
 	signer := newHoldSigner(t)
@@ -413,7 +481,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 			inbox = natsgrant.OperatorInbox
 		} else if kind == "topology" {
 			inbox = natsgrant.TopologyInbox
-		} else if kind == "consumer-age" {
+		} else if kind == "consumer-age" || kind == "consumer-age-list" {
 			inbox = natsgrant.ConsumerAgeInbox
 		}
 		start := time.Now()
@@ -532,6 +600,44 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 		require.Equal(t, "a message no reader took", string(message.Data))
 		client.refused(t, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-INFRA-dispatch", nil)
 		client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project", map[string]any{"batch": 1, "no_wait": true})
+	})
+	t.Run("consumer-age with a project list", func(t *testing.T) {
+		client := connect(t, "consumer-age-list")
+		stored, err := adminJS.Publish(t.Context(), bus.DispatchTopicPrefix+"protected.fixture", []byte("a message the listed job reads"))
+		require.NoError(t, err)
+		js, err := client.JetStream(testnats.MaxWait(t))
+		require.NoError(t, err)
+		var reader *nats.ConsumerInfo
+		client.answers(t, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project", func(ctx context.Context) (err error) {
+			reader, err = js.ConsumerInfo(bus.Stream, "legion-go-INFRA-wake-project", nats.Context(ctx))
+			return err
+		})
+		require.Equal(t, "legion-go-INFRA-wake-project", reader.Name)
+		// No consumer of these names exists here, so JetStream answers each read with its not-found
+		// error, which it sends only to a publish that the grant permits.
+		for _, read := range []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-INFRA-private-wake",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+		} {
+			var answer apiAnswer
+			client.answers(t, read, func(ctx context.Context) (err error) {
+				answer, err = requestAnswer(ctx, t, client.Conn, read, nil)
+				return err
+			})
+			require.NotNil(t, answer.Error, "%s: %s", read, answer.raw)
+			require.Equal(t, 10014, answer.Error.ErrCode, "%s: %s", read, answer.raw)
+		}
+		var message *nats.RawStreamMsg
+		client.answers(t, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", func(ctx context.Context) (err error) {
+			message, err = js.GetMsg(bus.Stream, stored.Sequence, nats.Context(ctx))
+			return err
+		})
+		require.Equal(t, "a message the listed job reads", string(message.Data))
+		client.refused(t, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-PA-wake-project", nil)
+		client.refused(t, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", nil)
+		client.refused(t, "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", nil)
+		client.refused(t, "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS", map[string]any{"seq": 1})
 	})
 	for index, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
 		t.Run("operator/"+string(phase), func(t *testing.T) {

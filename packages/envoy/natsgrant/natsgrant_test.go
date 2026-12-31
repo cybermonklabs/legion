@@ -554,7 +554,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	require.NoError(t, err)
 	frontier, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
 	require.NoError(t, err)
-	age, err := natsgrant.ConsumerAge([]string{"EXAMPLE"})
+	age, err := natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: []string{"EXAMPLE"}, Copier: true})
 	require.NoError(t, err)
 	rows := []struct {
 		name         string

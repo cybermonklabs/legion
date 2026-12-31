@@ -185,7 +185,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		for _, kind := range NATSServiceKinds() {
 			kinds = append(kinds, string(kind))
 		}
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of %s and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, strings.Join(kinds, ", "), text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener, proof-frontier and consumer-age, the kind one of %s and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, strings.Join(kinds, ", "), text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -264,6 +264,13 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}
+	case entry.Kind == NATSConsumerAge:
+		// A list holds the job to its own projects' wake readers (natsgrant.ConsumerAgeScope).
+		projects, err := serviceProjects(text, scope)
+		if err != nil {
+			return NATSService{}, err
+		}
+		entry.Projects = projects
 	default:
 		return NATSService{}, form()
 	}

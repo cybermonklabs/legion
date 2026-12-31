@@ -952,25 +952,39 @@ func ClickHouse() Permissions {
 
 const ConsumerAgeInbox = ReplyRoot + "._consumer_age"
 
+// ConsumerAgeScope is what one consumer-age entry reads: the wake readers of its projects, and the
+// ClickHouse copier's durables only where Copier is set.
+type ConsumerAgeScope struct {
+	// Projects are the Legion projects whose daemons' wake readers the job reads.
+	Projects []string
+	// Copier adds the info of the ClickHouse copier's two durables and the stored messages of both of
+	// their streams. The entry consumer-age/-/* reads them; an entry that lists projects does not.
+	Copier bool
+}
+
 // ConsumerAge is the grant of the consumer-age job, which reads the age of the oldest message that
-// each durable it lists has not acknowledged. It reads the info (CONSUMER.INFO) of ClickHouse's two
-// durables, of each wake reader of each Legion project in projects (DaemonWakeReaders), and of
-// theorem-session's watch (SessionWatchDurable), and the stored messages of those durables' streams
-// one at a time (STREAM.MSG.GET). It subscribes only ConsumerAgeInbox. It creates, pulls, acknowledges
-// and deletes no consumer. projects is the hub's Legion projects (BROKER_NATS_LEGION_PROJECTS); an
-// invalid project key refuses the grant. It reads each reader by its fixed name: a daemon with
-// consumer_names: fresh opens its -wake reader under a new physical name (<name>~<random>), whose
-// info this grant does not read, so the job reads that reader as unreadable. Its -private-wake and
-// -wake-project readers keep their fixed names in both naming modes.
-func ConsumerAge(projects []string) (Permissions, error) {
+// each durable it lists has not acknowledged. It reads the info (CONSUMER.INFO) of each wake reader of
+// each Legion project of scope (DaemonWakeReaders) and of theorem-session's watch
+// (SessionWatchDurable), and the stored messages of the notification stream one at a time
+// (STREAM.MSG.GET). With scope.Copier it also reads the info of ClickHouse's two durables and the
+// stored messages of the CI events stream. It subscribes only ConsumerAgeInbox. It creates, pulls,
+// acknowledges and deletes no consumer. An invalid project key refuses the grant. It reads each reader
+// by its fixed name: a daemon with consumer_names: fresh opens its -wake reader under a new physical
+// name (<name>~<random>), whose info this grant does not read, so the job reads that reader as
+// unreadable. Its -private-wake and -wake-project readers keep their fixed names in both naming modes.
+func ConsumerAge(scope ConsumerAgeScope) (Permissions, error) {
 	var publish []string
-	for _, d := range clickHouseDurables() {
-		publish = append(publish,
-			jsAPI+"CONSUMER.INFO."+d.stream+"."+d.durable,
-			jsAPI+"STREAM.MSG.GET."+d.stream,
-		)
+	if scope.Copier {
+		for _, d := range clickHouseDurables() {
+			publish = append(publish,
+				jsAPI+"CONSUMER.INFO."+d.stream+"."+d.durable,
+				jsAPI+"STREAM.MSG.GET."+d.stream,
+			)
+		}
+	} else {
+		publish = append(publish, jsAPI+"STREAM.MSG.GET."+bus.Stream)
 	}
-	for _, project := range projects {
+	for _, project := range scope.Projects {
 		readers, err := DaemonWakeReaders(project)
 		if err != nil {
 			return Permissions{}, err

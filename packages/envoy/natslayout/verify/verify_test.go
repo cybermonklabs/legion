@@ -58,7 +58,7 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 	require.NoError(t, err)
 	proof, err := natsgrant.ProofFrontier([]string{"P1"})
 	require.NoError(t, err)
-	age, err := natsgrant.ConsumerAge([]string{"P1"})
+	age, err := natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: []string{"P1"}, Copier: true})
 	require.NoError(t, err)
 	grants := Grants{}
 	for _, p := range l.Placements {

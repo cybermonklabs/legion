@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A `consumer-age` entry in `BROKER_NATS_SERVICES` can list projects: `consumer-age/-/<KEY>[,<KEY>...]`. Use it on a stack that runs only some daemons. The list grant reads the info of each wake reader of each listed project (`legion-go-<project>-wake`, `legion-go-<project>-private-wake` and `legion-go-<project>-wake-project`) and of `theorem-session-watch-wake`, and the stored messages of `ENVOY_NOTIFICATIONS`. It reads nothing of ClickHouse's two durables, no wake reader of a project that it does not list, and no stored message of `ENVOY_CI_EVENTS`. Each listed project must be in `BROKER_NATS_LEGION_PROJECTS`. `consumer-age/-/*` keeps its grant. Deploy order: a broker image with this change must run before any stack renders a list entry, because an older image refuses the entry and does not start. Rollback: remove the list entry (or change it to `*`) before you roll back to an older image.
+time: 2026-12-31T13:04:59Z
+custom:
+  Issue: INFRA-9380

@@ -353,9 +353,20 @@ func TestParseNATSServicesReadsTheConsumerAgeKind(t *testing.T) {
 	require.True(t, services[0].AllProjects)
 	require.Equal(t, "consumer-age/"+account, services[0].Name())
 	require.Equal(t, natscred.ServiceUser, services[0].User())
+	listed, err := ParseNATSServices("consumer-age/-/SECOND,EXAMPLE="+account, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, NATSConsumerAge, listed[0].Kind)
+	require.False(t, listed[0].AllProjects)
+	require.Equal(t, []string{"EXAMPLE", "SECOND"}, listed[0].Projects)
+	require.Equal(t, natscred.ServiceUser, listed[0].User())
 	for raw, why := range map[string]string{
-		"consumer-age/host-a/*=" + account: "names a machine id, which a consumer-age's grant does not take",
-		"consumer-age/-/-=" + account:      "holds the consumer-age job to its exchange projects",
+		"consumer-age/host-a/*=" + account:          "names a machine id, which a consumer-age's grant does not take",
+		"consumer-age/-/-=" + account:               "holds the consumer-age job to its exchange projects",
+		"consumer-age/-/example=" + account:         "is not a project key",
+		"consumer-age/-/EXAMPLE,=" + account:        "is not a project key",
+		"consumer-age/-/EXAMPLE.X=" + account:       "is not a project key",
+		"consumer-age/-/EXAMPLE,EXAMPLE=" + account: "are not sorted and named once each",
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)

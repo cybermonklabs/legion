@@ -221,7 +221,7 @@ func serviceGrant(entry config.NATSService, legionProjects []string) natsgrant.P
 	case config.NATSTopology:
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
-		grant, _ := natsgrant.ConsumerAge(legionProjects)
+		grant, _ := consumerAgeGrant(entry, legionProjects)
 		return grant
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
@@ -243,6 +243,16 @@ func serviceGrant(entry config.NATSService, legionProjects []string) natsgrant.P
 		return natsgrant.HoldProbe()
 	}
 	return natsgrant.Permissions{}
+}
+
+// consumerAgeGrant is a consumer-age entry's grant. The entry consumer-age/-/* reads the wake readers
+// of each of the hub's Legion projects (legionProjects) and the ClickHouse copier's durables; an entry
+// that lists projects reads the wake readers of its own projects alone, and nothing of the copier.
+func consumerAgeGrant(entry config.NATSService, legionProjects []string) (natsgrant.Permissions, error) {
+	if entry.AllProjects {
+		return natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: legionProjects, Copier: true})
+	}
+	return natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: entry.Projects})
 }
 
 func dispatchGrant(machineID string) natsgrant.Permissions {
@@ -727,6 +737,14 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer, clientName string) (natsgrant.Permissions, error) {
+	if entry.Kind == config.NATSConsumerAge && !entry.AllProjects {
+		// The entry names these projects, so a project that builds no grant refuses the login.
+		grant, err := consumerAgeGrant(entry, deps.legionProjects)
+		if err != nil {
+			return natsgrant.Permissions{}, refuse(labelHeldToProjects, "consumer-age entry's projects cannot build its grant").because(err)
+		}
+		return scopeGrant(entry, grant)
+	}
 	if entry.Kind != config.NATSDaemon || entry.AllProjects || deps.DaemonProjects == nil {
 		return scopeGrant(entry, serviceGrant(entry, deps.legionProjects))
 	}

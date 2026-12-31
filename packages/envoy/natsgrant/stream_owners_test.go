@@ -232,7 +232,7 @@ func TestCaptureReadOnTheBroker(t *testing.T) {
 		notice     = contracts.AgentTopicPrefix + "capture-read"
 		body       = "stored notification"
 	)
-	age, err := natsgrant.ConsumerAge([]string{"ACME"})
+	age, err := natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: []string{"ACME"}, Copier: true})
 	require.NoError(t, err)
 	hub := startProbeHub(t, map[string]natsgrant.Permissions{
 		"baseline": age,
@@ -315,7 +315,7 @@ func TestConsumerAgeReadsAWaitingWakeOnTheBroker(t *testing.T) {
 		dispatch:                      wakes[0],
 	}
 	readers := []string{"legion-go-ACME-wake", "legion-go-ACME-private-wake", "legion-go-ACME-wake-project", "theorem-session-watch-wake"}
-	age, err := natsgrant.ConsumerAge([]string{"ACME"})
+	age, err := natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: []string{"ACME"}, Copier: true})
 	require.NoError(t, err)
 	hub := startProbeHub(t, map[string]natsgrant.Permissions{"age": age})
 	info, err := hub.js.StreamInfo(stream)

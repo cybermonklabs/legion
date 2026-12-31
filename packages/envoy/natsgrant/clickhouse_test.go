@@ -53,7 +53,7 @@ func TestTheStreamOwnersMayCreateClickHousesDurableAndDispatchMayNot(t *testing.
 // which the grant reads.
 func TestConsumerAgeReadsEachWakeReaderAndNoOtherDaemonConsumer(t *testing.T) {
 	t.Parallel()
-	grant, err := natsgrant.ConsumerAge([]string{"ACME", "PEER"})
+	grant, err := natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: []string{"ACME", "PEER"}, Copier: true})
 	require.NoError(t, err)
 	permits := func(subject string) bool {
 		return admits(grant.Publish, subject) && !admits(grant.PublishDeny, subject)
@@ -125,7 +125,57 @@ func TestConsumerAgeReadsEachWakeReaderAndNoOtherDaemonConsumer(t *testing.T) {
 	}
 	require.Empty(t, grant.PublishDeny)
 	require.Empty(t, grant.SubscribeDeny)
-	_, err = natsgrant.ConsumerAge([]string{"acme"})
+	_, err = natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: []string{"acme"}, Copier: true})
+	require.ErrorContains(t, err, `invalid daemon project "acme"`)
+}
+
+// A consumer-age entry that lists projects reads the info of each wake reader of those projects and
+// of theorem-session's watch, and the notification stream's stored messages. It reads nothing of the
+// ClickHouse copier, no reader of an unlisted project and no stored message of the CI events stream.
+// The subjects are written out as the spec and the wire contract name them (INFRA-9380, R23).
+func TestConsumerAgeWithAProjectListReadsOnlyItsProjectsWakeReaders(t *testing.T) {
+	t.Parallel()
+	grant, err := natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: []string{"ACME"}})
+	require.NoError(t, err)
+	permits := func(subject string) bool {
+		return admits(grant.Publish, subject) && !admits(grant.PublishDeny, subject)
+	}
+	readers := []string{
+		"legion-go-ACME-wake", "legion-go-ACME-private-wake", "legion-go-ACME-wake-project",
+		"theorem-session-watch-wake",
+	}
+	for _, reader := range readers {
+		require.True(t, permits("$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS."+reader), "the listed consumer-age may not read the info of %s", reader)
+	}
+	require.True(t, permits("$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"), "the listed consumer-age may not read the notification stream's stored messages")
+	for _, read := range []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-PEER-wake",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-PEER-private-wake",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-PEER-wake-project",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+		"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
+		"$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS",
+	} {
+		require.False(t, permits(read), "the listed consumer-age may send %s", read)
+	}
+	reply := natsgrant.ConsumerAgeInbox + ".example.1"
+	require.True(t, admits(grant.Subscribe, reply) && !admits(grant.SubscribeDeny, reply), "the listed consumer-age may not take the answers on %s", reply)
+	// Each publish entry is the notification stream's stored-message read or the info of a reader
+	// that this test requires above.
+	for _, entry := range grant.Publish {
+		if entry == "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS" {
+			continue
+		}
+		consumer, ok := strings.CutPrefix(entry, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.")
+		require.True(t, ok, "the listed consumer-age's publish entry %s is neither a notification reader's info nor the notification stream's stored-message read", entry)
+		require.Contains(t, readers, consumer, "the listed consumer-age's publish entry %s reads the info of a consumer that the job does not read", entry)
+	}
+	for _, entry := range grant.Subscribe {
+		require.True(t, strings.HasPrefix(entry, natsgrant.ConsumerAgeInbox+"."), "the listed consumer-age's subscribe entry %s is outside its inbox", entry)
+	}
+	require.Empty(t, grant.PublishDeny)
+	require.Empty(t, grant.SubscribeDeny)
+	_, err = natsgrant.ConsumerAge(natsgrant.ConsumerAgeScope{Projects: []string{"acme"}})
 	require.ErrorContains(t, err, `invalid daemon project "acme"`)
 }
 

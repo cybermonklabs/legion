@@ -642,6 +642,7 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 		{"a listener's machine id that the list omits", "listener/" + seeds[0] + "/*", "BROKER_NATS_SERVICES entry 2 ", false},
 		{"an edge listener's machine id that the list omits", "edge-listener/" + seeds[0] + "/INFRA", "BROKER_NATS_SERVICES entry 2 ", false},
 		{"a proof-frontier project", "proof-frontier/-/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
+		{"a consumer-age project", "consumer-age/-/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
 		{"an edge listener's project", "edge-listener/example-machine/" + seeds[0], "BROKER_NATS_SERVICES entry 2 ", false},
 		{"a listener's entry with no hub", "listener/" + seeds[0] + "/*", "BROKER_NATS_SERVICES entry 2 ", true},
 		{"an edge listeners' list with the auth service off", "edge-listener/" + seeds[0] + "/INFRA", "BROKER_NATS_SERVICES entry 2 ", true},
@@ -673,7 +674,7 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 	for _, row := range []struct {
 		kind    string
 		refused bool
-	}{{"proof-frontier/-", true}, {"edge-listener/example-machine", false}} {
+	}{{"proof-frontier/-", true}, {"consumer-age/-", true}, {"edge-listener/example-machine", false}} {
 		t.Run("a project the list lacks in "+row.kind, func(t *testing.T) {
 			e := full()
 			e["BROKER_NATS_SERVICES"] = row.kind + "/INFRA,OTHER=system:serviceaccount:example-ns:example-service"

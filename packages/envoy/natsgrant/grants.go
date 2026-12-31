@@ -20,7 +20,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 	if err != nil {
 		return nil, err
 	}
-	age, err := ConsumerAge(projects)
+	age, err := ConsumerAge(ConsumerAgeScope{Projects: projects, Copier: true})
 	if err != nil {
 		return nil, err
 	}
