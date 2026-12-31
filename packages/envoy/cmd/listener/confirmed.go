@@ -245,7 +245,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		})
 		return
 	}
-	keepable := s.keep && roleKeepable(result)
+	keepable := s.keep && roleKeepable(s.role, result)
 	tellsNobody := keepable && s.keepTellsNobody()
 	optedOut := tellsNobody && s.d.keepRoleWithoutSourceSession
 	if s.handoffAsked != nil {

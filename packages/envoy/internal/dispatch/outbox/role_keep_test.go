@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -366,32 +367,101 @@ func TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept(t *testing.T) {
 	}
 }
 
-// A role token no claim can ever name (roles.Valid, the pattern POST /v1/roles/set refuses) is
-// skipped as it was before the kept lane: the route counts as reached, the batch sends nothing
-// for it, and nothing is kept, since a copy kept under such a token waits for a claim that cannot
-// be made and expires unread. An issue's route takes a token no claim route takes - one that
-// begins with the hyphen model.ParseRoute allows and roles.Valid refuses - so the two patterns
-// are not one, and this is the token a route can carry to a role nobody may ever hold.
+// A role token that nobody holds and no claim can take (roles.Keepable) is skipped as it was before
+// the kept lane: the route counts as reached, the batch sends nothing for it, and nothing is kept,
+// since a copy kept under such a token waits for a claim that cannot be made and expires unread. An
+// issue's route takes two such tokens (model.ParseRoute): one that begins with a hyphen, and one
+// longer than a new claim takes. Envoy's role service can hold a claim of the second that the role
+// bucket does not show, so there the service is asked.
 func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 	t.Parallel()
+	tooLong := strings.Repeat("r", 256)
 	t.Run("at listener", func(t *testing.T) {
 		t.Parallel()
-		requireNothingKeptForNoRole(t, nil)
+		requireNothingKeptForNoRole(t, "-reviewer", nil)
+	})
+	t.Run("at listener, too long to claim", func(t *testing.T) {
+		t.Parallel()
+		requireNothingKeptForNoRole(t, tooLong, nil)
 	})
 	t.Run("at service", func(t *testing.T) {
 		t.Parallel()
 		// Stored settles the event, so that only the list of requests tells one from none.
 		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Stored}}
-		requireNothingKeptForNoRole(t, served)
+		requireNothingKeptForNoRole(t, "-reviewer", served)
 		if asked := served.requests(); len(asked) != 0 {
 			t.Fatalf("the role service got %+v, want nothing for a role that no session can hold", asked)
 		}
 	})
+	t.Run("at service, too long to claim", func(t *testing.T) {
+		t.Parallel()
+		database, broker, event := keptRoleEvent(t, "T-1", tooLong)
+		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Delivered}}
+		deps := Deps{Store: database, Publisher: &keepRecorder{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served}
+
+		holding(t, deps).scan(context.Background(), unfenced{})
+
+		if asked := served.requests(); len(asked) != 1 || asked[0].Role != tooLong {
+			t.Fatalf("the role service got %d requests for event %d, want one for the role, whose holder it can know", len(asked), event.ID)
+		}
+	})
 }
 
-func requireNothingKeptForNoRole(t *testing.T, sender rolesend.Sender) {
+func TestARoleTooLongToClaimIsServedWhileItsClaimStands(t *testing.T) {
+	t.Parallel()
+	role := strings.Repeat("r", 256)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	t.Run("its live holder takes the event", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleRig(t)
+		const holder = "ses_long_role_live"
+		recv := rig.receiver(t, holder)
+		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+		event := rig.routedEvent(t, "T-1", role, alice)
+
+		holding(t, rig.deps()).scan(context.Background(), unfenced{})
+
+		if forward := handedNow(t, recv, "the event of a stored claim"); forward.SourceEventID != fmt.Sprint(event.ID) {
+			t.Fatalf("the holder took %+v, want event %d", forward, event.ID)
+		}
+	})
+	t.Run("a copy kept for its gone holder ends undelivered once the claim is freed", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		rig := newRoleRig(t)
+		rig.claimRegisteredAt(t, role, "ses_long_role_gone", roleresolution.GoneHorizon+time.Minute)
+		event := rig.routedEvent(t, "T-1", role, alice)
+		outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+		outbox.scan(ctx, unfenced{})
+		expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID))
+		js, err := rig.conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("open JetStream: %v", err)
+		}
+		claims, err := js.KeyValue(envoybustest.RoleClaimBucket)
+		if err != nil {
+			t.Fatalf("open the role bucket: %v", err)
+		}
+		if err := claims.Delete(role); err != nil {
+			t.Fatalf("free the claim: %v", err)
+		}
+
+		outbox.passKeptExpiries(ctx, unfenced{})
+
+		if outcome, _ := lastExpiry(t, rig.database, event.ID, role); outcome != expiryUndelivered {
+			t.Fatalf("event %d's expiry is settled %q, want %s: its sender was told that it is kept", event.ID, outcome, expiryUndelivered)
+		}
+		if comments := undeliveredComments(t, rig.database); len(comments) != 1 || !strings.Contains(comments[0].body, "too long") {
+			t.Fatalf("the outbox's comments are %+v, want one that says that the role's name is too long to claim", comments)
+		}
+		if lane := keptLane(t, rig.client, role); len(lane) != 1 {
+			t.Fatalf("the role's kept lane holds %d copies, want no second keep", len(lane))
+		}
+	})
+}
+
+func requireNothingKeptForNoRole(t *testing.T, role string, sender rolesend.Sender) {
 	t.Helper()
-	const role = "-reviewer"
 	database, broker, event := keptRoleEvent(t, "T-1", role)
 	publisher := &keepRecorder{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: sender}

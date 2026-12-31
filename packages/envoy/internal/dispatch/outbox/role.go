@@ -51,8 +51,9 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 //   - keptFor names a role no claim holds, whose copy is kept on that role's kept lane for the
 //     holder that claims it next (keepOrSkip, send), and is empty for every other forward;
 //   - skip names why the destination counts as reached with nothing sent: the holder is the
-//     event's own actor (the listener's echo skip), or the role token is one no claim can name,
-//     which is kept for nobody;
+//     event's own actor (the listener's echo skip), or nobody holds the role and no claim can
+//     take its name, so that it is kept for nobody. The role service can hold a claim that the
+//     role bucket does not show, so a name that is only too long for a new claim goes to it;
 //   - err names why the destination stays pending, backed off with an attempt counted and
 //     retried, with heldState naming the holder's state behind it: the claim or the holder's
 //     session could not be read (heldStateUnresolved), the holder is unresponsive
@@ -130,6 +131,9 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 		forward.err = errControllerVacant
 	}
 	if deps.RoleSender != nil {
+		if result.resolution.State == roles.Unclaimed && roles.Valid(role) {
+			forward.skip = ""
+		}
 		return throughRoleService(event.event, role, forward)
 	}
 	return forward
@@ -285,12 +289,12 @@ func forwardOf(project, role string, item contracts.Envelope, resolution roles.R
 	case err != nil:
 		forward.heldState, forward.err = heldStateUnresolved, fmt.Errorf("resolve the role's holder: %w", err)
 	case resolution.State == roles.Unclaimed:
-		forward.keepOrSkip(role, "the role has no claim")
+		forward.keepOrSkip(role, resolution.State, "the role has no claim")
 	case resolution.State == roles.Lapsed && resolution.LastSeen == 0:
 		forward.heldState = heldStateUndated
 		forward.err = fmt.Errorf("the role's holder %s has no session record and nothing dates it", holder)
 	case resolution.State == roles.Lapsed && resolution.HolderState == session.Gone:
-		forward.keepOrSkip(role, "the role's holder is gone")
+		forward.keepOrSkip(role, resolution.State, "the role's holder is gone")
 	case resolution.State == roles.Lapsed:
 		forward.heldState = string(resolution.HolderState)
 		forward.err = fmt.Errorf("the role's holder %s is %s: it has not heartbeated since %s",
@@ -311,14 +315,14 @@ func forwardOf(project, role string, item contracts.Envelope, resolution roles.R
 // no holder, so the route is keyed on its role topic as the skip it replaced was, and holds back
 // no session's later events.
 //
-// One role token is not kept for and skips as it did before the kept lane, under skipped: one no
-// claim can ever name (roles.Valid, the pattern POST /v1/roles/set refuses), since a copy kept
-// under such a token waits for a claim that cannot be made and expires unread. That is the rule
-// the listener's own keep follows (keepForNextHolder), which the two writers of a role's kept
-// lane must agree on.
-func (f *roleForward) keepOrSkip(role, skipped string) {
+// A role that no session can take is not kept for and skips as it did before the kept lane, under
+// skipped: one whose token no claim can ever name, or one that nobody holds and whose name is longer
+// than a new claim takes. A copy kept for it would wait for a claim that cannot be made and expire
+// unread. That is the rule of the claim route and of the listener's own keep (roles.Keepable), which
+// the two writers of a role's kept lane must agree on.
+func (f *roleForward) keepOrSkip(role string, claim roles.State, skipped string) {
 	f.holder = ""
-	if !roles.Valid(role) {
+	if !roles.Keepable(role, claim) {
 		f.skip = skipped
 		return
 	}

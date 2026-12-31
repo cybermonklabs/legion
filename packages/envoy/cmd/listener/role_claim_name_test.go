@@ -95,3 +95,95 @@ func TestARoleClaimTakesANameThatEveryReplyPrefixReads(t *testing.T) {
 		}
 	})
 }
+
+func TestAMessageForARoleTooLongToClaimIsRefusedOnlyWhileNobodyHoldsIt(t *testing.T) {
+	t.Parallel()
+	const (
+		principal   = "system:serviceaccount:dispatch:example-dispatch"
+		target      = "ses_long_role_target"
+		sender      = "ses_long_role_sender"
+		longestName = 255
+	)
+	rig := newKnownSessionRig(t, answeredPublishes(t))
+	useDispatchPrincipal(rig.deps, principal)
+	wakes := reportWakes(t, rig.deps)
+	client := rig.harness.client
+	rig.register(t, target, nil)
+	tooLong := func(letter string) string { return strings.Repeat(letter, longestName+1) }
+	post := func(path, principal string, body map[string]any) *httptest.ResponseRecorder {
+		request := postJSON(path, messageJSON(t, body, nil))
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), principal)))
+		return recorder
+	}
+	publish := func(role string) *httptest.ResponseRecorder {
+		return post("/v1/messages/publish", "", map[string]any{
+			"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender, "message": "for the role",
+		})
+	}
+	send := func(role string) *httptest.ResponseRecorder {
+		return post("/v1/messages/send", principal, map[string]any{
+			"target_session": target, "role": role, "source": "dispatch", "source_session": sender, "message": "for the role",
+		})
+	}
+	keptFor := func(t *testing.T, role string, recorder *httptest.ResponseRecorder) {
+		t.Helper()
+		var kept markedSendAnswer
+		if err := json.Unmarshal(recorder.Body.Bytes(), &kept); err != nil || recorder.Code != http.StatusAccepted || !kept.Kept {
+			t.Fatalf("a message for a role of %d bytes that a session can take: status %d, body %s; want 202 kept", len(role), recorder.Code, recorder.Body.String())
+		}
+		waitForKeptRoleMessage(t, client, role, kept.EventID)
+	}
+
+	t.Run("control: nobody holds a role of the longest name", func(t *testing.T) {
+		role := strings.Repeat("a", longestName)
+		keptFor(t, role, publish(role))
+		keptFor(t, role, send(role))
+	})
+	t.Run("nobody holds it, and it is published to", func(t *testing.T) {
+		role := tooLong("b")
+		recorder := publish(role)
+		var refusal listenerwire.RoleRefusal
+		if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusNotFound || refusal.Reason != "unclaimed" {
+			t.Fatalf("a publish to a role of %d bytes that nobody holds: status %d, body %s; want 404 unclaimed", len(role), recorder.Code, recorder.Body.String())
+		}
+		assertNothingKept(t, client, role)
+	})
+	t.Run("nobody holds it, and a send is marked with it", func(t *testing.T) {
+		role := tooLong("c")
+		recorder := send(role)
+		refusal := requireRefusalNaming(t, "a send marked with a role that nobody holds or can claim", recorder.Code, recorder.Body.String(), http.StatusBadRequest, "role")
+		if !strings.Contains(refusal.Error, fmt.Sprintf("%d bytes", longestName)) {
+			t.Errorf("the refusal reads %q, want it to name the bound of %d bytes", refusal.Error, longestName)
+		}
+		assertNothingKept(t, client, role)
+		requireNoWake(t, rig.deps.wakes, wakes, wakeKindRole, role)
+	})
+	t.Run("nobody holds it, and its message comes on the role's own subject", func(t *testing.T) {
+		role := tooLong("d")
+		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "long-role-lane")
+		if _, _, _, live := resolveCoreRoleHolder(*rig.deps.delivery, item, role, item.Topic); live {
+			t.Fatalf("control: a role of %d bytes that nobody claimed has a live holder", len(role))
+		}
+		assertNothingKept(t, client, role)
+	})
+	t.Run("a stored claim's holder is live", func(t *testing.T) {
+		role, holder := tooLong("e"), "ses_long_role_live"
+		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
+		recorder := publish(role)
+		var answer listenerwire.PublishResponse
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusOK || answer.Holder != holder {
+			t.Fatalf("a publish to a role of %d bytes that %s holds live: status %d, body %s; want 200 naming it", len(role), holder, recorder.Code, recorder.Body.String())
+		}
+		keptFor(t, role, send(role))
+	})
+	t.Run("a stored claim's holder has gone", func(t *testing.T) {
+		role, holder := tooLong("f"), "ses_long_role_gone"
+		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
+		if err := rig.deps.sessions.Delete(testwait.Context(t), holder); err != nil {
+			t.Fatalf("end %s's session: %v", holder, err)
+		}
+		keptFor(t, role, publish(role))
+		keptFor(t, role, send(role))
+	})
+}

@@ -574,12 +574,15 @@ func (g *keptRoleGuard) awaitReconnect(ctx context.Context, cfg listenerDelivery
 	}
 }
 
-func roleKeepable(result roles.Resolution) bool {
-	_, keepable := roleKeptReason(result)
+func roleKeepable(role string, result roles.Resolution) bool {
+	_, keepable := roleKeptReason(role, result)
 	return keepable
 }
 
-func roleKeptReason(result roles.Resolution) (roleKeepReason, bool) {
+func roleKeptReason(role string, result roles.Resolution) (roleKeepReason, bool) {
+	if !roles.Keepable(role, result.State) {
+		return "", false
+	}
 	switch result.State {
 	case roles.Unclaimed:
 		return roleKeptUnclaimed, true

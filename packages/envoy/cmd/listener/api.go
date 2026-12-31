@@ -2163,12 +2163,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			return
 		}
 		claim, claimErr := contracts.RoleClaimOf(body.Role)
-		if !roles.Valid(claim.Role) {
-			writeJSONError(w, http.StatusBadRequest, "role must match "+roles.PatternString+", after its project and a dot when it names one", "role")
-			return
-		}
-		if len(claim.Role) > roles.NameMaxBytes {
-			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("role must be at most %d bytes, after its project and a dot when it names one", roles.NameMaxBytes), "role")
+		if refusal := roles.ClaimRefusal(claim.Role); refusal != "" {
+			writeJSONError(w, http.StatusBadRequest, refusal, "role")
 			return
 		}
 		if refusal := edgeRoleRefusal(r, body.Role); refusal != nil {
