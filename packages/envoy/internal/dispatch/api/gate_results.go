@@ -206,13 +206,13 @@ func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHea
 		return nil, err
 	}
 	rows, err := g.s.Deps.Store.Pool.Query(ctx, `select head_sha from pull_request_former_heads
-		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2`, row.RowRepo(), row.Number)
+		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2`, row.Repo, row.Number)
 	if err != nil {
-		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
+		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.Repo, row.Number, err)
 	}
 	former, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
+		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.Repo, row.Number, err)
 	}
 	heads := map[string]bool{strings.ToLower(row.HeadSHA): true}
 	for _, sha := range former {
