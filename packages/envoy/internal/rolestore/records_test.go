@@ -45,6 +45,7 @@ func TestRecordsOfOthers(t *testing.T) {
 	t.Run("a list that counts less than its stream", func(t *testing.T) { listOfAPart(t, r) })
 	t.Run("a private project behind an empty answer", func(t *testing.T) { privateBehindAnEmptyAnswer(t, r) })
 	t.Run("changed while it is read", func(t *testing.T) { changedWhileRead(t, r) })
+	t.Run("a list written again while it is read", func(t *testing.T) { listWrittenAgain(t, r) })
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
 	t.Run("notices", func(t *testing.T) { noticeWithoutItsStream(t, r, r.open(t, client).Notices) })
 	t.Run("a cutoff", func(t *testing.T) { cutoffStands(t, r) })
@@ -108,7 +109,7 @@ func listOfAPart(t *testing.T, r *rig) {
 }
 
 func privateBehindAnEmptyAnswer(t *testing.T, r *rig) {
-	r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte("1"))
+	r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, rolestoretest.Synced())
 	r.put(t, bus.PrivateProjectsBucket, "HIDDEN", []byte("1"))
 	stores, left := r.listsAnswered(t, bus.PrivateProjectsBucket, func(request []byte) []byte {
 		return bytes.Replace(request, []byte(`.HIDDEN"`), []byte(`.NOBODY"`), 1)
@@ -181,6 +182,9 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 	for name, set := range map[string]func(t *testing.T){
 		"Dispatch never wrote a list": func(*testing.T) {},
 		"the marker was deleted":      func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
+		"the marker is no time": func(t *testing.T) {
+			r.put(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte("by hand"))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)
@@ -369,16 +373,16 @@ func requestsForTheProjects(t *testing.T, r *rig) {
 		t.Errorf("the private projects are read as %v (%v), want %v and none that is public again", private, err, want)
 	}
 	first := requests()
-	if first != 5+names {
-		t.Errorf("the first list of %d names took %d requests, want %d", names, first, 5+names)
+	if first != 3+names {
+		t.Errorf("the first list of %d names took %d requests, want %d", names, first, 3+names)
 	}
 	for range again {
 		if _, err := projects.Private(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if more := requests() - first; more >= again*(5+names) {
-		t.Errorf("%d more lists took %d requests, want fewer than %d", again, more, again*(5+names))
+	if more := requests() - first; more >= again*(3+names) {
+		t.Errorf("%d more lists took %d requests, want fewer than %d", again, more, again*(3+names))
 	}
 }
 
@@ -449,6 +453,27 @@ func changedWhileRead(t *testing.T, r *rig) {
 			c.check(t, r.open(t, r.client(t, relay.URL())), changed)
 			changed()
 		})
+	}
+}
+
+func listWrittenAgain(t *testing.T, r *rig) {
+	r.empty(t, projectsStream)
+	rolestoretest.Private(t, r.conn, "ACME")
+	var gone, again atomic.Bool
+	relay := testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.>", func(request []byte) ([]byte, error) {
+		switch asked := string(request); {
+		case strings.Contains(asked, ".ACME") && gone.CompareAndSwap(false, true):
+			r.empty(t, projectsStream)
+		case strings.Contains(asked, "."+bus.PrivateProjectsSyncedKey) && gone.Load() && again.CompareAndSwap(false, true):
+			rolestoretest.Private(t, r.conn, "ACME")
+		}
+		return request, nil
+	})
+	if got := r.open(t, r.client(t, relay.URL())).Projects.Public(t.Context(), "ACME"); got != rolelease.Unknown {
+		t.Errorf("a private project whose list was written again meanwhile is read as %d", got)
+	}
+	if !again.Load() {
+		t.Error("the list was not written again while the project was read")
 	}
 }
 
