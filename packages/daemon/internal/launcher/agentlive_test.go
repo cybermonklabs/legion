@@ -305,23 +305,9 @@ func TestTheDaemonsLoginRequestsAreAnsweredOnTheConnectionOfTheRun(t *testing.T)
 	if got, ok := a.conn.reply().(shimwire.AgentSecretsTokenResult); !ok || !got.OK || got.ID != "token-9" || got.PodToken != loginPodToken {
 		t.Fatalf("the token answer: %#v, want the pod token on the same connection", got)
 	}
-	waitFor(t, "the run's renewer starts", func() bool {
-		_, err := os.Stat(filepath.Join(r.keyDir, "renew.log"))
-		return err == nil
-	})
+	renewer := r.renewerPID(t)
 	a.conn.stop(9)
-	waitFor(t, "the stopped run leaves no renewer", func() bool {
-		body, err := os.ReadFile(filepath.Join(r.keyDir, "renew.log"))
-		if err != nil {
-			return false
-		}
-		fields := strings.Fields(strings.SplitN(string(body), "\n", 2)[0])
-		if len(fields) != 2 {
-			return false
-		}
-		pid, err := strconv.Atoi(fields[1])
-		return err == nil && syscall.Kill(pid, 0) == syscall.ESRCH
-	})
+	waitFor(t, "the stopped run leaves no renewer", func() bool { return syscall.Kill(renewer, 0) == syscall.ESRCH })
 }
 
 func TestTheChildStateReadsThePodsRotatedToken(t *testing.T) {
