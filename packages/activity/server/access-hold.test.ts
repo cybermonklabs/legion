@@ -317,6 +317,11 @@ async function otherCheckinCredits(creditAtMerge: string) {
     .query<Record<string, string | number | null>, []>(`SELECT * FROM pulls_credit WHERE ${pull}`)
     .get();
   if (!credit) throw new Error("The fixture credits no issue with pull request 11.");
+  // Moves the credit of pull request 11 from the second issue to the first.
+  const moveCredit = service.db.query(
+    `UPDATE checkin_dispatch SET credit = ?
+     WHERE kind = 'issue.pull_request_attribution_changed' AND credit = ? AND ${pull}`
+  );
   const shared = { ...credit, issue_key: "OTHER-1", project: "OTHER" };
   service.db
     .query(
@@ -326,11 +331,6 @@ async function otherCheckinCredits(creditAtMerge: string) {
          .join(", ")})`
     )
     .run(...Object.values(shared));
-  // Moves the credit of pull request 11 from the second issue to the first.
-  const moveCredit = service.db.query(
-    `UPDATE checkin_dispatch SET credit = ?
-     WHERE kind = 'issue.pull_request_attribution_changed' AND credit = ? AND ${pull}`
-  );
   const query = { ...window, project: "OTHER", since: fixtureSince };
   const merge = (text: string) => {
     const found: unknown[] = [];
