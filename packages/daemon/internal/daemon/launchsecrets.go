@@ -86,7 +86,7 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	microVM := cfg.Runtime.Kubernetes.Sandbox.MicroVM
 	blockWork := microVM != nil && microVM.BlockWork != nil
 	if err := sandbox.CheckPod(pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
-		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker), blockWork); err != nil {
+		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker), blockWork, false); err != nil {
 		return nil, err
 	}
 	return sandbox.PodVolumeWarnings(pod, roles), nil

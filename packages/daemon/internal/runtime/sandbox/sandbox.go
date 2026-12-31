@@ -75,6 +75,7 @@ type Runtime struct {
 	natsURLs                                 []string
 	tools                                    Tools
 	pod                                      Pod
+	latticePodRefusal                        error
 	issueRoles                               []claim.Role
 	roleApps                                 appauth.RoleApps
 	roleConfigFiles                          map[claim.Role][]string
@@ -347,10 +348,13 @@ func configureProber(opts Options) (*Runtime, error) {
 	}
 	issueRoles := slices.Clone(claim.Roles)
 	blockWork := opts.Sandbox.MicroVM != nil && opts.Sandbox.MicroVM.BlockWork != nil
+	exchange := exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
-		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker), blockWork); err != nil {
+		exchange, blockWork, false); err != nil {
 		return refuse("%v", err)
 	}
+	latticePodRefusal := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
+		exchange, blockWork, true)
 	for _, name := range opts.ProvidersSecrets {
 		if !slices.Contains(opts.LaunchSecrets, name) {
 			return refuse("providers secret %s is not a launch secret (%s)", name, strings.Join(opts.LaunchSecrets, ", "))
@@ -384,7 +388,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
+		pod: opts.Pod, latticePodRefusal: latticePodRefusal, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,

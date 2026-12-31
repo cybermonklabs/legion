@@ -91,6 +91,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		pod         Pod
 		keys        map[string]string
 		exchange    PodExchange
+		lattice     bool
 		want        string
 		wantDetails []string
 		prefix      bool
@@ -158,7 +159,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}},
 			{Name: "launcher-tester", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "a"}}},
 		}}, want: "runtime.kubernetes.pod.volumes[1].name launcher-tester is a volume Legion puts in every pod"},
-		{name: "the Lattice token volume name", pod: Pod{Volumes: []corev1.Volume{
+		{name: "the Lattice token volume name in a pod that uses Lattice", lattice: true, pod: Pod{Volumes: []corev1.Volume{
 			{Name: "lattice-token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}},
 		}}, want: "runtime.kubernetes.pod.volumes[0].name lattice-token is reserved for Lattice workspace credentials"},
 		{name: "an issue's own claim", pod: Pod{Volumes: []corev1.Volume{
@@ -188,8 +189,12 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a mount under a path Legion mounts", pod: mountAt("/legion/operator"), want: overlaps("/legion/operator", "/legion", false)},
 		{name: "a mount above a path Legion mounts", pod: mountAt("/var/run/legion"), want: overlaps("/var/run/legion", "/var/run/legion/agent-secrets", false)},
 		{name: "a mount at the root", pod: mountAt("/"), want: overlaps("/", "/home/legion/.config", false)},
-		{name: "a mount over the Lattice CA", pod: mountAt("/etc/lattice/ca.crt"),
+		{name: "a mount over the Lattice CA in a pod that uses Lattice", lattice: true, pod: mountAt("/etc/lattice/ca.crt"),
 			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /etc/lattice/ca.crt overlaps /etc/lattice, which Legion reserves for Lattice workspace credentials"},
+		{name: "a mount over the Lattice CA with Lattice off", pod: mountAt("/etc/lattice/ca.crt")},
+		{name: "the Lattice CA volume name with Lattice off", pod: Pod{Volumes: []corev1.Volume{
+			{Name: "lattice-ca", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "operator-ca"}}},
+		}}},
 		{name: "a mount where an issue pod holds the home's volumes", pod: mountAt("/var/run/legion/home"),
 			want: overlaps("/var/run/legion/home", "/var/run/legion/home", false)},
 		{name: "a mount under where an issue pod holds the home's volumes", pod: mountAt("/var/run/legion/home/operator"),
@@ -250,7 +255,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: `runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to "ftp://dispatch.example.org", which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange, false)
+			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange, false, tc.lattice)
 			switch {
 			case len(tc.wantDetails) != 0:
 				if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
@@ -270,6 +275,48 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 				t.Fatalf("CheckPod = %v, want no refusal", err)
 			case tc.want != "" && (err == nil || err.Error() != tc.want):
 				t.Fatalf("CheckPod = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestOnlyAPodThatUsesLatticeReservesTheLatticeNames(t *testing.T) {
+	t.Parallel()
+	operatorCA := corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "operator-ca"}}
+	for _, tc := range []struct {
+		name, word string
+		pod        Pod
+	}{
+		{"a mount over the Lattice CA", "/etc/lattice", Pod{
+			Volumes:      []corev1.Volume{{Name: "operator-ca", VolumeSource: operatorCA}},
+			VolumeMounts: []corev1.VolumeMount{{Name: "operator-ca", MountPath: "/etc/lattice/ca.crt", SubPath: "ca.crt", ReadOnly: true}},
+		}},
+		{"the Lattice CA volume name", "lattice-ca", Pod{
+			Volumes:      []corev1.Volume{{Name: "lattice-ca", VolumeSource: operatorCA}},
+			VolumeMounts: []corev1.VolumeMount{{Name: "lattice-ca", MountPath: "/etc/operator-ca", ReadOnly: true}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			selected, sibling := rootSpec(t), childSpec(t)
+			sibling.Repository = selected.Repository
+			overlay := func(opts *Options) { opts.Pod.Volumes, opts.Pod.VolumeMounts = tc.pod.Volumes, tc.pod.VolumeMounts }
+			off := sandboxRuntime(t, SandboxConfig{}, overlay)
+			for _, spec := range []runtime.SpawnSpec{selected, sibling} {
+				if _, err := off.prepare(spec); err != nil {
+					t.Errorf("with no Lattice block, the launch of %s refused the overlay: %v", spec.Issue, err)
+				}
+			}
+			lattice := latticeFor(selected.Repository)
+			lattice.Issues = []string{selected.Issue}
+			on := sandboxRuntime(t, SandboxConfig{Lattice: lattice}, overlay)
+			if l, err := on.prepare(sibling); err != nil {
+				t.Errorf("the launch of %s, which the Lattice block does not select, refused the overlay: %v", sibling.Issue, err)
+			} else if l.lattice != nil {
+				t.Errorf("the launch of %s uses Lattice, want a Git checkout", sibling.Issue)
+			}
+			if _, err := on.prepare(selected); err == nil || !strings.Contains(err.Error(), "Lattice") || !strings.Contains(err.Error(), tc.word) {
+				t.Errorf("the launch of %s, which the Lattice block selects, = %v, want a refusal naming Lattice and %s", selected.Issue, err, tc.word)
 			}
 		})
 	}
@@ -306,7 +353,7 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 				}
 				want := strings.NewReplacer("{variable}", run.shown, "{pointer}", run.pointer).Replace(tc.want)
 				err := CheckPod(pod, claim.Roles, map[string]string{run.variable: tc.key}, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
-					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
+					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false, false)
 				if err == nil || err.Error() != want {
 					t.Fatalf("CheckPod = %v, want %q", err, want)
 				}
@@ -320,7 +367,7 @@ func TestCheckPodRefusesPICodingAgentDir(t *testing.T) {
 	const who = "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)"
 	check := func(pod Pod, keys map[string]string) error {
 		return CheckPod(pod, claim.Roles, keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
-			[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
+			[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false, false)
 	}
 	want := "runtime.kubernetes.pod.env sets PI_CODING_AGENT_DIR, which " + who
 	if err := check(Pod{Env: map[string]string{"PI_CODING_AGENT_DIR": "/srv/agent"}}, nil); err == nil || err.Error() != want {
@@ -344,7 +391,7 @@ func TestCheckPodHoldsDispatchPublicURLToTheAgentsRule(t *testing.T) {
 	}
 	check := func(value string) error {
 		return CheckPod(Pod{Env: map[string]string{"DISPATCH_PUBLIC_URL": value}}, claim.Roles, nil, testOptions().Tools,
-			[]string{"NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
+			[]string{"NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false, false)
 	}
 	for _, value := range fixture.Valid {
 		if err := check(value); err != nil {
