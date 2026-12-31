@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -43,8 +44,9 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	decoder := json.NewDecoder(bytes.NewReader(answer.Body))
 	decoder.UseNumber()
 	var body any
-	if decoder.Decode(&body) != nil {
-		return goingRowsWithheld(), nil
+	listed := decoder.Decode(&body) == nil
+	if !listed {
+		body = string(answer.Body)
 	}
 	addressed := []any{asked.Path, asked.Query().Encode()}
 	segments, named := strings.Split(pattern, "/"), strings.Split(asked.Path, "/")
@@ -55,20 +57,15 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 			addressed = append(addressed, named[at])
 		}
 	}
-	ofSessions, err := s.projectsBySession(ctx, sessions)
-	if err != nil {
-		return agentwire.CallAnswer{}, err
+	lost, err := s.goingHiddenNames(ctx, reader, slices.Concat(goingRowNames(body, nil), goingRowNames(addressed, nil)), sessions)
+	if err != nil || len(lost) == 0 {
+		return answer, err
 	}
-	_, _, lost, err := s.namesSeen(ctx, reader, slices.Concat(goingRowNames(body, ofSessions), goingRowNames(addressed, ofSessions)))
-	if err != nil {
-		return agentwire.CallAnswer{}, err
-	}
-	// A read open to all answers each reader the rows of public projects: only a private project's are withheld.
-	if lost, err = s.privateNames(ctx, lost); err != nil {
-		return agentwire.CallAnswer{}, err
-	}
-	if len(lost) == 0 {
-		return answer, nil
+	ofSessions := make(map[string][]string)
+	for _, session := range sessions {
+		if _, found := slices.BinarySearch(lost, session); found {
+			ofSessions[session] = []string{session}
+		}
 	}
 	hidden := func(value any) bool {
 		return slices.ContainsFunc(goingRowNames(value, ofSessions), func(name string) bool {
@@ -76,8 +73,11 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 			return found
 		})
 	}
-	if hidden(addressed) {
+	if hidden(addressed) || !listed && hidden(body) {
 		return goingRowsWithheld(), nil
+	}
+	if !listed {
+		return answer, nil
 	}
 	kept := body
 	switch answered := body.(type) {
@@ -188,44 +188,48 @@ func goingSessionsIn(value any, sessions []string) []string {
 	return sessions
 }
 
-func (s *Server) projectsBySession(ctx context.Context, sessions []string) (map[string][]string, error) {
-	projects := make(map[string][]string)
-	if len(sessions) == 0 {
-		return projects, nil
-	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select session_id, project_key from session_projects where session_id = any($1::text[])
-		union select session_id, project_key from session_reached_projects where session_id = any($1::text[])
-		union select named.key, listed.key from route_roster_session_projects listener
-			cross join jsonb_each(listener.projects) named cross join jsonb_array_elements_text(named.value) listed(key)
-			where listener.id = true and named.key = any($1::text[])`, sessions)
-	if err != nil {
-		return nil, fmt.Errorf("read the projects of the sessions a read names: %w", err)
-	}
-	var session, project string
-	if _, err := pgx.ForEachRow(rows, []any{&session, &project}, func() error {
-		projects[session] = append(projects[session], project)
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the projects of the sessions a read names: %w", err)
-	}
-	return projects, nil
+type goingReadViewerKey struct{}
+
+func withGoingReadViewer(ctx context.Context, viewer model.Viewer) context.Context {
+	return context.WithValue(ctx, goingReadViewerKey{}, viewer)
 }
 
-func (s *Server) privateNames(ctx context.Context, names []string) ([]string, error) {
-	if len(names) == 0 {
+var goingHiddenRowNamesSQL = `/* going rows hidden */ with pairs as (
+		select session_id, project_key from session_projects where session_id = any($2::text[])
+		union select session_id, project_key from session_reached_projects where session_id = any($2::text[])
+		union select named.key, listed.key from route_roster_session_projects listener
+			cross join jsonb_each(listener.projects) named cross join jsonb_array_elements_text(named.value) listed(key)
+			where listener.id = true and named.key = any($2::text[])
+	), hidden as (
+		select p.key::text as key from projects p
+		where p.visibility = 'private' and not ` + access.ProjectClause("p.key", "$3") + `
+			and (p.key = any($1::text[]) or p.key in (select project_key from pairs))
+	)
+	select key from hidden where key = any($1::text[])
+	union select pairs.session_id from pairs join hidden on hidden.key = pairs.project_key`
+
+func (s *Server) goingHiddenNames(ctx context.Context, reader model.Actor, names, sessions []string) ([]string, error) {
+	if len(names) == 0 && len(sessions) == 0 {
 		return nil, nil
 	}
-	projects := make([]string, len(names))
-	for at, name := range names {
-		projects[at], _, _ = strings.Cut(name, "-")
+	viewer, carried := ctx.Value(goingReadViewerKey{}).(model.Viewer)
+	if !carried {
+		var err error
+		if viewer, err = s.ViewerOf(ctx, reader); err != nil {
+			return nil, err
+		}
 	}
-	var private []string
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `select coalesce(array_agg(key::text), '{}') from projects where key = any($1::text[]) and visibility = $2`,
-		projects, model.ProjectPrivate).Scan(&private); err != nil {
-		return nil, fmt.Errorf("read which projects that a read names are private: %w", err)
+	if access.SeesEveryRow(viewer) {
+		return nil, nil
 	}
-	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
-		project, _, _ := strings.Cut(name, "-")
-		return !slices.Contains(private, project)
-	}), nil
+	rows, err := s.Deps.Store.Pool.Query(ctx, goingHiddenRowNamesSQL, names, sessions, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which projects and sessions of a read its person may not see: %w", err)
+	}
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which projects and sessions of a read its person may not see: %w", err)
+	}
+	slices.Sort(hidden)
+	return slices.Compact(hidden), nil
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -114,10 +118,12 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 			t.Errorf("%s answers rows in %s that name a record by its id alone and no project, issue or session, so the bar cannot judge them row by row", route.Pattern, member)
 		}
 		judged++
-		t.Run(route.Pattern, func(t *testing.T) {
-			t.Parallel()
-			requireNoPrivateRowReaches(t, privatePath, string(private), publicPath, string(public), wholeOfVault, &reached)
-		})
+		for _, asker := range openRowsAskers {
+			t.Run(route.Pattern+" as "+asker.name, func(t *testing.T) {
+				t.Parallel()
+				requireNoPrivateRowReaches(t, asker, privatePath, string(private), publicPath, string(public), wholeOfVault, &reached)
+			})
+		}
 	}
 	for pattern := range openReadsOfNoProject {
 		if !named[pattern] {
@@ -129,7 +135,26 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 	}
 }
 
-func requireNoPrivateRowReaches(t *testing.T, privatePath, private, publicPath, public string, wholeOfVault bool, reached *atomic.Int32) {
+type openRowsAsker struct {
+	name string
+	set  func(*testing.T, testserver.CommandWitness)
+	sees bool
+}
+
+var openRowsAskers = []openRowsAsker{
+	{name: "bob on no list of VAULT"},
+	{name: "bob a restricted member of FERRY", set: func(t *testing.T, w testserver.CommandWitness) {
+		testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
+	}},
+	// The person's own rights decide what the agent is given. The control: the same reads give the
+	// row of VAULT to bob once he is on its list, so the checks of the other askers can fail.
+	{name: "bob on the list of VAULT", sees: true, set: func(t *testing.T, w testserver.CommandWitness) {
+		apitest.RequireCommandStatus(t, "let bob see VAULT", apitest.DispatchRequest(t, w.Alice, http.MethodPut,
+			"/api/v2/projects/VAULT/access/persons/"+apitest.CommandWitnessBob, nil, ""), http.StatusOK)
+	}},
+}
+
+func requireNoPrivateRowReaches(t *testing.T, asker openRowsAsker, privatePath, private, publicPath, public string, wholeOfVault bool, reached *atomic.Int32) {
 	t.Helper()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, publicRow.words)
@@ -163,6 +188,9 @@ func requireNoPrivateRowReaches(t *testing.T, privatePath, private, publicPath, 
 	}))
 	testcleanup.Add(t, provider.Close)
 	run, writer := w.Claimed(t, w.Bob, "what does the harbour hold"), &apitest.RecordedWriter{Answer: "The ferry runs at nine."}
+	if asker.set != nil {
+		asker.set(t, w)
+	}
 	run.Agent.Writer, run.Agent.Proser = writer, nil
 	api.ServerDepsForTest(w.Server).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
@@ -183,6 +211,13 @@ func requireNoPrivateRowReaches(t *testing.T, privatePath, private, publicPath, 
 		}
 		given += string(read.Body)
 	}
+	secrets, names := []string{apitest.HarbourCode, privateRowID}, []string{privateRow.project, privateRow.session}
+	if asker.sees {
+		if !slices.ContainsFunc(slices.Concat(secrets, names), func(word string) bool { return strings.Contains(given, word) }) {
+			t.Errorf("control: bob, on the list of VAULT, is given no word of its row at %s: %s", strings.Join(paths, " and "), given)
+		}
+		return
+	}
 	state, err := json.Marshal(map[string]string{"request": given})
 	if err != nil {
 		t.Fatal(err)
@@ -200,25 +235,33 @@ func requireNoPrivateRowReaches(t *testing.T, privatePath, private, publicPath, 
 		}
 		reached.Add(1)
 	}
-	var steps, sources string
+	var steps, results, sources string
 	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(body::text, ' '), ''),
+		coalesce(string_agg(body->>'result', ' '), ''),
 		coalesce(string_agg((body->'made_from')::text, ' ') filter (where body ? 'made_from'), '')
-		from going_run_steps where run_id = $1::uuid`, run.RunField.ID).Scan(&steps, &sources); err != nil {
+		from going_run_steps where run_id = $1::uuid`, run.RunField.ID).Scan(&steps, &results, &sources); err != nil {
 		t.Fatal(err)
 	}
 	asked := strings.Join(paths, " and ")
-	for _, name := range []string{privateRow.project, privateRow.session} {
-		if strings.Contains(sources, name) {
-			t.Errorf("the run's sources name %s of private VAULT, which bob, on no list, read at %s: %s", name, asked, sources)
+	for place, words := range map[string]string{"the run's sources": sources, "the results of the saved steps": results} {
+		for _, name := range names {
+			if strings.Contains(words, name) {
+				t.Errorf("%s name %s of private VAULT, which %s read at %s: %s", place, name, asker.name, asked, words)
+			}
 		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	for name, words := range map[string]string{"the agent": given, "the decision model's request": strings.Join(decisions, " "),
 		"the chat model's request": writer.Since(0), "the saved steps and their sources": steps, "the answer": answered} {
-		for _, secret := range []string{apitest.HarbourCode, privateRowID} {
+		withheld := secrets
+		if name != "the saved steps and their sources" {
+			// The saved steps hold the paths that the agent asked, which are its own words.
+			withheld = slices.Concat(secrets, names)
+		}
+		for _, secret := range withheld {
 			if strings.Contains(words, secret) {
-				t.Errorf("%s is given %s of a row of private VAULT, which bob, on no list, read at %s: %s", name, secret, asked, words)
+				t.Errorf("%s is given %s of a row of private VAULT, which %s read at %s: %s", name, secret, asker.name, asked, words)
 			}
 		}
 	}
@@ -323,4 +366,75 @@ func rowsByIDAlone(private any) []string {
 	}
 	slices.Sort(members)
 	return members
+}
+
+type markedStatements struct {
+	mark  string
+	count atomic.Int32
+}
+
+func (m *markedStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, m.mark) {
+		m.count.Add(1)
+	}
+	return ctx
+}
+
+func (*markedStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestTheFilterOfAReadOpenToAllAsksTheDatabaseOnceWhateverTheCountOfItsRows(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{1, 200} {
+		t.Run(fmt.Sprintf("%d rows", count), func(t *testing.T) {
+			t.Parallel()
+			statements := &markedStatements{mark: "/* going rows hidden */"}
+			w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) { options.Tracer = statements })
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, publicRow.words)
+			testserver.CreateTestIssue(t, w.Alice, "VAULT", privateRow.words)
+			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+			apitest.SeedExec(t, w.Db, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+			rows, ferries := make([]string, count), 0
+			for i := range rows {
+				session, project, words := fmt.Sprintf("ses-vault-%03d", i), "VAULT", privateRow.words
+				if i%2 == 1 {
+					session, project, words, ferries = fmt.Sprintf("ses-ferry-%03d", i), apitest.CommandWitnessProject, publicRow.words, ferries+1
+				}
+				apitest.SeedExec(t, w.Db, "place the session", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
+				rows[i] = fmt.Sprintf(`{"session_id":%q,"title":%q}`, session, words)
+			}
+			const path = "/api/v2/agents?limit=200"
+			body := fmt.Sprintf(`{"items":[%s],"total":%d,"limit":200,"offset":0}`, strings.Join(rows, ","), count)
+			reads := api.ServerAgentReadsForTest(w.Server)
+			routes := *reads
+			*reads = http.HandlerFunc(func(out http.ResponseWriter, in *http.Request) {
+				if in.URL.RequestURI() == path {
+					out.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(out, body)
+					return
+				}
+				routes.ServeHTTP(out, in)
+			})
+			run := w.Claimed(t, w.Bob, "which sessions work")
+			before := statements.count.Load()
+			read, err := run.Get(t.Context(), "Read the sessions", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if made := statements.count.Load() - before; made != 1 {
+				t.Errorf("the filter of %d rows asked the database %d times, want once", count, made)
+			}
+			var kept struct {
+				Items []struct {
+					SessionID string `json:"session_id"`
+				} `json:"items"`
+				Total int `json:"total"`
+			}
+			if err := json.Unmarshal(read.Body, &kept); err != nil {
+				t.Fatalf("%v: %s", err, read.Body)
+			}
+			if strings.Contains(string(read.Body), apitest.HarbourCode) || len(kept.Items) != ferries || kept.Total != ferries {
+				t.Errorf("bob, on no list of VAULT, is given %d sessions of a total of %d, want the %d of %s: %s", len(kept.Items), kept.Total, ferries, apitest.CommandWitnessProject, read.Body)
+			}
+		})
+	}
 }
