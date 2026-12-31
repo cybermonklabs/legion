@@ -12,7 +12,7 @@ import type { DOMOutputSpec } from "@legion/proof-editor/display";
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import type { Artifact, InboxThreadType } from "../../api/types";
-import { addressPath } from "../../lib/page-address";
+import { addressPath, addressWithParam } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { artifactSlugPattern } from "./artifact-slug";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
@@ -88,6 +88,7 @@ export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const
 export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply"] as const;
 export type InboxFilterType = (typeof INBOX_TYPE_VALUES)[number];
 
+// The address and the Type field use the same value for all three non-ask thread types.
 export function inboxFilterType(type: InboxThreadType): InboxFilterType;
 export function inboxFilterType(type: string): string;
 export function inboxFilterType(type: string): string {
@@ -541,13 +542,12 @@ export function documentItemPath(
   item: DocumentItem & { blockID?: string },
   version?: number
 ): string {
-  const route = documentRoute(artifact, version);
+  const path = buildReferencePath(documentRoute(artifact, version));
   if (item.blockID !== undefined) {
-    return `${buildReferencePath(route)}${blockFragment(item.blockID)}`;
+    return `${path}${blockFragment(item.blockID)}`;
   }
-  const path = new URL(buildReferencePath(route), SAME_SITE_PROBE_ORIGIN);
-  path.searchParams.set(item.kind, item.id);
-  return `${path.pathname}${path.search}`;
+  const [pathname = "", search = ""] = path.split("?");
+  return addressWithParam({ hash: "", pathname, search }, item.kind, item.id);
 }
 
 export function issueArtifactItemPath(
