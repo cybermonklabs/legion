@@ -3418,7 +3418,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		if found && machine.Claim().Tree != issue.Tree {
-			if err := machine.Retree(ctx, issue.Tree); err != nil {
+			// The issue may have moved since the start read it: the claim goes into the tree the start read only
+			// while the issue is still placed there, and otherwise the start's next try reads the issue again.
+			err := machine.Retree(supervise.Standing(ctx, r.placedIn(issue.Key, issue.Tree)), issue.Tree)
+			if errors.Is(err, supervise.ErrStepLeft) {
+				return wait.Errorf("start of %s in tree %s waits to read the issue again: %w", issue.Key, issue.Tree, err)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -3863,6 +3869,16 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 		return false
 	}
 	return payload.Task == ""
+}
+
+// placedIn reads whether issue is still placed in tree.
+func (r *outbox) placedIn(issue, tree string) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		return store.ReadOnly(ctx, r.pool, "read the tree the issue is placed in", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			current, err := r.records.Issue(ctx, tx, issue)
+			return err == nil && current != nil && current.Tree == tree, err
+		})
+	}
 }
 
 func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
