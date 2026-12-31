@@ -27,6 +27,10 @@ var (
 // ErrChanging is a place that has no answer yet, since the listener is changing the session's consumer.
 var ErrChanging = errors.New("the listener is changing the session's consumer")
 
+// ErrOldEnd is a place that has no answer yet, since the hub names an end of the log before it: a
+// server can answer with an old state of the log, and only later answers tell that from a loss.
+var ErrOldEnd = errors.New("the hub names an end of the log before the session's place, and it takes about 2 minutes to tell whether the log lost messages")
+
 // Records is the store of the sessions' records. Read answers an Entry with the revision 0 where the
 // store lists none for the session, and Write stores a record in place of the one at revision, 0 for
 // none.
@@ -38,8 +42,9 @@ type Records interface {
 // OldState is what the listener's path holds of a session. Log is the identity of the log, and First
 // the number of its first message. Place is nil where neither the session's consumer nor a note of its
 // place in this log stands, and Lost says why. PlaceErr and ListErr are why the place and the topics
-// could not be read, and PlaceErr is ErrChanging while an operation on the session's consumer has not
-// ended. Lanes holds each of Topics that is a controller's notice lane.
+// could not be read: PlaceErr is ErrChanging while an operation on the session's consumer has not
+// ended, and ErrOldEnd while nobody can tell whether the log lost the message at the place. Lanes
+// holds each of Topics that is a controller's notice lane.
 type OldState struct {
 	Log               string
 	First             uint64
