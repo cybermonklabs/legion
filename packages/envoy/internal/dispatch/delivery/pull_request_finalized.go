@@ -151,16 +151,20 @@ func writeOwedFinalizedEvents(ctx context.Context, pool *store.Pool, broker *eve
 	if broker == nil {
 		return nil
 	}
-	var written []model.Event
-	if err := duty.WriteFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, repoFull, number); err != nil {
-			return err
-		}
-		var err error
-		written, err = appendFinalizedEvents(ctx, tx, broker, finalizedWrittenHeads, []string{repoFull}, []int{number})
+	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("open the write of the finalized event that %s#%d owes: %w", repoFull, number, err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, repoFull, number); err != nil {
+		return fmt.Errorf("lock %s#%d for the finalized event that it owes: %w", repoFull, number, err)
+	}
+	written, err := appendFinalizedEvents(ctx, tx, broker, finalizedWrittenHeads, []string{repoFull}, []int{number})
+	if err != nil || len(written) == 0 {
 		return err
-	}); err != nil {
-		return fmt.Errorf("write the finalized event that %s#%d owes: %w", repoFull, number, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the finalized event that %s#%d owes: %w", repoFull, number, err)
 	}
 	for _, event := range written {
 		broker.Publish(event)
