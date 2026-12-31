@@ -689,7 +689,7 @@ A step can still end an automatic one in two moments, and a later poll then sees
 - When the `VACUUM` or the `ANALYZE` takes the lock between the look and the step's own request.
 - When it writes the index's memory out in its clean-up, which takes about a second, while a step that has joined waits to publish.
 
-After 30 minutes in which a process has left one index to them, a WARN line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
+After 30 minutes in which a process has left one index to them, a WARNING line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
 A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`); a build within the run's 30-second budget can give up first, and is then recorded as owed.
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
@@ -867,7 +867,7 @@ A build that starts after the retirement's last check for a running build can st
 `pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
 Before each drop the retirement also reads whether a session holds `store.SearchIndexLockKey`; while one does, as while a build of the table runs or a named replacement is unusable, it sends no drop at all, the retired index's own included, and tries again a minute later.
 The search key's read follows the rule of [Background index builds](background-index-builds.md), "The job defers to other builds and gives way to a migration run": a search index build's last wait would wait for the snapshot a queued drop holds.
-While a session holds that key, the retirement's WARN line `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later` names it in its `error`.
+While a session holds that key, the retirement's WARNING line `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later` names it in its `error`.
 The retirement writes `dispatch: another session holds the index retirement's advisory lock …` at INFO while another process retires the same indexes, or while a search index build runs, since that build holds the retirement's key (`store.IndexRetirementLockKey`) while it builds.
 
 Only retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)).

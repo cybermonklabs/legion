@@ -48,7 +48,7 @@ That build does not fail: the drop holds its snapshot only while it waits for it
 On the table of a running build the retirement sends no drop at all ([Retired indexes](README.md#retired-indexes)).
 A process of the release before this one reads none of these keys, and its meaning-vector build and its retirement take their own keys without reading the search build's: so the search index build takes those two keys rather than reading them, and such a process finds its key held and starts nothing while the search index build runs; only the search index build's read of `INBOXIDX` guards it against that process's deferred builds.
 A migration run takes no key the job reads, so the job may start a build between two migrations of one run.
-The run's lock watch cancels the job's session wherever `pg_blocking_pids` names it as blocking a migration's wait for a relation lock, by its build or by its drop, from the watch's first reading, and logs `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it` at WARN (`migration`, `index`, `table`, `pid`, `mode`).
+The run's lock watch cancels the job's session wherever `pg_blocking_pids` names it as blocking a migration's wait for a relation lock, by its build or by its drop, from the watch's first reading, and logs `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it` at WARNING (`migration`, `index`, `table`, `pid`, `mode`).
 It takes a session for the job's only where the session carries the job's `application_name` and holds `store.OwedIndexLockKey` (`pgmigrate.Locking.GiveWayTo` and `pgmigrate.Locking.GiveWayKey`): only the job holds that key, from the start of its round to the end of its build, by a backend that outlives its process too.
 It cancels nothing at any other wait, so a small build of the run on another table that waits for the job's build to end its scan spends the run's budget and is recorded as owed (above), and the job's build goes on.
 A migration's `NOWAIT` lock, and the vacuum after a baseline, give way the same way where they find their table taken (`pgmigrate.Locking.LockTableGivingWay`, `pgmigrate.Locking.GiveWayOn`).
@@ -69,7 +69,7 @@ So does a failure of those classes of the job's read of the index's state, such 
 The job drops the INVALID index a failed build left, on its session, at once where no other build of the table is in progress, and otherwise at the first round whose reads before a leftover's drop (above) defer it no more: no other build of its table, no session that holds `store.SearchIndexLockKey` or `MVECIDXB`, and no partial or expression build; until then a failed unique index refuses each write that repeats its key.
 A build that failed before its statement was sent, at its last check or by the runner's refusal, left no index, and nothing is dropped.
 The fix of the typed refusal is a release that declares the same index under a new name in a marked migration of its own and retires the old name ([Retired indexes](README.md#retired-indexes)); no migration renames or drops the other relation.
-Any other failure, a lock timeout, a cancel and a broken connection among them, comes back as a `*store.OwedIndexRetry`, at which the job logs `dispatch: an owed index build did not finish; trying again later` at WARN and tries the index again after the others.
+Any other failure, a lock timeout, a cancel and a broken connection among them, comes back as a `*store.OwedIndexRetry`, at which the job logs `dispatch: an owed index build did not finish; trying again later` at WARNING and tries the index again after the others.
 The job knows an index by its schema and its name held apart (`store.IndexName`), so no quoted name that holds a dot stands for another.
 
 **Every process reports an index owed too long.**
@@ -109,7 +109,7 @@ To see what holds a build up, read `held_up_by`, the pids of the sessions it wai
 The job's `dispatch: a session holds up an owed index build` lines name each such session in `holder`, with its pid, user, application, state and the age of its transaction.
 Only the process that started the build writes those lines, so for a build that runs on after its process stopped, read the query alone.
 
-To stop a build, cancel its backend (`select pg_cancel_backend(<pid>)`): the job builds the index again at its next round, its WARN line and, past six hours, the overdue line show it, and only a release that retires the index ends it for good.
+To stop a build, cancel its backend (`select pg_cancel_backend(<pid>)`): the job builds the index again at its next round, its WARNING line and, past six hours, the overdue line show it, and only a release that retires the index ends it for good.
 
 A roll back to a release that has no background index build stops the job and the overdue check: no process builds the owed indexes, and none reports them.
 The next release that has both goes on with them, and an index's age still counts from the first record of its version (`owed_since`).
