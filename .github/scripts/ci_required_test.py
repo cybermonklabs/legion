@@ -208,6 +208,11 @@ case "$*" in
         elif [ -f .git/proof-results ]; then cat .git/proof-results
         fi
         ;;
+    *'loadfiles(deps(//scripts:child_adoption_test))'*)
+        if [ -f .git/proof-loads ]; then cat .git/proof-loads; fi
+        ;;
+    *'loadfiles(deps(//scripts:'*)
+        ;;
     *) exit 2 ;;
 esac
 exit "${STATUS:-0}"
@@ -1518,6 +1523,32 @@ sh_test rule //scripts:stage1_skeleton_test
         self.results(proof_rows, tags={proof: ['manual']}, path='.git/proof-targets')
         result = self.select(self.git('rev-parse', 'HEAD'), rows, mode=('larger',))
         self.assertEqual([], result.stdout.splitlines())
+
+    def test_larger_selects_a_proof_that_loads_changed_starlark_in_another_package(self):
+        macro = 'pkg/defs.bzl'
+        proof = '//scripts:child_adoption_test'
+        self.write(macro, 'driver_data = []\n')
+        self.base = self.commit()
+        self.comparison('')
+        self.write(macro, 'driver_data = ["input"]\n')
+        self.write('.git/proof-loads', '//pkg:defs.bzl\n')
+        self.results(f'source file //scripts:BUILD\nsh_test rule {proof}\n', path='.git/proof-targets')
+        self.git('add', macro)
+        self.git('commit', '-qm', 'change the loaded macro')
+        result = self.select(self.git('rev-parse', 'HEAD'), 'source file //pkg:BUILD.bazel\n', mode=('larger',))
+        self.assertEqual([proof], result.stdout.splitlines())
+
+    def test_larger_selects_a_proof_that_loses_a_globbed_input(self):
+        fixture = 'pkg/nested/removed'
+        proof = '//scripts:child_adoption_test'
+        comparison = self.comparison('')
+        self.write('base/proof-results', proof + '\n')
+        (self.root / fixture).unlink()
+        self.git('commit', '-qam', 'remove a globbed input without changing the package')
+        self.results(f'source file //scripts:BUILD\nsh_test rule {proof}\n', path='.git/proof-targets')
+        result = self.select(self.git('rev-parse', 'HEAD'), 'source file //pkg/nested:BUILD\n', mode=('larger',))
+        self.assertEqual([proof], result.stdout.splitlines())
+        self.assertIn('//pkg/nested:removed', (comparison / 'proof-query').read_text())
 
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')

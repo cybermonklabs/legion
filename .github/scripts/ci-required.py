@@ -375,35 +375,46 @@ def workspace_changed(base, head):
                     'packages/daemon/docker/worker.Dockerfile'))
 
 
+def proof_input_label(path, definitions):
+    package = next(parent for parent in path.parents if (parent.as_posix() if parent.parts else '') in definitions)
+    package_name = package.as_posix() if package.parts else ''
+    return f'//{package_name}:{path.relative_to(package).as_posix()}'
+
+
 def affected_live_proofs(base, head, old_definitions, definitions, build_packages, package_proofs):
     changes = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     fields = iter(changes.split('\0')[:-1])
-    inputs = set()
+    inputs, old_inputs = set(), set()
+    loads, old_loads = set(), set()
     ambiguous = False
     for status, path in zip(fields, fields, strict=True):
         candidate = PurePosixPath(path)
         if candidate.name in ('BUILD', 'BUILD.bazel'):
             continue
-        if (status not in ('A', 'M') or not re.fullmatch(r'[a-zA-Z0-9_./+-]+', path)
-                or candidate.suffix in ('.bzl', '.bazel', '.bazelrc')
+        if (status not in ('A', 'M', 'D', 'T') or not re.fullmatch(r'[a-zA-Z0-9_./+-]+', path)
+                or candidate.suffix in ('.bazel', '.bazelrc')
                 or candidate.name in ('.bazelrc', '.bazelversion', 'WORKSPACE')):
             ambiguous = True
             continue
-        package = next(parent for parent in candidate.parents
-                       if (str(parent) if parent.parts else '') in definitions)
-        package_name = package.as_posix() if package.parts else ''
-        inputs.add(f'//{package_name}:{candidate.relative_to(package).as_posix()}')
-    affected = query_live_proofs(inputs, build_packages & definitions.keys())
+        if candidate.suffix == '.bzl':
+            if status != 'D':
+                loads.add(proof_input_label(candidate, definitions))
+            if status != 'A':
+                old_loads.add(proof_input_label(candidate, old_definitions))
+        else:
+            if status != 'D':
+                inputs.add(proof_input_label(candidate, definitions))
+            if status in ('D', 'T'):
+                old_inputs.add(proof_input_label(candidate, old_definitions))
+    affected = query_live_proofs(inputs, build_packages & definitions.keys(), loads)
     base_packages = build_packages & old_definitions.keys()
-    if base_packages and affected != DAEMON_LIVE_PROOFS:
-        previous = set()
+    if (old_inputs or base_packages or old_loads) and affected != DAEMON_LIVE_PROOFS:
         if workspace := os.environ.get('GITHUB_WORKSPACE'):
             if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
                 sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-            previous = query_live_proofs((), base_packages, cwd=workspace)
-        elif ambiguous or base_packages - definitions.keys():
-            previous = DAEMON_LIVE_PROOFS
-        affected |= previous
+            affected |= query_live_proofs(old_inputs, base_packages, old_loads, cwd=workspace)
+        elif old_inputs or old_loads or ambiguous or base_packages - definitions.keys():
+            affected = DAEMON_LIVE_PROOFS.copy()
     if affected:
         eligible = package_proofs if package_proofs is not None else query_labels({'scripts'}, 'larger')
         affected &= eligible
@@ -412,7 +423,7 @@ def affected_live_proofs(base, head, old_definitions, definitions, build_package
     return affected
 
 
-def query_live_proofs(inputs, build_packages, *, cwd=None):
+def query_live_proofs(inputs, build_packages, loads, *, cwd=None):
     seeds = []
     if inputs:
         sources = '|'.join(re.escape(label) for label in sorted(inputs))
@@ -420,21 +431,29 @@ def query_live_proofs(inputs, build_packages, *, cwd=None):
     if build_packages:
         prefixes = '|'.join(re.escape(f'//{package}:') for package in sorted(build_packages))
         seeds.append(f'filter("^({prefixes})", $graph)')
-    if not seeds:
-        return set()
-    query = (
-        f'let proofs = set({" ".join(sorted(DAEMON_LIVE_PROOFS))}) in let graph = deps($proofs) in '
-        f'$proofs intersect rdeps($graph, {" union ".join(seeds)})'
-    )
+    affected = set()
+    if seeds:
+        query = (
+            f'let proofs = set({" ".join(sorted(DAEMON_LIVE_PROOFS))}) in let graph = deps($proofs) in '
+            f'$proofs intersect rdeps($graph, {" union ".join(seeds)})'
+        )
+        affected = proof_bazel_query(query, cwd)
+        if affected - DAEMON_LIVE_PROOFS:
+            sys.exit(f'Unexpected daemon live proof query result: {sorted(affected - DAEMON_LIVE_PROOFS)}')
+    if loads:
+        for proof in sorted(DAEMON_LIVE_PROOFS - affected):
+            if loads & proof_bazel_query(f'loadfiles(deps({proof}))', cwd):
+                affected.add(proof)
+    return affected
+
+
+def proof_bazel_query(query, cwd):
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     rows = subprocess.check_output([
         base_bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
         '--order_output=no', '--output=label', query,
     ], cwd=cwd, text=True)
-    affected = set(rows.splitlines())
-    if affected - DAEMON_LIVE_PROOFS:
-        sys.exit(f'Unexpected daemon live proof query result: {sorted(affected - DAEMON_LIVE_PROOFS)}')
-    return affected
+    return set(rows.splitlines())
 
 
 def gazelle_changed(base, head):
