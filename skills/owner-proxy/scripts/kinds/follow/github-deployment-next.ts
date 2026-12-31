@@ -1,5 +1,11 @@
 import { field, stringField } from "../../lib/json.ts";
-import { type Environment, runOf, workflowCursor, workflowPage } from "../deployments/api.ts";
+import {
+  type Environment,
+  type Run,
+  runOf,
+  workflowCursor,
+  workflowPage,
+} from "../deployments/api.ts";
 import { gateProof } from "../deployments/gate.ts";
 import type { AgentGitHub } from "./github-agent.ts";
 import {
@@ -9,7 +15,7 @@ import {
   notifyOnThread,
   type ObservedCommentThread,
 } from "./github-message.ts";
-import { type GitHubSource, instant, later, login, positiveId, sha } from "./github-source.ts";
+import { type GitHubSource, later, login, positiveId, sha } from "./github-source.ts";
 import type { FollowDue, FollowInspection } from "./types.ts";
 
 function relatedPulls(source: GitHubSource, related: readonly unknown[]) {
@@ -135,25 +141,29 @@ export async function newerWorkflowRun(
   const origin = positiveId(field(field(current, "head_repository"), "id"));
   const endpoint = `/actions/workflows/${run.workflowId}/runs?created=${created}&per_page=100`;
   const cursor = workflowCursor();
-  const runs: unknown[] = [];
+  const runs: { row: unknown; run: Run }[] = [];
   const rejectedBy = due.decision.interval?.upper ?? due.since;
   let readFailure: { error: unknown } | undefined;
   while (cursor.page !== null) {
     try {
       const { entries, failures } = await workflowPage(source, endpoint, cursor);
-      runs.push(...entries);
       const problem = failures[0];
       if (problem) readFailure ??= { error: new Error(problem) };
+      for (const row of entries) {
+        try {
+          runs.push({ row, run: runOf(row) });
+        } catch (error) {
+          readFailure ??= { error };
+        }
+      }
     } catch (error) {
       readFailure ??= { error };
       break;
     }
   }
-  for (const row of runs.reverse()) {
-    const createdAt = instant(field(row, "created_at"));
-    if (!createdAt || !later(createdAt, run.created) || !later(createdAt, rejectedBy)) continue;
+  for (const { row, run: candidate } of runs.reverse()) {
+    if (!later(candidate.created, run.created) || !later(candidate.created, rejectedBy)) continue;
     try {
-      const candidate = runOf(row);
       const related =
         branch && origin
           ? stringField(row, "head_branch") === branch &&
@@ -171,7 +181,7 @@ export async function newerWorkflowRun(
       const proven = await gateProof(source, candidate, environment, false);
       if (proven.job?.name === jobName) {
         return {
-          at: createdAt,
+          at: candidate.created,
           ref: `https://github.com/${source.repository}/actions/runs/${candidate.id}/attempts/${candidate.attempt}`,
         };
       }

@@ -1,0 +1,112 @@
+import { captureKeyedDispatchCreate, dispatchCreateKey } from "../../lib/commands.ts";
+import { proxySession } from "../../lib/failure-report.ts";
+import { object } from "../dispatch/shape.ts";
+import { dispatchNotificationText, type StoppedComment } from "./dispatch-delivery.ts";
+import {
+  confirmFollowComment,
+  confirmFollowDelivery,
+  deliveryAttemptRef,
+} from "./dispatch-receipt.ts";
+import type { DispatchScope, ReadPath } from "./dispatch-source.ts";
+import { requireDispatchSession } from "./identity.ts";
+import type { FollowAction, FollowAttribution, FollowDue, FollowWrite } from "./types.ts";
+
+export interface DispatchNotification {
+  session(): string;
+  checkIdentity(session: string): Promise<FollowAttribution>;
+  post(path: string, body: Record<string, unknown>, key: string): Promise<unknown>;
+}
+
+export const ownNotification: DispatchNotification = {
+  session: proxySession,
+  checkIdentity: requireDispatchSession,
+  async post(path, body, key) {
+    const result = await captureKeyedDispatchCreate(path, key, body, {
+      timeoutMs: 30_000,
+      keyedOutcome: true,
+    });
+    if (
+      result.dispatchRefusal ||
+      result.dispatchPostOmitted ||
+      result.code === 77 ||
+      result.code === 127
+    )
+      throw new Error("Dispatch refused to run the follow-through write");
+    try {
+      const answer = object(JSON.parse(result.stdout));
+      if (result.code === 0 || (result.code === 1 && answer?.status === "refused")) return answer;
+    } catch {
+      return undefined;
+    }
+  },
+};
+
+export function dispatchAction(
+  notification: DispatchNotification,
+  read: ReadPath,
+  due: FollowDue,
+  scope: DispatchScope,
+  target: string,
+  mark: string,
+  retry?: StoppedComment
+): FollowAction {
+  const path = retry ? `/api/v1/comments/${retry.id}/deliveries` : `${scope.path}/comments`;
+  const key = dispatchCreateKey(
+    "follow-through",
+    mark,
+    path,
+    target,
+    retry ? String(retry.attempt) : "initial"
+  );
+  const item = retry?.ref ?? scope.item;
+  const operation = retry ? "follow_comment_delivery" : "follow_comment";
+  const write: FollowWrite = { key, item, operation };
+  const body = retry
+    ? { target, delivery: retry.mode }
+    : {
+        ask_id: scope.ask,
+        mentions: [{ target }],
+        body: dispatchNotificationText(due.step, scope.item, mark, target),
+      };
+  const identify = async () => {
+    const session = notification.session();
+    if (!session || target === `session:${session}`)
+      throw new Error("Dispatch follow-through requires a separate session recipient");
+    return notification.checkIdentity(session);
+  };
+  return {
+    type: "notify",
+    target,
+    ...(retry && {
+      retryOf: deliveryAttemptRef(retry.ref, retry.attempt),
+      retrySource: { comment: retry.ref, attribution: retry.attribution },
+    }),
+    write: { ...write, identify },
+    async send(sendMark, beforeWrite, recordedWriters) {
+      if (sendMark !== mark) throw new Error("Dispatch follow-through operation mark changed");
+      const writers = recordedWriters ?? [await identify()];
+      if (beforeWrite && !(await beforeWrite())) return;
+      const outcome = object(await notification.post(path, body, key));
+      if (outcome?.status === "refused")
+        throw new Error(`Dispatch refused the follow-through write (${String(outcome.code)})`);
+      if (
+        outcome?.status !== "created" &&
+        outcome?.status !== "replayed" &&
+        outcome?.status !== "committed_no_receipt"
+      )
+        return { state: "pending" };
+      const response = outcome.status === "committed_no_receipt" ? undefined : outcome.receipt;
+      const receipt = await (retry
+        ? confirmFollowDelivery(read, { scope, target, ...retry }, writers, response)
+        : confirmFollowComment(
+            read,
+            due,
+            { scope, since: due.since, target, body: body.body ?? "" },
+            writers,
+            response
+          )
+      ).catch(() => undefined);
+      return receipt ? { state: "confirmed", receipt } : { state: "committed_unattributed" };
+    },
+  };
+}

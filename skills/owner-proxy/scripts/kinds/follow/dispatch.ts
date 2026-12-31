@@ -1,34 +1,12 @@
-import { captureKeyedDispatchCreate, dispatchCreateKey } from "../../lib/commands.ts";
 import type { ProxyConfig } from "../../lib/config.ts";
-import { proxySession } from "../../lib/failure-report.ts";
 import { object, text } from "../dispatch/shape.ts";
 import { type DispatchRead, readAsDispatchOwner } from "../dispatch/transport.ts";
-import {
-  dispatchDelivery,
-  dispatchNotificationText,
-  type StoppedComment,
-} from "./dispatch-delivery.ts";
+import { dispatchDelivery } from "./dispatch-delivery.ts";
 import { dispatchProgress } from "./dispatch-progress.ts";
 import { records, row, scopeOf, timeline } from "./dispatch-source.ts";
 import { causeOf, dispatchWorkflow, type WorkflowObservation } from "./dispatch-workflow.ts";
-import { requireDispatchSession } from "./identity.ts";
-import type { FollowAction, FollowDue, FollowInspection } from "./types.ts";
-
-interface DispatchNotification {
-  session(): string;
-  checkIdentity(session: string): Promise<void>;
-  post(path: string, body: Record<string, unknown>, key: string): Promise<unknown>;
-}
-
-const ownNotification: DispatchNotification = {
-  session: proxySession,
-  checkIdentity: requireDispatchSession,
-  async post(path, body, key) {
-    const result = await captureKeyedDispatchCreate(path, key, body, { timeoutMs: 30_000 });
-    if (result.code !== 0) throw new Error("Dispatch could not confirm the follow-through comment");
-    return JSON.parse(result.stdout) as unknown;
-  },
-};
+import { dispatchAction, ownNotification } from "./dispatch-write.ts";
+import type { FollowDue, FollowInspection } from "./types.ts";
 
 function person(login: unknown) {
   const id = text(login)?.toLowerCase();
@@ -121,7 +99,10 @@ export function createDispatchInspector(
     if ("error" in readDelivery) throw readDelivery.error;
     const { delivery } = readDelivery;
     if (progressOnly) {
-      if (delivery.delivered) return { delivered: delivery.delivered };
+      if (delivery.delivered) {
+        const readFailure = workflowReadFailure ?? delivery.readFailure;
+        return { delivered: delivery.delivered, ...(readFailure && { readFailure }) };
+      }
       if (workflowReadFailure) throw workflowReadFailure.error;
       return {};
     }
@@ -134,91 +115,26 @@ export function createDispatchInspector(
           : workflow;
       cause = delivery.cause ?? diagnosis?.cause ?? (await causeOf(get, scope, issue));
     } catch (error) {
-      if (delivery.delivered) return { delivered: delivery.delivered };
+      if (delivery.delivered) return { delivered: delivery.delivered, readFailure: { error } };
       throw error;
     }
     if (delivery.delivered) {
-      return { delivered: delivery.delivered, ...(cause.reason === "unresolved" ? {} : { cause }) };
+      return {
+        delivered: delivery.delivered,
+        ...(cause.reason !== "unresolved" && { cause }),
+        ...(delivery.readFailure && { readFailure: delivery.readFailure }),
+      };
     }
     if (delivery.hold || !target) return { cause };
-    const action = (retry?: StoppedComment): FollowAction => ({
-      type: "notify",
-      target,
-      ...(retry && {
-        retryOf: deliveryAttemptRef(retry.ref, retry.attempt),
-        retrySource: { comment: retry.ref, author: retry.author },
-      }),
-      async send(sendMark, beforeWrite) {
-        if (sendMark !== mark) throw new Error("Dispatch follow-through operation mark changed");
-        const session = notification.session();
-        if (!session || target === `session:${session}`)
-          throw new Error("Dispatch follow-through requires a separate session recipient");
-        await notification.checkIdentity(session);
-        if (beforeWrite && !(await beforeWrite())) return;
-        const post = (path: string, body: Record<string, unknown>) =>
-          notification.post(
-            path,
-            body,
-            dispatchCreateKey(
-              "follow-through",
-              mark,
-              path,
-              target,
-              retry ? String(retry.attempt) : "initial"
-            )
-          );
-        if (retry) {
-          const written = row(
-            await post(`/api/v1/comments/${retry.id}/deliveries`, {
-              actor: { kind: "session", id: session },
-              target,
-              delivery: retry.mode,
-            }),
-            "written delivery attempt"
-          );
-          if (
-            written.comment_id !== retry.id ||
-            written.target !== target ||
-            typeof written.attempt !== "number" ||
-            !Number.isSafeInteger(written.attempt) ||
-            written.attempt <= retry.attempt
-          )
-            throw new Error(
-              "Dispatch did not confirm a new attempt for this comment and recipient"
-            );
-          return deliveryAttemptRef(retry.ref, written.attempt);
-        }
-        const written = row(
-          await post(`${scope.path}/comments`, {
-            ask_id: scope.ask,
-            actor: { kind: "session", id: session },
-            mentions: [{ target }],
-            body: dispatchNotificationText(due.step, scope.item, mark, target),
-          }),
-          "written comment"
-        );
-        const author = object(written.author);
-        if (
-          written.ask_id !== scope.ask ||
-          author?.kind !== "session" ||
-          author.id !== session ||
-          author.proven !== true
-        ) {
-          throw new Error(
-            "Dispatch did not confirm the follow-through comment as the proxy session"
-          );
-        }
-        return scope.commentRef(written.id);
-      },
-    });
     return delivery.retries?.length
-      ? { cause, retries: delivery.retries.map(action) }
-      : { cause, action: action() };
+      ? {
+          cause,
+          retries: delivery.retries.map((retry) =>
+            dispatchAction(notification, get, due, scope, target, mark, retry)
+          ),
+        }
+      : { cause, action: dispatchAction(notification, get, due, scope, target, mark) };
   };
-}
-
-function deliveryAttemptRef(ref: string, attempt: number): string {
-  return attempt === 1 ? ref : `${ref}#delivery-attempt-${attempt}`;
 }
 
 export const inspectDispatch = createDispatchInspector();

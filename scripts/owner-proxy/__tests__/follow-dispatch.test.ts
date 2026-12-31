@@ -1,14 +1,35 @@
 import { expect, test } from "bun:test";
 import { createDispatchInspector } from "../../../skills/owner-proxy/scripts/kinds/follow/dispatch.ts";
-import type { FollowDue } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
+import type { FollowRecord } from "../../../skills/owner-proxy/scripts/kinds/follow/records.ts";
+import type {
+  FollowDue,
+  FollowInspection,
+} from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
+import { prepareFollowWork } from "../../../skills/owner-proxy/scripts/kinds/follow/wake.ts";
+import {
+  type FollowRuntime,
+  followWorker,
+} from "../../../skills/owner-proxy/scripts/kinds/follow/worker.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { stringField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
+import { WakeState } from "../../../skills/owner-proxy/scripts/lib/wake-state.ts";
 
 const askId = "672a6884-ab89-4c56-8b92-190040000001";
 const artifact = "672a6884-ab89-4c56-8b92-190040000002";
 const commentId = "672a6884-ab89-4c56-8b92-190040000003";
 const asker = { kind: "session", id: "agent-asker", proven: true };
 const cover = { kind: "session", id: "agent-cover", proven: true };
+const proxyAttribution = { judge_session: "agent-proxy", token_id: "token-agent-proxy" };
+const proxyAuthor = {
+  kind: "session",
+  id: "agent-proxy",
+  proven: true,
+  act: {
+    session: proxyAttribution.judge_session,
+    token_id: proxyAttribution.token_id,
+    session_proven: true,
+  },
+};
 const before = "2026-12-20T10:00:00Z";
 const decided = "2026-12-20T11:00:00Z";
 const after = "2026-12-20T12:00:00Z";
@@ -119,12 +140,18 @@ function fixture(
     message?: Record<string, unknown>;
     issueComment?: Record<string, unknown>;
     nextDeliveryAttempt?: number;
+    session?: string;
+    onPost?: (path: string, body: Record<string, unknown>, key: string) => unknown;
   } = {}
 ) {
   const operations: unknown[] = [];
   const keys: (string | undefined)[] = [];
+  const posted: { path: string; body: Record<string, unknown>; key: string }[] = [];
+  const reads: string[] = [];
+  const session = options.session ?? "agent-proxy";
   const inspect = createDispatchInspector(
     async (_, path) => {
+      reads.push(path);
       if (path === `/api/v1/asks/${askId}`)
         return {
           ask: {
@@ -211,31 +238,35 @@ function fixture(
       throw new Error(`Unexpected Dispatch read ${path}`);
     },
     {
-      session: () => "agent-proxy",
+      session: () => session,
       checkIdentity: async (session) => {
         operations.push(["identity", session]);
         if (options.identityFailure)
           throw new Error("Dispatch says this credential belongs to the owner");
+        return { judge_session: session, token_id: `token-${session}` };
       },
-      post: async (path, body, key?: string) => {
+      post: async (path, body, key) => {
         operations.push(["post", path, body]);
         keys.push(key);
+        posted.push({ path, body, key });
+        if (options.onPost) return options.onPost(path, body, key);
         if (path === `/api/v1/comments/${commentId}/deliveries`)
           return {
-            comment_id: commentId,
-            target: "session:agent-asker",
-            attempt: options.nextDeliveryAttempt ?? 2,
-            state: "pending",
+            status: "created",
+            receipt: {
+              comment_id: commentId,
+              target: "session:agent-asker",
+              attempt: options.nextDeliveryAttempt ?? 2,
+              state: "pending",
+              requested_by: proxyAuthor,
+              ...body,
+            },
           };
-        return {
-          ...comment,
-          author: { kind: "session", id: "agent-proxy", proven: true },
-          ...body,
-        };
+        return { status: "created", receipt: { ...comment, ...body, author: proxyAuthor } };
       },
     }
   );
-  return { inspect, operations, keys };
+  return { inspect, operations, keys, posted, reads };
 }
 
 test("only a post-answer comment by the asker advances a question", async () => {
@@ -389,6 +420,11 @@ test.each([true, false])(
     if (delivered) {
       expect(await inspect(question, mark, config)).toEqual({
         delivered: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003",
+        readFailure: {
+          error: expect.objectContaining({
+            message: expect.stringContaining(`/api/v1/comments/${otherId}`),
+          }),
+        },
       });
     } else {
       await expect(inspect(question, mark, config)).rejects.toThrow(`/api/v1/comments/${otherId}`);
@@ -420,14 +456,249 @@ test.each([true, false])(
     if (delivered) {
       expect(await inspect(approval, mark, config)).toEqual({
         delivered: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003",
+        readFailure: { error: new Error("Dispatch steps read failed") },
       });
       expect(await inspect(approval, mark, config, true)).toEqual({
         delivered: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003",
+        readFailure: { error: new Error("Dispatch steps read failed") },
       });
     } else {
       await expect(inspect(approval, mark, config)).rejects.toThrow("Dispatch steps read failed");
     }
     expect(operations).toEqual([]);
+  }
+);
+
+test("round four B6 a wake reports unreadable approval steps even with a confirmed Inbox receipt", async () => {
+  const reply = {
+    ...comment,
+    body: "Please start the next phase or update the approved document.",
+    mentions: [],
+    deliveries: [],
+  };
+  const source = fixture({
+    kind: "approval",
+    stepsUnreadable: true,
+    replies: [reply],
+    events: [
+      issueEvent(72, 12, "comment.created", after, {
+        ...reply,
+        thread_logins: ["maintainer@example.org"],
+      }),
+    ],
+  });
+  const at = "2026-12-20T16:00:00.000Z";
+  const record = { ...approval.decision, at, id: "approval" };
+  let sequence = 0;
+  const state = new WakeState({
+    now: new Date(at),
+    records: [
+      { ...record, type: "decision_observed", decision: approval.decision },
+      { ...record, id: "pending", type: "next_due", follow: approval },
+    ],
+    sources: [
+      {
+        kind: "approvals",
+        mode: () => "shadow",
+        waiting: async () => ({ ok: true, count: 0, items: [] }),
+        full: async () => ({ ok: true, count: 0, items: [] }),
+      },
+    ],
+    append: async (fields) => ({ ...fields, at, id: `wake-${++sequence}` }),
+    report: async () => ({ ownerDelivered: false, locallyRecorded: true, pending: [], errors: [] }),
+    alwaysAsk: [],
+  });
+  await prepareFollowWork(state, config, {
+    inspect: source.inspect,
+    async discoverGitHub() {
+      throw new Error("Unexpected GitHub read");
+    },
+    async probeDeployment() {
+      throw new Error("Unexpected deployment read");
+    },
+  });
+  expect(await source.inspect(approval, mark, config, true)).toMatchObject({
+    delivered: `${issueRef}/comment/${commentId}`,
+  });
+  expect(state.reports).toEqual([
+    expect.objectContaining({
+      type: "source_unreadable",
+      item: askRef,
+      message: expect.stringContaining("Dispatch steps read failed"),
+    }),
+  ]);
+  expect(state.records.find((entry) => entry.type === "followed")).toMatchObject({
+    state: "delivery_found",
+    delivery: `${issueRef}/comment/${commentId}`,
+  });
+  expect(source.posted).toEqual([]);
+});
+
+function workerFixture() {
+  const decision = question.decision;
+  const at = "2026-12-20T16:00:00.000Z";
+  const records: FollowRecord[] = [
+    { ...decision, at, type: "decision_observed", id: "decision", decision },
+    { ...decision, at, type: "next_due", id: "pending", follow: question },
+  ];
+  const reports: unknown[] = [];
+  const make = (
+    source: {
+      inspect(due: FollowDue, mark: string, config: ProxyConfig): Promise<FollowInspection>;
+    },
+    now = at
+  ) => {
+    const runtime: FollowRuntime & {
+      reportCommitted(fields: Record<string, unknown>): Promise<void>;
+    } = {
+      read: async () => ({
+        records: [...records],
+        mode: () => "shadow",
+        now: new Date(now),
+        due: { approval: 14_400_000, answer: 14_400_000, code_owner_review: 1, deployment: 1 },
+      }),
+      inspect: (pending, operationMark) => source.inspect(pending, operationMark, config),
+      append: async (fields, ifLatest) => {
+        if (
+          ifLatest &&
+          records.findLast((row) => row.kind === fields.kind && row.item === fields.item)?.id !==
+            ifLatest
+        )
+          return;
+        const entry = { ...fields, at: now, id: `worker-${records.length}` };
+        records.push(entry);
+        return entry;
+      },
+      async reportCommitted(fields) {
+        reports.push(fields);
+      },
+    };
+    return runtime;
+  };
+  return { records, reports, make };
+}
+
+test("round four B4 exhausted KEY_IN_FLIGHT keeps the exact operation across sessions", async () => {
+  const { make, records } = workerFixture();
+  const first = fixture({ onPost: () => ({ status: "in_flight" }) });
+  await expect(followWorker(make(first), "pending")).resolves.toMatchObject({ state: "pending" });
+  const checkpoint = records.at(-1);
+  expect(checkpoint).toMatchObject({
+    type: "follow_claim",
+    state: "sending",
+    action_key: first.posted[0]?.key,
+  });
+  expect(records.some((entry) => entry.type === "followed")).toBe(false);
+  expect(first.posted).toHaveLength(1);
+  const second = fixture({ session: "agent-restarted", onPost: () => ({ status: "in_flight" }) });
+  if (!checkpoint) throw new Error("No pending checkpoint");
+  await expect(
+    followWorker(make(second, "2026-12-20T17:00:00.000Z"), checkpoint.id)
+  ).resolves.toMatchObject({ state: "pending" });
+  expect(second.posted).toEqual(first.posted);
+  expect(records.at(-1)?.action_key).toBe(checkpoint.action_key);
+});
+
+test.each(["replayed", "created"] as const)(
+  "a restarted Dispatch worker attributes a %s receipt under the original key",
+  async (status) => {
+    const { make, records } = workerFixture();
+    const first = fixture({ onPost: () => ({ status: "in_flight" }) });
+    await expect(followWorker(make(first), "pending")).resolves.toMatchObject({ state: "pending" });
+    const checkpoint = records.at(-1);
+    if (!checkpoint) throw new Error("No pending checkpoint");
+    const session = "agent-restarted";
+    const author =
+      status === "replayed"
+        ? proxyAuthor
+        : {
+            ...proxyAuthor,
+            id: session,
+            act: { ...proxyAuthor.act, session, token_id: `token-${session}` },
+          };
+    const second = fixture({
+      session,
+      onPost(_path, body) {
+        return { status, receipt: { ...comment, ...body, author } };
+      },
+    });
+    await followWorker(make(second, "2026-12-20T17:00:00.000Z"), checkpoint.id);
+    expect(second.posted).toEqual(first.posted);
+    expect(records.findLast((entry) => entry.type === "followed")?.action_receipt).toEqual({
+      ref: `${issueRef}/comment/${commentId}`,
+      judge_session: author.act.session,
+      token_id: author.act.token_id,
+    });
+  }
+);
+
+test.each(["joined", "other token", "other session", "other ask", "no token", "no read-back"])(
+  "round four B4 KEY_COMMITTED joins exact source and credential or reports once (%s)",
+  async (scenario) => {
+    const { make, records, reports } = workerFixture();
+    const replies: unknown[] = [];
+    let readsAtPost = 0;
+    const source = fixture({
+      replies,
+      onPost(_path, body) {
+        const { body: text, mentions } = body;
+        if (scenario !== "no read-back") {
+          replies.push({
+            ...comment,
+            ask_id: scenario === "other ask" ? artifact : askId,
+            author: {
+              kind: "session",
+              id: "agent-proxy",
+              proven: true,
+              act: {
+                session: scenario === "other session" ? "agent-cover" : "agent-proxy",
+                session_proven: true,
+                token_id:
+                  scenario === "no token"
+                    ? undefined
+                    : scenario === "other token"
+                      ? "token-agent-cover"
+                      : "token-agent-proxy",
+              },
+            },
+            body: text,
+            mentions,
+            deliveries: [],
+          });
+        }
+        readsAtPost = source.reads.length;
+        return { status: "committed_no_receipt" };
+      },
+    });
+    const runtime = make(source);
+    await expect(followWorker(runtime, "pending")).resolves.toBeDefined();
+    expect(readsAtPost).toBeGreaterThan(0);
+    expect(source.reads.slice(readsAtPost)).toContain(`/api/v1/asks/${askId}`);
+    const claim = records.findLast((entry) => entry.state === "sending");
+    const settled = records.findLast((entry) => entry.type === "followed");
+    if (scenario === "joined") {
+      expect(settled?.action_receipt).toEqual({
+        ref: `${issueRef}/comment/${commentId}`,
+        judge_session: "agent-proxy",
+        token_id: "token-agent-proxy",
+      });
+      expect(reports).toEqual([]);
+    } else {
+      expect(settled?.state).toBe("committed_unattributed");
+      expect(settled?.action_receipt).toBeUndefined();
+      expect(settled?.delivery).toBeUndefined();
+      expect(reports).toEqual([
+        expect.objectContaining({
+          key: expect.stringMatching(/^follow-through:/),
+          item: askRef,
+          operation: "follow_comment",
+        }),
+      ]);
+    }
+    if (!claim) throw new Error("No sending claim");
+    await followWorker(runtime, claim.id);
+    expect(source.posted).toHaveLength(1);
+    expect(reports).toHaveLength(scenario === "joined" ? 0 : 1);
   }
 );
 
@@ -465,9 +736,10 @@ test("an unrelated comment and a delivery to somebody else leave the action due"
     action: { type: "notify", target: "session:agent-asker" },
   });
   expect(operations).toEqual([]);
-  expect(await result.action?.send(mark)).toBe(
-    "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003"
-  );
+  expect(await result.action?.send(mark)).toEqual({
+    state: "confirmed",
+    receipt: { ref: `${issueRef}/comment/${commentId}`, ...proxyAttribution },
+  });
   expect(operations).toEqual([
     ["identity", "agent-proxy"],
     [
@@ -475,7 +747,6 @@ test("an unrelated comment and a delivery to somebody else leave the action due"
       "/api/v1/issues/OPS-17/comments",
       expect.objectContaining({
         ask_id: askId,
-        actor: { kind: "session", id: "agent-proxy" },
         mentions: [{ target: "session:agent-asker" }],
         body: expect.stringContaining("follow-ops-17-001"),
       }),
@@ -589,7 +860,7 @@ test("a proven unsent proxy comment offers redelivery of the same mention", asyn
   };
   const reply = {
     ...comment,
-    author: { kind: "session", id: "agent-proxy", proven: true },
+    author: proxyAuthor,
     body: `Please post your next action on this answer.\n\n${askRef}\n\n[owner-proxy follow ${mark} for session:agent-asker]`,
     deliveries: [failed],
   };
@@ -601,16 +872,18 @@ test("a proven unsent proxy comment offers redelivery of the same mention", asyn
     type: "notify",
     target: "session:agent-asker",
     retryOf: receipt,
-    retrySource: { comment: receipt, author: "agent-proxy" },
+    retrySource: { comment: receipt, attribution: proxyAttribution },
   });
-  expect(await result.retries?.[0]?.send(mark)).toBe(`${receipt}#delivery-attempt-2`);
+  expect(await result.retries?.[0]?.send(mark)).toEqual({
+    state: "confirmed",
+    receipt: { ref: `${receipt}#delivery-attempt-2`, ...proxyAttribution },
+  });
   expect(operations).toEqual([
     ["identity", "agent-proxy"],
     [
       "post",
       `/api/v1/comments/${commentId}/deliveries`,
       {
-        actor: { kind: "session", id: "agent-proxy" },
         target: "session:agent-asker",
         delivery: "btw",
       },

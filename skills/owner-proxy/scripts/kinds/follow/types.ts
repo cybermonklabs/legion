@@ -59,12 +59,39 @@ export interface FollowWitness {
   observed?: true;
 }
 
+export interface FollowAttribution {
+  judge_session: string;
+  token_id: string;
+}
+
+export interface FollowActionReceipt extends FollowAttribution {
+  ref: string;
+}
+
+export interface FollowWrite {
+  key: string;
+  item: string;
+  operation: "follow_comment" | "follow_comment_delivery";
+}
+
+export type FollowWriteResult =
+  | { state: "pending" }
+  | { state: "committed_unattributed" }
+  | { state: "confirmed"; receipt: FollowActionReceipt };
+
+export type FollowActionResult = string | FollowWriteResult | undefined;
+
 export interface FollowAction {
   type: "notify" | "restart";
   target: string;
   retryOf?: string;
-  retrySource?: { comment: string; author?: string };
-  send(mark: string, beforeWrite?: () => Promise<boolean>): Promise<string | undefined>;
+  retrySource?: { comment: string; attribution?: FollowAttribution };
+  write?: FollowWrite & { identify(): Promise<FollowAttribution> };
+  send(
+    mark: string,
+    beforeWrite?: () => Promise<boolean>,
+    writers?: readonly FollowAttribution[]
+  ): Promise<FollowActionResult>;
 }
 
 export interface FollowCause {
@@ -81,6 +108,7 @@ export interface FollowInspection {
   progress?: FollowWitness;
   outOfScope?: true;
   delivered?: string;
+  readFailure?: { error: unknown };
   cause?: FollowCause;
   action?: FollowAction;
   retries?: readonly FollowAction[];

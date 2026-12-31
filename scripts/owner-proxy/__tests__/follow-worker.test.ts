@@ -1,13 +1,17 @@
 import { expect, test } from "bun:test";
 import type { FollowRecord } from "../../../skills/owner-proxy/scripts/kinds/follow/records.ts";
-import type { FollowInspection } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
+import type {
+  FollowDecision,
+  FollowInspection,
+  FollowStep,
+} from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
 import {
   type FollowRuntime,
   followWorker,
 } from "../../../skills/owner-proxy/scripts/kinds/follow/worker.ts";
 
 const item = "https://github.com/example/deploy/actions/runs/42#environment-8";
-const decision = {
+const decision: FollowDecision = {
   kind: "deployments",
   item,
   project: "EXAMPLE",
@@ -24,11 +28,15 @@ const due = {
   stalls: 0,
 };
 
-function fixture(observations: FollowInspection[]) {
+function fixture(
+  observations: FollowInspection[],
+  source: { decision: FollowDecision; step: FollowStep } = { decision, step: "deployment_success" }
+) {
   const at = "2026-03-02T22:01:00.000Z";
+  const { decision } = source;
   const records: FollowRecord[] = [
     { ...decision, id: "decision", at, type: "decision_observed", decision },
-    { ...decision, id: "pending", at, type: "next_due", follow: due },
+    { ...decision, id: "pending", at, type: "next_due", follow: { ...due, ...source } },
   ];
   const runtime: FollowRuntime = {
     read: async () => ({
@@ -146,6 +154,95 @@ test.each(["maintainer", "other"])(
   }
 );
 
+test("round four B1 deployment reminders keep distinct receipts for different attempts", async () => {
+  const reminder = "https://github.com/example/deploy/pull/9#issuecomment-9";
+  const { runtime, records } = fixture([]);
+  const prior = {
+    ...decision,
+    revision: { run_id: 42, run_attempt: 2 },
+    receipt: `${item}/previous-attempt`,
+  };
+  records.splice(0, 0, {
+    ...prior,
+    at: "2026-03-02T21:01:00.000Z",
+    id: "earlier-attempt-sending",
+    type: "follow_claim",
+    state: "sending",
+    follow: { ...due, decision: prior },
+    action_type: "notify",
+    action_target:
+      "https://github.com/example/deploy/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa @maintainer",
+  });
+  runtime.inspect = async () => ({
+    action: {
+      type: "notify",
+      target: "https://github.com/example/deploy/pull/9 @maintainer",
+      send: async () => reminder,
+    },
+  });
+  await followWorker(runtime, "pending");
+  expect(records.findLast((entry) => entry.type === "followed")?.action_receipt).toBe(reminder);
+});
+
+test("round four B5 the final source read sees a reminder that lands after the sending claim", async () => {
+  const delivered = "https://github.com/example/deploy/pull/9#issuecomment-10";
+  const { runtime, records } = fixture([]);
+  const posts: string[] = [];
+  runtime.inspect = async () =>
+    records.some((entry) => entry.type === "follow_claim" && entry.state === "sending")
+      ? { delivered }
+      : {
+          action: {
+            type: "notify",
+            target: "https://github.com/example/deploy/pull/9 @maintainer",
+            async send(_mark, beforeWrite) {
+              if (beforeWrite && !(await beforeWrite())) return;
+              posts.push(delivered);
+              return delivered;
+            },
+          },
+        };
+  await followWorker(runtime, "pending");
+  expect(posts).toEqual([]);
+  expect(records.findLast((entry) => entry.type === "followed")?.delivery).toBe(delivered);
+});
+
+test("round four B3 a legacy sending claim cannot infer attribution from the author session", async () => {
+  const target = "session:asker";
+  const comment = "dispatch://EXAMPLE-1/comment/stopped";
+  const source = { comment, author: "agent-proxy" };
+  const { runtime, records } = fixture([
+    {
+      retries: [
+        {
+          type: "notify",
+          target,
+          retryOf: comment,
+          retrySource: source,
+          async send() {
+            throw new Error("Recovery cannot send this notification");
+          },
+        },
+      ],
+    },
+  ]);
+  const pending = records[1];
+  if (!pending) throw new Error("Fixture has no pending entry");
+  records.push({
+    ...pending,
+    id: "legacy-claim",
+    mode: "shadow",
+    type: "follow_claim",
+    state: "sending",
+    session: "agent-proxy",
+    action_type: "notify",
+    action_target: target,
+  });
+  await followWorker(runtime, "legacy-claim");
+  expect(records.at(-1)?.state).toBe("unknown");
+  expect(records.at(-1)?.action_receipt).toBeUndefined();
+});
+
 test.each([true, false])(
   "a stopped delivery retries only with a confirmed receipt from the earlier claim (%s)",
   async (confirmed) => {
@@ -194,7 +291,8 @@ test("a new attempt of the same run found on the final inspection prevents a rer
     action: {
       type: "restart",
       target: item,
-      send: async () => {
+      send: async (_mark, beforeWrite) => {
+        if (beforeWrite && !(await beforeWrite())) return;
         sends.push("rerun");
         return item;
       },
@@ -311,17 +409,35 @@ test("a recovery worker reads back a possibly sent action after stop without sen
 });
 
 test.each([
-  ["original author", "agent-proxy", false, false, "session:asker", true],
-  ["stops after recovery", "agent-proxy", true, false, "session:asker", true],
-  ["different author", "agent-cover", false, false, "session:asker", false],
-  ["interrupted retry of known comment", "agent-previous", false, true, "session:asker", true],
-  ["different recipient", "agent-proxy", false, false, "session:other", false],
+  [
+    "old author without an exact comment",
+    "agent-proxy",
+    "token-proxy",
+    false,
+    false,
+    "session:asker",
+    false,
+  ],
+  ["stops after recovery", "agent-proxy", "token-proxy", true, true, "session:asker", true],
+  ["different session", "agent-cover", "token-proxy", false, true, "session:asker", false],
+  ["different token", "agent-proxy", "token-cover", false, true, "session:asker", false],
+  [
+    "interrupted retry of known comment",
+    "agent-proxy",
+    "token-proxy",
+    false,
+    true,
+    "session:asker",
+    true,
+  ],
+  ["different recipient", "agent-proxy", "token-proxy", false, true, "session:other", false],
 ] as const)(
   "recovery permits a retry of a stopped delivery with a proven claim binding (%s)",
-  async (_case, author, pendingOnRecovery, knownComment, claimTarget, canRetry) => {
+  async (_case, author, token, pendingOnRecovery, knownComment, claimTarget, canRetry) => {
     const target = "session:asker";
     const comment = "dispatch://EXAMPLE-1/comment/stopped";
     const receipt = knownComment ? `${comment}#delivery-attempt-2` : comment;
+    const attribution = { judge_session: author, token_id: token };
     const sends: string[] = [];
     const retry: FollowInspection = {
       retries: [
@@ -329,7 +445,7 @@ test.each([
           type: "notify",
           target,
           retryOf: receipt,
-          retrySource: { comment, author },
+          retrySource: { comment, attribution },
           async send() {
             sends.push(receipt);
             return `${comment}#delivery-attempt-${knownComment ? 3 : 2}`;
@@ -341,7 +457,7 @@ test.each([
                 type: "notify" as const,
                 target,
                 retryOf: "dispatch://EXAMPLE-1/comment/copied",
-                retrySource: { comment: "dispatch://EXAMPLE-1/comment/copied", author },
+                retrySource: { comment: "dispatch://EXAMPLE-1/comment/copied", attribution },
                 async send() {
                   throw new Error("The retry must stay on the bound comment");
                 },
@@ -350,7 +466,17 @@ test.each([
           : []),
       ],
     };
-    const { records, runtime } = fixture([pendingOnRecovery ? {} : retry, retry, retry, retry]);
+    const { records, runtime } = fixture([pendingOnRecovery ? {} : retry, retry, retry, retry], {
+      decision: {
+        ...decision,
+        kind: "questions",
+        item: "dispatch://EXAMPLE-1/ask/671c7bbe-07fd-42d7-a8a0-76937e2c5826",
+        revision: null,
+        receipt: "question-answer-17",
+        outcome: "answered",
+      },
+      step: "asker_action",
+    });
     const pending = records[1];
     if (!pending) throw new Error("Fixture has no pending entry");
     records.push({
@@ -362,7 +488,8 @@ test.each([
       session: "agent-proxy",
       action_type: "notify",
       action_target: claimTarget,
-      ...(knownComment && { action_comment: comment }),
+      ...(knownComment && { action_comment: comment, action_retry_of: comment }),
+      action_writer: { judge_session: "agent-proxy", token_id: "token-proxy" },
     });
     await followWorker(runtime, "interrupted");
     expect(sends).toEqual([]);
@@ -373,13 +500,15 @@ test.each([
     if (!rescheduled) throw new Error("Fixture did not reschedule the due entry");
     await followWorker(runtime, rescheduled.id);
     expect(sends).toEqual(canRetry ? [receipt] : []);
-    expect(recovered?.action_receipt).toBe(canRetry && !pendingOnRecovery ? receipt : undefined);
+    expect(recovered?.action_receipt).toEqual(
+      canRetry && !pendingOnRecovery ? { ref: receipt, ...attribution } : undefined
+    );
     const nextDue = records.at(-1);
     expect(nextDue?.type).toBe("next_due");
     await followWorker(runtime, rescheduled.id);
     expect(sends).toEqual(canRetry ? [receipt] : []);
     const read = runtime.read;
-    runtime.read = async () => ({ ...(await read()), now: new Date("2026-03-03T00:02:00.000Z") });
+    runtime.read = async () => ({ ...(await read()), now: new Date("2026-03-03T02:02:00.000Z") });
     runtime.inspect = async () => retry;
     if (!nextDue) throw new Error("Fixture has no next due entry");
     await followWorker(runtime, nextDue.id);

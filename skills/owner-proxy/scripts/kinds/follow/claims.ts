@@ -1,5 +1,6 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { lifecycleState } from "../../lib/lifecycle-state.ts";
+import { sameAttribution } from "./identity.ts";
 import {
   currentRevisionEntry,
   type FollowRecord,
@@ -7,7 +8,16 @@ import {
   followFields,
   latestDecisionEntries,
 } from "./records.ts";
-import type { FollowAction, FollowDecision, FollowDue, FollowInspection } from "./types.ts";
+import type {
+  FollowAction,
+  FollowDecision,
+  FollowDue,
+  FollowInspection,
+  FollowWrite,
+} from "./types.ts";
+import { readActionReceipt, readFollowAttribution } from "./write-record.ts";
+
+export const FOLLOW_CLAIM_WINDOW_MS = 20 * 60_000;
 
 export interface FollowSnapshot {
   records: readonly FollowRecord[];
@@ -23,6 +33,7 @@ export interface FollowRuntime {
     fields: { kind: string; type: string; [key: string]: unknown },
     ifLatest?: string
   ): Promise<FollowRecord | undefined>;
+  reportCommitted?(fields: FollowWrite): Promise<void>;
 }
 
 export function activeEntry(snapshot: FollowSnapshot, id: string, pending: FollowDue) {
@@ -77,15 +88,22 @@ export async function cancelSending(
 
 export function provenUnsentReceipt(claim: FollowRecord, action: FollowAction) {
   const source = action.retrySource;
+  const previous = claim.action_retry_of;
+  if (!source || typeof previous !== "string" || claim.action_comment !== source.comment) return;
+  const prefix = `${source.comment}#delivery-attempt-`;
+  const attempt = previous === source.comment ? 1 : Number(previous.slice(prefix.length));
   if (
     action.type === "notify" &&
     claim.action_type === "notify" &&
     claim.action_target === action.target &&
-    source &&
-    (claim.action_comment === source.comment ||
-      (claim.action_comment === undefined && source.author && claim.session === source.author))
+    (previous === source.comment || previous === `${prefix}${attempt}`) &&
+    Number.isSafeInteger(attempt) &&
+    attempt > 0 &&
+    action.retryOf === `${prefix}${attempt + 1}` &&
+    sameAttribution(readFollowAttribution(claim.action_writer), source.attribution) &&
+    source.attribution
   )
-    return action.retryOf;
+    return { ref: action.retryOf, ...source.attribution };
 }
 
 function canSendFollowAction(
@@ -114,36 +132,49 @@ function canSendFollowAction(
     )
       return false;
     const prior = followDue(entry.follow);
-    if (prior.step !== pending.step) return false;
+    if (prior.step !== pending.step || prior.decision.receipt !== pending.decision.receipt)
+      return false;
     if (deploymentRecipient && prior.decision.kind === "deployments") {
       return (
-        prior.decision.item === pending.decision.item &&
         typeof entry.action_target === "string" &&
         mention.exec(entry.action_target)?.[1]?.toLowerCase() === deploymentRecipient
       );
     }
-    return (
-      entry.action_target === action.target && prior.decision.receipt === pending.decision.receipt
-    );
+    return entry.action_target === action.target;
   });
   if (!action.retryOf) return sending === undefined;
   if (!sending) return false;
-  const provenUnsent = provenUnsentReceipt(sending, action);
-  return records.some(
-    (entry) =>
-      entry.type === "followed" &&
-      entry.claim_id === sending.id &&
-      (entry.action_receipt === action.retryOf ||
-        (entry.action_receipt === undefined && provenUnsent !== undefined))
-  );
+  const dispatch = pending.decision.kind === "approvals" || pending.decision.kind === "questions";
+  return records.some((entry) => {
+    if (entry.type !== "followed" || entry.claim_id !== sending.id) return false;
+    if (!dispatch) return entry.action_receipt === action.retryOf;
+    const receipt =
+      readActionReceipt(entry.action_receipt) ??
+      (entry.action_receipt === undefined ? provenUnsentReceipt(sending, action) : undefined);
+    return (
+      receipt?.ref === action.retryOf && sameAttribution(receipt, action.retrySource?.attribution)
+    );
+  });
 }
 
 export function selectFollowAction(
   records: readonly FollowRecord[],
   pending: FollowDue,
-  observed: FollowInspection
+  observed: FollowInspection,
+  sending?: string,
+  replay?: FollowWrite
 ) {
   const candidates = observed.retries ?? (observed.action ? [observed.action] : []);
-  const eligible = candidates.filter((action) => canSendFollowAction(records, pending, action));
+  const eligible = candidates.filter((action) =>
+    replay
+      ? action.write?.key === replay.key &&
+        action.write.item === replay.item &&
+        action.write.operation === replay.operation
+      : canSendFollowAction(
+          sending ? records.filter((entry) => entry.id !== sending) : records,
+          pending,
+          action
+        )
+  );
   if (eligible.length === 1) return eligible[0];
 }

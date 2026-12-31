@@ -137,3 +137,68 @@ test("a resumed judge reads a ledger with a follow-through decision before testi
     expect(result.code, result.stderr).toBe(0);
   });
 });
+
+test.each(["terminal row", "ledger report"])(
+  "a restarted wake repairs a committed follow report after the %s",
+  async (cut) => {
+    await withLedger(async (directory, location) => {
+      const args = [
+        "-e",
+        `import { reconcileCommittedFollowReports } from ${JSON.stringify(new URL("kinds/follow/command.ts", skill).pathname)};
+         import { newEntry } from ${JSON.stringify(new URL("lib/entry.ts", skill).pathname)};
+         import { openLedger } from ${JSON.stringify(new URL("lib/ledger.ts", skill).pathname)};
+         import { runReportPath } from ${JSON.stringify(new URL("lib/run-report-file.ts", skill).pathname)};
+         const session = ${JSON.stringify(session)};
+         process.env.OMP_SESSION_ID = session;
+         const ledger = openLedger(${JSON.stringify(location)});
+         const config = { ledger: ${JSON.stringify(location)}, path: ${JSON.stringify(join(directory, "proxy.yaml"))} };
+         const observation = (await ledger.readDays()).find((row) => row.type === "decision_observed");
+         const decision = observation.decision;
+         const actionKey = "owner-proxy:" + "a".repeat(64);
+         const failureKey = "follow-through:" + actionKey;
+         const report = {
+           type: "report", kind: "proxy", state: "committed_unattributed",
+           failure_type: "dispatch_committed_unattributed", failure_key: failureKey,
+           failure_item: decision.item, write_operation: "follow_comment", session, actor: session,
+         };
+         await ledger.append(newEntry({
+           kind: decision.kind, item: decision.item, project: decision.project, revision: null,
+           type: "followed", state: "committed_unattributed", session, actor: session, mode: "shadow",
+           follow: { decision, step: "asker_action", since: decision.at, due: decision.at, stalls: 0 },
+           action_key: actionKey, action_item: decision.item, action_operation: "follow_comment",
+         }));
+         if (${cut === "ledger report"}) await ledger.append(newEntry(report));
+         const before = (await ledger.readDays()).find((row) => row.type === "report");
+         for (let pass = 0; pass < 2; pass++) {
+           await reconcileCommittedFollowReports(await ledger.readDays(), config);
+         }
+         const reports = (await ledger.readDays()).filter((row) => row.type === "report");
+         const journal = (await Bun.file(runReportPath()).text()).trim().split("\\n").map(JSON.parse);
+         console.log(JSON.stringify({ reports, journal, before }));`,
+      ];
+      const result = await invoke(args, directory);
+      expect(result.code, result.stderr).toBe(0);
+      const { reports, journal, before } = JSON.parse(result.stdout);
+      expect(reports).toHaveLength(1);
+      expect(journal).toHaveLength(1);
+      const report = reports[0];
+      expect(report).toMatchObject({
+        type: "report",
+        kind: "proxy",
+        state: "committed_unattributed",
+        failure_type: "dispatch_committed_unattributed",
+        failure_item: item,
+        write_operation: "follow_comment",
+      });
+      expect(report).not.toHaveProperty("delivery_pending");
+      expect(report).not.toHaveProperty("item");
+      expect(report).not.toHaveProperty("action_receipt");
+      expect(journal[0]).toEqual({
+        ...report,
+        type: "dispatch_committed_unattributed",
+        key: report.failure_key,
+      });
+      if (cut === "ledger report") expect(report.at).toBe(before.at);
+    });
+  }
+);

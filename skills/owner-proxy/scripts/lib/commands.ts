@@ -57,20 +57,12 @@ async function captureProcess(
     checkProcessCommand(cmd);
     const write = visibleCommandWrite(cmd, env);
     if (!write || ledger) return await spawn();
-    const result = await withVisiblePostBudget(
-      write,
-      env,
-      options.stdin,
-      spawn,
-      (issue, body) =>
-        collectProcess(
-          ["dispatch", "comment", "--ref", `dispatch://${issue}`, "--body-file", "-"],
-          {
-            ...options,
-            stdin: body,
-            env,
-          }
-        )
+    const result = await withVisiblePostBudget(write, env, options.stdin, spawn, (issue, body) =>
+      collectProcess(["dispatch", "comment", "--ref", `dispatch://${issue}`, "--body-file", "-"], {
+        ...options,
+        stdin: body,
+        env,
+      })
     );
     return (
       result ?? {

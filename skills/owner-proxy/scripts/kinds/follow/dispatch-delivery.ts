@@ -1,4 +1,6 @@
-import { object, text } from "../dispatch/shape.ts";
+import { text } from "../dispatch/shape.ts";
+import { sessionDelivery } from "./dispatch-attempt.ts";
+import { deliveryAttribution } from "./dispatch-receipt.ts";
 import {
   type DispatchEvent,
   type DispatchRow,
@@ -7,7 +9,8 @@ import {
   row,
   timeOf,
 } from "./dispatch-source.ts";
-import type { FollowCause, FollowDue, FollowStep } from "./types.ts";
+import { sourceAttribution } from "./identity.ts";
+import type { FollowAttribution, FollowCause, FollowDue, FollowStep } from "./types.ts";
 
 const nextStepWords: Partial<Record<FollowStep, { request: string; equivalent: RegExp }>> = {
   approval_progress: {
@@ -43,11 +46,12 @@ export interface StoppedComment {
   mode: string;
   ref: string;
   attempt: number;
-  author?: string;
+  attribution?: FollowAttribution;
 }
 
 interface DeliveryObservation {
   delivered?: string;
+  readFailure?: { error: unknown };
   cause?: FollowCause;
   hold?: boolean;
   retries?: StoppedComment[];
@@ -156,7 +160,7 @@ export async function dispatchDelivery(
         threadLogins.every((login) => typeof login === "string")
       ) {
         if (threadLogins.some((login) => login.toLowerCase() === target.slice("person:".length)))
-          return { delivered: ref };
+          return { delivered: ref, ...(readFailure && { readFailure }) };
         if (!ownMark) {
           cause ??= failure;
           continue;
@@ -168,15 +172,19 @@ export async function dispatchDelivery(
     }
     const attempt = sessionDelivery(post, target, kind);
     const state = attempt?.state;
-    if (state === "sent") return { delivered: ref };
+    if (state === "sent") return { delivered: ref, ...(readFailure && { readFailure }) };
     if (ownMark && attempt?.retryMode && typeof post.id === "string") {
-      const author = object(post.author);
       retries.push({
         id: post.id,
         mode: attempt.retryMode,
         ref,
         attempt: attempt.number,
-        author: author?.kind === "session" && author.proven === true ? text(author.id) : undefined,
+        attribution:
+          post.ask_id === scope.ask
+            ? attempt.number === 1
+              ? sourceAttribution(post.author)
+              : deliveryAttribution(events, post.id, target, attempt.number)
+            : undefined,
       });
       cause ??= failure;
     } else if (ownMark || (attempt && !attempt.unsent)) {
@@ -188,60 +196,4 @@ export async function dispatchDelivery(
   }
   if (readFailure) throw readFailure.error;
   return { cause, hold, retries };
-}
-
-function sessionDelivery(
-  post: DispatchRow,
-  target: string,
-  kind: "comment" | "message"
-): { number: number; state: string; unsent: boolean; retryMode?: string } | undefined {
-  const { deliveries } = post;
-  if (deliveries === null) return undefined;
-  if (!Array.isArray(deliveries)) throw new Error("Dispatch returned unreadable delivery attempts");
-  let latest: { number: number; state: string; retryMode?: string } | undefined;
-  let uncertain = false;
-  for (const value of deliveries) {
-    const receipt = row(value, "delivery attempt");
-    if (
-      receipt.session_id !== target.slice("session:".length) &&
-      !(receipt.target === target && receipt.session_id == null)
-    )
-      continue;
-    const { attempt, state } = receipt;
-    if (
-      receipt[`${kind}_id`] !== post.id ||
-      typeof attempt !== "number" ||
-      !Number.isSafeInteger(attempt) ||
-      attempt < 1 ||
-      typeof state !== "string" ||
-      !["pending", "queued", "sent", "failed"].includes(state)
-    ) {
-      throw new Error("Dispatch returned an invalid recipient delivery attempt");
-    }
-    if (
-      (state === "sent" || (kind === "message" && receipt.accepted_at != null)) &&
-      (post.edited_at == null || timeOf(post.edited_at) <= timeOf(receipt.created_at))
-    )
-      return { number: attempt, state: "sent", unsent: false };
-    const mode = text(receipt.delivery);
-    const unsent =
-      state === "failed" &&
-      receipt.first_tried_at == null &&
-      Number.isFinite(Date.parse(String(receipt.stopped_at)));
-    uncertain ||= !unsent;
-    const retryMode =
-      kind === "comment" &&
-      unsent &&
-      receipt.target === target &&
-      post.edited_at == null &&
-      mode &&
-      ["btw", "aside", "steer"].includes(mode)
-        ? mode
-        : undefined;
-    if (!latest || attempt > latest.number)
-      latest = { number: attempt, state: state === "sent" ? "pending" : state, retryMode };
-  }
-  return (
-    latest && { ...latest, unsent: !uncertain, retryMode: uncertain ? undefined : latest.retryMode }
-  );
 }

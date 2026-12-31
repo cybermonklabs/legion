@@ -8,7 +8,7 @@ const modulePath = new URL(
   import.meta.url
 ).pathname;
 
-test("a follow worker can prove its Dispatch session but cannot accept the owner or another session", async () => {
+test("round four B3 a Dispatch follow identity proves the exact credential and session", async () => {
   const directory = await mkdtemp(join(tmpdir(), "follow-dispatch-identity-"));
   try {
     const shim = join(directory, "dispatch");
@@ -29,7 +29,7 @@ esac
           process.execPath,
           "-e",
           `import { requireDispatchSession } from ${JSON.stringify(modulePath)};
-        await requireDispatchSession("session-fixture");`,
+        console.log(JSON.stringify(await requireDispatchSession("session-fixture")));`,
         ],
         {
           env: {
@@ -37,13 +37,19 @@ esac
             PATH: `${directory}:${process.env.PATH ?? ""}`,
             FOLLOW_IDENTITY_FIXTURE: JSON.stringify(actor),
           },
-          stdout: "ignore",
+          stdout: "pipe",
           stderr: "pipe",
         }
       );
-      return { code: await child.exited, stderr: await new Response(child.stderr).text() };
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      return { code, stdout, stderr };
     };
     for (const actor of [
+      { kind: "agent", session: "session-fixture", scopes: [] },
       { kind: "user", login: "owner@example.test", scopes: ["approve"] },
       { kind: "agent", session: "another-session", scopes: [] },
       { kind: "agent", session: "session-fixture", scopes: ["approve"] },
@@ -58,12 +64,17 @@ esac
         kind: "agent",
         owner: "owner@example.test",
         session: "session-fixture",
+        token_id: "token-fixture",
         scopes: [],
         project: null,
         service: null,
         sign_in_required: false,
       })
-    ).toEqual({ code: 0, stderr: "" });
+    ).toEqual({
+      code: 0,
+      stdout: '{"judge_session":"session-fixture","token_id":"token-fixture"}\n',
+      stderr: "",
+    });
   } finally {
     await rm(directory, { force: true, recursive: true });
   }

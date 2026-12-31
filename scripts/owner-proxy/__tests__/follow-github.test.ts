@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { createGitHubFollow } from "../../../skills/owner-proxy/scripts/kinds/follow/github.ts";
 import type { FollowDue } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
+import { prepareFollowWork } from "../../../skills/owner-proxy/scripts/kinds/follow/wake.ts";
+import { dueFields } from "../../../skills/owner-proxy/scripts/kinds/follow/worker.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { WakeState } from "../../../skills/owner-proxy/scripts/lib/wake-state.ts";
 
 const config = {
   owner: { github: "reviewer", email: "reviewer@example.test" },
@@ -35,7 +38,8 @@ function fixture(
     async (_config, repo, path) => {
       expect(repo).toBe("example/deploy");
       if (!(path in responses)) throw new Error(`Unexpected GitHub read: ${path}`);
-      return Response.json(responses[path]);
+      const response = responses[path];
+      return response instanceof Response ? response.clone() : Response.json(response);
     },
     async (cmd) => {
       const stdout = commands?.(cmd);
@@ -512,6 +516,113 @@ test("a run on an unrelated branch cannot satisfy a rejected deployment", async 
   expect(observed.action).toBeUndefined();
 });
 
+const rejectedDeploymentDue: FollowDue = {
+  ...deploymentDue,
+  decision: { ...deploymentDue.decision, outcome: "rejected" },
+  step: "replacement_or_reply",
+};
+
+const successorRun = {
+  ...run(1, "in_progress"),
+  id: 43,
+  run_number: 19,
+  created_at: completed,
+  run_started_at: completed,
+};
+
+function pagedWorkflowFixture(lastRun: unknown) {
+  const firstPage =
+    "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100";
+  const secondPage = `${firstPage}&page=2`;
+  const unrelated = Array.from({ length: 100 }, (_, index) => ({
+    ...successorRun,
+    id: 143 - index,
+    run_number: 119 - index,
+    head_sha: otherHead,
+  }));
+  return fixture(
+    {
+      [runPath]: { ...run(1, "completed", "failure"), pull_requests: [] },
+      [`${commitCommentsPath}?per_page=100`]: [],
+      [firstPage]: Response.json(
+        { total_count: 101, workflow_runs: unrelated },
+        { headers: { link: `<https://api.github.com${secondPage}>; rel="next"` } }
+      ),
+      [secondPage]: { total_count: 101, workflow_runs: [lastRun] },
+      [`/repos/example/deploy/deployments?sha=${head}&environment=production&per_page=100`]: [
+        { id: 105, sha: head, environment: "production" },
+      ],
+      "/repos/example/deploy/deployments/105/statuses?per_page=100": [
+        {
+          id: 106,
+          environment: "production",
+          state: "in_progress",
+          creator: { login: "github-actions[bot]", type: "Bot" },
+          log_url: "https://github.com/example/deploy/actions/runs/43/job/56",
+        },
+      ],
+      "/repos/example/deploy/actions/runs/43/attempts/1/jobs?per_page=100": {
+        total_count: 1,
+        jobs: [{ ...job(56, 1, null), run_id: 43, started_at: completed }],
+      },
+    },
+    (cmd) => identity(cmd, "agent")
+  );
+}
+
+test("a malformed run on workflow page two is reported during the wake", async () => {
+  const adapter = pagedWorkflowFixture(null);
+  const { decision, due } = rejectedDeploymentDue;
+  const state = new WakeState({
+    now: new Date(due),
+    records: [
+      { ...decision, decision, type: "decision_observed", id: "decision" },
+      { ...dueFields(rejectedDeploymentDue, "shadow"), id: "due", at: decided },
+    ],
+    sources: [
+      {
+        kind: "deployments",
+        mode: () => "shadow",
+        waiting: async () => ({ ok: true, count: 0, items: [] }),
+        full: async () => ({ ok: true, count: 0, items: [] }),
+      },
+    ],
+    append: async (fields) => ({ ...fields, id: "report", at: due }),
+    report: async () => ({ ownerDelivered: true, errors: [], pending: [] }),
+    alwaysAsk: [],
+  });
+  const eligible = await prepareFollowWork(state, config, {
+    discoverGitHub: adapter.discoverGitHubReviews,
+    probeDeployment: adapter.probeDeploymentDecision,
+    inspect: adapter.inspectGitHub,
+  });
+  expect(state.reports).toMatchObject([
+    {
+      type: "source_unreadable",
+      item: decision.item,
+      message: expect.stringContaining("invalid workflow_runs entry"),
+    },
+  ]);
+  expect(eligible.size).toBe(0);
+});
+
+test("a malformed run on workflow page two prevents a reminder proposal", async () => {
+  const adapter = pagedWorkflowFixture(null);
+  await expect(adapter.inspectGitHub(rejectedDeploymentDue, "follow-27", config)).rejects.toThrow(
+    "invalid workflow_runs entry"
+  );
+});
+
+test("a valid successor on workflow page two satisfies a rejected deployment", async () => {
+  const adapter = pagedWorkflowFixture(successorRun);
+  expect(await adapter.inspectGitHub(rejectedDeploymentDue, "follow-27", config)).toEqual({
+    progress: {
+      at: completed,
+      ref: "https://github.com/example/deploy/actions/runs/43/attempts/1",
+    },
+  });
+});
+
 test.each([true, false])(
   "a same-run rerun must start after a bounded rejection (job bound: %s)",
   async (bound) => {
@@ -599,7 +710,7 @@ test.each([
           total_count: capped ? 1000 : 2,
           workflow_runs: [
             { ...run(1, "in_progress"), id: 43, created_at: successor ? after : upper },
-            { ...run(1, "in_progress"), id: 44, created_at: successor ? after : undefined },
+            { ...run(1, "in_progress"), id: 44, created_at: successor ? after : upper },
           ],
         },
       "/repos/example/deploy/actions/runs/43/attempts/1/jobs?per_page=100": {
