@@ -472,18 +472,20 @@ const AppOperationAnswerLimit = 4 << 20
 // MaxAccessLosses is the most losses that POST /v1/access-losses takes in one request.
 const MaxAccessLosses = 500
 
-// AccessLoss is one loss of access that Dispatch tells the broker of: a person's in one project, a
-// person's who became a limited member, or everybody's in a project that turned private. ID is Dispatch's
-// own for the loss, so the broker can tell a repeated note from a second loss.
+// AccessLoss is one loss of access that Dispatch tells the broker of. It can name a person's
+// loss of one project, a person who became limited or held, or a project that turned private.
+// Dispatch assigns an ID so the broker can tell a repeated note from a second loss.
 type AccessLoss struct {
 	// Dispatch's id for the loss, a UUID.
 	ID string `json:"id"`
 	// The login of the person who lost access; absent where everybody lost it.
 	Person string `json:"person,omitempty"`
-	// The key of the project; absent where the person became a limited member.
+	// The key of the project; absent where the loss applies to all of the person's access.
 	Project string `json:"project,omitempty"`
 	// Whether the person became a limited member, who sees only the projects that name them.
 	Limited bool `json:"limited,omitempty"`
+	// Whether Dispatch held the person's credentials.
+	Held bool `json:"held,omitempty"`
 	// When Dispatch recorded the loss (RFC 3339).
 	RecordedAt time.Time `json:"recorded_at"`
 }
