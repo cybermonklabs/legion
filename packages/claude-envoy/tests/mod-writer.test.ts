@@ -1240,6 +1240,65 @@ test.each(["answer", "error"] as const)(
   },
 )
 
+test("a card that a second Escape takes out of the conversation is written once where the next lookup fails", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { appends, keepRows, loseLookups, writer } = running
+  keepRows("p1")
+  await startedPrompt(running, { kind: "card", text: LEFT }, "p1")
+  writer.turnStarted("first")
+  writer.stepBegins()
+  await writer.turnEnded("first", "aborted")
+  writer.turnStarted("second")
+  keepRows()
+  await writer.turnEnded("second", "aborted")
+  loseLookups(1)
+  await writer.promptEnters()
+  writer.turnStarted("third")
+  writer.stepRequested()
+  await settled()
+  expect(appends).toEqual([LEFT])
+})
+
+test("a card that is gone at a turn's end is quoted once while Claude Code refuses its row, and the next request reads it", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { appends, events, keepRows, loseLookups, refuseAppends, submits, writer } = running
+  keepRows("p1")
+  await startedPrompt(running, { kind: "card", text: LEFT }, "p1")
+  writer.turnStarted("stopped")
+  writer.stepBegins()
+  await writer.turnEnded("stopped", "aborted")
+  await writer.promptEnters()
+  writer.turnStarted("turn")
+  loseLookups()
+  writer.stepRequested()
+  await settled()
+  keepRows()
+  refuseAppends(Number.POSITIVE_INFINITY)
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
+  await settled()
+  expect(submits.slice(1).map(({ args }) => args.text)).toEqual([expect.stringContaining(LEFT)])
+
+  submits[1]?.answer({ text: "" })
+  await settled()
+  writer.turnStarted("quoted")
+  writer.stepRequested()
+  await settled()
+  await writer.turnEnded("quoted", "answer")
+  writer.pointAtTurnEnd("quoted")
+  await settled()
+  expect(submits).toHaveLength(2)
+  expect(appends).toEqual([])
+
+  refuseAppends(0)
+  await writer.promptEnters()
+  writer.turnStarted("next")
+  writer.stepRequested()
+  await settled()
+  expect(appends).toEqual([LEFT])
+  expect(readRows(events)).toEqual(["p1"])
+})
+
 test.each(["person", "card"] as const)(
   "a %s's message starts one more turn where each turn fails before its request, and the next request reads it",
   async (kind) => {

@@ -1254,20 +1254,21 @@ card that a stopped session refuses, and writes them, in their order, in the `pr
 the prompt that starts the next turn, or at the first request of a turn that no such prompt started.
 A held message that comes again to an idle session starts a turn itself, unless a person's Escape
 came before in that session. A message whose row Claude Code refuses in an idle session goes back to
-Envoy, which sends it again. Written at once, a held row would stand on disk at a close, beside the
-frame that Envoy sends again, or on a branch that the resumed conversation leaves out. At a `/clear`
-or a `/resume` the frames of the messages that wait go back to Envoy, which hands them to their own
-session when it is resumed. The later versions too can write such a row down at a `/clear`, with the
-text in `heldContent` and the row's id in `rowUuid`. So before the server writes a message that
-comes again, it looks for it in the transcript: for a card by its event id, for a person's message
-by the rows that `turns/<session>.json` records for it. A session with host records looks for a
-card's mark and a person's saved row id instead, and counts only a row on the chain of parents that
-leads to the newest row, or a note beside that chain and below a model answer in it
-(`src/claude-conversation.ts`), since a turn that was taken back can leave its rows in the file. A
-prompt of the plugin ends with the first request after it. Claude Code offers a plugin no call that
-takes a queued prompt back, so where such a prompt then starts a turn in the next session, the mod
-replaces its words with a line that says so and aborts that turn. Where it enters a turn that
-already runs, the line alone stands there.
+Envoy, which sends it again. A card whose row it still refuses as a turn ends by itself is quoted by
+one prompt, as the other cards that the turn leaves unread. Written at once, a held row would stand
+on disk at a close, beside the frame that Envoy sends again, or on a branch that the resumed
+conversation leaves out. At a `/clear` or a `/resume` the frames of the messages that wait go back
+to Envoy, which hands them to their own session when it is resumed. The later versions too can write
+such a row down at a `/clear`, with the text in `heldContent` and the row's id in `rowUuid`. So
+before the server writes a message that comes again, it looks for it in the transcript: for a card
+by its event id, for a person's message by the rows that `turns/<session>.json` records for it. A
+session with host records looks for a card's mark and a person's saved row id instead, and counts
+only a row on the chain of parents that leads to the newest row, or a note beside that chain and
+below a model answer in it (`src/claude-conversation.ts`), since a turn that was taken back can
+leave its rows in the file. A prompt of the plugin ends with the first request after it. Claude Code
+offers a plugin no call that takes a queued prompt back, so where such a prompt then starts a turn
+in the next session, the mod replaces its words with a line that says so and aborts that turn. Where
+it enters a turn that already runs, the line alone stands there.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`; with host records, `src/recorded-user-turns.ts`): the frame is only a

@@ -425,13 +425,23 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   const isInDoubt = (row: WatchedRow): boolean => row.isLeft === true && row.isCarried === true
 
-  const pointAtUnread = (leaves: (uuid: string, row: WatchedRow) => boolean): void => {
+  const hold = (row: WatchedRow): void => {
+    row.isHeld = true
+    row.isLeft = false
+    delete row.isPointed
+  }
+
+  const pointAtUnread = (
+    leaves: (uuid: string, row: WatchedRow) => boolean,
+    quotesHeldCards = false,
+  ): void => {
     const unread: [string, WatchedRow][] = []
     for (const entry of watched) {
       const [uuid, row] = entry
       if (!leaves(uuid, row)) continue
       delete row.turnId
-      if (!row.isHeld && row.isPointed !== true && !isInDoubt(row)) unread.push(entry)
+      const isQuotable = !row.isHeld || (quotesHeldCards && row.message.kind === "card")
+      if (isQuotable && row.isPointed !== true && !isInDoubt(row)) unread.push(entry)
     }
     if (unread.length > 0) pointAt(unread)
   }
@@ -669,13 +679,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     for (const [uuid, row] of [...watched]) {
       if (row.isLeft !== true) continue
       const stands = await engine?.rowStands(uuid)
-      if (stands !== false) {
-        if (stands === true || !claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)) standing.push(row)
-        continue
-      }
-      row.isLeft = false
-      row.isHeld = true
-      delete row.isPointed
+      if (stands === false) hold(row)
+      else if (stands === true || !claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)) standing.push(row)
     }
     return standing
   }
@@ -1092,10 +1097,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             continue
           }
           row.isLeft = true
-        } else {
-          row.isHeld = true
-          delete row.isPointed
-        }
+        } else hold(row)
       }
       delete row.turnId
     }
@@ -1206,7 +1208,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     turnEnded,
     pointAtTurnEnd: (turnId): void => {
       if (![...turnPrompts].some(({ dropped }) => !dropped)) {
-        pointAtUnread((_, row) => row.turnId === turnId)
+        pointAtUnread((_, row) => row.turnId === turnId, true)
         return
       }
       for (const row of watched.values()) if (row.turnId === turnId) delete row.turnId

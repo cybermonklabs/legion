@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A card whose row Claude Code refuses until a turn ends by itself no longer waits for a person's prompt.
+  One prompt quotes it and starts a turn.
+time: 2026-12-31T06:25:00Z
+custom:
+  Issue: INFRA-8612

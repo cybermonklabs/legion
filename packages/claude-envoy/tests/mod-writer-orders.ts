@@ -134,7 +134,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   const refuses = (message: Message | undefined): boolean => {
     const refused = isRefusing
     isRefusing = false
-    if (refused && message !== undefined && (turn !== undefined || isEntering)) {
+    if (refused && message?.kind === "person's message" && (turn !== undefined || isEntering)) {
       message.waitsForTurn = true
     }
     return refused
