@@ -16,7 +16,6 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -949,9 +948,7 @@ const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
-func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
-	return OutsideProjectScopeError(TiedTo(covers))
-}
+var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
 
 var OwnerEventForTest = Owner.Event
 

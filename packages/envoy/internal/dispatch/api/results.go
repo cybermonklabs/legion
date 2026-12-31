@@ -74,7 +74,7 @@ type checkResultDryRun struct {
 type resultRequest struct {
 	issueKey       string
 	input          core.ResultWrite
-	callerProject  core.ProjectTie
+	callerProject  string
 	actor          model.Actor
 	check          resolvedCheck
 	repo           *string
@@ -246,7 +246,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	callerProject, err := s.CallerProject(r)
+	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
 		return refused(err)
 	}
@@ -304,8 +304,8 @@ func (s *server) resultCheckRepository(ctx context.Context, q core.Queryer, chec
 }
 
 // refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
-func refuseUncoveredCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue, check string) error {
-	if !caller.Tied() {
+func refuseUncoveredCheck(ctx context.Context, q core.Queryer, caller, checkIssue, check string) error {
+	if caller == "" {
 		return nil
 	}
 	project, private, err := core.CheckIssueProject(ctx, q, caller, checkIssue)
@@ -326,7 +326,7 @@ func freshResultViewer(ctx context.Context, q core.Queryer) (context.Context, er
 	return readCtx, err
 }
 
-func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller core.ProjectTie, project string, private bool, value string) error {
+func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller, project string, private bool, value string) error {
 	readCtx, err := freshResultViewer(ctx, q)
 	if err != nil {
 		return err
@@ -337,7 +337,7 @@ func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller core.
 	return nil
 }
 
-func refuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue, value string) error {
+func refuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller, checkIssue, value string) error {
 	project, private, err := core.IssueProject(ctx, q, checkIssue)
 	if err != nil {
 		return err
@@ -460,7 +460,7 @@ func (s *server) refreshResultPin(ctx context.Context, request *resultRequest, p
 }
 
 func (s *server) recordResultUnderOwnerLocks(
-	ctx context.Context, issueKey string, callerProject core.ProjectTie, check checkBlockRef, resolved checkResolution,
+	ctx context.Context, issueKey, callerProject string, check checkBlockRef, resolved checkResolution,
 	input core.ResultWrite, actor model.Actor,
 ) (recordedCheckResult, error) {
 	tx, err := s.Begin(ctx)

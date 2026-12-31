@@ -124,9 +124,8 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. LostProjects is a broker token that listed projects and may reach none of them any
-// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
-// this package's callers and its tests rely on.
+// only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
+// tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -145,7 +144,6 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
-	LostProjects         bool
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool

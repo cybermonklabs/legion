@@ -780,7 +780,7 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	if err != nil {
 		return err
 	}
-	if teamIssue != "" && !writer.CallerProject.Is(teamProject) {
+	if teamIssue != "" && writer.CallerProject != teamProject {
 		return core.ErrReportSession
 	}
 	if teamProject != "" {
@@ -999,7 +999,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if write.teamIssue != "" && !write.writer.CallerProject.Is(write.teamProject) {
+	if write.teamIssue != "" && write.writer.CallerProject != write.teamProject {
 		return nil, core.ErrReportSession
 	}
 	author, err := reportSubmitter(r, write.writer, write.executingProject(), input, launch.Session)
@@ -1317,7 +1317,7 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if teamIssue != "" && !writer.CallerProject.Is(teamProject) {
+	if teamIssue != "" && writer.CallerProject != teamProject {
 		s.WriteHandlerError(w, r, core.ErrReportSession)
 		return
 	}

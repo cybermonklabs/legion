@@ -24,7 +24,7 @@ import (
 type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
 	inherited     string
-	callerProject core.ProjectTie
+	callerProject string
 }
 
 func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue string, tasks []workflowstore.PlanTask) (inherited string, until int, err error) {
@@ -54,7 +54,7 @@ func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue strin
 	return inherited, len(tasks), nil
 }
 
-func (s *server) prepareTaskPullRequests(ctx context.Context, issue string, callerProject core.ProjectTie, tasks []workflowstore.PlanTask,
+func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProject string, tasks []workflowstore.PlanTask,
 	prepareSlots func([]workflowstore.PlanTask),
 ) (taskPullReads, error) {
 	pool := s.Deps.Store.Pool
@@ -256,7 +256,7 @@ func (reads taskPullReads) checkTaskPullBinding(ctx context.Context, q store.Que
 		from issues i join projects p on p.key = i.project_key
 		left join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $2
 		where i.key = $1`, boundIssue, boundTask).Scan(&project, &private, &taskID)
-	if err == nil && core.ReferenceSeen(ctx)(project) && (!private || reads.callerProject.Allows(project)) {
+	if err == nil && core.ReferenceSeen(ctx)(project) && (!private || reads.callerProject == "" || reads.callerProject == project) {
 		return core.Errorf(apicode.PlanInput, "pull request %s#%d is already bound to task %s in %s", task.Repository, task.PullRequest, taskID, boundIssue)
 	}
 	return core.Errorf(apicode.PlanInput, "pull request %s#%d is already bound to another task", task.Repository, task.PullRequest)

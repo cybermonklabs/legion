@@ -118,7 +118,7 @@ func readChildStatusScope(ctx context.Context, q Queryer, key string, parent *st
 
 func provesManagingCloseSession(writer IssueWriter, project string) bool {
 	return writer.Actor.Proven && CredentialProvesSession(writer.Actor) && writer.Credential != nil &&
-		writer.Credential.Session == writer.Actor.ID && writer.CallerProject.Allows(project)
+		writer.Credential.Session == writer.Actor.ID && (writer.CallerProject == "" || writer.CallerProject == project)
 }
 
 // closeGuardProvenSessions is the proven-sessions gate the close guard reads the scope with. The
@@ -188,7 +188,7 @@ func (s *Server) AuthorizeManagementWrite(ctx context.Context, q Queryer, writer
 	var session string
 	var err error
 	if proven || rootDisplay || step.ParentBefore != nil || parent != nil || status == "backlog" {
-		if writer.Credential != nil && writer.CallerProject.Allows(step.Project) {
+		if writer.Credential != nil && (writer.CallerProject == "" || writer.CallerProject == step.Project) {
 			session = writer.Credential.Session
 		}
 		before, err = readChildStatusScope(ctx, q, step.Key, step.ParentBefore, nil, session, provenSessions)
