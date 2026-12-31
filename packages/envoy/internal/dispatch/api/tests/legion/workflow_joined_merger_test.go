@@ -1293,33 +1293,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				}
 				originalReports := reports()
 				wantForward := tc.headChange != "ordinary commit"
-				var relaunched workflowstore.TaskSlot
-				var relaunchedAttempt string
-				launchAgain := func(number, pull int, head string, want int) {
-					t.Helper()
-					worker := f.Worker(t, fmt.Sprintf("session-joined-%s-%d-%d-%s", tc.relaunch, number, pull, head[:12]))
-					response := apitest.WantStatus(t, fmt.Sprintf("launch %d of the %s on #%d at %s", number, tc.relaunch, pull, head),
-						f.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d", relaunchedAttempt, number)+apitest.DurableReportBind, f.Daemon, report.Binding{
-							TeamRun: f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
-							Repository: repo, PullRequest: pull, Revision: head, ReadinessRevision: f.LaunchRevision(t, relaunchedAttempt),
-						}), want)
-					if want != http.StatusOK {
-						return
-					}
-					if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
-						confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
-						t.Fatalf("the %s's launch %d has placement %+v, want #%d at %s", tc.relaunch, number, confirmed.Placement, pull, head)
-					}
-				}
+				var relaunched *joinedRelaunch
 				if tc.relaunch != "" {
-					slots := f.Workflow(t).Tasks
-					at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == tc.relaunch && slot.Ready })
-					if at < 0 {
-						t.Fatalf("the joined sink at %s has no ready %s: %+v", joinHead, tc.relaunch, slots)
-					}
-					relaunched = slots[at]
-					relaunchedAttempt = testserver.TakeGeneratedRolesTask(t, f, relaunched)
-					launchAgain(1, joinPull, joinHead, http.StatusOK)
+					relaunched = takeJoinedRole(t, f, tc.relaunch, repo, joinPull, joinHead)
 				}
 				var next string
 				if wantForward {
@@ -1369,20 +1345,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						assertMergers("at the forward merge before its checks are published", 0)
 						settle("publish the checks of the forward merge")
 					}
-					if tc.relaunch != "" {
-						settle("publish the checks of the forward merge for the " + tc.relaunch)
-						if !apitest.TaskSlotIn(t, f.Workflow(t), relaunched.ID).LaunchReady {
-							t.Fatalf("the %s cannot launch at the forward merge %s on the joined approval", tc.relaunch, next)
-						}
-						apitest.WantStatus(t, "the daemon retires the "+tc.relaunch+"'s launch 1 at a handoff", f.Call(t, http.MethodDelete,
-							"/runs/"+relaunchedAttempt+"/launches/1", f.Daemon, nil), http.StatusOK)
-						settle("retire the " + tc.relaunch + "'s launch 1")
-						if !apitest.TaskSlotIn(t, f.Workflow(t), relaunched.ID).LaunchReady {
-							t.Fatalf("the %s cannot launch at the forward merge %s after its launch 1 retired", tc.relaunch, next)
-						}
-						launchAgain(2, joinPull, joinHead, http.StatusConflict)
-						launchAgain(2, apiPull, next, http.StatusConflict)
-						launchAgain(2, joinPull, next, http.StatusOK)
+					if relaunched != nil {
+						relaunched.againAfterHandoff(t, settle, joinPull, apiPull, joinHead, next)
 						return
 					}
 					assertMergers("after verifying the forward merge", 1)
@@ -1733,4 +1697,58 @@ func (read joinedGateCIReader) ReadHeads(ctx context.Context, refs []cievents.He
 		heads[i] = head
 	}
 	return heads, nil
+}
+
+type joinedRelaunch struct {
+	f       testserver.TaskSettlementFixture
+	role    string
+	repo    string
+	slot    string
+	attempt string
+}
+
+func takeJoinedRole(t *testing.T, f testserver.TaskSettlementFixture, role, repo string, pull int, head string) *joinedRelaunch {
+	t.Helper()
+	slots := f.Workflow(t).Tasks
+	at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == role && slot.Ready })
+	if at < 0 {
+		t.Fatalf("the joined sink at %s has no ready %s: %+v", head, role, slots)
+	}
+	r := &joinedRelaunch{f: f, role: role, repo: repo, slot: slots[at].ID, attempt: testserver.TakeGeneratedRolesTask(t, f, slots[at])}
+	r.launch(t, 1, pull, head, http.StatusOK)
+	return r
+}
+
+func (r *joinedRelaunch) launch(t *testing.T, number, pull int, head string, want int) {
+	t.Helper()
+	worker := r.f.Worker(t, fmt.Sprintf("session-joined-%s-%d-%d-%s", r.role, number, pull, head[:12]))
+	response := apitest.WantStatus(t, fmt.Sprintf("launch %d of the %s on #%d at %s", number, r.role, pull, head),
+		r.f.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d", r.attempt, number)+apitest.DurableReportBind, r.f.Daemon, report.Binding{
+			TeamRun: r.f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
+			Repository: r.repo, PullRequest: pull, Revision: head, ReadinessRevision: r.f.LaunchRevision(t, r.attempt),
+		}), want)
+	if want != http.StatusOK {
+		return
+	}
+	if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
+		confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
+		t.Fatalf("the %s's launch %d has placement %+v, want #%d at %s", r.role, number, confirmed.Placement, pull, head)
+	}
+}
+
+func (r *joinedRelaunch) againAfterHandoff(t *testing.T, settle func(string) bool, pull, otherPull int, before, next string) {
+	t.Helper()
+	settle("publish the checks of the forward merge for the " + r.role)
+	if !apitest.TaskSlotIn(t, r.f.Workflow(t), r.slot).LaunchReady {
+		t.Fatalf("the %s cannot launch at the forward merge %s on the joined approval", r.role, next)
+	}
+	apitest.WantStatus(t, "the daemon retires the "+r.role+"'s launch 1 at a handoff", r.f.Call(t, http.MethodDelete,
+		"/runs/"+r.attempt+"/launches/1", r.f.Daemon, nil), http.StatusOK)
+	settle("retire the " + r.role + "'s launch 1")
+	if !apitest.TaskSlotIn(t, r.f.Workflow(t), r.slot).LaunchReady {
+		t.Fatalf("the %s cannot launch at the forward merge %s after its launch 1 retired", r.role, next)
+	}
+	r.launch(t, 2, pull, before, http.StatusConflict)
+	r.launch(t, 2, otherPull, next, http.StatusConflict)
+	r.launch(t, 2, pull, next, http.StatusOK)
 }
