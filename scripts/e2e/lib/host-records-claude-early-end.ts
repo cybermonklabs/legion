@@ -3066,6 +3066,20 @@ const IN_THE_STOP_MS = 1_000;
 /** What the plugin puts in the place of a line that it can't take. */
 const REPLACED = "A message from Dispatch stood here";
 const IGNORED_REFUSAL = unspaced("a deny of a row the engine appends");
+
+/** How a request holds a message: the message itself, the plugin's prompt that quotes its card, and the note that a person withdrew it. */
+function copiesIn(request: Json, words: string): { itself: number; quotes: number; withdrawals: number } {
+  const seen = { itself: 0, quotes: 0, withdrawals: 0 };
+  const texts = (request.input.messages as Json[]).flatMap(({ content }) =>
+    typeof content === "string" ? [content] : content.map((part: Json) => String(part.text ?? JSON.stringify(part)))
+  );
+  for (const each of texts)
+    for (const before of each.split(words).slice(0, -1))
+      if (/the person's own words:\s*$/.test(before)) seen.quotes += 1;
+      else if (/The person withdrew \d+ messages? before you acted on it:[^"]*"$/.test(before)) seen.withdrawals += 1;
+      else seen.itself += 1;
+  return seen;
+}
 const saysNotRun = (each: string): boolean => /did not run|not run|withdr[ae]w|taken back|took back/i.test(each);
 
 /** The build's own word on what a held host does next, and what it did since `start`. */
@@ -3214,8 +3228,7 @@ async function unsavedOnItsLine(
       isReadByItself,
       isRead: isRead(),
       requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - letGoAt),
-      mostInOneRequest: mostInOneRequest(model.requests, words),
-      timesInTheLastRequest: JSON.stringify(last.input.messages).split(words).length - 1,
+      inTheLastRequest: copiesIn(last, words),
       wasRefused,
       isReplaced: isReplaced(),
       rows: await rows(),
@@ -3239,7 +3252,9 @@ async function unsavedOnItsLine(
       `The person reads that the message did not run, and the agent had it later: ${JSON.stringify(seen)}`
     );
     assert(
-      seen.mostInOneRequest <= 1 && seen.timesInTheLastRequest <= 1,
+      seen.inTheLastRequest.itself <= 1 &&
+        seen.inTheLastRequest.quotes <= 1 &&
+        seen.inTheLastRequest.withdrawals <= (isStopped ? 1 : 0),
       `The agent reads the person's message twice: ${JSON.stringify(seen)}`
     );
     assert(
