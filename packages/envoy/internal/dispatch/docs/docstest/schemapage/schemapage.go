@@ -19,6 +19,14 @@ func Query() string {
 	return QueryCreating(pmdoc.SchemaCreatable())
 }
 
+// QueryTyping is Query from a page that only types text into a document. It creates nothing past the
+// first schema version, so a process of an earlier build admits it writable, and so does one of
+// this build beside a live process of an earlier one. A load driver presents it, because it
+// measures the build that it is pointed at, which can be older than its own.
+func QueryTyping() string {
+	return QueryCreating(1)
+}
+
 // QueryCreating is Query from a page that creates no element past creatable. A process admits a
 // page writable only where every live process reads what the page creates (docs' schemaFleet), so
 // a test's page beside a live process of an earlier build presents what that build reads.

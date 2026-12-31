@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -202,8 +203,6 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 	switch name {
 	case "HolderClaims", "HolderClaimsOfIssue":
 		subplan = "CTE starts"
-	case "ControllerNoticePending":
-		subplan = "InitPlan 1"
 	default:
 		return returnedRows(t, plan)
 	}
@@ -219,8 +218,8 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
 	t.Parallel()
 	capture := captureProjectOutboxStatements(t)
-	if len(capture.cases) != 19 {
-		t.Fatalf("captured %d outbox cases, want 19", len(capture.cases))
+	if len(capture.cases) != 17 {
+		t.Fatalf("captured %d outbox cases, want 17", len(capture.cases))
 	}
 	if capture.singleProject && (capture.grown == nil || len(capture.grown.cases) != len(capture.cases)) {
 		t.Fatal("a single-project capture needs its tenfold capture of every case: clause 3 is unmeasured without it")
@@ -327,13 +326,20 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		seed.Close()
 		t.Fatal(err)
 	}
-	row, err := NewOutboxRow(projectKey, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{{ID: 1, Consumer: "fixture", Subject: "fixture"}}}, time.Now().UTC())
+	row, err := NewOutboxRow(issue, Notice{Kind: MessageRefusedNotice, Role: claim.RoleArchitect, Reason: "fixture"}, time.Now().UTC())
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
-	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1,$2,$3,0,$4,'')`, string(row.Kind), row.Issue, string(row.Payload), row.NextAt)
-	if err != nil {
+	var notice, giveUpRecord int64
+	if err := seed.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1,$2,$3,0,$4,'') returning id`,
+		string(row.Kind), row.Issue, string(row.Payload), row.NextAt).Scan(&notice); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	if err := seed.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at, payload,
+			first_failed_at, updated_at, deliveries, given_up_at, give_up_reason, notice_id)
+		values ($1, 'fixture', 'fixture', 1, now(), '', now(), now(), 1, now(), 'bound', $2) returning id`, projectKey, notice).Scan(&giveUpRecord); err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
@@ -474,11 +480,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			}
 			return err
 		}, []outboxStatementPlan{project}},
-		{"ControllerNoticePending", func(tx pgx.Tx) error {
-			_, e := s.ControllerNoticePending(ctx, tx, projectKey, TickNotice)
-			return e
-		}, []outboxStatementPlan{project}},
-		{"HeldTodoWake", func(tx pgx.Tx) error { _, _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"OwedStarts", func(tx pgx.Tx) error {
 			rows, e := s.OwedStarts(ctx, tx, projectKey)
 			if e == nil && (len(rows) != 1 || rows[0].Issue != issue) {
@@ -504,10 +505,10 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
 		{"WaitingNoticesOfIssue", func(tx pgx.Tx) error { _, e := s.WaitingNoticesOfIssue(ctx, tx, projectKey, issue, now); return e }, []outboxStatementPlan{ofIssue}},
 		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
-		{"countIntakeGiveUp", func(tx pgx.Tx) error {
-			_, e := s.countIntakeGiveUp(ctx, tx, projectKey, NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)
+		{"tellGiveUp", func(tx pgx.Tx) error {
+			_, e := s.tellGiveUp(ctx, tx, issue, giveUpRecord, now)
 			return e
-		}, []outboxStatementPlan{project, primary}},
+		}, []outboxStatementPlan{ofIssue, primary}},
 	}
 	for _, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)
@@ -526,9 +527,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}
 		method, _, _ := strings.Cut(tc.name, "/")
 		caller := "record.(*Postgres)." + method
-		if method == "HeldTodoWake" {
-			caller = "record." + method
-		}
 		witness.Require(t, caller, oracle)
 		oracle.Close()
 		capture.cases = append(capture.cases, outboxCapturedCase{

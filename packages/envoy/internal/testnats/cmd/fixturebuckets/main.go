@@ -1,5 +1,5 @@
-// Command fixturebuckets provisions a test's or dev rig's NATS server with the buckets a
-// listener copies and marks it as a fixture (bustest.Provision).
+// Command fixturebuckets provisions the operator-managed buckets on a test's or dev rig's NATS
+// server and marks it as a fixture (bustest.Provision).
 //
 //	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence]
 //	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence]
