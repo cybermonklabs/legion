@@ -10,26 +10,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the ended case's server to going in them.
 func TestACapabilityRigsServerGoesWhenItsCaseEnds(t *testing.T) {
-	t.Parallel()
-	ended := make(chan weak.Pointer[api.ServerForTest], 1)
+	var ended *testing.T
+	var served weak.Pointer[api.ServerForTest]
 	t.Run("the case", func(t *testing.T) {
-		t.Parallel()
-		var served weak.Pointer[api.ServerForTest]
-		testcleanup.Add(t, func() { ended <- served })
-		check, _ := testserver.CapabilityTwins(t, testserver.CapabilityFixture(t), testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
-		served = weak.Make(check.Served)
+		rig := testserver.NewCapabilityServingRig(t, testserver.TestServerOptions{
+			Store:  storetest.OpenFilled(t, testserver.CapabilityFixture(t)),
+			Tracer: apitest.RequestTracer{},
+		}, true)
+		ended, served = t, weak.Make(rig.Served)
 	})
-	t.Run("a case beside it", func(t *testing.T) {
-		t.Parallel()
-		served := testwait.Receive(t, "the case to end", ended)
-		testwait.Eventually(t, "the server of the ended case to be collected while its test still runs", func() bool {
-			runtime.GC()
-			return served.Value() == nil
-		})
+	testwait.Eventually(t, "the server of the ended case to be collected while its test is still held", func() bool {
+		runtime.GC()
+		return served.Value() == nil
 	})
+	runtime.KeepAlive(ended)
 }
