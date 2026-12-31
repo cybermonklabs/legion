@@ -743,10 +743,10 @@ When splitting an all-role Deployment into separate API/rooms and worker Deploym
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time.
-Budget each process at the larger of `dispatchConnectionsPerPod` and the compatible bridge's 144 connections, so both a roll and a rollback fit.
-The bridge sets the larger bound in this example: five processes need `roles.server: 720`.
+Budget each process at the larger of `dispatchConnectionsPerPod` and the most connections that a compatible bridge release opens, so both a roll and a rollback fit.
+The bridge releases 65.7.0 to 65.9.0 open 145 connections and the others 144, so 145 sets the larger bound in this example: five processes need `roles.server: 725`.
 This account assumes `migrateStep` off.
-With it on, the two migrate Jobs are a sixth and a seventh process: budget seven times that larger bound, `roles.server: 1008` with the bridge, and raise `maxConnections` by twice that bound, from 900 to 1188 in the block below.
+With it on, the two migrate Jobs are a sixth and a seventh process: budget seven times that larger bound, `roles.server: 1015` with the bridge, and raise `maxConnections` by twice that bound, from 900 to 1190 in the block below.
 The app pods and the migrate Job then render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), the backend of each concurrent index build that runs on after its worker process stopped (3: the search index build, the meaning-vector index build and the owed index build, each kept to one at a time by the advisory key its backend holds), `versions` (1) and the operator's read login (2), which are 7 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 52, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
@@ -763,7 +763,7 @@ Neither starts a document service or a permanent listener.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds `roles.server` + 7, or 727 at the bridge bound, above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+With no backfill Job or restore/conversion operator declared the account holds `roles.server` + 7, or 732 at the bridge bound, above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
 The following block budgets for five processes at that larger bound and is accepted:
 
 ```yaml
@@ -771,7 +771,7 @@ connectionBudget:
   maxConnections: 900
   otherDatabases: 165
   roles:
-    server: 720
+    server: 725
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: outlived-index-build, count: 3, connections: 1 }

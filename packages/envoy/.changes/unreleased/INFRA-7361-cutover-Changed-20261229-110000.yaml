@@ -6,7 +6,7 @@ body: |-
   A document socket that arrives while its document is failing in that process is answered 503, as its other refusals of that moment are, and no longer 401.
   The table `doc_conditional_edit_queue` stays for the bridge, which still reads and writes it.
   The dedicated room-sync sender connection is removed; a process running all roles opens at most 143 connections at the default sizes, one fewer than before.
-  While the bridge, which opens 144, remains the rollback target, keep the connection budget of five processes at 720.
+  The bridge releases 65.7.0 to 65.9.0 open 145 and the others 144, so while a bridge release is the rollback target, keep the connection budget of five processes at 725.
   Upgrade every Dispatch process to the compatible room-bus bridge before deploying this release; older builds that lack the bridge cannot run beside it.
 time: 2026-12-29T11:00:00Z
 custom:

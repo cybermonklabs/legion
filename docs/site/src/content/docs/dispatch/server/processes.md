@@ -146,6 +146,7 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   A process that is the owner itself, or that finds no owner, asks nobody.
   An edit whose question fails is judged by the stored history and the answers that came.
   A rebuild is refused when an answer says that the document is open, when the requesting process or the owner hears through awareness a browser on another process, and when the owner does not answer and is not known to be gone.
+  An outage mark counts as such a browser for 25 seconds, in the document that it names alone.
   A browser that announced no awareness is not heard.
   The question names the ownership fence the asker read, so a late copy gives up no later ownership.
 
@@ -161,8 +162,9 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 Awareness uses the bus alone while connected, except when answering another process's marked outage.
 A process with no bus connection sends only on `dispatch_doc_awareness` through the shared pool and marks each message with `o`.
 During the outage it asks again for each open room every 15 seconds, including rooms whose pages send no awareness, to renew the mark before a connected process's 25-second answer window ends.
-A connected process that hears a mark for a room sends that room's states and awareness queries on both paths, without `o`, for 25 seconds after the last marked message.
+A connected process that hears a mark sends the states and awareness queries of every room on both paths, without `o`, for 25 seconds after the last marked message.
 Those replies include subsequent local cursor and presence changes and do not extend the outage window.
+A page that leaves a connected process between another process's disconnection and its first mark can stay visible on the disconnected process for up to 30 seconds, until its cursor expires.
 Each process sends its Postgres awareness one message at a time, using at most one shared-pool connection for it.
 Browsers renew their states every 15 seconds, and Postgres awareness falls silent within 30 seconds after recovery.
 A process numbers the states it sends (`n`), and a receiver drops one that it already heard from that sender, because a late copy could show a cursor again after its removal.

@@ -140,7 +140,7 @@ func (r *awarenessRelay) sweep(now time.Time) {
 	}
 	r.heardSwept = now
 	for name, room := range r.rooms {
-		if now.Sub(room.outage) >= awarenessOutageAnswered {
+		if !outageStands(room.outage, now) {
 			room.outage = time.Time{}
 		}
 		maps.DeleteFunc(room.refused, func(_ string, refusal awarenessRefusal) bool { return now.Sub(refusal.at) >= awarenessOrderKept })

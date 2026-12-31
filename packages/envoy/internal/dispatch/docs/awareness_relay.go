@@ -145,6 +145,7 @@ type awarenessRelay struct {
 	rooms       map[string]*awarenessRoom
 	unknown     awarenessRoom
 	heardSwept  time.Time
+	outage      time.Time
 	postgres    chan struct{}
 	closing     chan struct{}
 	order       atomic.Uint64
@@ -332,7 +333,7 @@ func (r *awarenessRelay) deliver(ctx context.Context, room string, payloads ...s
 		for _, payload := range payloads {
 			r.host.publishAwareness(room, payload)
 		}
-		if !r.answersOutage(room) {
+		if !r.answersOutage() {
 			return nil
 		}
 	}
@@ -357,14 +358,17 @@ func (r *awarenessRelay) hearOutage(room string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sweep(now)
-	r.ensureRoom(room).outage = now
+	r.outage, r.ensureRoom(room).outage = now, now
 }
 
-func (r *awarenessRelay) answersOutage(room string) bool {
+func (r *awarenessRelay) answersOutage() bool {
 	now := r.host.relayClock().Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	marked := r.roomIn(room).outage
+	return outageStands(r.outage, now)
+}
+
+func outageStands(marked, now time.Time) bool {
 	return !marked.IsZero() && now.Sub(marked) < awarenessOutageAnswered
 }
 
@@ -798,6 +802,9 @@ func (r *awarenessRelay) hearsRemote(name string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	room := r.roomIn(name)
+	if outageStands(room.outage, now) {
+		return true
+	}
 	for _, refusal := range room.refused {
 		if !refusal.liveAt.IsZero() && now.Sub(refusal.liveAt) < awarenessExpiry {
 			return true

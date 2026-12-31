@@ -190,3 +190,29 @@ func TestABrowserThatReconnectsToAnotherProcessNeverLeavesTheOthersView(t *testi
 		requireAwareness(t, reader, lacksAwareness(aliceClient), "alice's leaving reaching "+name)
 	}
 }
+
+func TestAProcessHearsABrowserThatOnlyAnotherProcessHolds(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t)
+	alice := pair.openReader(t, pair.serverA, "alice")
+	if pair.taskB.awarenessRelay.hearsRemote(pair.artifactID) {
+		t.Fatal("task B hears a browser before one announced itself")
+	}
+
+	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
+	testwait.Eventually(t, "task B, which holds no room, to hear alice's browser", func() bool {
+		return pair.taskB.awarenessRelay.hearsRemote(pair.artifactID)
+	})
+	if slices.Contains(pair.taskB.srv.Rooms(), pair.artifactID) {
+		t.Fatal("hearing alice's browser loaded a room on task B, where nobody reads the document")
+	}
+	if pair.taskA.awarenessRelay.hearsRemote(pair.artifactID) {
+		t.Fatal("task A counts its own browser as one of another process")
+	}
+
+	alice.Close()
+	testwait.Until(t, "task B to stop hearing alice's browser once she left task A", func() (bool, bool) {
+		hears := pair.taskB.awarenessRelay.hearsRemote(pair.artifactID)
+		return hears, !hears
+	})
+}

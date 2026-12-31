@@ -71,9 +71,9 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	text := string(readme)
 	const replicas, pods = 2, 5
-	const bridgeConnectionsPerProcess = 144
+	bridgeReleaseConnections := map[string]int{"64.4.0": 144, "65.7.0": 145, "65.8.0": 145, "65.9.0": 145, "66.1.0": 144}
 	const today = 800 - 165 - postgresReservedConnections
-	perProcess := max(store.ConnectionsPerProcess, bridgeConnectionsPerProcess)
+	perProcess := max(store.ConnectionsPerProcess, slices.Max(slices.Collect(maps.Values(bridgeReleaseConnections))))
 
 	block := regexp.MustCompile("(?s)```yaml\n(connectionBudget:\n.*?)```").FindStringSubmatch(text)
 	require.NotNil(t, block, "infra/docs/gcp-dispatch-inputs.md has no ```yaml block of connectionBudget")

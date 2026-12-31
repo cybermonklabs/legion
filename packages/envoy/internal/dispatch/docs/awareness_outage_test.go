@@ -96,7 +96,7 @@ func askInAnOutage(t *testing.T, pair processPair) {
 	}
 	for name, task := range map[string]*Service{"task A": pair.taskA, "task B": pair.taskB} {
 		testwait.Eventually(t, name+" to answer the outage on Postgres", func() bool {
-			return task.awarenessRelay.answersOutage(pair.artifactID)
+			return task.awarenessRelay.answersOutage()
 		})
 	}
 }
@@ -395,7 +395,7 @@ func TestAnOutageIsAnsweredFor25SecondsAfterItsLastMark(t *testing.T) {
 	require(room, []string{"bus"}, "before an outage")
 	hear(`,"o":true`)
 	require(room, both, "after another process's mark")
-	require(other, []string{"bus"}, "in a room that no mark named")
+	require(other, both, "in a room that no mark named")
 	require(room, both, "after the marked room sent a batch")
 	host.down = true
 	require(room, []string{"postgres"}, "with its own bus down")
@@ -407,7 +407,9 @@ func TestAnOutageIsAnsweredFor25SecondsAfterItsLastMark(t *testing.T) {
 	require(room, both, "just before 25 s after the last mark")
 	hear("")
 	now.Advance(time.Nanosecond)
-	require(room, []string{"bus"}, "25 s after the last mark, with an unmarked query since")
+	for _, name := range []string{room, other} {
+		require(name, []string{"bus"}, "25 s after the last mark, with an unmarked query since")
+	}
 }
 
 func TestAnOutageMarkIsRenewedEvery15SecondsOfTheOutage(t *testing.T) {
@@ -450,7 +452,7 @@ func TestAnOutageMarkIsRenewedEvery15SecondsOfTheOutage(t *testing.T) {
 				if message, mark := readAwarenessPayload(t, payload); !message.Query || message.Room != outageRoom || mark.Outage != outage {
 					t.Fatalf("%s, the process sent %s, want a query for the room with the outage mark %t", when, payload, outage)
 				}
-				if outage && !peer.answersOutage(outageRoom) {
+				if outage && !peer.answersOutage() {
 					t.Fatalf("%s, the connected peer stopped answering the renewed outage", when)
 				}
 			}
@@ -486,7 +488,7 @@ func TestAnOutageMarkIsRenewedEvery15SecondsOfTheOutage(t *testing.T) {
 				renew()
 				requireNone("at a renewal with no reader")
 			}
-			if peer.answersOutage(outageRoom) {
+			if peer.answersOutage() {
 				t.Fatal("the connected peer still answers 30 s after the last reader left")
 			}
 			host.readers.Store(true)
@@ -498,7 +500,7 @@ func TestAnOutageMarkIsRenewedEvery15SecondsOfTheOutage(t *testing.T) {
 			testwait.Eventually(t, "the renewals to end with the outage", func() bool { return len(now.Armed()) == 0 })
 			now.Advance(time.Minute)
 			requireNone("a minute after its bus came back")
-			if peer.answersOutage(outageRoom) {
+			if peer.answersOutage() {
 				t.Fatal("the connected peer still answers a minute after the bus recovered")
 			}
 

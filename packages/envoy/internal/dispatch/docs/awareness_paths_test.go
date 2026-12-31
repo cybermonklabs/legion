@@ -89,35 +89,6 @@ func lastStateOnOnePath(t *testing.T, pair processPair, client uint64) string {
 	return string(payload)
 }
 
-func TestAProcessHearsABrowserThatOnlyAnotherProcessHolds(t *testing.T) {
-	t.Parallel()
-	pair := newProcessPair(t)
-	runAwareness(t, pair.taskA)
-	handledB := runAwareness(t, pair.taskB)
-	alice := pair.openReader(t, pair.serverA, "alice")
-	if pair.taskB.awarenessRelay.hearsRemote(pair.artifactID) {
-		t.Fatal("task B hears a browser before one announced itself")
-	}
-
-	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
-	waitForAwarenessState(t, handledB, pair.artifactID, "alice's state reaching task B, which holds no room")
-	if !pair.taskB.awarenessRelay.hearsRemote(pair.artifactID) {
-		t.Fatal("task B does not hear alice's browser, whose cursor task A sent it")
-	}
-	if slices.Contains(pair.taskB.srv.Rooms(), pair.artifactID) {
-		t.Fatal("hearing alice's browser loaded a room on task B, where nobody reads the document")
-	}
-	if pair.taskA.awarenessRelay.hearsRemote(pair.artifactID) {
-		t.Fatal("task A counts its own browser as one of another process")
-	}
-
-	alice.Close()
-	testwait.Until(t, "task B to stop hearing alice's browser once she left task A", func() (bool, bool) {
-		hears := pair.taskB.awarenessRelay.hearsRemote(pair.artifactID)
-		return hears, !hears
-	})
-}
-
 const carolClient uint64 = 3003
 
 func openTypingRoom(t *testing.T, pair processPair) (room string, alice *gws.Conn, observer *docstest.Peer) {
@@ -166,7 +137,11 @@ func TestARoomLoadDoesNotStopAnEditorInAnotherDocument(t *testing.T) {
 	})
 	setAwareness(t, carol, carolClient, cursorOf("carol", 1))
 	testwait.Eventually(t, "task B to hear carol while its room load remains held", func() bool {
-		return pair.taskB.awarenessRelay.hearsRemote(pair.artifactID)
+		relay := pair.taskB.awarenessRelay
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		_, heard := relay.roomIn(pair.artifactID).states[heardClient{sender: pair.taskA.ProcessID(), client: carolClient}]
+		return heard
 	})
 
 	requireTypingGoesOn(t, pair, typingRoom, alice, observer)

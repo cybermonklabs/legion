@@ -466,17 +466,14 @@ func (c *roomCatchUps) takeLoading(room string, live *crdt.Doc, cause catchUpCau
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	loading, ok := c.loading[room]
-	if !ok {
-		return true
-	}
-	if live == nil {
+	if loading, ok := c.loading[room]; ok && live == nil {
 		if instance := loading.instance.Value(); instance != nil && now.Before(loading.until) {
 			c.deferLocked(room, now.Add(catchUpLoadingWait), cause)
 			return false
 		}
 	}
 	delete(c.loading, room)
+	delete(c.deferred, room)
 	return true
 }
 
@@ -562,5 +559,4 @@ func (c *roomCatchUps) settled(room string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.attempts, room)
-	delete(c.deferred, room)
 }

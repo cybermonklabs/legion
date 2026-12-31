@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -31,7 +32,7 @@ import (
 
 func connectRoomBus(t *testing.T, endpoint, role string, keys auth.SigningKeys) *envoybus.Rooms {
 	t.Helper()
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+role, []string{endpoint}, func(string) (string, bool) { return "", false }, natscred.Credential{}, keys.Derive(roomKeysInfo))
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+role, []string{endpoint}, func(string) (string, bool) { return "", false }, natscred.Credential{}, keys.Derive(roombus.KeysInfo))
 	if err != nil {
 		t.Fatalf("connect %s to the room bus: %v", role, err)
 	}

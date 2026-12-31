@@ -578,7 +578,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		_, url := testnats.Start(t)
 		rooms, err := envoybus.ConnectRooms(t.Name(), []string{url}, func(string) (string, bool) {
 			return "", false
-		}, natscred.Credential{}, apitest.TestSigningKey.Derive("dispatch document rooms v1"))
+		}, natscred.Credential{}, apitest.TestSigningKey.Derive(roombus.KeysInfo))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -184,6 +184,8 @@ const (
 	checkScopeOwnersVersion       = 20261229060001
 	checkScopeOwnersUp            = "20261229060001_check_scope_trigger_owners.up.sql"
 	checkScopeOwnersDown          = "20261229060001_check_scope_trigger_owners.down.sql"
+
+	issuesOpenNotifyDroppedVersion = 20261229101900
 )
 
 func functionsOfTheOwnersMigration(t *testing.T) []string {
@@ -924,5 +926,13 @@ func TestTheOwnersMigrationsDownFileGivesBackWhatStoodBefore(t *testing.T) {
 	}
 	if diff := dbcompare.SchemaDiff(migrated, publicFunctionRights(t, database, `true`)); diff != "" {
 		t.Errorf("the migration applied again leaves other functions than the first time:\n%s", diff)
+	}
+	if err := database.MigrateThrough(ctx, issuesOpenNotifyDroppedVersion); err != nil {
+		t.Fatal(err)
+	}
+	for _, down := range []string{checkScopeOwnersDown, triggerFunctionsClosedDown} {
+		if err := runDownFile(ctx, connectForTest(t, ctx, database), down, readMigrationText(t, down)); err != nil {
+			t.Errorf("run %s once issues_open_notify() is dropped: %v", down, err)
+		}
 	}
 }

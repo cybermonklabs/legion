@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -307,8 +308,39 @@ func TestACatchUpWhoseTimeEndsAfterItsReadStillReachesTheOpenEditor(t *testing.T
 	if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
 		t.Fatalf("task A's room failed because the time of its catch-up ended: %v", err)
 	}
-	if err := editor.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
-		t.Fatalf("the open editor of task A never received task B's edit: %v", err)
+	stored := storedMarkdown(t, pair.database, pair.artifactID)
+	testwait.Eventually(t, "the open editor to get task B's edit without asking", func() bool { return peerMarkdown(editor) == stored })
+}
+
+func TestACatchUpThatEndsKeepsTheRetryOfALaterOne(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
+	catchUps := pair.taskA.catchUps
+	read, held, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	testcleanup.Add(t, release)
+	catchUps.afterRead = func(string) {
+		close(read)
+		<-held
+	}
+	go func() {
+		defer close(ended)
+		catchUps.catchUp(context.Background(), pair.artifactID)
+	}()
+	testwait.Receive(t, "the first catch-up to read the stored rows", read)
+	cut, cancel := context.WithCancel(context.Background())
+	cancel()
+	catchUps.catchUp(cut, pair.artifactID)
+	if wake := catchUps.wakeIn(); wake <= 0 {
+		t.Fatalf("the later catch-up failed and armed no retry (wakeIn = %s), so nothing here is tested", wake)
+	}
+
+	release()
+	testwait.Receive(t, "the first catch-up to end", ended)
+
+	if wake := catchUps.wakeIn(); wake <= 0 {
+		t.Fatalf("the first catch-up ended and dropped the later one's retry (wakeIn = %s)", wake)
 	}
 }
 
