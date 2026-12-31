@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -256,6 +257,7 @@ func (r *recordWatchRig) startKeyedIntake() *envoybustest.Client {
 	r.t.Cleanup(client.Close)
 	r.keyed = newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
 		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor())
+	r.keyed.outcomes = NewEventOutcomes(metrics.New())
 	startIntake(r.t, r.keyed)
 	return client
 }
