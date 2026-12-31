@@ -162,8 +162,8 @@ func TestAnInterruptedDispatchRecoveryWayBackKeepsTheSchemaAndItsVersionTogether
 	}
 }
 
-// runWayBackWithPsql runs block through psql on the store's database as the runbook does
-// (docs/kubernetes/the-ways-back-a-rollback-runs.md, step 5), and returns psql's exit status and
+// runWayBackWithPsql runs block through psql on the store's database,
+// and returns psql's exit status and
 // what it wrote.
 func runWayBackWithPsql(t *testing.T, psql string, st *Store, block string) (int, string) {
 	t.Helper()

@@ -63,7 +63,7 @@
 -- until none stands in it; keep the list its returning prints, since the earlier release queues no
 -- start for any of those issues, and an operator starts each by hand.
 --
--- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. Before the runbook's step 2
+-- Before the runbook's step 2
 -- stops the daemons, with this release still running: the simplest rollback waits until no issue
 -- stands in awaiting_children. The wait ends by itself as the parents' open children finish. Read
 -- it with select count(*) from public.issues where phase = 'awaiting_children'. Once it reads 0,
