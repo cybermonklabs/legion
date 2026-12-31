@@ -20,10 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -265,67 +263,6 @@ func (e *edgeRepositories) ruleVerdict(projects []string, rule session.ExpiryAcc
 	return frameAnswerUnknownVerdict()
 }
 
-func eventRepository(subject string, data []byte) (owner, name string, named bool, err error) {
-	if !frameIsJSON(data) {
-		return "", "", false, nil
-	}
-	payload, named, err := roleframe.Payload(data)
-	if err != nil || !named {
-		return "", "", false, err
-	}
-	var repo string
-	ci := contracts.IsGithubCIKindSubject(subject)
-	if ci {
-		repo, named, err = ciFrameRepository(payload)
-	} else {
-		repo, named, err = roleframe.JSONString(payload, "repo")
-	}
-	if err != nil || !named {
-		return "", "", false, err
-	}
-	owner, name, found := strings.Cut(repo, "/")
-	if !found || owner == "" || name == "" || strings.Contains(name, "/") {
-		return "", "", false, nil
-	}
-	if ci {
-		subjectOwner, subjectRepo, ok := githubSubjectRepository(subject)
-		if !ok || !strings.EqualFold(subjectOwner, contracts.SanitizeSubjectSegment(owner)) ||
-			!strings.EqualFold(subjectRepo, contracts.SanitizeSubjectSegment(name)) {
-			return "", "", false, nil
-		}
-	}
-	return owner, name, true, nil
-}
-
-func ciFrameRepository(payload []byte) (string, bool, error) {
-	repository, found, err := roleframe.JSONField(payload, "repository")
-	if err != nil || !found {
-		return "", false, err
-	}
-	var markerRepo string
-	if err := json.Unmarshal(repository, &markerRepo); err == nil && markerRepo != "" {
-		_, marker, err := roleframe.JSONString(payload, "body_omitted")
-		return markerRepo, marker, err
-	}
-	fullName, found, err := roleframe.JSONString(repository, "full_name")
-	if err != nil || found {
-		return fullName, found, err
-	}
-	holder, found, err := roleframe.JSONField(repository, "owner")
-	if err != nil || !found {
-		return "", false, err
-	}
-	owner, found, err := roleframe.JSONString(holder, "login")
-	if err != nil || !found {
-		return "", false, err
-	}
-	name, found, err := roleframe.JSONString(repository, "name")
-	if err != nil || !found {
-		return "", false, err
-	}
-	return owner + "/" + name, true, nil
-}
-
 func repositoryNamed(repositories []string, owner, name string) bool {
 	for _, repository := range repositories {
 		answerOwner, answerName, _ := strings.Cut(repository, "/")
@@ -334,25 +271,6 @@ func repositoryNamed(repositories []string, owner, name string) bool {
 		}
 	}
 	return false
-}
-
-func githubSubjectRepository(subject string) (owner, name string, ok bool) {
-	rest, found := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
-	if !found {
-		return "", "", false
-	}
-	if form, mergeState := strings.CutPrefix(subject, native.GithubMergeStatePrefix); mergeState {
-		_, rest, _ = strings.Cut(form, ".")
-	}
-	tokens := strings.SplitN(rest, ".", 3)
-	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) || (tokens[0] == "_" && tokens[1] == "_") {
-		return "", "", false
-	}
-	return tokens[0], tokens[1], true
-}
-
-func isRepositoryToken(token string) bool {
-	return token != "" && token != "*" && token != ">"
 }
 
 func repositoryAmong(repositories []string, owner, name string) bool {
