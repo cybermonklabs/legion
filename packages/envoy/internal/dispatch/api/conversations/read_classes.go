@@ -12,11 +12,11 @@ const (
 
 	asOfPostBlocksAtACut = "At a cut include=blocks is 400 " + contracts.DispatchAsOfNotServed + ", because the blocks of a comment and of a message keep no past state."
 
-	asOfCommentV2AtACut = "At a cut the route reads the comment and the replies below it as they stood at the cut, and gives suggestion_decision only where the decision was made by then. " +
+	asOfCommentV2AtACut = "At a cut the route reads the comment and the replies below it as they stood at the cut, gives suggestion_decision only where the decision was made by then, and gives no replaced_session. " +
 		"A comment made after the cut is 404 COMMENT_NOT_FOUND. " + core.AsOfDeletedCommentAtACut + " " + asOfPostBlocksAtACut
 
 	asOfMessageV2AtACut = "At a cut the route reads the conversation as it stood at the cut, each message with the text that it had then, and holds session= to the messages that it held then. " +
-		"Whether that session replaced the one that the root targets is what the listener says now, not at the cut. " +
+		"Whether that session replaced the one that the root targets, which replaced_session names, is what the listener says now, not at the cut. " +
 		"A message made after the cut is 404 MESSAGE_NOT_FOUND. " + asOfDeletedMessageAtACut + " " + asOfPostBlocksAtACut
 
 	asOfIssueCommentsV2AtACut = core.AsOfCommentListAtACut + " An issue made after the cut is 404 ISSUE_NOT_FOUND."
