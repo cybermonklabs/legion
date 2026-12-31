@@ -37,7 +37,7 @@ func main() {
 			flag.Usage()
 			os.Exit(2)
 		}
-		exitOnError(checkRecords(os.Stdout, flag.Arg(0)))
+		exitOnError(checkRecords(os.Stdout, flag.Arg(0), false))
 		return
 	}
 	if flag.NArg() != 2 || *apply != "" {
