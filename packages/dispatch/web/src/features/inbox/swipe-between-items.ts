@@ -150,7 +150,7 @@ export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): (
     forget();
     if (from === undefined || to === undefined) return;
     const step = swipeStep(to.clientX - from.clientX, to.clientY - from.clientY);
-    if (step !== undefined) steps()[step]?.(event);
+    if (step === "previous") steps().previous?.(event);
   };
   // Capture even where a child stops bubbling. Only move may cancel the browser's gesture.
   const follow = (on: GlobalEventHandlers, signal: AbortSignal) => {
