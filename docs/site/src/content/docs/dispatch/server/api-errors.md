@@ -46,8 +46,10 @@ Dispatch itself opens such a document every ten minutes to try again, so if the 
 For `409 ISSUE_CHECKS_NOT_PASSING`, read the checks named in the refusal with `dispatch results --issue <KEY>`.
 Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED`.
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
+`409 PARENT_CONTENDED` means that the issues the close would change moved at every attempt, and that nothing was written.
+Read the issue and retry; with an `Idempotency-Key`, keep the same key.
 
 For a close sent with an `Idempotency-Key`, retry a `503` or `409 KEY_IN_FLIGHT` with the same key.
 After `409 KEY_COMMITTED` the close was made and only its answer was lost, so read the issue instead of sending the close again.
-A `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
+Any other `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
 See [Statuses](/legion/dispatch/issues-and-projects/#statuses).
