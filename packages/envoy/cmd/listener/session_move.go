@@ -108,7 +108,9 @@ func (m *sessionDelivery) startFollowingPaths(ctx context.Context) <-chan struct
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = m.paths.Run(ctx, m.pathMoved)
+		if m.paths != nil {
+			_ = m.paths.Run(ctx, m.pathMoved)
+		}
 		m.handedOver.work.CloseAdmission()
 		m.handedOver.work.Wait()
 	}()
@@ -292,6 +294,9 @@ func (refusal *deliveryRefusal) answer() listenerwire.DeliveryRefusal {
 }
 
 func serveSessionMoves(met *metrics.Registry, paths *sessionpath.Records) {
+	if paths == nil {
+		return
+	}
 	seconds := func(of func(sessionpath.Measurements) time.Time) func() int64 {
 		return func() int64 {
 			at := of(paths.Measure())
