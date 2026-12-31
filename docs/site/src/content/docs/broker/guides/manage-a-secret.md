@@ -695,6 +695,11 @@ version: 8ae2ea20-8e93-4f1a-b3d1-2e5396ecef72 AWSCURRENT
 
 Neither ever prints a value, and both take `--json`.
 
+`agent-secrets secret show NAME --expect-writer EMAIL` requires the command's verified store sign-in to match `EMAIL`.
+It exits nonzero if it cannot verify the account or the account differs.
+`secret show --json` includes `current_version`, the store's identifier for the current version.
+On Google Secret Manager this is the enabled version's number as a string, or the empty string when there is no enabled current version.
+
 ## Change its value
 
 ```console
@@ -960,7 +965,8 @@ The command prints `broker version: <resource>` and exits 0 when the broker conf
 A missing or different broker version causes exit 1 and leaves the write in the store.
 
 Keep the local key if confirmation fails.
-To reread without adding another version, set `AGENT_SECRETS_URL` to your broker's address and run this from a session permitted to use the secret or one of its profiles.
+To reread without adding another version, set `AGENT_SECRETS_URL` to your broker's address and run this from a session that can get the secret or one of its profiles automatically, or whose operator may approve its own request.
+For an approval, the broker must allow sign-in and the secret must be available to the session.
 Compare the `version` field in the reply with the store's receipt.
 
 ```sh
@@ -969,7 +975,7 @@ proof=$(agent-secrets sign --method POST --url "$route") &&
   curl -fsS -X POST -H "Proof: $proof" "$route?confirm_version=true"
 ```
 
-The GitHub App setup script uses `agent-secrets secret set --capabilities` to discover that the client accepts `app-key-target-v1`.
+`agent-secrets secret set --capabilities` prints the client version and the App key target format.
 For `secret set --confirm-version --expect-app-key-target FILE --json`, `FILE` holds one UTF-8 JSON object with these members:
 
 | Member | Value |
@@ -984,6 +990,8 @@ Use each member once and keep its spelling and case.
 The client checks the target against the store again just before writing.
 The JSON receipt has `version` and `broker_version` only after the broker confirms the written version.
 
+### Check the type after a write
+
 A write that leaves a type (`create --type`, `set` on a type secret, a `retag` that leaves one)
 also reads the secret's type tag back from the store, under the sign-in it wrote with, whatever
 the broker answers, a refused or unreachable reread included. When the store holds another type,
@@ -995,7 +1003,7 @@ read them fails every typed write. When the tag is right and the reread went wit
 prints one line instead of the one above,
 `NAME carries the type tag <type> in <store>, but whether the broker at <host> serves it as <type> was not checked (…), so this exit 0 says only that the store holds the tag`,
 which says to store no key or login in NAME until the retag it names, run where the command has a
-broker identity, prints `broker: serving NAME from … (type <type>)`. It exits 0.
+broker identity, prints `broker: serving NAME from … (type <type>)`.
 
 `<store>` is the store the broker's settings name: `AWS Secrets Manager account <id> in <region>`,
 `GCP Secret Manager project <number>`, or, on a local stack, `memory file <path>`. The

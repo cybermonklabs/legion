@@ -1547,8 +1547,12 @@ var errJudgedAdminSecret = errors.New("judged administrator's secret")
 // deny, restricted-member, before the judge spends a model call on it, and one Dispatch cannot
 // be asked about is the *projectaccess.MemberKindUncheckable it returns, which decides nothing.
 func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (policy.Decision, bool, bool, error) {
+	enr, err := m.policyEnrollment(ctx, enrollmentID)
+	if err != nil {
+		return policy.Decision{}, false, false, err
+	}
 	set := m.Policy.Get()
-	requester, err := m.readPolicyRequester(ctx, enrollmentID, set, []string{name})
+	requester, err := m.readPolicyRequester(ctx, enr, set, []string{name})
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
@@ -1559,31 +1563,55 @@ func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (p
 	return decision, set.Withholds(requester, name), set.Secrets[name].PersonApprovesEveryRelease(), nil
 }
 
-// MayConfirmSecretVersion limits version metadata to a session that can use a served profile
-// or can approve its own request as the person who owns it.
-func (m *Machine) MayConfirmSecretVersion(ctx context.Context, enrollmentID string, set *policy.Set, names []string) bool {
-	requester, err := m.readPolicyRequester(ctx, enrollmentID, set, names)
+// MayConfirmSecretVersion reports whether the session can get a value under a decision it can satisfy.
+func (m *Machine) MayConfirmSecretVersion(ctx context.Context, enrollmentID string, set *policy.Set, names []string) (bool, error) {
+	enr, err := m.policyEnrollment(ctx, enrollmentID)
 	if err != nil {
-		return false
+		return false, err
+	}
+	requester, err := m.readPolicyRequester(ctx, enr, set, names)
+	if err != nil {
+		return false, err
 	}
 	for _, name := range names {
-		decision, err := set.Evaluate(name, requester)
-		if err == nil && (decision.Outcome == policy.Automatic ||
-			decision.Outcome == policy.Approval && decision.Approver == requester.Operator && !set.Withholds(requester, name)) {
-			return true
+		decision, err := m.requestDecision(set, name, requester)
+		if err != nil {
+			return false, err
+		}
+		if decision.Reason == policy.ReasonRequesterGroupUnread {
+			return false, fmt.Errorf("cannot read requester group membership for %s: %s", name, decision.UnreadGroups)
+		}
+		if set.Withholds(requester, name) {
+			continue
+		}
+		if decision.Outcome == policy.Approval {
+			err := record.CheckDecider(record.KindAgentSecret, decision.Approver, "", requester.Operator, set.Groups())
+			if errors.Is(err, record.ErrApproverNotAdmittedNow) {
+				return false, err
+			}
+			if err != nil {
+				continue
+			}
+		} else if decision.Outcome != policy.Automatic {
+			continue
+		}
+		served := set.Secrets[name]
+		if err := m.azureApproval(requestedSecret{name: name, decision: decision.Outcome}, served, served.Type()); err == nil {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
-func (m *Machine) readPolicyRequester(ctx context.Context, enrollmentID string, set *policy.Set, names []string) (policy.Requester, error) {
+func (m *Machine) policyEnrollment(ctx context.Context, enrollmentID string) (enrollmentRow, error) {
 	enr, err := m.enrollment(ctx, enrollmentID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return policy.Requester{}, fmt.Errorf("enrollment %s is no longer live: %w", enrollmentID, err)
-		}
-		return policy.Requester{}, err
+	if errors.Is(err, pgx.ErrNoRows) {
+		return enrollmentRow{}, fmt.Errorf("enrollment %s is no longer live: %w", enrollmentID, err)
 	}
+	return enr, err
+}
+
+func (m *Machine) readPolicyRequester(ctx context.Context, enr enrollmentRow, set *policy.Set, names []string) (policy.Requester, error) {
 	// The session's own rows first, so nothing stands between Dispatch's answers and the
 	// evaluation that decides on them (projectFacts, atDecision).
 	own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(enr), enr, projectFacts{}, set, names)

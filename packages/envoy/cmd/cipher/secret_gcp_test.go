@@ -166,9 +166,12 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 		wantWrites, wantExit                    int
 		targetChange, storeChange, brokerChange string
 		dropType, unsigned, jsonReceipt         bool
+		hideBrokerWords                         bool
 	}{
 		{name: "match", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1},
 		{name: "JSON receipt", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, targetChange: "match", jsonReceipt: true},
+		{name: "JSON receipt withheld on a failed confirmation", confirmedVersion: id + "/versions/3", diagnostic: "broker confirmed", supportsVersion: true, wantWrites: 1, wantExit: 1, jsonReceipt: true},
+		{name: "broker version beside a credentialed address", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, hideBrokerWords: true},
 		{name: "another version", confirmedVersion: id + "/versions/3", diagnostic: "broker confirmed", supportsVersion: true, wantWrites: 1, wantExit: 1},
 		{name: "lost type after another version", confirmedVersion: id + "/versions/3", diagnostic: "type tag there is none", supportsVersion: true, wantWrites: 1, wantExit: 1, dropType: true},
 		{name: "lost type after broker failure", diagnostic: "type tag there is none", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "internal", dropType: true},
@@ -178,7 +181,7 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 		{name: "no broker identity", diagnostic: "nothing was written", supportsVersion: true, wantExit: 1, brokerChange: "no-signer"},
 		{name: "no version", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1},
 		{name: "broker returns another name", confirmedVersion: id + "/versions/2", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "name"},
-		{name: "broker returns another type", confirmedVersion: id + "/versions/2", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "type"},
+		{name: "broker returns another type", confirmedVersion: id + "/versions/2", diagnostic: "serves APP_KEY as google-login", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "type"},
 		{name: "type tag changes during confirmation", confirmedVersion: id + "/versions/2", diagnostic: "type tag", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "retag"},
 		{name: "untyped secret", diagnostic: "requires a typed secret", supportsVersion: true, wantExit: 1, storeChange: "untyped"},
 		{name: "old broker", diagnostic: "broker does not support", wantExit: 1},
@@ -197,6 +200,8 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 		{name: "missing target value state", diagnostic: "version history is unknown", supportsVersion: true, wantExit: 1, targetChange: "no-value-state"},
 		{name: "different latest version", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "latest"},
 		{name: "duplicate target member", diagnostic: "cannot decode the expected App key target", supportsVersion: true, wantExit: 1, targetChange: "duplicate"},
+		{name: "unknown target member", diagnostic: "cannot decode the expected App key target", supportsVersion: true, wantExit: 1, targetChange: "extra-member"},
+		{name: "missing target format", diagnostic: "cannot decode the expected App key target", supportsVersion: true, wantExit: 1, targetChange: "no-format"},
 		{name: "different recorded owner", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "owner"},
 		{name: "store GitHub accounts changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "accounts"},
 		{name: "store GitHub accounts missing", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "no-accounts", storeChange: "no-accounts"},
@@ -287,15 +292,16 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 					fake.Mu.Lock()
 					fake.Secrets[id].Secret.Annotations[policy.TagType] = policy.TypeGoogleLogin
 					fake.Mu.Unlock()
-				case "", "dead-helper", "no-signer":
-				default:
-					t.Errorf("unrecognized broker fixture: %q", row.brokerChange)
 				}
 				writeJSON(w, map[string]any{"name": name, "served": true, "type": kind, "version": row.confirmedVersion})
 			})
 			broker := httptest.NewServer(mux)
 			t.Cleanup(broker.Close)
-			t.Setenv("AGENT_SECRETS_URL", broker.URL)
+			brokerURL := broker.URL
+			if row.hideBrokerWords {
+				brokerURL = strings.Replace(brokerURL, "http://", "http://demouser7q:demopass9z-not-a-secret@", 1)
+			}
+			t.Setenv("AGENT_SECRETS_URL", brokerURL)
 			t.Setenv("AGENT_SECRETS_KEY_DIR", newKeyDir(t))
 			switch row.brokerChange {
 			case "dead-helper":
@@ -304,6 +310,9 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 				t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
 			case "no-signer":
 				withNoBrokerIdentity(t)
+			case "", "internal", "unauthorized", "reason", "name", "type", "retag":
+			default:
+				t.Fatalf("unrecognized broker fixture: %q", row.brokerChange)
 			}
 			args := []string{"set", "APP_KEY", "--confirm-version"}
 			if row.jsonReceipt {
@@ -355,6 +364,10 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 					target["secret_name"] = testGCPPrefix + "app-other"
 				case "no-replace":
 					target["replace"] = false
+				case "extra-member":
+					target["extra_member"] = "unexpected"
+				case "no-format":
+					delete(target, "format")
 				case "match", "sign-in", "duplicate":
 				default:
 					t.Fatalf("unrecognized target fixture: %q", row.targetChange)
@@ -371,6 +384,11 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 					t.Fatal(err)
 				}
 				args = append(args, "--expect-app-key-target", path)
+			}
+			switch row.storeChange {
+			case "", "untyped", "owner", "accounts", "no-accounts", "type", "resource", "creation", "no-creation", "versions", "history", "value":
+			default:
+				t.Fatalf("unrecognized store fixture: %q", row.storeChange)
 			}
 			if row.storeChange == "untyped" {
 				refuseValueReads(t)
@@ -416,9 +434,6 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 								fake.Mu.Unlock()
 							}
 						}
-					case "":
-					default:
-						t.Errorf("unrecognized store fixture: %q", row.storeChange)
 					}
 				})
 			}
@@ -439,6 +454,12 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 			if row.wantWrites > 0 && row.wantExit != 0 && !strings.Contains(stderr, "stands") {
 				t.Errorf("stderr = %q; want to say that the write stands", stderr)
 			}
+			if row.brokerChange == "type" && strings.Contains(stderr, "no confirmed version") {
+				t.Errorf("a wrong broker type got two diagnostics: %q", stderr)
+			}
+			if row.jsonReceipt && row.wantExit != 0 && stdout != "" {
+				t.Errorf("a failed confirmation printed a receipt: %q", stdout)
+			}
 			if row.wantExit == 0 {
 				if row.jsonReceipt {
 					var receipt map[string]string
@@ -446,8 +467,14 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 						receipt["version"] != row.confirmedVersion || receipt["broker_version"] != row.confirmedVersion {
 						t.Errorf("set stdout = %q (%v); want both versions in one JSON object", stdout, err)
 					}
-				} else if !slices.Contains(strings.Split(stdout, "\n"), "broker version: "+row.confirmedVersion) {
-					t.Errorf("set stdout = %q; want the version the broker answered", stdout)
+				} else {
+					wantVersion := row.confirmedVersion
+					if row.hideBrokerWords {
+						wantVersion = cipheraddr.WordsNotPrinted
+					}
+					if !slices.Contains(strings.Split(stdout, "\n"), "broker version: "+wantVersion) {
+						t.Errorf("set stdout = %q; want a broker version line with %q", stdout, wantVersion)
+					}
 				}
 			}
 		})

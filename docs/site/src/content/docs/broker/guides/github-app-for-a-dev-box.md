@@ -86,21 +86,36 @@ Run the script with `--help` for the options supported by that checkout.
 ### Write the key with `agent-secrets`
 
 Sign in to the broker and to the secret store as the owner of the secret.
+On Google Cloud, clear the credential settings that can override your own `gcloud` configuration.
+Select your own configuration and sign in to it before running `secret show` or `secret set`.
+
+```sh
+unset CLOUDSDK_AUTH_ACCESS_TOKEN GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_CORE_ACCOUNT
+export CLOUDSDK_ACTIVE_CONFIG_NAME='<your gcloud configuration>'
+gcloud auth login '<your email>' --configuration "$CLOUDSDK_ACTIVE_CONFIG_NAME"
+```
+
+Check the account in the first line the command prints.
+See [Before you start](/legion/broker/guides/manage-a-secret/#before-you-start) for the full credential order.
+
 Use `agent-secrets secret show NAME` to check the secret's `type` and `github_owners`.
 An administrator must configure the secret with type `github-app` and the accounts that installed the App before you write.
 An untyped secret can release the private key itself.
+Do not set the private key until the broker uses the new tags.
+If the secret was just retagged, check [what the broker answers after a write](/legion/broker/guides/manage-a-secret/#what-the-broker-answers-after-a-write).
 
 From a session permitted to use the App's profile, send the App ID and the contents of its `.pem` file as JSON.
 Replace `NAME`, `APP_ID` and `app.pem` with the secret name, App ID and local file path.
-The example uses Google Secret Manager and requires a broker that supports version confirmation.
+The example uses Google Secret Manager and requires both an `agent-secrets` release and a broker that support version confirmation.
 
 ```sh
 python3 -c 'import json, pathlib, sys; print(json.dumps({"app_id": sys.argv[1], "private_key": pathlib.Path(sys.argv[2]).read_text()}))' APP_ID app.pem |
   agent-secrets secret set NAME --confirm-version
 ```
 
-Delete the local PEM file after the command exits successfully with the two version lines matching.
-On a different store, omit `--confirm-version` and check that the signed reread reports the `github-app` type before deleting the local file.
+With `--confirm-version`, delete the local PEM file after the command exits successfully and the two version lines match.
+On a different store, or until your client and broker both support version confirmation, omit `--confirm-version`.
+Delete the local file after the write succeeds and the signed reread reports the `github-app` type.
 If the write stands but the broker could not confirm it, keep the file and [ask the broker again without writing another version](/legion/broker/guides/manage-a-secret/#confirm-a-secret-version).
 After using a personal Google sign-in on a development box or VM, remove it with `gcloud auth revoke '<your email>'`.
 

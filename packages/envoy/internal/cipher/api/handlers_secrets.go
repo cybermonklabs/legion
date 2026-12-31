@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 )
 
 // settingsResponse is GET /v1/settings's answer: the store the agent secrets live in, its prefix
@@ -282,9 +283,17 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	if lk.Served {
 		resp.Type = lk.Secret.Type()
 		if r.URL.Query().Get("confirm_version") == "true" && s.deps.Machine != nil {
-			resp.Version = s.deps.Policy.ConfirmedVersion(r.Context(), name, lk, func(set *policy.Set, names []string) bool {
+			version, err := s.deps.Policy.ConfirmedVersion(r.Context(), name, lk, func(set *policy.Set, names []string) (bool, error) {
 				return s.deps.Machine.MayConfirmSecretVersion(r.Context(), who.enrollment, set, names)
 			})
+			if err != nil {
+				var membership *projectaccess.MemberKindUncheckable
+				if errors.As(err, &membership) {
+					err = fmt.Errorf("check membership of %s: %w", membership.Person, membership.Err)
+				}
+				slog.WarnContext(r.Context(), "broker: confirm secret version failed", "name", name, "error", err)
+			}
+			resp.Version = version
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)

@@ -2758,7 +2758,9 @@ Rotate the keys in the broker's `github-app` secrets, not on the daemon's machin
 1. In each GitHub App's settings, generate a new private key and leave the old key active.
 
 2. Update the matching broker secret, `LEGION_IMPLEMENT_APP` or `LEGION_REVIEW_APP`, using [Write the key with `agent-secrets`](site/src/content/docs/broker/guides/github-app-for-a-dev-box.md#write-the-key-with-agent-secrets).
-   Send the App ID and private key as JSON, using `--confirm-version` on Google Secret Manager.
+   Send the App ID and private key as JSON.
+   On Google Secret Manager, use `--confirm-version` with a client and broker that support it.
+   The session must be allowed to get the secret or its profile automatically, or act for someone who can approve that session's request while broker sign-in is on.
    Keep the secret's `github-app` type and its GitHub owners.
 
 3. Open a registered shell of your own (`agent-secrets register --wait 10 --exec -- sh`; the daemon's session cannot be entered from another terminal), then run each role's `token_command` from [the App section](#the-legion-implementer-and-legion-reviewer-apps) there, with `LEGION_GITHUB_OWNER`, `LEGION_GITHUB_READ_ONLY` and `LEGION_GITHUB_ROLE` unset, and confirm it prints the installations' tokens (`LEGION_REVIEW_APP` waits for a person's approval).

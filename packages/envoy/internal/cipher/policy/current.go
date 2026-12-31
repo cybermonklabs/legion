@@ -918,10 +918,10 @@ func (c *Current) VersionReadback() bool {
 }
 
 // ConfirmedVersion returns the fresh version of a served secret when the caller may use it.
-func (c *Current) ConfirmedVersion(ctx context.Context, name string, lk Lookup, mayUse func(*Set, []string) bool) string {
+func (c *Current) ConfirmedVersion(ctx context.Context, name string, lk Lookup, mayUse func(*Set, []string) (bool, error)) (string, error) {
 	reader, ok := c.loader.Store.(secretstore.VersionedReader)
 	if !ok || !lk.Served || lk.version == "" {
-		return ""
+		return "", nil
 	}
 	set := c.Get()
 	names := []string{name}
@@ -934,34 +934,38 @@ func (c *Current) ConfirmedVersion(ctx context.Context, name string, lk Lookup, 
 			candidates = append(candidates, candidate)
 		}
 	}
-	if len(candidates) == 0 || !mayUse(set, candidates) {
-		return ""
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	allowed, err := mayUse(set, candidates)
+	if err != nil || !allowed {
+		return "", err
 	}
 	version := lk.readVersion
 	if version == "" {
 		_, source, _, err := ParseTypeSource(lk.Secret.Source)
 		if err != nil {
-			return ""
+			return "", err
 		}
 		c.loader.StoreReads.Inc(readValue)
 		_, version, err = reader.ReadVersion(ctx, source, lk.version, secretstore.ReadOptions{})
 		if err != nil {
-			return ""
+			return "", err
 		}
 	}
-	if c.lock(ctx) != nil {
-		return ""
+	if err := c.lock(ctx); err != nil {
+		return "", err
 	}
 	defer c.unlock()
 	if c.Get() != set {
-		return ""
+		return "", nil
 	}
 	stored, _ := rereadSource(set.profiles, name)
 	state := c.values[stored]
 	if state == nil || state.refused || state.decoded != state.listed || state.decoded.version != lk.version {
-		return ""
+		return "", nil
 	}
-	return version
+	return version, nil
 }
 
 // RefreshUnserved is RefreshOne for a name a session asked for that the live policy does not

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,13 +17,17 @@ import (
 
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
@@ -30,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -261,6 +267,23 @@ func TestSignedRereadConfirmsOnlyTheValidatedSecretManagerVersion(t *testing.T) 
 	if reads != 1 {
 		t.Errorf("confirmation of a newly validated version made %d payload reads; want 1", reads)
 	}
+	before := ts.deps.Policy.Get()
+	updateOwner := func(ctx context.Context) {
+		fake.Mu.Lock()
+		fake.Secrets[id].Secret.Annotations[policy.TagOwner] = "other@example.com"
+		fake.Mu.Unlock()
+		if lk, err := ts.deps.Policy.RefreshOne(ctx, "APP_KEY"); err != nil || !lk.Served {
+			t.Errorf("changing the owner must keep the version served: %+v, %v", lk, err)
+		}
+	}
+	store.afterRead.Store(&updateOwner)
+	status, body = ts.session(t, ownerKey, owner, http.MethodPost, profilePath+"?confirm_version=true", nil)
+	if store.afterRead.Load() != nil || ts.deps.Policy.Get() == before {
+		t.Fatal("the fixture did not publish new policy after the payload read")
+	}
+	if status != http.StatusOK || !decode[wireReread](t, body).Served || strings.Contains(string(body), `"version"`) {
+		t.Errorf("policy changed during confirmation: got %d %s; want 200 served without a version", status, body)
+	}
 	reread(t, false, true, http.StatusAccepted, "")
 	if err := ts.deps.Detached.Wait(t.Context()); err != nil {
 		t.Fatal(err)
@@ -269,7 +292,163 @@ func TestSignedRereadConfirmsOnlyTheValidatedSecretManagerVersion(t *testing.T) 
 
 type staleVersionListing struct {
 	gcp.Store
-	version atomic.Value
+	version   atomic.Value
+	afterRead atomic.Pointer[func(context.Context)]
+}
+
+func (s *staleVersionListing) ReadVersion(ctx context.Context, id, version string, opts secretstore.ReadOptions) (string, string, error) {
+	value, resource, err := s.Store.ReadVersion(ctx, id, version, opts)
+	if after := s.afterRead.Swap(nil); err == nil && after != nil {
+		(*after)(ctx)
+	}
+	return value, resource, err
+}
+
+func TestSignedRereadVersionFollowsReleasePolicy(t *testing.T) {
+	t.Parallel()
+	const group = "approvers@example.com"
+	for _, row := range []struct {
+		name, owner, tier, secretType string
+		signInOff, withheld, allowed  bool
+	}{
+		{name: "owner", owner: testApprover, tier: policy.TierHuman, allowed: true},
+		{name: "other approver", owner: "other@example.com", tier: policy.TierHuman},
+		{name: "shared", owner: policy.OwnerShared, tier: policy.TierHuman, allowed: true},
+		{name: "group member", owner: "group:" + group, tier: policy.TierHuman, allowed: true},
+		{name: "group outsider", owner: "group:other@example.com", tier: policy.TierHuman},
+		{name: "withheld owner", owner: testApprover, tier: policy.TierAgent, withheld: true},
+		{name: "human owner with sign-in off", owner: testApprover, tier: policy.TierHuman, signInOff: true},
+		{name: "automatic with sign-in off", owner: testApprover, tier: policy.TierAgent, signInOff: true, allowed: true},
+		{name: "configured Azure login automatic grant", owner: testApprover, tier: policy.TierAgent, secretType: policy.TypeAzureLogin},
+		{name: "configured Azure login human approval", owner: testApprover, tier: policy.TierHuman, secretType: policy.TypeAzureLogin, allowed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			st := row.secretType
+			if st == "" {
+				st = policy.TypeGoogleLogin
+			}
+			directory := groupstest.New()
+			directory.Set(group, testApprover)
+			ts, _ := newVersionConfirmationServer(t, row.owner, row.tier, st, func(loader *policy.Loader) {
+				loader.Groups = directory
+			}, func(d *api.Deps) {
+				d.Machine.SignInOff = row.signInOff
+				d.Machine.AzureLoginSecret = "VERSION_KEY"
+			})
+			id, key := ts.newSessionEnrollment(t, uuid.NewString(), testApprover)
+			if row.withheld {
+				if _, err := ts.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,'VERSION_KEY')`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := "/v1/secrets/VERSION_KEY/reread"
+			status, ordinary := ts.session(t, key, id, http.MethodPost, path, nil)
+			if status != http.StatusOK || !decode[wireReread](t, ordinary).Served {
+				t.Fatalf("ordinary reread = %d %s; want 200 served", status, ordinary)
+			}
+			status, body := ts.session(t, key, id, http.MethodPost, path+"?confirm_version=true", nil)
+			if !row.allowed {
+				if status != http.StatusOK || string(body) != string(ordinary) {
+					t.Errorf("confirmation = %d %s; want ordinary reread %s", status, body, ordinary)
+				}
+			} else if status != http.StatusOK || decode[map[string]any](t, body)["version"] != confirmationFixtureID+"/versions/1" {
+				t.Errorf("confirmation = %d %s; want version 1", status, body)
+			}
+		})
+	}
+}
+
+const confirmationFixturePrefix = "projects/000000000000/secrets/agent-secrets-"
+const confirmationFixtureID = confirmationFixturePrefix + "version-key"
+
+func newVersionConfirmationServer(t *testing.T, owner, tier, secretType string, loaderOptions func(*policy.Loader), depsOptions func(*api.Deps)) (*testServer, *gcptest.FakeSecretManager) {
+	t.Helper()
+	fake := gcptest.NewFake(map[string]gcptest.Stored{confirmationFixtureID: {
+		Annotations:    map[string]string{policy.TagOwner: owner, policy.TagTier: tier, policy.TagType: secretType},
+		ReplicationKey: gcpKeyName, VersionKey: gcpKeyName, State: secretmanagerpb.SecretVersion_ENABLED,
+		Value: []byte(policytest.TypeValue(secretType)),
+	}})
+	ts := newBrokerTestServer(t, "", clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t),
+		func(loader *policy.Loader) {
+			loader.Store = gcp.New(gcptest.Start(t, fake), gcpKeyName)
+			loader.Configuration.Prefix = confirmationFixturePrefix
+			if loaderOptions != nil {
+				loaderOptions(loader)
+			}
+		}, func(d *api.Deps) {
+			d.RereadOverallLimit = &rereadsFreely
+			depsOptions(d)
+		})
+	return ts, fake
+}
+
+// Not parallel: this test records the process's default logger.
+func TestSignedRereadLogsConfirmationReadFailures(t *testing.T) {
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	stand := projectaccesstest.NewServer(t, nil, map[string]string{testApprover: projectaccess.MemberFull})
+	access := &projectaccesstest.Swappable{}
+	access.Serve(stand)
+	ts, fake := newVersionConfirmationServer(t, testApprover, policy.TierAgent, policy.TypeGoogleLogin, nil,
+		func(d *api.Deps) { d.Machine.Projects = access })
+	id, key := ts.newSessionEnrollment(t, uuid.NewString(), testApprover)
+	const path = "/v1/secrets/VERSION_KEY/reread"
+	status, ordinary := ts.session(t, key, id, http.MethodPost, path, nil)
+	if status != http.StatusOK || !decode[wireReread](t, ordinary).Served {
+		t.Fatalf("ordinary reread = %d %s; want 200 served", status, ordinary)
+	}
+	confirm := func(t *testing.T, wantVersion bool) {
+		t.Helper()
+		status, body := ts.session(t, key, id, http.MethodPost, path+"?confirm_version=true", nil)
+		if wantVersion {
+			if status != http.StatusOK || decode[map[string]any](t, body)["version"] != confirmationFixtureID+"/versions/1" {
+				t.Fatalf("confirmation = %d %s; want version 1", status, body)
+			}
+		} else if status != http.StatusOK || string(body) != string(ordinary) {
+			t.Errorf("confirmation = %d %s; want ordinary reread %s", status, body, ordinary)
+		}
+	}
+	confirm(t, true)
+	warned := func(t *testing.T, marker string) {
+		t.Helper()
+		for _, log := range capture.Records() {
+			if log.Level == slog.LevelWarn && log.Message == "broker: confirm secret version failed" {
+				var detail string
+				log.Attrs(func(attr slog.Attr) bool {
+					if attr.Key == "error" {
+						detail = attr.Value.String()
+					}
+					return true
+				})
+				if strings.Contains(detail, marker) {
+					return
+				}
+			}
+		}
+		t.Errorf("missing confirmation WARN containing %q", marker)
+	}
+	t.Run("membership", func(t *testing.T) {
+		down := downDispatch(t)
+		access.Serve(down)
+		confirm(t, false)
+		if down.Calls() == 0 {
+			t.Fatal("the failing membership service was never asked")
+		}
+		warned(t, "503")
+		access.Serve(stand)
+		confirm(t, true)
+	})
+	t.Run("store", func(t *testing.T) {
+		fake.Mu.Lock()
+		fake.RefuseMethods = map[string]codes.Code{"AccessSecretVersion": codes.PermissionDenied}
+		fake.Mu.Unlock()
+		confirm(t, false)
+		warned(t, "PermissionDenied")
+		fake.Mu.Lock()
+		fake.RefuseMethods = nil
+		fake.Mu.Unlock()
+		confirm(t, true)
+	})
 }
 
 func (s *staleVersionListing) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
