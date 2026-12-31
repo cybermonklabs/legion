@@ -66,6 +66,7 @@ import {
   markGone,
   runIsGone,
   type KeptRun as StoredRun,
+  seeEnd,
   stopOwed,
   subscribeKeptRuns,
   takeBarDraft,
@@ -810,6 +811,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   };
   const undoOpen = undoOpenOf(live);
   const settled = run !== undefined && runEnded(run.state);
+  const endedId = settled ? run.id : undefined;
+  useEffect(() => {
+    if (endedId !== undefined) seeEnd(endedId);
+  }, [endedId]);
   const toBox = () => input.inputRef.current?.focus();
   const note = (card: Card, change: (now: TurnFacts) => TurnFacts) => {
     card.facts = change(card.facts);
