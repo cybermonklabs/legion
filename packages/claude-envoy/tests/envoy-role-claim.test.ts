@@ -12,6 +12,7 @@ import type {
 } from "../src/channel-topics"
 import { type ChannelSession, startChannelSession } from "../src/envoy-channel-server"
 import {
+  askedRoleFile,
   readPersistedRole,
   roleStateFile,
   SessionIdentity,
@@ -204,6 +205,43 @@ test.each([
   },
 )
 
+test("a role granted just before a kill replaces the older role of the session once the listener answers", async () => {
+  const stateDirectory = scratchState()
+  const killed = { session_id: "ses_current", client_instance_id: INSTANCE }
+  const held = roleStateFile(stateDirectory, "ses_current")
+  await writePersistedRole(held, { ...killed, role: "architect" })
+  const asked = askedRoleFile(stateDirectory, "ses_current")
+  await writePersistedRole(asked, { ...killed, role: "reviewer" })
+  const claimedRoles: string[] = []
+  let heartbeats = 0
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      client: recordingClient([], {
+        setRole: async ({ role }) => {
+          claimedRoles.push(role)
+          if (claimedRoles.length === 2) throw new Error("the listener did not answer")
+          return { claimed: true, interest: noInterest(), warnings: [] }
+        },
+        getRole: async (role) => {
+          heartbeats += 1
+          return { role, holder: "ses_current", last_seen: 1, state: "live" }
+        },
+      }),
+      heartbeatMs: 25,
+      clientInstanceID: SUCCESSOR,
+    }),
+  )
+
+  try {
+    await waitFor(async () => heartbeats >= 3, "three heartbeats of the next process")
+    expect(claimedRoles.filter((role) => role === "reviewer")).toHaveLength(2)
+    expect(await readPersistedRole(held)).toMatchObject({ role: "reviewer" })
+    expect(await readPersistedRole(asked)).toBeUndefined()
+  } finally {
+    await session.shutdown()
+  }
+})
+
 test("a role that the listener refused is not claimed by the next process", async () => {
   const stateDirectory = scratchState()
   const first = await claimingSession(stateDirectory, INSTANCE)
@@ -259,7 +297,10 @@ test("the record a remembered role writes names this process, so another one tel
 
 const OTHER_INSTANCE = "f0e1d2c3b4a596876543210fedcba987"
 
-test("a record another process wrote is left where it is while this process holds a role", async () => {
+test.each([
+  ["role record of another process", roleStateFile],
+  ["role note of another process", askedRoleFile],
+] as const)("a %s is left where it is while this process holds a role", async (_, recordFile) => {
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_old", "/tmp")
   const handoff = sessionHandoffFile(stateDirectory, 786)
@@ -291,7 +332,7 @@ test("a record another process wrote is left where it is while this process hold
       role: "architect",
       client_instance_id: OTHER_INSTANCE,
     }
-    await writePersistedRole(roleStateFile(stateDirectory, "ses_old"), otherRecord)
+    await writePersistedRole(recordFile(stateDirectory, "ses_old"), otherRecord)
 
     await writeSessionHandoff(handoff, "ses_new")
     await waitFor(
@@ -300,7 +341,7 @@ test("a record another process wrote is left where it is while this process hold
     )
 
     expect(claimedRoles).not.toContain("architect")
-    expect(await readPersistedRole(roleStateFile(stateDirectory, "ses_old"))).toEqual(otherRecord)
+    expect(await readPersistedRole(recordFile(stateDirectory, "ses_old"))).toEqual(otherRecord)
   } finally {
     await session.shutdown()
   }

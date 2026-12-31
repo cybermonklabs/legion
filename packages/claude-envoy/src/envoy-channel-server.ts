@@ -4080,11 +4080,18 @@ function installRoleRecord(
     await rm(file, { force: true })
   }
 
-  const claimAskedRole = async (askedBy: string): Promise<"settled" | "pending"> => {
+  const claimAskedRole = async (
+    askedBy: string,
+    holdsRole: boolean,
+  ): Promise<"settled" | "pending"> => {
     const file = askedRoleFile(options.stateDirectory, askedBy)
     const asked = await readPersistedRole(file)
     if (vars.shuttingDown) return "pending"
-    if (asked === undefined || asked.client_instance_id === options.clientInstanceID) {
+    if (
+      asked === undefined ||
+      asked.client_instance_id === options.clientInstanceID ||
+      !mayActOnRoleRecord(asked.client_instance_id, options.clientInstanceID, holdsRole)
+    ) {
       return "settled"
     }
     const { role } = asked
@@ -4114,10 +4121,19 @@ function installRoleRecord(
     return "settled"
   }
 
+  let restoredRole: string | undefined
   const restoreRole = async (previousSessionID: string): Promise<"settled" | "pending"> => {
-    const held = await restoreHeldRole(previousSessionID)
-    const asked = await claimAskedRole(previousSessionID)
-    return held === "pending" ? held : asked
+    const holdsRole = vars.heldRole !== undefined && vars.heldRole !== restoredRole
+    let held: "settled" | "pending"
+    try {
+      held = await restoreHeldRole(previousSessionID)
+    } finally {
+      restoredRole = holdsRole ? undefined : vars.heldRole
+    }
+    const asked = await claimAskedRole(previousSessionID, holdsRole)
+    if (held === "pending" || asked === "pending") return "pending"
+    restoredRole = undefined
+    return "settled"
   }
 
   const restoreHeldRole = async (previousSessionID: string): Promise<"settled" | "pending"> => {
