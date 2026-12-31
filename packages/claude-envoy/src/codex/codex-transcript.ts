@@ -1061,11 +1061,11 @@ function lineEvents(
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
         const clientId = text(item["client_id"])
-        const queued = deliveries.queued(words, clientId)
-        if (queued !== undefined) return [queuedEvent(queued, words, item["content"], itemId, at)]
         if (clientId !== undefined && deliveries.reminded(clientId)) {
           return [{ at, content: words, id: itemId, kind: "event", origin: "Legion" }]
         }
+        const queued = deliveries.queued(words, clientId)
+        if (queued !== undefined) return [queuedEvent(queued, words, item["content"], itemId, at)]
         const queuedAt = clientId === undefined ? undefined : uuidV7Time(clientId)
         if (queuedAt !== undefined && !deliveries.followed(queuedAt)) {
           const origin = QUEUED_SENDER_NOT_RECORDED

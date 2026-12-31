@@ -993,6 +993,21 @@ describe("the sender of a row this plugin delivered", () => {
     expect(sendersOf(inboxDeliveries(inbox), reminder)).toEqual([person])
   })
 
+  test("a reminder takes no delivery record that an older plugin kept for the same words with no id; the delivered line keeps it", () => {
+    const inbox = inboxes()
+    recordQueued(
+      inbox,
+      "Ship it.",
+      { content: "Ship it.", dispatchMessageId: "earlier-send" },
+      QUEUED_AT,
+    )
+    const reminder = queueClientId(QUEUED_AT + 40)
+    const delivered = queueClientId(QUEUED_AT + 41)
+    const read = () => inboxDeliveries(inbox, (clientId) => clientId === reminder)
+    expect(sendersOf(read(), reminder, delivered)).toEqual(["Legion", ["user", true]])
+    expect(sendersOf(read(), delivered, reminder)).toEqual([["user", true], "Legion"])
+  })
+
   test("a record of following that a stopped process left open, or that cannot be read, names no person", () => {
     const inbox = inboxes()
     mkdirSync(join(inbox, "following"), { recursive: true })
