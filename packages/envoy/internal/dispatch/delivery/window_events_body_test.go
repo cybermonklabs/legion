@@ -173,9 +173,9 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
-// A deletion of a branch sent as a marker moves its base at the push time its envelope's fields
-// carry. Where those fields carry the push's force flag, the move is known; without it, the move
-// is one the window cannot judge. A tag's push marks no base.
+// A deletion of a branch sent as a marker moves its base as a confirmed rewrite at the push time
+// its envelope's fields carry, whether or not those fields carry the push's force flag: a push
+// that deletes the branch confirms the rewrite by itself. A tag's push marks no base.
 func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testing.T) {
 	t.Parallel()
 	const pushedAt = 1788433500
@@ -184,7 +184,7 @@ func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testin
 		keepFlag                       bool
 	}{
 		{"a branch deleted with its force flag", "refs/heads/release", "4", "0", "release uncertain=false at the push time=true", true},
-		{"a branch deleted without a force flag", "refs/heads/release", "4", "0", "release uncertain=true at the push time=true", false},
+		{"a branch deleted without a force flag", "refs/heads/release", "4", "0", "release uncertain=false at the push time=true", false},
 		{"a tag deleted", "refs/tags/release", "4", "0", "", true},
 		{"a tag made", "refs/tags/release", "0", "5", "", true},
 	} {
