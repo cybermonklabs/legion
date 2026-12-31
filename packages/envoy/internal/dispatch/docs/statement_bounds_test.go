@@ -663,6 +663,8 @@ func waitingOn(take advisorystore.Take) string {
 	return "%" + sentStatement(take) + "%"
 }
 
+var documentRoomTransactionLockWait = waitingOn(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))
+
 type lockWaitBounds struct {
 	lock string
 	mu   sync.Mutex
