@@ -59,11 +59,14 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 
 The line of a `POST` to a document's `edits` route also has these fields:
 
-- `edit_queue_wait_ms`: the wait of an edit with operations or a `precondition` for its turn among the other such edits of its document in this process, without the load that follows.
+- `edit_queue_wait_ms`: its wait for its turn among the writes to the document's issue in this process, or to the document where it has no issue, before and after its load and without the load.
 
-- `edit_lock_wait_ms`: its wait for the lock that all writes to the document's issue share, or all writes to the document where it has no issue, from the request for the lock to the database's answer.
+- `edit_lock_wait_ms`: the time in which it opened its transaction once it had its turn.
+  In it the edit gets a database connection, takes the lock that all writes to the document's issue share, or all writes to the document where it has no issue, and makes its first checks under that lock.
+  It is long when another Dispatch process has the lock.
+  A try that found the lock busy, after which the edit waited for its turn again, is not in it.
 
-- `edit_lock_held_ms`: the time from that answer to the end of its commit or its rollback, with its waits for any further locks.
+- `edit_lock_held_ms`: the time from then to the end of its commit or its rollback, with its waits for any further locks.
   The database can release the lock earlier when it aborts the transaction.
 
 - `edit_load_ms`: its loads of the document from the database, whole or only the updates that a copy in memory lacks, with decoding and construction of the copy that the edit changes, including a check or copy of a document already in memory during the load.
@@ -75,10 +78,11 @@ The line of a `POST` to a document's `edits` route also has these fields:
 
 - `edit_document_open`: whether this process had the document open when the edit first read it, including prevalidation.
 
-- `edit_history_bytes`: the size of the document's stored history, read before the edit waits for the lock.
+- `edit_history_bytes`: the size of the document's stored history, read before the edit waits for its turn.
   A write that commits during that wait is not in it.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
+An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
 `edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.
 An edit of an open document usually loads nothing.
 A true `edit_document_open` beside an `edit_load_ms` means that a later read needed the stored history: the open copy was behind the database, or it closed in between.

@@ -27,7 +27,11 @@ export function useNodeLine(
       | "outline-crumb"
       | "plan-task-line";
   }
-): { line: string | undefined; reads: ReactNode } {
+): {
+  line: string | undefined;
+  // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
+  reads: ReactNode;
+} {
   const { id, source, text: stored, tree, type } = node;
   const reading = useMemo(
     () => lineReading({ id, text: stored, tree, type }),

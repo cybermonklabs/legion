@@ -1,10 +1,10 @@
 kind: Added
 body: |-
-  The request line of a document edit shows where the edit's time went: the wait of an edit with a
-  `precondition` behind the other such edits of the document, its wait for the lock of the document's
-  issue and how long it held it, its load of the document, its wait for the Dispatch process that owns
-  the document, whether the document was open in this process, and the size of its stored history. A
-  server's first log line, `dispatch: starting`, names the processor of its machine.
+  The request line of a document edit shows where the edit's time went: its wait behind the other
+  writes to the document's issue in its process, its wait for the lock of that issue and how long it
+  held it, its load of the document, its wait for the Dispatch process that owns the document, whether
+  the document was open in this process, and the size of its stored history. A server's first log line,
+  `dispatch: starting`, names the processor of its machine.
 time: 2026-12-28T20:15:00Z
 custom:
   Issue: INFRA-7364

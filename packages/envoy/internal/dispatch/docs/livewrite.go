@@ -690,7 +690,6 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	}
 	err = s.whileRoomLoads(ctx, artifactID, func() error {
 		return s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-			// The open document can close before Apply reads it, and then Apply loads another.
 			if doc != open {
 				loaded()
 			}

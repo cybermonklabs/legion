@@ -8,8 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
@@ -120,17 +118,13 @@ func LockOwners(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 }
 
 func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners []Owner, read *guardedRead) error {
-	if turn := openingTurn(tx); turn != nil {
+	if turn := openingTurn(tx); turn != nil && len(owners) > 0 {
 		return turn.take(ctx, tx, ownerTurnLocks(owners), level.mode, read)
 	}
 	watchLocks(tx, owners)
 	keys := lockKeys(owners)
 	batch := &LockBatch{}
-	answered := accesslog.EditOf(ctx).AwaitLock()
-	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys).Exec(func(pgconn.CommandTag) error {
-		answered(true)
-		return nil
-	})
+	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys).Exec(func(pgconn.CommandTag) error { return nil })
 	readStarted := false
 	var readErr error
 	if read != nil {
@@ -144,8 +138,6 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 		})
 	}
 	if err := SendBatch(ctx, tx, batch); err != nil {
-		// A batch that fails before the lock's own reply runs no callback.
-		answered(false)
 		if !readStarted {
 			return level.failed(owners, err)
 		}

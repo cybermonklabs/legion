@@ -53,15 +53,18 @@ func EditOf(ctx context.Context) Edit {
 	return Edit{rec: rec}
 }
 
-// AwaitTurn records that the edit starts to wait for its turn among the edits of its document now,
-// for edit_queue_wait_ms. The caller calls answered once the edit has its turn or gave up.
+// AwaitTurn records that the edit starts to wait for its turn among the writes of its document's
+// owner now, for edit_queue_wait_ms. The caller calls answered once the wait ends, and a second wait
+// adds to the first. An edit that never waits needs one call that measures nothing.
 func (e Edit) AwaitTurn() (answered func()) {
 	return e.timed(func(facts *editFacts) **time.Duration { return &facts.queueWait })
 }
 
-// AwaitLock records that the edit asks for its document owner's lock now, for edit_lock_wait_ms.
-// The caller calls answered at the lock batch's reply boundary with whether it granted the lock.
-// Only the first lock counts; waits for other locks after it are part of edit_lock_held_ms.
+// AwaitLock records that the edit starts to open its transaction now, for edit_lock_wait_ms. The
+// caller calls answered once the transaction has the lock of the document's owner and passed its first
+// checks, or ended before that, with which of the two. A caller that tries again leaves out the
+// answer of the try that failed, since only the first answer counts. Waits for other locks after it
+// are part of edit_lock_held_ms.
 func (e Edit) AwaitLock() (answered func(granted bool)) {
 	if e.rec == nil {
 		return func(bool) {}
