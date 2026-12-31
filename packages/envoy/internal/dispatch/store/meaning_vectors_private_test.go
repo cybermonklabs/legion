@@ -80,7 +80,7 @@ func (p partitionedProject) jobs(t *testing.T) {
 	if err := p.db.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.db.BuildMeaningVectorIndexes(t.Context()); err != nil {
+	if _, err := p.db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -356,7 +356,7 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				built, err := db.BuildMeaningVectorIndexes(ctx)
+				built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
 				done <- result{built, err}
 			}()
 			testwait.Until(t, "the build of the first graph to wait for a writer of its partition", func() (bool, bool) {
@@ -381,7 +381,15 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := testwait.Receive(t, "the pass that builds the graphs", done)
-			if want := []string{"meaning_vectors_p_labl_hnsw", building.partition + "_hnsw", public.partition + "_hnsw"}; got.err != nil || !slices.Equal(got.built, want) {
+			var want []string
+			for _, kind := range MeaningGraphKinds {
+				want = append(want, MeaningGraphName("meaning_vectors_p_labl", kind.Key))
+			}
+			want = append(want, MeaningGraphName(building.partition, MeaningGraphKinds[0].Key))
+			for _, kind := range MeaningGraphKinds {
+				want = append(want, MeaningGraphName(public.partition, kind.Key))
+			}
+			if got.err != nil || !slices.Equal(got.built, want) {
 				t.Errorf("the pass built %q (%v), want %q", got.built, got.err, want)
 			}
 

@@ -3,30 +3,38 @@ import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
+import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
-import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
+import {
+  type CodexInboxItem,
+  codexInboxDirectory,
+  inboxContext,
+  putInbox,
+  takenBy,
+} from "../src/codex/codex-inbox"
 import {
   type CodexSessionRecord,
   codexSessionRecordFile,
   readCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { transcriptReader } from "../src/codex/codex-transcript"
-import { readTakenMessages, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
-import { userTurnStateFile } from "../src/user-turn-state"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
+import { type CodexTranscriptEvent, transcriptReader } from "../src/codex/codex-transcript"
+import { readForkedFrom, readSessionHandoff } from "../src/session-identity"
+import { recordedTakes } from "./codex-recorded-takes"
 import { buildPlugin } from "./plugin-build"
 import {
   type Cleanup,
   exerciseRealTakeRetention,
   expectReference,
   fileContaining,
-  fileTimes,
   HELD_ROLE,
   heldRelay,
   ISSUE,
@@ -41,9 +49,11 @@ import {
   referenceNats,
   referenceRoutes,
 } from "./real-answers-harness"
-import { recordedTakes } from "./recorded-takes"
 
 const readLine = transcriptReader()
+const takeOf = (event: CodexTranscriptEvent, body: string): boolean =>
+  (event.kind === "user" && event.text.includes(body)) ||
+  (event.kind === "event" && event.content?.includes(body) === true)
 const codex = process.env["LEGION_TEST_CODEX"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = codex === undefined && !onActions
@@ -54,6 +64,8 @@ const binary = (): string => {
 
 const WAIT_MS = 60_000
 const MCP_STARTUP_SEC = WAIT_MS / 2000
+const PASTE_ENDS_MS = 700
+const ENTER_AGAIN_MS = 4_000
 const endOf = (child: Pick<Bun.Subprocess, "exitCode" | "signalCode">) =>
   child.exitCode ?? child.signalCode
 const ENVOY_OFF = "Envoy is off for this session"
@@ -586,6 +598,35 @@ function codexTests(group: "exec" | "terminal"): void {
       })
     }
 
+    async function takesRecorded(
+      session: string,
+      ...messages: readonly { readonly id: string }[]
+    ): Promise<void> {
+      const ids = messages.map(({ id }) => id)
+      await until(`the host records to hold the takes of ${ids.join(", ")}`, async () => {
+        const taken = await recordedTakes(pluginData, session)
+        return ids.every((id) => taken.has(id))
+      })
+    }
+
+    async function completedMessages(session: string): Promise<string[]> {
+      return completeLines(await readFile(codexHostRecordsFile(pluginData, session), "utf8"))
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              readonly kind: string
+              readonly payload: {
+                readonly identity?: { readonly person?: { readonly id: string } }
+              }
+            },
+        )
+        .flatMap(({ kind, payload }) =>
+          kind === "completion" && payload.identity?.person !== undefined
+            ? [payload.identity.person.id]
+            : [],
+        )
+    }
+
     function tool(command: string, id: string): Record<string, unknown>[] {
       return [
         {
@@ -639,7 +680,70 @@ function codexTests(group: "exec" | "terminal"): void {
         const text = await readFile(transcript, "utf8")
         return requests.length > from && text.includes('"task_complete"') ? true : undefined
       })
-      return { child, from, running, transcript }
+      const withScreen = async <T>(wait: Promise<T>): Promise<T> => {
+        const before = Bun.stripANSI(screen).length
+        try {
+          return await wait
+        } catch (cause) {
+          const shown = Bun.stripANSI(screen)
+          throw new Error(
+            `${cause instanceof Error ? cause.message : cause}\nThe terminal showed ${JSON.stringify(shown.slice(Math.max(0, before - 1_500)))}`,
+            { cause },
+          )
+        }
+      }
+      return {
+        child,
+        from,
+        running,
+        screen: () => Bun.stripANSI(screen),
+        terminal,
+        transcript,
+        withScreen,
+      }
+    }
+
+    function typist({
+      running,
+      terminal,
+      withScreen,
+    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal" | "withScreen">) {
+      return async <T>(words: string, what: string, read: () => Promise<T | undefined>) => {
+        terminal.write(words)
+        let enterAt = performance.now() + PASTE_ENDS_MS
+        return withScreen(
+          until(what, async () => {
+            running()
+            const found = await read()
+            if (found === undefined && performance.now() >= enterAt) {
+              terminal.write("\r")
+              enterAt = performance.now() + ENTER_AGAIN_MS
+            }
+            return found
+          }),
+        )
+      }
+    }
+
+    async function forkRollout(source: string, except?: string) {
+      const rollouts = new Bun.Glob("sessions/**/rollout-*.jsonl")
+      for await (const path of rollouts.scan({ absolute: true, cwd: codexHome })) {
+        const [first] = completeLines(await readFile(path, "utf8"))
+        if (first === undefined) continue
+        const { payload } = JSON.parse(first) as { readonly payload: Record<string, unknown> }
+        if (payload["forked_from_id"] !== source || payload["thread_source"] === "thread_title")
+          continue
+        if (payload["id"] !== except) return { path, id: String(payload["id"]), payload }
+      }
+      return undefined
+    }
+
+    async function handoffOf(session: string): Promise<string | undefined> {
+      const handoffs = new Bun.Glob("sessions/*/session-id")
+      for await (const file of handoffs.scan({ absolute: true, cwd: pluginData })) {
+        if ((await readSessionHandoff(file)) === session) return file
+      }
+      return undefined
     }
 
     execTest?.(
@@ -672,17 +776,14 @@ function codexTests(group: "exec" | "terminal"): void {
         const cardFrame = relay.hold(card, "steer", recorded?.cardIssue ?? true)
         const firstReply = Promise.withResolvers<Record<string, unknown>[]>()
         const secondReply = Promise.withResolvers<Record<string, unknown>[]>()
+        const lastReply = Promise.withResolvers<Record<string, unknown>[]>()
         cleanup.push(async () => {
           firstReply.resolve(answer({ input: [] }))
           secondReply.resolve(answer({ input: [] }))
+          lastReply.resolve(answer({ input: [] }))
         })
-        let step = 0
-        respond = () =>
-          ++step === 1
-            ? firstReply.promise
-            : step === 2
-              ? secondReply.promise
-              : answer({ input: [] })
+        const replies = [firstReply, secondReply, lastReply]
+        respond = () => replies.shift()?.promise ?? answer({ input: [] })
         const resumed = setup.start("Resume the held-frame reference.", true)
         const record = await resumed.record()
         expect(record.source).toBe("resume")
@@ -694,35 +795,36 @@ function codexTests(group: "exec" | "terminal"): void {
         await sendFrame.release()
         await cardFrame.release()
         const sendName = await waitingItem(setup.session, send.id)
-        firstReply.resolve(tool("echo first-real-tool", "reference-first"))
-        const sendRequest = await until("PostToolUse Send in the next real provider payload", () =>
-          requests
-            .slice(resumed.from + 1)
-            .find((request) =>
-              providerTexts(request).some(
-                (text) =>
-                  text.includes(send.body) &&
-                  text.includes("Messages delivered to this session while it worked"),
-              ),
-            ),
-        )
         const cardName = await waitingItem(setup.session, card.id)
-        secondReply.resolve(tool("echo second-real-tool", "reference-second"))
-        const cardRequest = await until(
-          "PostToolUse issue card in the next real provider payload",
-          () =>
-            requests
-              .slice(resumed.from + 2)
-              .find((request) =>
-                providerTexts(request).some(
-                  (text) =>
-                    text.includes(card.body) &&
-                    text.includes("Messages delivered to this session while it worked"),
-                ),
-              ),
+        firstReply.resolve(tool("echo first-real-tool", "reference-first"))
+        const firstStep = await until(
+          "the provider payload after the first tool call",
+          () => requests[resumed.from + 1],
         )
-        await resumed.end()
         const inbox = codexInboxDirectory(pluginData, setup.session)
+        const taken = await Promise.all(
+          [sendName, cardName].map(
+            async (name) =>
+              JSON.parse(await readFile(join(inbox, "taken", name), "utf8")) as CodexInboxItem,
+          ),
+        )
+        const context = inboxContext(taken)
+        const shown = (request: ModelRequest): string[] =>
+          providerTexts(request).filter(
+            (text) =>
+              !text.includes(SESSION_ANSWERS_MARKER) &&
+              (text.includes(send.body) || text.includes(card.body)),
+          )
+        expect(shown(firstStep)).toEqual([context])
+        await takesRecorded(setup.session, send, card)
+        secondReply.resolve(tool("echo second-real-tool", "reference-second"))
+        const secondStep = await until(
+          "the provider payload after the second tool call",
+          () => requests[resumed.from + 2],
+        )
+        expect(shown(secondStep)).toEqual([context])
+        lastReply.resolve(answer({ input: [] }))
+        await resumed.end()
         expect(await takenBy(inbox, sendName)).toBe("hook")
         expect(await takenBy(inbox, cardName)).toBe("hook")
         await fileContaining(record.transcript_path as string, send.body)
@@ -734,6 +836,8 @@ function codexTests(group: "exec" | "terminal"): void {
         const after = requests[later.from]
         if (after === undefined)
           throw new Error("the later SessionStart produced no provider request")
+        expect(shown(after)).toEqual([context])
+        expect((await completedMessages(setup.session)).sort()).toEqual([send.id, card.id].sort())
         expectReference(
           after,
           items,
@@ -742,7 +846,7 @@ function codexTests(group: "exec" | "terminal"): void {
           { total: setup.routes.total ?? items.length },
         )
         console.log(
-          `Codex same-id ${setup.session}: first SessionStart request ${resumed.from + 1}; Send PostToolUse request ${requests.indexOf(sendRequest) + 1}, taken/${sendName}; issue PostToolUse request ${requests.indexOf(cardRequest) + 1}, taken/${cardName}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+          `Codex same-id ${setup.session}: first SessionStart request ${resumed.from + 1}; Send and issue PostToolUse request ${resumed.from + 2}, taken/${sendName} and taken/${cardName}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
         )
         expectReference(
           reference,
@@ -783,11 +887,13 @@ function codexTests(group: "exec" | "terminal"): void {
           `role:${HELD_ROLE}`,
         )
         const firstReply = Promise.withResolvers<Record<string, unknown>[]>()
+        const lastReply = Promise.withResolvers<Record<string, unknown>[]>()
         cleanup.push(async () => {
           firstReply.resolve(answer({ input: [] }))
+          lastReply.resolve(answer({ input: [] }))
         })
-        let step = 0
-        respond = () => (++step === 1 ? firstReply.promise : answer({ input: [] }))
+        const replies = [firstReply, lastReply]
+        respond = () => replies.shift()?.promise ?? answer({ input: [] })
         const resumed = setup.start("Resume with the role's Send held.", true)
         const record = await resumed.record()
         expect(record.source).toBe("resume")
@@ -812,11 +918,12 @@ function codexTests(group: "exec" | "terminal"): void {
                 ),
               ),
         )
+        await takesRecorded(setup.session, role)
+        lastReply.resolve(answer({ input: [] }))
         await resumed.end()
         const inbox = codexInboxDirectory(pluginData, setup.session)
         expect(await takenBy(inbox, roleName)).toBe("hook")
         await fileContaining(record.transcript_path as string, role.body)
-        expect((await recordedTakes(pluginData, setup.session)).has(role.id)).toBe(true)
         expect(
           setup.routes.requests.filter((request) =>
             request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
@@ -869,23 +976,21 @@ function codexTests(group: "exec" | "terminal"): void {
         setup.routes.register(command)
         const relay = await heldRelay(setup.session, cleanup, natsUrl())
         const held = Promise.withResolvers<Record<string, unknown>[]>()
+        const afterTool = Promise.withResolvers<Record<string, unknown>[]>()
         cleanup.push(async () => {
           held.resolve(answer({ input: [] }))
+          afterTool.resolve(answer({ input: [] }))
         })
-        let replied = false
-        respond = () => {
-          if (!replied) {
-            replied = true
-            return held.promise
-          }
-          return answer({ input: [] })
-        }
+        const replies = [held, afterTool]
+        respond = () => replies.shift()?.promise ?? answer({ input: [] })
         const running = setup.start("Hold the Aside running turn.", true)
         await running.record()
         await until("the running Codex provider payload", () => requests[running.from])
         await relay.hold(aside, "aside").release()
         const name = await waitingItem(setup.session, aside.id)
         held.resolve(tool("echo aside-tool", "aside"))
+        await takesRecorded(setup.session, aside)
+        afterTool.resolve(answer({ input: [] }))
         await running.end()
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), name)).toBe("hook")
         await fileContaining(record.transcript_path as string, aside.body)
@@ -893,7 +998,7 @@ function codexTests(group: "exec" | "terminal"): void {
         cleanup.push(async () => {
           heldAgain.resolve(answer({ input: [] }))
         })
-        replied = false
+        let replied = false
         respond = (body) => {
           if (JSON.stringify(body.input).includes("Hold the side-reply turn.") && !replied) {
             replied = true
@@ -920,6 +1025,7 @@ function codexTests(group: "exec" | "terminal"): void {
               typeof request.body["body"] === "string",
           ),
         )
+        await takesRecorded(setup.session, command, btw)
         heldAgain.resolve(answer({ input: [] }))
         await sideTurn.end()
         respond = undefined
@@ -978,7 +1084,7 @@ function codexTests(group: "exec" | "terminal"): void {
           (await readFile(transcript, "utf8"))
             .split("\n")
             .flatMap((line) => readLine(line))
-            .find((event) => event.kind === "user" && event.text.includes(idle.body)),
+            .find((event) => takeOf(event, idle.body)),
         )
         await relay.hold(swept).release()
         const sweptName = await waitingItem(setup.session, swept.id)
@@ -992,22 +1098,12 @@ function codexTests(group: "exec" | "terminal"): void {
           (await readFile(transcript, "utf8"))
             .split("\n")
             .flatMap((line) => readLine(line))
-            .find((event) => event.kind === "user" && event.text.includes(swept.body)),
+            .find((event) => takeOf(event, swept.body)),
         )
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe(
           "server",
         )
-        await until(
-          "the real transcript follower's durable idle and sweep take records",
-          async () => {
-            const taken = await readTakenMessages(
-              pluginData,
-              setup.session,
-              new Set([idle.id, swept.id]),
-            )
-            return taken.has(idle.id) && taken.has(swept.id) ? true : undefined
-          },
-        )
+        await takesRecorded(setup.session, idle, swept)
         child.kill()
         await child.exited
         respond = undefined
@@ -1030,7 +1126,7 @@ function codexTests(group: "exec" | "terminal"): void {
       "real references: an idle codex --no-daemon terminal whose rollout left its path takes an Envoy message as a new turn",
       async () => {
         const setup = await realSetUp()
-        const { running, transcript } = await terminalSession(setup, [
+        const { running, transcript, withScreen } = await terminalSession(setup, [
           "--no-daemon",
           "-m",
           "standin-model",
@@ -1052,7 +1148,7 @@ function codexTests(group: "exec" | "terminal"): void {
           let sawFirst = false
           for (const line of (await readFile(transcript, "utf8")).split("\n")) {
             for (const event of readLine(line)) {
-              if (event.kind === "user" && event.text.includes(firstBody)) sawFirst = true
+              if (takeOf(event, firstBody)) sawFirst = true
               if (sawFirst && event.kind === "turn-ended") return true
             }
           }
@@ -1064,15 +1160,70 @@ function codexTests(group: "exec" | "terminal"): void {
         const from = requests.length
         const sentAt = performance.now()
         await relay.send(body)
-        const woke = await until("the idle terminal's turn with the Envoy message", () => {
-          running()
-          return requests
-            .slice(from)
-            .find((request) => providerTexts(request).some((text) => text.includes(body)))
-        })
+        const woke = await withScreen(
+          until("the idle terminal's turn with the Envoy message", () => {
+            running()
+            return requests
+              .slice(from)
+              .find((request) => providerTexts(request).some((text) => text.includes(body)))
+          }),
+        )
         console.log(
           `Codex --no-daemon ${setup.session}: after rollout copy and removal, Envoy message reached provider request ${requests.indexOf(woke) + 1} in ${((performance.now() - sentAt) / 1000).toFixed(1)} s`,
         )
+      },
+    )
+
+    terminalTest?.(
+      "a /fork typed in a codex --no-daemon terminal is handed over with the session that its rollout names, and a fork of one only shown there without it",
+      async () => {
+        const setup = await realSetUp()
+        const words = `FORK-SOURCE-${randomUUID()}`
+        const session = await terminalSession(setup, [
+          "--no-daemon",
+          "-c",
+          "check_for_update_on_startup=false",
+          "--dangerously-bypass-hook-trust",
+          "--dangerously-bypass-approvals-and-sandbox",
+          words,
+        ])
+        const type = typist(session)
+        const source = setup.session
+
+        const forked = async (except?: string) => {
+          const shown = session.screen().length
+          return type("/fork", `the rollout of a /fork of ${source}`, async () => {
+            const fork = await forkRollout(source, except)
+            return session.screen().slice(shown).includes("Fork created") ? fork : undefined
+          })
+        }
+        const handedOver = async ({ id, path, payload }: Awaited<ReturnType<typeof forked>>) => {
+          expect(payload["history_base"]).toEqual({
+            thread_id: source,
+            end_ordinal_exclusive: expect.any(Number),
+            end_byte_offset: expect.any(Number),
+          })
+          const file = await type(`FORK-PROMPT-${id}`, `the hook to hand ${id} over`, () =>
+            handoffOf(id),
+          )
+          expect(await processRecord(session.child.pid)).toMatchObject({
+            session_id: id,
+            source: "fork",
+            transcript_path: path,
+          })
+          return readForkedFrom(file, id)
+        }
+
+        const fork = await forked()
+        expect(await handedOver(fork)).toEqual([source])
+
+        const shown = session.screen().length
+        await type(`/resume ${source}`, "the source's own chat on the screen", async () => {
+          const [, ...chats] = session.screen().slice(shown).split("OpenAI Codex")
+          const chat = chats.at(-1)
+          return chat?.includes(words) && !/Thread\s*forked/.test(chat) ? true : undefined
+        })
+        expect(await handedOver(await forked(fork.id))).toEqual([])
       },
     )
 
@@ -1169,9 +1320,7 @@ function codexTests(group: "exec" | "terminal"): void {
         const events = (await readFile(record.transcript_path as string, "utf8"))
           .split("\n")
           .flatMap((line) => readLine(line))
-        expect(
-          events.filter((event) => event.kind === "user" && event.text.includes(send.body)),
-        ).toEqual([])
+        expect(events.filter((event) => takeOf(event, send.body))).toEqual([])
         await running.stop()
         held.resolve(answer({ input: [] }))
         respond = undefined
@@ -1230,15 +1379,25 @@ function codexTests(group: "exec" | "terminal"): void {
         const inboxName = await waitingItem(setup.session, hookMessage.id)
         const releaseAccept = setup.routes.holdAccept(serverMessage.id)
         await relay.hold(serverMessage).release()
-        await until("the MCP writer's accept after its first turns snapshot write", () =>
+        await until("the MCP server's accept, after it recorded the attempt", () =>
           setup.routes.requests.find((request) =>
             request.path.endsWith(`/messages/${serverMessage.id}/deliveries/1/accept`),
           ),
         )
-        const turns = userTurnStateFile(pluginData, setup.session)
-        const serverBegin = fileTimes(turns)
-        const original = JSON.parse(await readFile(turns, "utf8"))
-        expect(original.handled).toContain(`${serverMessage.id}#1`)
+        const kept = async (kind: string, id: string): Promise<number> =>
+          completeLines(
+            await readFile(codexHostRecordsFile(pluginData, setup.session), "utf8"),
+          ).findIndex((line) => {
+            const record = JSON.parse(line) as {
+              readonly kind: string
+              readonly payload: {
+                readonly identity?: { readonly person?: { readonly id: string } }
+              }
+            }
+            return record.kind === kind && record.payload.identity?.person?.id === id
+          })
+        const attempted = await kept("acceptance-attempt", serverMessage.id)
+        expect(attempted).toBeGreaterThan(-1)
         modelReply.resolve(tool("echo actual-concurrent-hook", "concurrent-hook"))
         await until("the real PostToolUse hook's output in the next provider request", () =>
           requests
@@ -1251,18 +1410,14 @@ function codexTests(group: "exec" | "terminal"): void {
               ),
             ),
         )
-        const markers = takenMessagesDirectory(pluginData, setup.session)
-        await until("the actual PostToolUse hook's durable take", async () =>
-          (await recordedTakes(pluginData, setup.session)).has(hookMessage.id) ? true : undefined,
-        )
+        await takesRecorded(setup.session, hookMessage)
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), inboxName)).toBe(
           "hook",
         )
         await fileContaining(record.transcript_path as string, hookMessage.body)
-        const hookBegin = fileTimes(
-          join(codexInboxDirectory(pluginData, setup.session), "taken", inboxName),
-        )
-        const hookEnd = fileTimes(join(markers, takenMarkerName(hookMessage.id)))
+        const hookTaken = await kept("completion", hookMessage.id)
+        expect(hookTaken).toBeGreaterThan(attempted)
+        expect(await kept("completion", serverMessage.id)).toBe(-1)
         releaseAccept()
         await until("the MCP writer's actual final command refusal", () =>
           setup.routes.requests.find(
@@ -1271,19 +1426,9 @@ function codexTests(group: "exec" | "terminal"): void {
               request.body["command_outcome"] === "refused",
           ),
         )
-        await until("the MCP writer's durable take after its turns snapshot rewrite", async () =>
-          (await recordedTakes(pluginData, setup.session)).has(serverMessage.id) ? true : undefined,
-        )
-        const rewrite = fileTimes(turns)
-        const serverEnd = fileTimes(join(markers, takenMarkerName(serverMessage.id)))
-        const oldFormat = JSON.parse(await readFile(turns, "utf8"))
-        expect(Object.keys(oldFormat).sort()).toEqual(["commands", "handled", "rows"])
-        expect(oldFormat.commands).toContainEqual([`${serverMessage.id}#1`, "started"])
-        expect(oldFormat.rows).toEqual([])
-        expect(serverBegin.mtimeNs < hookBegin.ctimeNs).toBe(true)
-        expect(hookBegin.ctimeNs <= hookEnd.mtimeNs).toBe(true)
-        expect(hookEnd.mtimeNs < rewrite.mtimeNs).toBe(true)
-        expect(rewrite.mtimeNs <= serverEnd.mtimeNs).toBe(true)
+        await takesRecorded(setup.session, serverMessage)
+        const answered = await kept("completion", serverMessage.id)
+        expect(answered).toBeGreaterThan(hookTaken)
         const processes = readFileSync(processLog, "utf8")
           .trim()
           .split("\n")
@@ -1325,41 +1470,32 @@ function codexTests(group: "exec" | "terminal"): void {
           new Set([hookMessage.id, serverMessage.id]),
           "before both real writes",
         )
-        const order = [serverBegin, hookBegin, hookEnd, rewrite, serverEnd].map((stamp) => ({
-          path: stamp.path,
-          mtimeNs: String(stamp.mtimeNs),
-          ctimeNs: String(stamp.ctimeNs),
-        }))
+        const order = { attempted, hookTaken, answered }
         recordReferenceEvidence("codex", {
           kind: "overlapping-real-writers",
           session: setup.session,
           hookProcess,
           serverProcess,
           order,
-          oldFormat,
         })
         console.log(
-          `real writers ${setup.session}: hook PID ${hookProcess?.pid}, MCP PID ${serverProcess?.pid}; MCP snapshot < hook inbox reservation <= hook marker < main-format snapshot rewrite <= MCP marker; ${JSON.stringify(order)}; fresh SessionStart provider ${later.from + 1}`,
+          `real writers ${setup.session}: hook PID ${hookProcess?.pid}, MCP PID ${serverProcess?.pid}; record lines ${JSON.stringify(order)}; fresh SessionStart provider ${later.from + 1}`,
         )
       },
     )
 
     execTest?.(
-      "real references: Codex real take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference",
+      "real references: Codex real take survives 74h in fresh and cached old-cut hook lists, and its recorded take survives cleanup after 32 untouched days",
       async () => {
         const setup = await realSetUp()
         const held = Promise.withResolvers<Record<string, unknown>[]>()
+        const afterTool = Promise.withResolvers<Record<string, unknown>[]>()
         cleanup.push(async () => {
           held.resolve(answer({ input: [] }))
+          afterTool.resolve(answer({ input: [] }))
         })
-        let firstReply = true
-        respond = () => {
-          if (firstReply) {
-            firstReply = false
-            return held.promise
-          }
-          return answer({ input: [] })
-        }
+        const replies = [held, afterTool]
+        respond = () => replies.shift()?.promise ?? answer({ input: [] })
         const running = setup.start("Hold a real turn for the retention take.")
         const record = await running.record()
         await until("the actual retention parent request", () => requests[running.from])
@@ -1374,10 +1510,11 @@ function codexTests(group: "exec" | "terminal"): void {
         await relay.hold(send).release()
         const inbox = await waitingItem(setup.session, send.id)
         held.resolve(tool("echo real-retention-take", "retention"))
+        await takesRecorded(setup.session, send)
+        afterTool.resolve(answer({ input: [] }))
         await running.end()
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), inbox)).toBe("hook")
         await fileContaining(record.transcript_path as string, send.body)
-        expect((await recordedTakes(pluginData, setup.session)).has(send.id)).toBe(true)
         respond = undefined
         await exerciseRealTakeRetention({
           host: "codex",

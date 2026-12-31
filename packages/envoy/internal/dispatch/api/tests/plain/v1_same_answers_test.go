@@ -21,12 +21,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -94,7 +96,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 	rows := make([]core.ApiRouteForTest, 0)
 	writeDBs := map[string]string{}
 	leftOut := map[string]bool{}
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.Method != http.MethodGet || (route.Pattern != "/api/v1" && !strings.HasPrefix(route.Pattern, "/api/v1/")) {
 			continue
 		}
@@ -187,7 +189,7 @@ func openV1AnswersDB(t *testing.T, dsn string) *store.Store {
 func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	t.Helper()
 	state := v1AnswerState{Keys: apitest.NewDriveKeys(t)}
-	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false)
+	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
 	apitest.SeedPeople(t, world.Raw, apitest.DrivePerson)
 	state.Machine = world.MintTokensUntil(t, time.Now().Add(30*24*time.Hour))
 	for i := range apitest.V1SampleSize {
@@ -260,7 +262,7 @@ func readV1AnswerState(t *testing.T, statePath string) v1AnswerState {
 
 func replayV1World(t *testing.T, dsn string, state v1AnswerState) *testserver.DriveWorld {
 	t.Helper()
-	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false)
+	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
 	world.StageMachineTokens(state.Machine)
 	world.PersonalReadOnly, world.PersonalWriter = state.PersonalReadOnly, state.PersonalWriter
 	world.Github.ServeDriveResults(state.ResultIssues)
@@ -481,8 +483,7 @@ func v1AnswerTargets(t *testing.T, world *testserver.DriveWorld, state v1AnswerS
 			}
 		}
 	}
-	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" || pattern == "/api/v1/definitions/{id}" ||
-		pattern == "/api/v1/definitions/{id}/stream" ||
+	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" ||
 		query.Get("approver") == "me" || query.Get("assignee") == "me"
 	if caller {
 		selectors = append(selectors, "person")
@@ -566,7 +567,7 @@ func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, 
 					credentials = append(credentials, sends...)
 				}
 			}
-			if !apitest.SendsItsRow(testserver.GetRows(), route.Pattern, target.path) {
+			if !apitest.SendsItsRow(world.Rows, route.Pattern, target.path) {
 				t.Fatalf("%s: filled target %s goes to a different row", row, target.path)
 			}
 			for _, credential := range credentials {
@@ -593,7 +594,7 @@ func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, 
 						response := world.Rig.Serve(request)
 						checkV1AnswerStatus(t, route, drive, credential, path, cut, response)
 						if route.Pattern == "/api/v1/deploys" && !cut && !trees && response.Code == http.StatusOK {
-							got := apitest.DecodeBody[api.DeploysResponseForTest](t, response)
+							got := apitest.DecodeBody[delivery.DeploysResponseForTest](t, response)
 							if got.Repo != request.URL.Query().Get("repo") || len(got.Deploys) == 0 {
 								t.Errorf("%s %s: answer has repo %q and %d deploys", row, path, got.Repo, len(got.Deploys))
 							}

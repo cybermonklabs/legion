@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,13 +31,13 @@ import (
 )
 
 type inboxCountsCase struct {
-	Name         string                       `json:"name"`
-	Viewer       string                       `json:"viewer"`
-	Now          time.Time                    `json:"now"`
-	Project      string                       `json:"project"`
-	Asks         []inboxCountsTableAsk        `json:"asks"`
-	WaitingCount int                          `json:"waiting_count"`
-	Sessions     []api.SessionAskCountForTest `json:"sessions"`
+	Name         string                                `json:"name"`
+	Viewer       string                                `json:"viewer"`
+	Now          time.Time                             `json:"now"`
+	Project      string                                `json:"project"`
+	Asks         []inboxCountsTableAsk                 `json:"asks"`
+	WaitingCount int                                   `json:"waiting_count"`
+	Sessions     []apiMoveInbox.SessionAskCountForTest `json:"sessions"`
 }
 
 type inboxCountsTableAsk struct {
@@ -80,7 +81,7 @@ func TestTheInboxCountRulesMatchTheSharedTable(t *testing.T) {
 		if got := core.AsksWaitingOnForTest(asks, row.Viewer, row.Now); got != row.WaitingCount {
 			t.Errorf("%s: asksWaitingOn = %d, want %d", row.Name, got, row.WaitingCount)
 		}
-		got, err := json.Marshal(api.SessionAskCountsForTest(asks, row.Viewer, row.Now))
+		got, err := json.Marshal(apiMoveInbox.SessionAskCountsForTest(asks, row.Viewer, row.Now))
 		if err != nil {
 			t.Fatalf("%s: encode the sessions: %v", row.Name, err)
 		}
@@ -162,7 +163,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 		t.Fatalf("reply to the ask with turn agent: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 	snoozed := testserver.OpenAskAs(t, handler, alicesIssue, asker, "Which day?")
-	send("snooze an ask for an hour", http.MethodPut, "/api/v1/me/asks/"+snoozed+"/snooze",
+	send("snooze an ask for an hour", http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed,
 		map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}, "alice", http.StatusOK)
 	closed := testserver.OpenAskAs(t, handler, closingIssue, closedAsker, "Is it out?")
 	apitest.CloseIssue(t, handler, closingIssue)
@@ -179,7 +180,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	if !slices.Contains(apitest.UnreadThreads(t, handler, "alice"), dismissed) {
 		t.Fatalf("UNKNOWN: alice's unread threads do not hold %s before she dismisses it, so its dismissal proves nothing", dismissed)
 	}
-	if count := testserver.DismissRows(t, handler, database, "alice", api.InboxDismissReplyPrefixForTest+dismissed); count != 1 {
+	if count := testserver.DismissRows(t, handler, database, "alice", apiMoveInbox.InboxDismissReplyPrefixForTest+dismissed); count != 1 {
 		t.Fatalf("alice's dismissal of %s changed %d threads, want 1", dismissed, count)
 	}
 	bobsPrivateAsk := testserver.OpenAskAs(t, handler, bobsIssue, privateAsker, "Which key goes first?")
@@ -288,8 +289,8 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 
 			inbox := inboxOf("/api/v1/inbox")
-			waitingCount := read("/api/v1/me/asks/waiting-count")
-			var bySession api.SessionAskCountsReadForTest
+			waitingCount := read("/api/v2/me/asks/waiting-count")
+			var bySession apiMoveInbox.SessionAskCountsReadForTest
 			if err := json.Unmarshal(read("/api/v1/me/asks/by-session"), &bySession); err != nil {
 				t.Fatalf("decode the per-session read as %s: %v", login, err)
 			}
@@ -302,12 +303,12 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 			now := time.Now()
 
-			holdCount("/api/v1/me/asks/waiting-count", waitingCount, inbox, "", now)
+			holdCount("/api/v2/me/asks/waiting-count", waitingCount, inbox, "", now)
 			got, err := json.Marshal(bySession.Sessions)
 			if err != nil {
 				t.Fatalf("encode the per-session read: %v", err)
 			}
-			want, err := json.Marshal(api.SessionAskCountsForTest(inbox, login, now))
+			want, err := json.Marshal(apiMoveInbox.SessionAskCountsForTest(inbox, login, now))
 			if err != nil {
 				t.Fatalf("encode sessionAskCounts: %v", err)
 			}
@@ -315,7 +316,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				t.Errorf("GET /api/v1/me/asks/by-session as %s answered %s, want %s: sessionAskCounts over the rows the Inbox lists %s",
 					login, got, want, login)
 			}
-			hasPrivateSession := slices.ContainsFunc(bySession.Sessions, func(entry api.SessionAskCountForTest) bool {
+			hasPrivateSession := slices.ContainsFunc(bySession.Sessions, func(entry apiMoveInbox.SessionAskCountForTest) bool {
 				return entry.SessionID == privateAsker
 			})
 			if hasPrivateSession != (login == "alice") {
@@ -403,6 +404,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 		from opened returning payload->>'id'`, session, "bob").Scan(&askID); err != nil {
 		t.Fatalf("store the conversation ask: %v", err)
 	}
+	contract := testserver.NewTourContract(t)
 
 	type seen struct {
 		login     string
@@ -415,7 +417,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 		t.Helper()
 		told := []string{}
 		if err := api.ServerAddRecordedWriteRecipientsForTest(server, t.Context(), model.Event{
-			Type: "ask.opened", Payload: map[string]any{"id": askID},
+			Type: "ask.opened", Payload: model.AskEventPayload{Ask: model.Ask{ID: askID}},
 		}, func(recipient model.WriteRecipient) {
 			told = append(told, recipient.Kind+" "+recipient.ID+" "+recipient.State)
 		}); err != nil {
@@ -429,7 +431,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 				if got := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, reader.login).Code; got != reader.opens {
 					t.Errorf("the ask's own route: status %d, want %d", got, reader.opens)
 				}
-				checkOpenAsksOf(t, handler, reader.login, session, reader.ids, reader.issueKeys, reader.waiting)
+				checkOpenAsksOf(t, handler, contract, reader.login, session, reader.ids, reader.issueKeys, reader.waiting)
 			})
 		}
 	}
@@ -444,7 +446,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 		seen{login: "alice", opens: http.StatusNotFound, ids: []string{privateAsk}, issueKeys: []string{issue}})
 }
 
-func checkOpenAsksOf(t *testing.T, handler http.Handler, login, session string, want, issueKeys []string, waiting int) {
+func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.TourContract, login, session string, want, issueKeys []string, waiting int) {
 	t.Helper()
 	read := func(path string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -467,14 +469,14 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, login, session string, 
 		ids = append(ids, row.ID)
 	}
 	checkIDs("Inbox", ids)
-	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v1/me/asks/waiting-count")).Count; got != waiting {
+	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v2/me/asks/waiting-count")).Count; got != waiting {
 		t.Errorf("waiting count: %d, want %d", got, waiting)
 	}
-	var counted []api.SessionAskCountForTest
+	var counted []apiMoveInbox.SessionAskCountForTest
 	if len(want) > 0 {
-		counted = []api.SessionAskCountForTest{{SessionID: session, WaitingOnYou: waiting, IssueKeys: issueKeys}}
+		counted = []apiMoveInbox.SessionAskCountForTest{{SessionID: session, WaitingOnYou: waiting, IssueKeys: issueKeys}}
 	}
-	if got := apitest.DecodeBody[api.SessionAskCountsReadForTest](t, read("/api/v1/me/asks/by-session")).Sessions; !slices.EqualFunc(got, counted, func(a, b api.SessionAskCountForTest) bool {
+	if got := apitest.DecodeBody[apiMoveInbox.SessionAskCountsReadForTest](t, read("/api/v1/me/asks/by-session")).Sessions; !slices.EqualFunc(got, counted, func(a, b apiMoveInbox.SessionAskCountForTest) bool {
 		return a.SessionID == b.SessionID && a.WaitingOnYou == b.WaitingOnYou && slices.Equal(a.IssueKeys, b.IssueKeys)
 	}) {
 		t.Errorf("per-session counts: %+v, want %+v", got, counted)
@@ -485,7 +487,9 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, login, session string, 
 		ids = append(ids, row.ID)
 	}
 	checkIDs("v1 open asks", ids)
-	page := apitest.DecodeBody[askroutes.AskListV2](t, read("/api/v2/asks?author_session="+session+"&include=thread"))
+	listed := read("/api/v2/asks?author_session=" + session + "&include=thread")
+	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/asks"), listed)
+	page := apitest.DecodeBody[askroutes.AskListV2](t, listed)
 	ids = nil
 	for _, row := range page.Items {
 		ids = append(ids, row.ID)
@@ -495,12 +499,22 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, login, session string, 
 		t.Errorf("open ask totals (v1 %d/%d, v2 %d/%d) want %d total and waiting on a human in both",
 			open.Count, open.WaitingOnHuman, page.Count, page.WaitingOnHuman, len(want))
 	}
-	checkUnifiedInboxAsks(t, handler, login, want, waiting)
+	checkUnifiedInboxAsks(t, handler, contract, login, want, waiting)
 }
 
-func checkUnifiedInboxAsks(t *testing.T, handler http.Handler, login string, wantIDs []string, wantCount int) {
+func checkUnifiedInboxAsks(t *testing.T, handler http.Handler, contract *testserver.TourContract, login string, wantIDs []string, wantCount int) {
 	t.Helper()
-	list := readUnifiedInboxAs(t, handler, login, "?waiting_on=anyone")
+	inbox := testserver.TableRoute(t, "GET /api/v2/me/inbox")
+	read := func(query string) apiMoveInbox.MeInboxForTest {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox"+query, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /api/v2/me/inbox%s as %s: status=%d body=%s", query, login, response.Code, response.Body.String())
+		}
+		contract.Hold(t, inbox, response)
+		return apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, response)
+	}
+	list := read("?waiting_on=anyone")
 	var ids []string
 	for _, entry := range list.Items {
 		if entry.Ask != nil {
@@ -514,20 +528,20 @@ func checkUnifiedInboxAsks(t *testing.T, handler http.Handler, login string, wan
 		t.Errorf("unified Inbox as %s: asks %v, waiting count %d; want asks %v and count %d",
 			login, ids, list.Counts.AsksWaiting, want, wantCount)
 	}
-	counts := readUnifiedInboxAs(t, handler, login, "?shape=counts")
+	counts := read("?shape=counts")
 	if counts.Counts.AsksWaiting != wantCount {
 		t.Errorf("unified Inbox counts as %s: %d waiting asks, want %d", login, counts.Counts.AsksWaiting, wantCount)
 	}
 }
 
-func readUnifiedInboxAs(t *testing.T, handler http.Handler, login, query string) api.MeInboxForTest {
+func readUnifiedInboxAs(t *testing.T, handler http.Handler, login, query string) apiMoveInbox.MeInboxForTest {
 	t.Helper()
 	target := "/api/v2/me/inbox" + query
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.MeInboxForTest](t, response)
+	return apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, response)
 }
 
 func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
@@ -590,7 +604,7 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	if marked.Code != http.StatusOK {
 		t.Fatalf("mark comments read: status=%d body=%s", marked.Code, marked.Body.String())
 	}
-	if got := apitest.DecodeBody[api.InboxReadResponseForTest](t, marked).Marked; got != 1 {
+	if got := apitest.DecodeBody[apiMoveInbox.InboxReadResponseForTest](t, marked).Marked; got != 1 {
 		t.Errorf("mark comments read changed %d threads, want 1", got)
 	}
 	checkUnread(public, false)
@@ -601,7 +615,7 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 		response := apitest.PostInboxDismiss(t, handler, "bob", map[string]any{
 			"dismiss_through": testserver.DatabaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano), "restore": restore,
 		})
-		if response.Code != http.StatusOK || apitest.DecodeBody[api.InboxDismissResponseForTest](t, response).Dismissed != 1 {
+		if response.Code != http.StatusOK || apitest.DecodeBody[apiMoveInbox.InboxDismissResponseForTest](t, response).Dismissed != 1 {
 			t.Fatalf("filtered dismissal (restore=%t): status=%d body=%s, want one changed thread", restore, response.Code, response.Body.String())
 		}
 	}
@@ -630,7 +644,7 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 		empty []byte
 	}{
 		{"/api/v1/inbox", []byte("[]")},
-		{"/api/v1/me/asks/waiting-count", []byte(`{"count":0}`)},
+		{"/api/v2/me/asks/waiting-count", []byte(`{"count":0}`)},
 		{"/api/v2/asks", nil},
 		{"/api/v1/asks/open?author_session=session-snapshot-ask", nil},
 	} {

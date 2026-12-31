@@ -17,6 +17,7 @@ import type {
   ArtifactText,
   ArtifactUploadResponse,
   ArtifactVersionText,
+  AskMentionResponse,
   AskRead,
   AskWithTrees,
   CarryCheckResultInput,
@@ -167,7 +168,10 @@ import {
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
+  type NodeOperationsInput,
+  type NodeOperationsWritten,
   type PageOfArtifactV2,
+  type PageOfHandoffV2,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -182,6 +186,7 @@ import {
   outage,
   retryAfterMs,
 } from "@legion/contracts/http-status";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { type ZodType, z } from "zod";
@@ -195,21 +200,23 @@ import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
-const legacyWorkflowMerges = z.object({
-  issue: z.string(),
-  legacy_merged_pulls: z
-    .array(
-      z.object({
-        claim: z.string(),
-        launch: z.number().int().positive(),
-        repository: z.string(),
-        number: z.number().int().positive(),
-        branch: z.string(),
-        head: z.string(),
-      })
-    )
-    .optional(),
-});
+const legacyWorkflowMerges = /* @__PURE__ */ lazySchema("legacyWorkflowMerges", () =>
+  z.object({
+    issue: z.string(),
+    legacy_merged_pulls: z
+      .array(
+        z.object({
+          claim: z.string(),
+          launch: z.number().int().positive(),
+          repository: z.string(),
+          number: z.number().int().positive(),
+          branch: z.string(),
+          head: z.string(),
+        })
+      )
+      .optional(),
+  })
+);
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
 
@@ -1970,7 +1977,7 @@ export class DispatchClient {
   async ask(
     issue: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "asks"],
@@ -2277,9 +2284,13 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
   }
 
-  async issuePlanPage(key: string, cursor: string | undefined): Promise<IssueTreeRead> {
+  async issueTreeViewPage(
+    key: string,
+    view: NonNullable<IssueTreeRead["view"]>,
+    cursor: string | undefined
+  ): Promise<IssueTreeRead> {
     return this.#json("GET", ["api", "v2", "issues", key, "tree"], undefined, {
-      view: "plan",
+      view,
       ...(cursor === undefined ? {} : { cursor }),
     });
   }
@@ -2340,7 +2351,7 @@ export class DispatchClient {
   async artifactAsk(
     id: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
     return this.#write(
       "POST",
       ["api", "v1", "artifacts", id, "asks"],
@@ -2459,7 +2470,7 @@ export class DispatchClient {
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
-    options: { readonly followUp?: boolean; readonly direct?: boolean } = {}
+    options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
     const route =
       resource === "message"
@@ -2468,6 +2479,7 @@ export class DispatchClient {
           ? ["comments", id, "direct-replies"]
           : ["comments", id, "reply"];
     await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
+      key: options.key,
       query: options.followUp === true ? { follow_up: "true" } : undefined,
     });
   }
@@ -3127,16 +3139,19 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "handoffs"]);
   }
 
-  async latestHandoff(issue: string, phase: string): Promise<Handoff> {
-    return this.#json("GET", [
-      "api",
-      "v1",
-      "issues",
-      await this.#resolveIssue(issue),
-      "handoffs",
-      phase,
-      "latest",
-    ]);
+  async latestHandoff(issue: string, phase: string): Promise<Handoff | undefined> {
+    const page: PageOfHandoffV2 = await this.#json(
+      "GET",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"],
+      undefined,
+      { phase, sort: "-version", limit: 1, include: "body" }
+    );
+    const latest = page.items?.[0];
+    if (latest === undefined) return undefined;
+    if (latest.body === undefined) {
+      throw new Error(`Dispatch answered handoff ${latest.id} without its body.`);
+    }
+    return { ...latest, body: latest.body };
   }
 
   async handoff(id: string): Promise<Handoff> {
@@ -3185,6 +3200,18 @@ export class DispatchClient {
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "constraints"],
       WRITE_ROWS.writeConstraint,
+      input
+    );
+  }
+
+  async applyConversationNodes(
+    issue: string,
+    input: NodeOperationsInput
+  ): Promise<WithWriteRecipients<NodeOperationsWritten>> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "node-operations"],
+      WRITE_ROWS.conversationNodes,
       input
     );
   }

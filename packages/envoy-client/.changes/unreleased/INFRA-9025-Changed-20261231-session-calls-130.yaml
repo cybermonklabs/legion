@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Session mail's step speaks version 130 of the session calls. A whole list that is sent again also names each topic whose follow still waits and that the session had before, so mail that such a topic missed is told as a gap. A list that only confirms removals goes with growing pauses while each answer names a further removal. A topic that a waiting save tells as back, and that a later list lacks, is told as gone. A refusal goes only under the number of its message in the present reading, so it can no longer hit another message. A page gives no copy at or below the number that its read named. Nothing uses session mail yet.
+time: 2026-12-31T01:30:00Z
+custom:
+  Issue: INFRA-9025

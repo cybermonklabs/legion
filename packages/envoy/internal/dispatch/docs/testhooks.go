@@ -15,13 +15,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -42,6 +46,21 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 			fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
 		})
 	})
+}
+
+// HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
+func (s *Service) HoldRoomReadForTest(ctx context.Context, room string) (release func(), err error) {
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		return nil, err
+	}
+	instance := s.liveInstance(room)
+	if instance == nil {
+		return nil, errDocUnloaded
+	}
+	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(func() { instance.catchUp.Release(1) }), nil
 }
 
 // UnknownElementForTest is the type name of the element InjectUnknownElementForTest writes. No
@@ -342,31 +361,6 @@ func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
 }
 
-// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
-// has ended, stored or refused, and before acquireEditTurn returns to the
-// request, whose own transaction begins after (afterConditionalEditAdmission). Tests in
-// api/tests/legion read the document's queue rows there, to see whether an admission a raise of
-// the Legion fence refused stored anything, which the request's later release would hide. It is
-// set before the service admits any edit, since an admission reads it unlocked.
-func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID string)) {
-	s.afterConditionalEditAdmission = hook
-}
-
-// QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
-// edits, which its doc_conditional_edit_queue row records (editGate.queued), or 0 where
-// no edit holds the document's gate. Tests in api/tests/legion read it beside that row, to see
-// that a refused edit's release sets both back.
-func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
-	value, held := s.editGates.Load(artifactID)
-	if !held {
-		return 0
-	}
-	gate := value.(*editGate)
-	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	return gate.queued
-}
-
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as
@@ -659,6 +653,73 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	return nil
 }
 
+// SeededUpdateForTest is the update the seed of a new document stores for markdown: SeedText's
+// rendering and encoding (seedRendering, encodeDocumentTree), which an upload of a new document
+// appends as the document's one stored row. A seed draws its document's client id and every
+// block's id at random, so no two seeds of one markdown are equal byte for byte. The
+// memory-process test stores copies of it to fill the cold-read cache without uploading every
+// copy, and checks it against an upload with SeededUpdateAsStoredForTest.
+func SeededUpdateForTest(markdown string) ([]byte, error) {
+	return seededUpdateForTest(markdown, crdt.New(), nil)
+}
+
+// SeededUpdateAsStoredForTest is SeededUpdateForTest drawn as the seed that stored stored was
+// drawn: with the client id stored names and, block by block, the ids its blocks hold. It errs
+// where stored names other than one client or holds another count of blocks than markdown's
+// seed. It equals stored, byte for byte, exactly where markdown's seed stores what stored holds
+// but for those draws.
+func SeededUpdateAsStoredForTest(markdown string, stored []byte) ([]byte, error) {
+	doc := crdt.New()
+	if err := crdt.ApplyUpdateV1(doc, stored, nil); err != nil {
+		return nil, fmt.Errorf("decode the stored update: %w", err)
+	}
+	clients := doc.StateVector()
+	if len(clients) != 1 {
+		return nil, fmt.Errorf("the stored update names %d clients, want the one a seed writes as", len(clients))
+	}
+	var client crdt.ClientID
+	for id := range clients {
+		client = id
+	}
+	tree, err := treeOf(doc)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored update's tree: %w", err)
+	}
+	var ids []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return seededUpdateForTest(markdown, crdt.New(crdt.WithClientID(client)), ids)
+}
+
+// seededUpdateForTest encodes markdown's seed into doc, its blocks taking ids in order where ids
+// is not nil.
+func seededUpdateForTest(markdown string, doc *crdt.Doc, ids []string) ([]byte, error) {
+	seeded, _, err := seedRendering(markdown, notInTransaction)
+	if err != nil {
+		return nil, err
+	}
+	if ids != nil {
+		var blocks []*pmdoc.Node
+		pmdoc.Walk(seeded.tree, func(node *pmdoc.Node) bool {
+			if node.ID() != "" {
+				blocks = append(blocks, node)
+			}
+			return true
+		})
+		if len(blocks) != len(ids) {
+			return nil, fmt.Errorf("the seed holds %d blocks with an id, the stored update %d", len(blocks), len(ids))
+		}
+		for index, block := range blocks {
+			block.SetID(ids[index])
+		}
+	}
+	return encodeDocumentTreeInto(doc, seeded.tree, nil, nil)
+}
+
 // DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
 // memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
 // without duplicating the cache's accounting.
@@ -886,7 +947,7 @@ var storedWork atomic.Pointer[func(StoredWork)]
 // and a test that calls it runs beside no other. It does not see the renders inside
 // pmdoc.RefuseMisreadWrite and pmdoc.AgreeWithReadBack: an edit that adds a row or a block, or puts
 // two blocks in the place of one, reaches them and renders and reads back the whole document there.
-// pmdoc.CountReadBacksForTest counts the parse of each.
+// pmdoc.CountReadBacksForTest counts the parses, and renders of one edit that are equal share one.
 func CountStoredWorkForTest(report func(StoredWork)) (stop func()) {
 	previous := storedWork.Swap(&report)
 	return func() { storedWork.Store(previous) }
@@ -957,6 +1018,182 @@ func (seams *issueSeams) afterMissingRecord(room string) {
 func (seams *issueSeams) beforeSocketRecord(room string) {
 	if seams.beforeSocketIssueRecord != nil {
 		seams.beforeSocketIssueRecord(room)
+	}
+}
+
+type persistenceSeams struct {
+	afterAppendCommit       func(room string, version persistence.Version)
+	afterAppendCommitFailed func(room string, cause error)
+	beforeAppendRollback    func(room string, conn *pgxpool.Conn)
+	afterAppendRelease      func(room string)
+	storedHistoryHeld       func(room string)
+	beforePruneLock         func(room string)
+	duringCompactionFold    func(room string)
+	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
+	beforeFold              func(room string)
+}
+
+func (seams *persistenceSeams) onAppendCommit(room string, run []persistence.Version) {
+	if seams.afterAppendCommit != nil {
+		for _, version := range run {
+			seams.afterAppendCommit(room, version)
+		}
+	}
+}
+
+func (seams *persistenceSeams) onAppendCommitFailed(room string, cause error) {
+	if seams.afterAppendCommitFailed != nil {
+		seams.afterAppendCommitFailed(room, cause)
+	}
+}
+
+func (seams *persistenceSeams) onAppendRollback(room string, conn *pgxpool.Conn) {
+	if seams.beforeAppendRollback != nil {
+		seams.beforeAppendRollback(room, conn)
+	}
+}
+
+func (seams *persistenceSeams) onAppendRelease(room string) {
+	if seams.afterAppendRelease != nil {
+		seams.afterAppendRelease(room)
+	}
+}
+
+func (seams *persistenceSeams) onHistoryHeld(room string) {
+	if seams.storedHistoryHeld != nil {
+		seams.storedHistoryHeld(room)
+	}
+}
+
+func (seams *persistenceSeams) onPruneLock(room string) {
+	if seams.beforePruneLock != nil {
+		seams.beforePruneLock(room)
+	}
+}
+
+func (seams *persistenceSeams) onCompactionFold(room string) {
+	if seams.duringCompactionFold != nil {
+		seams.duringCompactionFold(room)
+	}
+}
+
+func (seams *persistenceSeams) onHistoryMerge(readBack *crdt.Doc) *crdt.Doc {
+	if seams.duringHistoryMerge != nil {
+		return seams.duringHistoryMerge(readBack)
+	}
+	return readBack
+}
+
+func (seams *persistenceSeams) onFold(room string) {
+	if seams.beforeFold != nil {
+		seams.beforeFold(room)
+	}
+}
+
+type catchUpSeams struct {
+	decided   func(room string)
+	afterRead func(room string)
+}
+
+func (seams *catchUpSeams) noteRead(room string) {
+	if seams.afterRead != nil {
+		seams.afterRead(room)
+	}
+}
+
+func (seams *catchUpSeams) noteDecided(room string) {
+	if seams.decided != nil {
+		seams.decided(room)
+	}
+}
+
+type closeGateSeams struct {
+	awaitingCloseGate func(room string)
+}
+
+func (seams *closeGateSeams) onGateWait(room string) {
+	if seams.awaitingCloseGate != nil {
+		seams.awaitingCloseGate(room)
+	}
+}
+
+type roundTripSeams struct {
+	roundTripped func(received, returned time.Time, outcome string)
+}
+
+func (seams *roundTripSeams) onRoundTrip(received, returned time.Time, applied bool) {
+	if seams.roundTripped == nil {
+		return
+	}
+	outcome := roundTripRefused
+	if applied {
+		outcome = roundTripApplied
+	}
+	seams.roundTripped(received, returned, outcome)
+}
+
+// kept for one release: one-source-ref-repair
+type oneSourceSeams struct {
+	held func(refs.OneSourceSeedBatch) time.Duration
+}
+
+func (seams *oneSourceSeams) onSeedBatch(batch refs.OneSourceSeedBatch, held *time.Duration) {
+	if seams.held != nil {
+		*held = seams.held(batch)
+	}
+}
+
+type awarenessWindows struct {
+	beforeWatch        func(room string, aw *awareness.Awareness)
+	beforeSnapshot     func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeRecord       func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeAnswerRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeResolve      func(room string, batch map[uint64]awarenessEntry)
+	beforeRaise        func(room string, batch map[uint64]awarenessEntry)
+}
+
+func (s *Service) awarenessWindows() awarenessWindows {
+	return awarenessWindows{
+		beforeWatch:        s.beforeAwarenessWatch,
+		beforeRecord:       s.beforeAwarenessRecord,
+		beforeAnswerRecord: s.beforeAwarenessAnswerRecord,
+		beforeResolve:      s.beforeAwarenessResolve,
+	}
+}
+
+func (w awarenessWindows) onWatch(room string, aw *awareness.Awareness) {
+	if w.beforeWatch != nil {
+		w.beforeWatch(room, aw)
+	}
+}
+
+func (w awarenessWindows) onSnapshot(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeSnapshot != nil {
+		w.beforeSnapshot(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onRecord(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeRecord != nil {
+		w.beforeRecord(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onAnswerRecord(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeAnswerRecord != nil {
+		w.beforeAnswerRecord(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onResolve(room string, batch map[uint64]awarenessEntry) {
+	if w.beforeResolve != nil {
+		w.beforeResolve(room, batch)
+	}
+}
+
+func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) {
+	if w.beforeRaise != nil {
+		w.beforeRaise(room, batch)
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -835,7 +836,7 @@ func TestACopyAnAgentsEditDropsStatesNoCopiedFrom(t *testing.T) {
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if err := service.events.QueueAppend(b, model.Event{
 			IssueKey: &issue, Type: "artifact.version", Actor: agent,
-			Payload: map[string]any{"artifact_id": copied, "version": map[string]any{"number": written.Version.Number}},
+			Payload: model.ArtifactVersionEventPayload{ArtifactID: copied, Version: written.Version},
 		}, func(model.Event) {}); err != nil {
 			return err
 		}
@@ -883,7 +884,7 @@ func copiedFromStated(t *testing.T, service *Service, document, blockID string) 
 	return blockType, source
 }
 
-const copyLockWait = "%" + projectCopiesLock + "%"
+var copyLockWait = waitingOn(advisorystore.LockProjectCopies(""))
 
 func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	t.Helper()

@@ -239,9 +239,9 @@ curl -sS -o "$work/stopped.json" -X PATCH -H 'Content-Type: application/json' \
 jq -e '.stopped == true and .live == false' "$work/stopped.json" >/dev/null ||
   fail setup "stop $stopped_session in the session fixture" "$(head -c 300 "$work/stopped.json")"
 curl -sS -o "$work/answering.json" -X PATCH -H 'Content-Type: application/json' \
-  --data-binary '{"send_status": 503}' "$envoy/__fixture/sessions/$answering_session" 2>"$work/curl" ||
+  --data-binary '{"send_status": 404}' "$envoy/__fixture/sessions/$answering_session" 2>"$work/curl" ||
   fail setup "refuse every send to $answering_session" "curl: $(<"$work/curl")"
-jq -e '.send_status == 503 and .live == true' "$work/answering.json" >/dev/null ||
+jq -e '.send_status == 404 and .live == true' "$work/answering.json" >/dev/null ||
   fail setup "refuse every send to $answering_session" "$(head -c 300 "$work/answering.json")"
 pass setup "the listener holds $loose_session and $mentioned_session (no role), $stopped_session (no role, stopped), $answering_session (no role, every send refused), and $holder_session and $second_holder_session (role $role)"
 
@@ -407,7 +407,7 @@ want_value G5 "every session a sent or queued attempt reached is a node ($taken_
 want_value G5 "a session no projected row names is no node of this writer's" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$loose_session'"
 
-request "person:$person" POST "/api/v1/me/agent-tokens" \
+request "person:$person" POST "/api/v2/me/agent-tokens" \
   "$(jq -cn --arg n "graph-store $stamp" '{name: $n}')"
 want_status 201 G6 "mint a personal token for $person"
 person_token="$(jq -er '.token' "$work/body")" || fail G6 "mint a personal token" "no token: $(body)"
@@ -427,7 +427,7 @@ want_status 200 G6 "read $person's page after the token's write"
 expect G6 "what that token wrote is on no person's page" "0" \
   --arg id "$claimed_comment" '[.rows[] | select(.id == $id)] | length'
 
-request "person:$twin" POST "/api/v1/me/agent-tokens" \
+request "person:$twin" POST "/api/v2/me/agent-tokens" \
   "$(jq -cn --arg n "graph-store twin $stamp" '{name: $n}')"
 want_status 201 G7 "mint a personal token for $twin"
 twin_token="$(jq -er '.token' "$work/body")" || fail G7 "mint a personal token" "no token: $(body)"
@@ -586,9 +586,12 @@ query G10 "read the message's event" \
 readonly message_event="$answer"
 [[ "$message_event" != 0 ]] || fail G10 "read the message's event" "no message.created event names $message"
 pass G10 "posted message $message (event $message_event) on $message_key, routed by event $route_event"
+role_reached() {
+  printf '%s' "($1 && array['notifications.role.' || $2, 'notifications.role._.' || $2])"
+}
 settles G10 "the outbox delivered the message to the role" "true" \
   "select coalesce((select (published_at is not null
-                            and 'notifications.role.$message_role' = any(published_destinations))::text
+                            and $(role_reached published_destinations "'$message_role'"))::text
                      from events where id = $message_event), 'none')"
 want_value G10 "the role and its page are nodes, made by the write that routed the issue" 2 \
   "select count(*) from graph_nodes
@@ -741,7 +744,7 @@ readonly run_nodes="((t.from_kind = 'comment'
 
 first_naming() {
   printf '%s' "(select min(n.id) from events n
-     where 'notifications.role.' || $1 = any(n.published_destinations)
+     where $(role_reached n.published_destinations "$1")
         or (n.type in ('issue.created', 'issue.updated', 'issue.closed')
             and n.payload->>'route' = 'role:' || $1)
         or (n.type in ('message.created', 'message.answered') and n.payload->>'target' = 'role:' || $1)
@@ -749,10 +752,10 @@ first_naming() {
             and n.payload->'mentions' @> jsonb_build_array(jsonb_build_object('target', 'role:' || $1))))"
 }
 first_routed() {
-  printf '%s' "('notifications.role.' || $2 = any($1.published_destinations)
+  printf '%s' "($(role_reached "$1.published_destinations" "$2")
      and not exists (select 1 from events n
                      where n.id < $1.id and n.published_at = $1.published_at
-                       and 'notifications.role.' || $2 = any(n.published_destinations)))"
+                       and $(role_reached n.published_destinations "$2")))"
 }
 taken_receipt() {
   printf '%s' "($1.type = 'comment.delivery' and btrim($1.payload->>'session_id') = $2
@@ -786,8 +789,8 @@ tuples_carry G14 "every delivered_to tuple of this run carries the outbox's writ
    left join events e on e.id = t.source_event
    cross join lateral (select
      (e.type like 'comment.%' and e.payload->>'id' = t.from_id
-      and case t.to_kind when 'session' then 'notifications.agent.' when 'role' then 'notifications.role.' end
-          || t.to_id = any(e.published_destinations))
+      and case t.to_kind when 'session' then 'notifications.agent.' || t.to_id = any(e.published_destinations)
+          when 'role' then $(role_reached e.published_destinations t.to_id) end)
      or (t.to_kind = 'session' and e.payload->>'comment_id' = t.from_id and $(taken_receipt e t.to_id))
        as outbox,
      e.type = 'comment.answered' and t.to_kind = 'session' and e.actor->>'kind' = 'session'

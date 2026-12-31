@@ -16,7 +16,7 @@ Both commands use the operator's kubeconfig and the same environment:
 
 - `BS_NAMESPACE` is the build namespace for the Jobs. Supply its Kubernetes DNS name.
 - `BS_MANAGER_CONTEXT` is the context that can submit Jobs in `BS_NAMESPACE`.
-- `BS_WORKER_CONTEXTS` is a JSON object keyed by the names MultiKueue reports in `.status.clusterName`, such as `{"example-worker":"example-worker-context"}`. Those contexts read worker pods and logs in the same namespace.
+- `BS_WORKER_CONTEXTS` is a JSON object keyed by the names MultiKueue reports in `.status.clusterName`, such as `{"example-worker":"example-worker-context"}`. It may be `{}` only with `BS_LOG_PROJECT`. Those contexts read worker pods and logs in the same namespace.
   Before admission, the launcher checks that the manager and every configured worker context exist by exact name in the local kubeconfig.
   This check does not contact workers or verify their credentials. Contexts can share an account.
 - `BS_STORAGE_CLASS` is the work volume's storage class and `BS_NODE_SELECTOR` is a JSON object of node labels. Pass `{}` to select no node labels.
@@ -24,6 +24,7 @@ Both commands use the operator's kubeconfig and the same environment:
 - `BS_JOB_OWNER`, `BS_JOB_PROJECT`, and `BS_LABEL_DOMAIN` supply the build farm's accounting labels and label domain.
 - Set `BS_DRY_RUN=1` to check admission without creating Jobs. The manager must set `spec.managedBy` to `kueue.x-k8s.io/multikueue`.
 - If worker logs also go to Google Cloud Logging, set `BS_LOG_PROJECT` to enable that fallback with the operator's existing logging access.
+  With it, a Job on a worker that `BS_WORKER_CONTEXTS` does not name also gives a result: the launcher reads the Job's end on the manager and the log in Cloud Logging. Without the whole log, or where the Job did not complete, the result is unknown.
 
 Except for a dry run, success requires one complete result for the requested commit, stack and shard, a successful suite and at least one passing row with mapped source coverage.
 JavaScript coverage is sufficient. A real-stack row can also qualify with per-row Go coverage alone, excluding the coverage collector itself.

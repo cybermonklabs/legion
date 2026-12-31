@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
+import { requestNumber, wholeRequestLine } from "./lib/dispatch-request-line";
 import {
   architectSessions,
   type Capture,
@@ -626,7 +626,7 @@ function childReleaseTransition(capture: Capture) {
   const { session, response } = capture.read<{ session: string; response: string }>(
     "transition/child-release-refusal.json"
   );
-  const request = typeof response === "string" ? dispatchRequestLine(response) : undefined;
+  const request = typeof response === "string" ? wholeRequestLine(response) : undefined;
   const [entry, ...others] = operationReceipts(capture, "transition");
   requireEvidence(
     entry &&

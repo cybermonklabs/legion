@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -137,6 +138,8 @@ type DispatchArgs struct {
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
+	SignInClientSecretName    string             `pulumi:"signInClientSecretName,optional"`
+	SignInClientSecretKey     string             `pulumi:"signInClientSecretKey,optional"`
 	SignInDomain              string             `pulumi:"signInDomain,optional"`
 	SignInWorkspaceDomains    []string           `pulumi:"signInWorkspaceDomains,optional"`
 	OutsideOrigin             *string            `pulumi:"outsideOrigin,optional"`
@@ -146,6 +149,13 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	MeaningGraphBuildMemory   *string            `pulumi:"meaningGraphBuildMemory,optional"`
+	MeaningGraphBuildCpus     *int               `pulumi:"meaningGraphBuildCpus,optional"`
+	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
+	MeaningVectorArms         *bool              `pulumi:"meaningVectorArms,optional"`
+	MeaningSlots              *int               `pulumi:"meaningSlots,optional"`
+	MeaningPrewarmScope       *string            `pulumi:"meaningPrewarmScope,optional"`
+	MeaningPrewarmSessions    *int               `pulumi:"meaningPrewarmSessions,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -229,11 +239,19 @@ type DispatchArgs struct {
 	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`
 	ConsumerNames           string `pulumi:"consumerNames,optional"`
+	SourceCheck             bool   `pulumi:"sourceCheck,optional"`
 	ReplaceUnderHold        bool   `pulumi:"replaceUnderHold,optional"`
 
-	SigningKeyGenerations []int `pulumi:"signingKeyGenerations,optional"`
+	SigningKeyGenerations []int                    `pulumi:"signingKeyGenerations,optional"`
+	SigningKeys           []DispatchSigningKeyArgs `pulumi:"signingKeys,optional"`
 
 	SharedAgentToken *bool `pulumi:"sharedAgentToken,optional"`
+
+	PushKeySecretName    string `pulumi:"pushKeySecretName,optional"`
+	PushKeySecretKey     string `pulumi:"pushKeySecretKey,optional"`
+	KeepGeneratedPushKey bool   `pulumi:"keepGeneratedPushKey,optional"`
+
+	ListenerSharedToken *bool `pulumi:"listenerSharedToken,optional"`
 
 	AppCpu                *string `pulumi:"appCpu,optional"`
 	AppMemory             *string `pulumi:"appMemory,optional"`
@@ -243,8 +261,6 @@ type DispatchArgs struct {
 	ProxyEphemeralStorage *string `pulumi:"proxyEphemeralStorage,optional"`
 
 	PprofPort *int `pulumi:"pprofPort,optional"`
-
-	ApiV1End string `pulumi:"apiV1End,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
@@ -313,6 +329,25 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"before the Dispatch release that makes the setting optional) refuses to start with "+
 			"false. "+
 			"clusterOnly refuses this input.")
+	an.Describe(&a.SigningKeys,
+		"The ordered key set of DISPATCH_SIGNING_KEY. "+
+			"The first entry signs and seals, and every entry verifies and opens. "+
+			"An entry is a generation, which the component generates, or the name and key of an existing Secret. "+
+			"The list holds one generation at most. "+
+			"Beside a list without a generation, signingKeyGenerations keeps replaced keys for one more update, and no new pod reads them.")
+	an.Describe(&a.PushKeySecretName,
+		"The existing Secret that holds the Web Push key, set together with pushKeySecretKey. "+
+			"Set, the component generates no Web Push key unless keepGeneratedPushKey is true.")
+	an.Describe(&a.KeepGeneratedPushKey,
+		"Whether the component keeps the Web Push key that it generated beside the one that pushKeySecretName names. "+
+			"Set it in the update that sets pushKeySecretName, and unset it in the next. "+
+			"No new pod reads the kept key, and Pulumi no longer protects it.")
+	an.Describe(&a.SignInClientSecretName,
+		"The existing Secret that holds the sign-in client's secret, set together with signInClientSecretKey. "+
+			"Beside it, signInClientSecret only stays in the component's Secret for one more update, and no new pod reads it there.")
+	an.Describe(&a.ListenerSharedToken,
+		"Whether the listener accepts a shared bearer token, which Dispatch also holds. True when unset. "+
+			"When false, the component generates no such token, and the listener admits only the service-account token of Dispatch.")
 	an.Describe(&a.SessionMoveConsumers,
 		"Service accounts allowed to consume and assign session moves. "+
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
@@ -438,6 +473,8 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
+		{"signInClientSecretName", args.SignInClientSecretName},
+		{"signInClientSecretKey", args.SignInClientSecretKey},
 		{"signInDomain", args.SignInDomain},
 		{"publicOrigin", args.PublicOrigin},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
@@ -459,11 +496,12 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey},
 		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName},
 		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey},
+		{"pushKeySecretName", args.PushKeySecretName},
+		{"pushKeySecretKey", args.PushKeySecretKey},
 		{"cancelAppClientId", args.CancelAppClientId},
 		{"cancelAppId", args.CancelAppId},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
-		{"apiV1End", args.ApiV1End},
 		{"consumerNames", args.ConsumerNames},
 	} {
 		if bus.HoldsSeed(value.value) {
@@ -473,6 +511,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
 		if bus.HoldsSeed(f.value) {
 			return f.path, true
+		}
+	}
+	for i, key := range args.SigningKeys {
+		if bus.HoldsSeed(key.SecretName) || bus.HoldsSeed(key.SecretKey) {
+			return fmt.Sprintf("signingKeys[%d]", i), true
 		}
 	}
 	for i, tag := range args.Tags {
@@ -612,6 +655,12 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("issueCreateOutageProjects[%d]", i), true
 		}
 	}
+	if args.MeaningGraphBuildMemory != nil && bus.HoldsSeed(*args.MeaningGraphBuildMemory) {
+		return "meaningGraphBuildMemory", true
+	}
+	if args.MeaningPrewarmScope != nil && bus.HoldsSeed(*args.MeaningPrewarmScope) {
+		return "meaningPrewarmScope", true
+	}
 	if args.AzureEmbedKeepWarmInterval != nil && bus.HoldsSeed(*args.AzureEmbedKeepWarmInterval) {
 		return "azureEmbedKeepWarmInterval", true
 	}
@@ -731,6 +780,13 @@ type dispatchSettings struct {
 	issueCreateScope                            bool
 	requireOutsideTaskArchitectSession          bool
 	issueCreateOutageProjects                   []string
+	meaningGraphBuildMemory                     *string
+	meaningGraphBuildCPUs                       *int
+	meaningGraphBuildWorkers                    *int
+	meaningVectorArms                           *bool
+	meaningSlots                                *int
+	meaningPrewarmScope                         *string
+	meaningPrewarmSessions                      *int
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
@@ -757,12 +813,15 @@ type dispatchSettings struct {
 	streamsOperatorMade                         bool
 	senderMessagesPerMinute, senderMessageBurst int
 	consumerNames                               string
+	sourceCheck                                 bool
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
+	signingKeys                                 []dispatchSecretKey
 	sharedAgentToken                            bool
+	pushKey, signInClientSecret                 dispatchSecretKey
+	generatedPushKey, listenerSharedToken       bool
 	appResources                                dispatchAppResources
 	pprofPort                                   int
-	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
 	connectionBudgets                           map[string]dispatchConnectionBudget
 	disruption                                  dispatchDisruption
@@ -978,6 +1037,104 @@ func newDispatchKeepWarmInterval(raw string) (string, error) {
 	return raw, nil
 }
 
+const (
+	dispatchGraphBuildWorkersMax      = 8
+	dispatchGraphBuildMemoryMinKB     = 64 << 10
+	dispatchGraphBuildMemoryCeilingKB = 44 << 20
+	dispatchMaintenanceWorkMemMaxKB   = 2147483647
+	dispatchMeaningSlotsMin           = 2
+	dispatchMeaningSlotConnections    = 5
+)
+
+var (
+	dispatchGraphBuildMemoryPattern = regexp.MustCompile(`^([0-9]+)(kB|MB|GB|TB)$`)
+	dispatchGraphBuildMemoryUnitsKB = map[string]int64{"kB": 1, "MB": 1 << 10, "GB": 1 << 20, "TB": 1 << 30}
+)
+
+func refuseDispatchMeaning(args *DispatchArgs) error {
+	workers := 0
+	if args.MeaningGraphBuildWorkers != nil {
+		workers = *args.MeaningGraphBuildWorkers
+	}
+	if workers < 0 || workers > dispatchGraphBuildWorkersMax {
+		return core.InputErrorf("meaningGraphBuildWorkers", "meaningGraphBuildWorkers %d must be from 0 to %d", workers, dispatchGraphBuildWorkersMax)
+	}
+	cpus, unset := 1, " (its value when unset)"
+	if args.MeaningGraphBuildCpus != nil {
+		cpus, unset = *args.MeaningGraphBuildCpus, ""
+	}
+	if cpus < 1 {
+		return core.InputErrorf("meaningGraphBuildCpus", "meaningGraphBuildCpus %d must be at least 1", cpus)
+	}
+	if cpus < 1+workers {
+		return core.InputErrorf("meaningGraphBuildCpus", "meaningGraphBuildCpus %d%s is under 1 + meaningGraphBuildWorkers %d: each build counts one CPU and one for each worker", cpus, unset, workers)
+	}
+	if args.MeaningGraphBuildMemory != nil {
+		if err := refuseDispatchGraphBuildMemory(strings.TrimSpace(*args.MeaningGraphBuildMemory), workers); err != nil {
+			return err
+		}
+	}
+	if args.MeaningPrewarmScope != nil {
+		switch scope := strings.TrimSpace(*args.MeaningPrewarmScope); scope {
+		case "", "graphs", "rerank":
+		default:
+			return core.InputErrorf("meaningPrewarmScope", "meaningPrewarmScope %q must be graphs or rerank", scope)
+		}
+	}
+	if args.MeaningPrewarmSessions != nil && *args.MeaningPrewarmSessions < 1 {
+		return core.InputErrorf("meaningPrewarmSessions", "meaningPrewarmSessions %d must be a positive integer", *args.MeaningPrewarmSessions)
+	}
+	if args.MeaningSlots != nil && *args.MeaningSlots < dispatchMeaningSlotsMin {
+		return core.InputErrorf("meaningSlots", "meaningSlots %d must be at least %d: the related-item checks leave one slot to searches", *args.MeaningSlots, dispatchMeaningSlotsMin)
+	}
+	return nil
+}
+
+func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
+	if s.meaningSlots == nil {
+		return nil
+	}
+	shared := dispatchPoolTable[slices.IndexFunc(dispatchPoolTable[:], func(row dispatchPoolRow) bool { return row.name == "shared" })]
+	size, mask := shared.defaultSize, roles.All
+	for _, role := range s.roles {
+		if !role.hasAPI() {
+			continue
+		}
+		mask = role.roles
+		if override := shared.override(role.poolSizes); override != nil {
+			size = *override
+		}
+	}
+	size -= shared.indexBuildsShare(mask)
+	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
+		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
+			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)
+	}
+	return nil
+}
+
+func refuseDispatchGraphBuildMemory(memory string, workers int) error {
+	if memory == "" {
+		return nil
+	}
+	parts := dispatchGraphBuildMemoryPattern.FindStringSubmatch(memory)
+	if parts == nil {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is no PostgreSQL size: write a whole number and kB, MB, GB or TB, such as 44GB", memory)
+	}
+	unitKB := dispatchGraphBuildMemoryUnitsKB[parts[2]]
+	number, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || number > dispatchMaintenanceWorkMemMaxKB/unitKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is more than PostgreSQL's largest maintenance_work_mem, %dkB", memory, int64(dispatchMaintenanceWorkMemMaxKB))
+	}
+	if number*unitKB < dispatchGraphBuildMemoryMinKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is under 64MB, the least a graph build gets", memory)
+	}
+	if workers > 0 && number*unitKB > dispatchGraphBuildMemoryCeilingKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is more than 44GB with meaningGraphBuildWorkers %d: a parallel build takes nearly all of it as one shared-memory segment", memory, workers)
+	}
+	return nil
+}
+
 type dispatchRollingUpdate struct {
 	maxUnavailable, maxSurge int
 }
@@ -1023,9 +1180,17 @@ func dispatchTailnetInputs(args *DispatchArgs, clusterOnly bool) []dispatchInput
 }
 
 func dispatchSignInInputs(args *DispatchArgs) []dispatchInput {
+	secret := "signInClientSecret"
+	switch {
+	case args.SignInClientSecret != nil:
+	case args.SignInClientSecretName != "":
+		secret = "signInClientSecretName"
+	case args.SignInClientSecretKey != "":
+		secret = "signInClientSecretKey"
+	}
 	return []dispatchInput{
 		{"signInClientId", args.SignInClientId != ""},
-		{"signInClientSecret", args.SignInClientSecret != nil},
+		{secret, args.SignInClientSecret != nil || args.SignInClientSecretName != "" || args.SignInClientSecretKey != ""},
 		{"signInDomain", args.SignInDomain != ""},
 	}
 }
@@ -1048,6 +1213,13 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
+		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
+		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
+		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
+		{"meaningVectorArms", args.MeaningVectorArms != nil},
+		{"meaningSlots", args.MeaningSlots != nil},
+		{"meaningPrewarmScope", args.MeaningPrewarmScope != nil},
+		{"meaningPrewarmSessions", args.MeaningPrewarmSessions != nil},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1123,7 +1295,12 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
+		{"signingKeys", len(args.SigningKeys) > 0},
 		{"sharedAgentToken", args.SharedAgentToken != nil},
+		{"pushKeySecretName", args.PushKeySecretName != ""},
+		{"pushKeySecretKey", args.PushKeySecretKey != ""},
+		{"keepGeneratedPushKey", args.KeepGeneratedPushKey},
+		{"listenerSharedToken", args.ListenerSharedToken != nil},
 		{"appCpu", args.AppCpu != nil},
 		{"appMemory", args.AppMemory != nil},
 		{"proxyCpu", args.ProxyCpu != nil},
@@ -1131,7 +1308,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"appEphemeralStorage", args.AppEphemeralStorage != nil},
 		{"proxyEphemeralStorage", args.ProxyEphemeralStorage != nil},
 		{"pprofPort", args.PprofPort != nil},
-		{"apiV1End", args.ApiV1End != ""},
 		{"priorityClassName", args.PriorityClassName != nil},
 		{"appPdbMinAvailable", args.AppPdbMinAvailable != nil},
 		{"frontDoorPdbMinAvailable", args.FrontDoorPdbMinAvailable != nil},
@@ -1159,6 +1335,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"webSearchEndpoint", args.WebSearchEndpoint != nil},
 		{"webSearchKeySecret", args.WebSearchKeySecret != nil},
 		{"consumerNames", args.ConsumerNames != ""},
+		{"sourceCheck", args.SourceCheck},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
 		{"natsSeedGrantsByUid", args.NatsSeedGrantsByUid != nil},
@@ -1364,6 +1541,8 @@ func refuseDispatchIAP(args *DispatchArgs) error {
 	for _, in := range []dispatchInput{
 		{"signInClientId", args.SignInClientId != ""},
 		{"signInClientSecret", args.SignInClientSecret != nil},
+		{"signInClientSecretName", args.SignInClientSecretName != ""},
+		{"signInClientSecretKey", args.SignInClientSecretKey != ""},
 	} {
 		if in.set {
 			return core.InputErrorf(in.input, signIn, in.input, in.input)
@@ -1388,7 +1567,7 @@ func refuseDispatchSignInGroup(args *DispatchArgs, clause string) error {
 	if !dispatchDomainName(args.SignInDomain) {
 		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name%s", args.SignInDomain, clause)
 	}
-	if args.SignInClientSecret == nil {
+	if args.SignInClientSecret == nil && args.SignInClientSecretName == "" && args.SignInClientSecretKey == "" {
 		return core.InputErrorf("signInClientSecret", "signInClientSecret is required%s", clause)
 	}
 	return nil
@@ -1997,22 +2176,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("appPrivateKeySecretKey", "appPrivateKeySecretKey %q must match %s", args.AppPrivateKeySecretKey, secretKeyRule)
 		}
 	}
-	if args.GitHubLinkClientSecretName != "" || args.GitHubLinkClientSecretKey != "" {
-		if args.GitHubLinkClientSecretName == "" {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName required when githubLinkClientSecretKey is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
-		}
-		if args.GitHubLinkClientSecretKey == "" {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey required when githubLinkClientSecretName is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
-		}
-		if args.AppClientId == "" {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
-		}
-		if !dnsSubdomain(args.GitHubLinkClientSecretName) {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName %q must be a DNS subdomain", args.GitHubLinkClientSecretName)
-		}
-		if !isSecretKey(args.GitHubLinkClientSecretKey) {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey %q must match %s", args.GitHubLinkClientSecretKey, secretKeyRule)
-		}
+	githubLink := dispatchSecretKey{args.GitHubLinkClientSecretName, args.GitHubLinkClientSecretKey}
+	if githubLink.name != "" && githubLink.key != "" && args.AppClientId == "" {
+		return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
+	}
+	if err := refuseDispatchSecretKey("githubLinkClientSecretName", "githubLinkClientSecretKey", githubLink); err != nil {
+		return dispatchSettings{}, err
 	}
 	if args.VerdictAppId != nil {
 		if len(appSet) == 0 && githubRead.profile == "" {
@@ -2080,6 +2249,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchMeaning(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	s.meaningGraphBuildMemory, s.meaningGraphBuildCPUs, s.meaningGraphBuildWorkers = args.MeaningGraphBuildMemory, args.MeaningGraphBuildCpus, args.MeaningGraphBuildWorkers
+	s.meaningVectorArms, s.meaningPrewarmScope, s.meaningPrewarmSessions = args.MeaningVectorArms, args.MeaningPrewarmScope, args.MeaningPrewarmSessions
+	s.meaningSlots = args.MeaningSlots
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2197,20 +2372,20 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.consumerNames, s.replaceUnderHold = args.ConsumerNames, args.ReplaceUnderHold
-	if s.signingKeyGenerations, err = newDispatchSigningKeyGenerations(args); err != nil {
+	s.sourceCheck = args.SourceCheck
+	if err := s.setDispatchSecretKeys(args); err != nil {
 		return dispatchSettings{}, err
 	}
-	s.sharedAgentToken = args.SharedAgentToken == nil || *args.SharedAgentToken
 	if s.appResources, err = newDispatchAppResources(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.roles, err = newDispatchRoles(args.Roles, s); err != nil {
 		return dispatchSettings{}, err
 	}
-	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
+	if err := refuseDispatchMeaningSlotConnections(s); err != nil {
 		return dispatchSettings{}, err
 	}
-	if s.apiV1End, err = newDispatchAPIV1End(args); err != nil {
+	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
@@ -2354,16 +2529,6 @@ func newDispatchPprofPort(args *DispatchArgs) (int, error) {
 		return 0, core.InputErrorf("pprofPort", "pprofPort %d is the cloud-sql-proxy sidecar's port in the same pod; choose another, such as 6060", port)
 	}
 	return port, nil
-}
-
-func newDispatchAPIV1End(args *DispatchArgs) (string, error) {
-	if args.ApiV1End == "" {
-		return "", nil
-	}
-	if _, err := time.Parse(time.RFC3339, args.ApiV1End); err != nil {
-		return "", core.InputErrorf("apiV1End", "apiV1End %q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", args.ApiV1End)
-	}
-	return args.ApiV1End, nil
 }
 
 func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {

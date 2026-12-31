@@ -57,6 +57,13 @@ func interestStreamOfGeneration(t *testing.T, js nats.JetStreamContext, settings
 	return stored
 }
 
+func startHoldingRetention(t *testing.T, cluster *testnats.Cluster, options ...ConnectOption) *Client {
+	t.Helper()
+	client := startOnCluster(t, cluster, options...)
+	client.HoldRetention()
+	return client
+}
+
 var thisGeneration = interestStream{generation: streamConfigGeneration, replicas: 1, subjects: streamCarriedSubjects}
 
 func requireStored(t *testing.T, js nats.JetStreamContext, stored []uint64) {
@@ -92,7 +99,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItDeletesTheLower(t *testing.T) {
 			settings := thisGeneration
 			settings.replicas = replicas
 			stored := interestStreamOfGeneration(t, js, settings, lowerRetentionDurable())
-			startOnCluster(t, cluster, answered(t, WithReplicas(replicas), withRetentionDurable(), WithInterestRetention(true))...)
+			startHoldingRetention(t, cluster, answered(t, WithReplicas(replicas), WithInterestRetention(true))...)
 			cluster.AwaitMetaApplied(t)
 			own := fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
 			if _, err := js.ConsumerInfo(Stream, own); err != nil {
@@ -131,7 +138,7 @@ func TestEventStreamsRetentionUpgradeKeepsBacklogAndTheReaderFloor(t *testing.T)
 	if err := msgs[0].AckSync(); err != nil {
 		t.Fatal(err)
 	}
-	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
+	startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true))...)
 	cluster.AwaitMetaApplied(t)
 	info, err := js.ConsumerInfo(Stream, reader)
 	if err != nil || info.AckFloor.Stream != stored[0] {
@@ -224,7 +231,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
+	startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true))...)
 	createDurable := "$JS.API.CONSUMER.CREATE." + Stream + "." + RetentionDurable
 	var order []string
 	testwait.Until(t, "the start's durable create and stream update on the hub", func() ([]string, bool) {
@@ -255,13 +262,13 @@ func TestALowerRetentionDurableMadeAgainIsDeletedAtTheNextStart(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	stored := interestStreamOfGeneration(t, js, thisGeneration, RetentionDurableConfig())
-	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
+	startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true))...)
 	lower := lowerRetentionDurable()
 	if _, err := js.AddConsumer(Stream, &lower); err != nil {
 		t.Fatalf("the older pod's create: %v", err)
 	}
 	requireStored(t, js, stored)
-	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
+	startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true))...)
 	cluster.AwaitMetaApplied(t)
 	if _, err := js.ConsumerInfo(Stream, lower.Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
 		t.Fatalf("the lower retention durable after the next start: %v; want it deleted", err)
@@ -288,7 +295,7 @@ func TestALowerRetentionDurableThatKeepsMoreIsLeftWithAWarning(t *testing.T) {
 			settings.subjects = append(slices.Clone(settings.subjects), "notifications.future.>")
 			stored := interestStreamOfGeneration(t, js, settings, lower)
 			logs := captureLogs()
-			startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true), WithLogger(logs.logger))...)
+			startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
 			if _, err := js.ConsumerInfo(Stream, lower.Durable); err != nil {
 				t.Fatalf("the lower retention durable that keeps more: %v; want it left in place", err)
 			}
@@ -310,7 +317,7 @@ func TestAnOlderBuildBesideANewerChangesNothingTheNewerHolds(t *testing.T) {
 	settings := thisGeneration
 	settings.generation = streamConfigGeneration + 1
 	stored := interestStreamOfGeneration(t, js, settings, newer)
-	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
+	startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true))...)
 	info, err := js.ConsumerInfo(Stream, newer.Durable)
 	if err != nil {
 		t.Fatal(err)
@@ -349,11 +356,14 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	})
 	defer watchdog.Stop()
 	for range 2 {
-		options := answered(t, withRetentionDurable(), WithLogger(logger))
+		options := answered(t, WithLogger(logger))
 		wg.Go(func() {
 			<-gate
 			began := time.Now()
 			client, err := ConnectOwningStream(cluster.URLs(), options...)
+			if err == nil {
+				client.HoldRetention()
+			}
 			took <- time.Since(began)
 			if err != nil {
 				failures <- err
@@ -406,7 +416,7 @@ func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) 
 		t.Fatal(err)
 	}
 	logs := captureLogs()
-	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true), WithLogger(logs.logger))...)
+	startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
 	info, err := js.ConsumerInfo(Stream, durable.Durable)
 	if err != nil {
 		t.Fatal(err)
@@ -436,7 +446,7 @@ func TestAStreamWithASubjectNoRetentionDurableCoversIsNotSwitched(t *testing.T) 
 		t.Fatal(err)
 	}
 	logs := captureLogs()
-	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true), WithLogger(logs.logger))...)
+	startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
 	info := readStream(t, js, Stream)
 	if info.Config.Retention != nats.LimitsPolicy || !slices.Contains(info.Config.Subjects, added) {
 		t.Fatalf("retention %s, subjects %v; want limits with %s still carried", info.Config.Retention, info.Config.Subjects, added)
@@ -450,7 +460,7 @@ func TestAStreamWithASubjectNoRetentionDurableCoversIsNotSwitched(t *testing.T) 
 	if _, err := js.AddConsumer(Stream, &lower); err != nil {
 		t.Fatal(err)
 	}
-	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
+	startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true))...)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.InterestPolicy {
 		t.Fatalf("retention = %s once %s covers %s; want interest", got, lower.Durable, added)
 	}

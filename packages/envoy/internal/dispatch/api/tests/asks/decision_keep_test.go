@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -127,7 +128,19 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		t.Fatalf("d1 after alice's Keep = %+v (kept %+v), want kept by alice and waiting for no review", after, after.Kept)
 	}
 
-	testserver.AgentEdit(t, handler, choices.Id, apitest.LatestVersion(t, database, choices.Id).Number+1, apitest.ReplaceOp("for every service.", "for every public service."))
+	edit := func(find, with string) {
+		t.Helper()
+		next := apitest.LatestVersion(t, database, choices.Id).Number + 1
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.Id+"/edits", map[string]any{
+			"actor": apitest.SessionActor(), "ops": []map[string]string{apitest.ReplaceOp(find, with)},
+		})
+		testserver.AdviceFromResponse(t, response.Code, response.Body.String())
+		if answer := apitest.DecodeBody[core.EditArtifactResponseForTest](t, response); answer.Applied != 1 || !answer.Changed {
+			t.Fatalf("the edit of %q answered %+v, want one op applied and the document changed", find, answer)
+		}
+		apitest.WaitForArtifactVersion(t, handler, choices.Id, next)
+	}
+	edit("for every service.", "for every public service.")
 	if edited := read("d1"); edited.TextSHA256 != before.TextSHA256 || edited.WaitingReview {
 		t.Fatalf("d1 after its reading's edit = %+v, want its sum %s and no review waiting", edited, before.TextSHA256)
 	}
@@ -144,32 +157,37 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		t.Fatalf("the Keep after the reading's edit recorded the version %d on the row, want %d, the version d1's words last changed in, not %d, which moved only its reading",
 			again.changedVersion, changed, moved)
 	}
-	var payloadVersion int
+	var payload string
+	var whole bool
 	if err := database.Pool.QueryRow(ctx, `
-		select (payload->>'changed_version')::int from events
+		select payload::text, payload = jsonb_build_object('artifact_id', $1::text, 'block_id', 'd1', 'changed_version', $2::int) from events
 		where type = 'decision.kept' and payload->>'artifact_id' = $1 order by id desc limit 1
-	`, choices.Id).Scan(&payloadVersion); err != nil || payloadVersion != changed {
-		t.Fatalf("the Keep after the reading's edit recorded the version %d in its decision.kept (%v), want %d", payloadVersion, err, changed)
+	`, choices.Id, changed).Scan(&payload, &whole); err != nil || !whole {
+		t.Fatalf("the Keep after the reading's edit recorded the decision.kept %s (%v), want d1 of %s at the version %d alone", payload, err, choices.Id, changed)
 	}
 	kept = row()
 
-	testserver.AgentEdit(t, handler, choices.Id, apitest.LatestVersion(t, database, choices.Id).Number+1, apitest.ReplaceOp(apitest.KeptWords, "We ship gRPC first."))
+	edit(apitest.KeptWords, "We ship gRPC first.")
 	reworded := read("d1")
 	if !reworded.WaitingReview || reworded.TextSHA256 == before.TextSHA256 {
 		t.Fatalf("d1 after its words changed = %+v, want a new sum and waiting for review again", reworded)
 	}
 	keptEventsHeld := len(keptEvents())
-	apitest.ExpectRefusal(t, "a Keep of the sum d1 had before its words changed", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": before.TextSHA256}, "alice"),
-		http.StatusConflict, "DECISION_CHANGED")
+	stale := apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": before.TextSHA256}, "alice")
+	if stale.Code != http.StatusConflict || apitest.DecodeBody[core.ErrorBodyForTest](t, stale).Code != "DECISION_CHANGED" {
+		t.Fatalf("a Keep of the sum d1 had before its words changed: status=%d body=%s, want 409 DECISION_CHANGED", stale.Code, stale.Body.String())
+	}
 	if len(keptEvents()) != keptEventsHeld || !row().same(kept) {
 		t.Fatalf("the refused Keep wrote something: %d decision.kept events, row %+v (was %+v)",
 			len(keptEvents()), row(), kept)
 	}
 
-	apitest.ExpectRefusal(t, "a session's Keep", apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": reworded.TextSHA256}),
-		http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
+	bearer := apitest.SessionRequest(t, handler, http.MethodPost,
+		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": reworded.TextSHA256})
+	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[core.ErrorBodyForTest](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
+		t.Fatalf("a session's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	}
 
 	keep("bob", reworded.TextSHA256)
 	if again := read("d1"); again.WaitingReview || again.Kept == nil || again.Kept.KeptBy != "bob" || row().keptBy != "bob" {
@@ -180,9 +198,11 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	if !replaced.Replaced || replaced.WaitingReview || replaced.Kept != nil {
 		t.Fatalf("the replaced d2 = %+v, want replaced and waiting for no review", replaced)
 	}
-	apitest.ExpectRefusal(t, "a Keep of the replaced d2", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+choices.Id+"/blocks/d2/keep", map[string]any{"text_sha256": replaced.TextSHA256}, "alice"),
-		http.StatusNotFound, "TARGET_NOT_FOUND")
+	retired := apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/artifacts/"+choices.Id+"/blocks/d2/keep", map[string]any{"text_sha256": replaced.TextSHA256}, "alice")
+	if retired.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, retired).Code != "TARGET_NOT_FOUND" {
+		t.Fatalf("a Keep of the replaced d2: status=%d body=%s, want 404 TARGET_NOT_FOUND", retired.Code, retired.Body.String())
+	}
 }
 
 const holdAgentVersionEvents = `
