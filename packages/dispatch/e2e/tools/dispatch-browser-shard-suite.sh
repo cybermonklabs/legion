@@ -307,6 +307,10 @@ mkfifo "$RUNNER_TEMP/playwright.pipe"
 tee "$RUNNER_TEMP/playwright-log.txt" < "$RUNNER_TEMP/playwright.pipe" &
 reporter=$!
 read -r -a project_args <<< "${projects//$'\n'/ }"
+if [ "$shard" = 2150 ]; then
+  project_args=(--project=webkit)
+  shard_args=(--shard=1/1 --repeat-each=20 "--grep=Dismiss with the row marked last cut by 30%")
+fi
 reporters=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts
 junit_env=()
 if [ -n "${XML_OUTPUT_FILE:-}" ]; then
@@ -327,6 +331,13 @@ report_status=0
 wait "$reporter" || report_status=$?
 reporter=
 [ "$status" -ne 0 ] || status=$report_status
+if [ -d "$RUNNER_TEMP/test-results" ]; then
+  while IFS= read -r kept; do
+    echo "PROBE-FILE ${kept#"$RUNNER_TEMP/test-results/"}"
+    base64 "$kept"
+    echo "PROBE-FILE-END"
+  done < <(find "$RUNNER_TEMP/test-results" -type f \( -name trace.zip -o -name '*.png' \) | sort)
+fi
 if [ "$status" -eq 0 ] &&
    [ ! -s "$report/rows/$leg.selection.jsonl" ]; then
   echo "::error::$leg selected no rows in the full lane" >&2

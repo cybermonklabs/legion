@@ -4463,6 +4463,84 @@ function expectDismissMarkCut(
   ).toBe(true);
 }
 
+interface LandingIds {
+  readonly after: string;
+  readonly lower: string;
+  readonly upper: string;
+}
+
+type RecordingWindow = Window & { landingRecord?: string[] };
+
+function recordLanding(page: Page, ids: LandingIds): Promise<void> {
+  return page.evaluate((ids) => {
+    const lines: string[] = [];
+    (window as RecordingWindow).landingRecord = lines;
+    const started = performance.now();
+    const px = (value: number) => Math.round(value * 1000) / 1000;
+    const heights = () =>
+      new Map(
+        [...document.querySelectorAll<HTMLElement>("[data-inbox-row]")].map((row) => [
+          row.dataset.inboxRow ?? "",
+          px(row.getBoundingClientRect().height),
+        ])
+      );
+    const first = heights();
+    const edges = (selector: string) => {
+      const box = document.querySelector(selector)?.getBoundingClientRect();
+      return box === undefined ? "gone" : `${px(box.top)}..${px(box.bottom)}`;
+    };
+    const state = () => {
+      const list = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
+      const changed = [...heights()]
+        .filter(([id, height]) => first.has(id) && first.get(id) !== height)
+        .map(([id, height]) => `${id} ${first.get(id)} to ${height}`);
+      const focused = document.activeElement;
+      return [
+        `scrollY ${px(window.scrollY)}`,
+        `page ${document.documentElement.scrollHeight}`,
+        `window ${window.innerHeight}`,
+        `list ${edges('[data-testid="inbox-list"]')} at ${px(list?.scrollTop ?? 0)}`,
+        `firstRow ${edges("[data-inbox-row]")}`,
+        `upper ${edges(`[data-inbox-row="${ids.upper}"]`)}`,
+        `lower ${edges(`[data-inbox-row="${ids.lower}"]`)}`,
+        `after ${edges(`[data-inbox-row="${ids.after}"]`)}`,
+        `bar ${edges('[role="toolbar"][aria-label="Selected rows"]')}`,
+        `heights ${changed.length === 0 ? "same" : changed.join(", ")}`,
+        `focus ${focused?.getAttribute("data-inbox-row") ?? focused?.getAttribute("aria-label") ?? focused?.tagName ?? "none"}`,
+      ].join(" | ");
+    };
+    const note = (what: string) => lines.push(`${px(performance.now() - started)}ms ${what} | ${state()}`);
+    for (const name of ["scrollBy", "scrollTo"] as const) {
+      const own = window[name].bind(window) as (...args: unknown[]) => void;
+      window[name] = ((...args: unknown[]) => {
+        const callers = (new Error().stack ?? "")
+          .split("\n")
+          .slice(1, 7)
+          .map((line) => line.trim().replace(/https?:\/\/[^/]+\/(assets\/)?/u, ""))
+          .join(" < ");
+        note(`before ${name}(${JSON.stringify(args)}) by ${callers}`);
+        own(...args);
+        note(`after ${name}`);
+      }) as typeof window.scrollBy;
+    }
+    document.addEventListener("focusin", () => note("focusin"), true);
+    document.addEventListener("scroll", () => note("scroll event"), true);
+    let last = "";
+    const frame = () => {
+      const now = state();
+      if (now !== last) lines.push(`${px(performance.now() - started)}ms frame | ${now}`);
+      last = now;
+      requestAnimationFrame(frame);
+    };
+    note("start");
+    requestAnimationFrame(frame);
+  }, ids);
+}
+
+function landingRecord(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as RecordingWindow).landingRecord ?? ["no record"]);
+}
+
 // SLOW(>=2s): 32 threads seeded, and two Dismiss presses read once the scroll settles.
 // If this test fails because it is brittle, delete it.
 test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit", async ({
@@ -4533,6 +4611,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     expectDismissMarkCut(await checkboxRect(upper), before.bottom, 0.3, where);
     const placed = await rowRect(page, upper);
     const cut = placed.bottom - before.bottom;
+    await recordLanding(page, { after, lower, upper });
     await bar.getByRole("button", { name: /selected threads$/u }).focus();
     await page.keyboard.press("Enter");
     await expect(page.locator(`[data-inbox-row="${upper}"]`)).toHaveCount(0, { timeout: 15_000 });
@@ -4556,6 +4635,11 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     // Read in the same settled moment as the sight above, so it is where the press left it.
     const landed = await rowRect(page, after);
     const scrolled = Math.round(now.scroll - before.scroll);
+    const probe = `PROBE repeat ${test.info().repeatEachIndex} ${size.width}x${size.height}`;
+    for (const line of await landingRecord(page)) console.log(`${probe} ${line}`);
+    console.log(
+      `${probe} RESULT cut ${cut} scrolled ${now.scroll - before.scroll} row ${landed.top} to ${landed.bottom} sight ${now.top} to ${now.bottom}`
+    );
     landings.push({
       ok:
         landed.top >= now.top - 1 &&
