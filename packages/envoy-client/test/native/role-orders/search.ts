@@ -75,6 +75,41 @@ const UNPROVED_RIGHTS: Order = [
   "rights go",
   "claim told to wait",
 ];
+const LATER = "a quarter of an hour";
+const TAKEN_IN: Order = [...HANDLED, "receipt served"];
+const LET_GO: Order = [...TAKEN_IN, "release", "release served", LATER];
+const RESTORED_UNSEEN: Order = [
+  "release",
+  "release arrives",
+  "an old lease comes back",
+  "time",
+  "a second",
+  ...ASKED,
+];
+export const SLOW_STARTS: readonly Order[] = [
+  LET_GO,
+  [...LET_GO, "an old lease comes back"],
+  [...LET_GO, "a slow look"],
+  [...LET_GO, "a slow look", "beat"],
+  [...LET_GO, "a slow look", "read lost"],
+  [...LET_GO, "a slow look", "an old lease comes back", "read arrives"],
+  [...TAKEN_IN, LATER, ...RESTORED_UNSEEN],
+  [...TAKEN_IN, LATER, "leases are lost", ...RESTORED_UNSEEN],
+  [
+    ...HELD,
+    LATER,
+    "handled",
+    "leases are lost",
+    "release",
+    "receipt arrives",
+    "an old lease comes back",
+    ...ASKED,
+  ],
+  [...TAKEN_IN, LATER, "ask", "release", "time", "release served", "an old lease comes back"],
+  ["want", "claim answer lost", "other takes", "time", "claim served", LATER],
+  [...PASSED_ON, LATER],
+  [...HELD, "rights go", "claim served", LATER],
+];
 const TWO_CLAIMS: readonly Order[] = [
   ["want", "time", "release", "ends"],
   ["want", ...ASKED, "claim answer lost", ...ASKED, "release"],
