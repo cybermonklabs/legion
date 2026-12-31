@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/parent_waits_close_orders_live_test.go b/packages/daemon/internal/daemon/parent_waits_close_orders_live_test.go
+index 646e0f1898c..dfcaa9afe4b 100644
+--- a/packages/daemon/internal/daemon/parent_waits_close_orders_live_test.go
++++ b/packages/daemon/internal/daemon/parent_waits_close_orders_live_test.go
+@@ -13,8 +13,6 @@ import (
+ 	"testing"
+ 	"time"
+ 
+-	"github.com/sjawhar/envoy/dispatchwire"
+-
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
