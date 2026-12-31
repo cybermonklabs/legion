@@ -79,15 +79,30 @@ func holdIssueInAnotherProcess(t *testing.T, pair *testserver.CheckPair) func() 
 	return apitest.HoldIssueElsewhere(t, pair.Database, "TEST-1").Release
 }
 
-func answeredBehindALock(t *testing.T, pair *testserver.CheckPair, hold func(*testing.T, *testserver.CheckPair) func(), request *http.Request, meanwhile func(*testing.T)) *httptest.ResponseRecorder {
+func answeredBehindItsProcess(t *testing.T, pair *testserver.CheckPair, request *http.Request, meanwhile func(*testing.T)) *httptest.ResponseRecorder {
 	t.Helper()
 	pool := pair.B.Database.Pool
-	release := hold(t, pair)
 	before := pool.WritersInMemoryForTest()
-	answer := apitest.StartResultRequest(pair.B.Handler, request)
-	testwait.Eventually(t, "the write to wait for the lock", func() bool {
+	return answeredOnceItWaits(t, pair, holdIssueInItsProcess, func() bool {
 		return pool.WritersInMemoryForTest() > before || apitest.LockWaiters(t, pair.Database) > 0
-	})
+	}, request, meanwhile)
+}
+
+func answeredBehindAnotherProcess(t *testing.T, pair *testserver.CheckPair, request *http.Request, meanwhile func(*testing.T)) *httptest.ResponseRecorder {
+	t.Helper()
+	return answeredBehindALock(t, pair, holdIssueInAnotherProcess, request, meanwhile)
+}
+
+func answeredBehindALock(t *testing.T, pair *testserver.CheckPair, hold func(*testing.T, *testserver.CheckPair) func(), request *http.Request, meanwhile func(*testing.T)) *httptest.ResponseRecorder {
+	t.Helper()
+	return answeredOnceItWaits(t, pair, hold, func() bool { return apitest.LockWaiters(t, pair.Database) > 0 }, request, meanwhile)
+}
+
+func answeredOnceItWaits(t *testing.T, pair *testserver.CheckPair, hold func(*testing.T, *testserver.CheckPair) func(), waits func() bool, request *http.Request, meanwhile func(*testing.T)) *httptest.ResponseRecorder {
+	t.Helper()
+	release := hold(t, pair)
+	answer := apitest.StartResultRequest(pair.B.Handler, request)
+	testwait.Eventually(t, "the write to wait for the lock", waits)
 	meanwhile(t)
 	pair.B.Clock.Advance(apitest.RevokedWithin)
 	release()
@@ -129,12 +144,12 @@ func TestAWriteWhoseSignInEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	}
 	signsOut := end{name: "the person signs out", end: func(t *testing.T, pair *testserver.CheckPair) { pair.A.SignOut(t) }, refused: true}
 	lives := end{name: "the sign-in lives", end: func(*testing.T, *testserver.CheckPair) {}}
-	inItsProcess, elsewhere := holdIssueInItsProcess, holdIssueInAnotherProcess
+	inItsProcess, elsewhere := answeredBehindItsProcess, answeredBehindAnotherProcess
 	type row struct {
-		write lockedWrite
-		place string
-		hold  func(*testing.T, *testserver.CheckPair) func()
-		end   end
+		write    lockedWrite
+		place    string
+		answered func(*testing.T, *testserver.CheckPair, *http.Request, func(*testing.T)) *httptest.ResponseRecorder
+		end      end
 	}
 	rows := []row{
 		{lockedTitle, "another process", elsewhere, end{name: "its membership ends", end: membership(`refresh_token = null, confirmed_at = null`), refused: true}},
@@ -152,7 +167,7 @@ func TestAWriteWhoseSignInEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 			write := row.write
 			write.path = strings.ReplaceAll(write.path, "{document}", pair.CreateSpec(t))
 			claimed := apitest.CountRows(t, pair.Database, keysClaimed)
-			late := answeredBehindALock(t, pair, row.hold, write.request(pair.Cookie), func(t *testing.T) { row.end.end(t, pair) })
+			late := row.answered(t, pair, write.request(pair.Cookie), func(t *testing.T) { row.end.end(t, pair) })
 			var want int64
 			switch {
 			case row.end.refused:
@@ -241,7 +256,7 @@ func TestAWriteWhoseTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 			pair := testserver.NewCheckPair(t, 0)
 			pair.CreateSpec(t)
 			id, secret := pair.Mint(t, map[string]any{"name": "behind a lock"})
-			late := answeredBehindALock(t, pair, holdIssueInAnotherProcess, comment.request(apitest.WithBearer(secret)), func(t *testing.T) { row.end(t, pair, id) })
+			late := answeredBehindAnotherProcess(t, pair, comment.request(apitest.WithBearer(secret)), func(t *testing.T) { row.end(t, pair, id) })
 			stored := apitest.CountRows(t, pair.Database, comment.stored)
 			if row.code == "" {
 				if late.Code != http.StatusCreated || stored != 1 {
