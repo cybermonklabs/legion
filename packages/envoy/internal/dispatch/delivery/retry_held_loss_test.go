@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -24,7 +25,8 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	holdClock := fakeIntakeClock()
-	hold, err := duty.TryHold(ctx, deliveryTestLeases(t, pool), "delivery-test-retry-held-loss", uuid.New(),
+	leases := deliveryTestLeases(t, pool)
+	hold, err := duty.TryHold(ctx, leases, "delivery-test-retry-held-loss", uuid.New(),
 		duty.HoldOptions{TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Clock: holdClock})
 	if err != nil {
 		t.Fatalf("take the hold the row's step runs under: %v", err)
@@ -44,7 +46,7 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create the durable the step deletes: %v", err)
 	}
-	d := &heldDurable{nats: client, name: durable, tuning: tuningFor(t), hold: hold, holdClock: holdClock}
+	d := &heldDurable{nats: client, leases: leases, name: durable, tuning: tuningFor(t), hold: hold, holdClock: holdClock}
 
 	var (
 		mu    sync.Mutex
@@ -57,15 +59,19 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	defer cancel()
 	answered := make(chan error, 1)
 	go func() {
-		answered <- d.retryHeld(finish, "delete NATS consumer to take it over", func(call context.Context) error {
-			mu.Lock()
-			tries = append(tries, conn.IsConnected())
-			mu.Unlock()
-			if err := js.DeleteConsumer(testnatsstream.NotificationsStream, durable, natsgo.Context(call)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
-				return err
-			}
-			return nil
+		var err error
+		d.withConsumerLease(finish, func(_ context.Context, lease *pgx.Conn) {
+			err = d.retryHeld(finish, lease, "delete NATS consumer to take it over", func(call context.Context) error {
+				mu.Lock()
+				tries = append(tries, conn.IsConnected())
+				mu.Unlock()
+				if err := js.DeleteConsumer(testnatsstream.NotificationsStream, durable, natsgo.Context(call)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+					return err
+				}
+				return nil
+			})
 		})
+		answered <- err
 	}()
 	testwait.Receive(t, "the hold to withhold the delete's answer", held.Withheld())
 	replies.Cut()

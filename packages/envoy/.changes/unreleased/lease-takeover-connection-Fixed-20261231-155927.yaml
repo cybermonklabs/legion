@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch can bind its event consumers at startup while other jobs hold the remaining PostgreSQL lease connections. Each takeover records its start, generation, and bound subject on the connection it already holds.
+time: 2026-12-31T15:59:27Z
+custom:
+  Issue: lease-takeover-connection

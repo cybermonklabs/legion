@@ -804,13 +804,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // each LISTEN of the process's hub that settles a mark whose notification no process received
 // among them, so one connection serves it.
 //
-// Each of the two take-over intakes holds its durable's hold, every statement of which runs alone
-// on a connection of this pool. Two can be in flight per intake at once: the hold's renewal
-// goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval), and the intake's own
-// goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time), whose SetToken runs
-// inside the take-over beside its lease's connection. That is four more callers. The CI copy,
-// receipt, and repair holds each have two callers: renewal and the intake goroutine, with no
-// take-over (delivery.ReserveCIIntakeLeases).
+// Each take-over intake renews its durable's hold from a goroutine of its own. The intake
+// goroutine reads, takes, updates and ends the hold one statement at a time. During take-over
+// it records the start, advances the hold's generation and records the bound subject on the
+// connection already holding the consumer lease. The CI copy, receipt, and repair holds each
+// have two callers: renewal and the intake goroutine, with no take-over (delivery.ReserveCIIntakeLeases).
 //
 // The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and

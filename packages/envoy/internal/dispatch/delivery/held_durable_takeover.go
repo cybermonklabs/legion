@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
@@ -32,7 +33,18 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 	return bus.RequestOnConnectionWithoutWait(ctx, d.nats, read)
 }
 
+func (d *heldDurable) withConsumerLease(ctx context.Context, pass func(context.Context, *pgx.Conn)) {
+	lease := &duty.HeldLease{Leases: d.leases}
+	duty.Exclusive(ctx, d.tuning.log, lease, consumerLease(d.name), time.Time{}, 0, func(ctx context.Context) {
+		pass(ctx, lease.Conn.Conn())
+	})
+}
+
 func (d *heldDurable) takeOver(ctx context.Context) {
+	d.withConsumerLease(ctx, d.takeOverOn)
+}
+
+func (d *heldDurable) takeOverOn(ctx context.Context, conn *pgx.Conn) {
 	wanted := d.config(d.tuning)
 	if d.refusalFresh() {
 		wanted = d.fallback(wanted)
@@ -73,22 +85,22 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		create = takeOverConfig(info, wanted, start)
 		if plan.keep && !wentBack && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
-				d.keepDurable(kept, info, start)
+				d.keepDurable(conn, kept, info, start)
 				return
 			}
 		}
 	}
-	if d.recordStart(ctx, start) {
-		d.finishTakeOver(create, found)
+	if d.recordStart(ctx, conn, start) {
+		d.finishTakeOver(conn, create, found)
 	}
 }
 
-func (d *heldDurable) recordStart(ctx context.Context, start uint64) bool {
+func (d *heldDurable) recordStart(ctx context.Context, conn *pgx.Conn, start uint64) bool {
 	if !d.holds() {
 		return false
 	}
 	d.recorded.start = start
-	if err := d.hold.SetToken(ctx, d.recorded.String()); err != nil {
+	if err := d.hold.SetTokenOn(ctx, conn, d.recorded.String()); err != nil {
 		d.tuning.log.Error("dispatch delivery: record the take-over's start before creating NATS consumer", "name", d.name, "start_seq", start, "error", err)
 		return false
 	}
@@ -102,7 +114,7 @@ const (
 	takeOverLastRetry    = 2 * time.Second
 )
 
-func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool) {
+func (d *heldDurable) finishTakeOver(conn *pgx.Conn, create natsgo.ConsumerConfig, deleteFirst bool) {
 	deleteDurable := func(call context.Context) error {
 		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
 			err := d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
@@ -117,14 +129,14 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	finish, cancel := clock.WithShownTimeout(d.holdClock, context.Background(), takeOverFinishWithin)
 	defer cancel()
 	if deleteFirst {
-		if d.retryHeld(finish, "delete NATS consumer to take it over", deleteDurable) != nil {
+		if d.retryHeld(finish, conn, "delete NATS consumer to take it over", deleteDurable) != nil {
 			return
 		}
 	}
-	if !d.subscribeHeld(finish, create) {
+	if !d.subscribeHeld(finish, conn, create) {
 		return
 	}
-	if d.retryHeld(finish, "create NATS consumer", func(call context.Context) error {
+	if d.retryHeld(finish, conn, "create NATS consumer", func(call context.Context) error {
 		created, err := d.createOn(call, &create)
 		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !isFallbackConfig(create) {
 			d.refused(err, create)
@@ -144,17 +156,17 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return
 	}
-	d.recordBound(finish, create, create.OptStartSeq, "start_seq", create.OptStartSeq)
+	d.recordBound(finish, conn, create, create.OptStartSeq, "start_seq", create.OptStartSeq)
 }
 
-func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.ConsumerInfo, resumeAt uint64) {
+func (d *heldDurable) keepDurable(conn *pgx.Conn, kept natsgo.ConsumerConfig, deployed *natsgo.ConsumerInfo, resumeAt uint64) {
 	finish, cancel := clock.WithShownTimeout(d.holdClock, context.Background(), takeOverFinishWithin)
 	defer cancel()
-	if !d.subscribeHeld(finish, kept) {
+	if !d.subscribeHeld(finish, conn, kept) {
 		return
 	}
 	floor := resumeAt - 1
-	if d.retryHeld(finish, "update NATS consumer to take it over", func(call context.Context) error {
+	if d.retryHeld(finish, conn, "update NATS consumer to take it over", func(call context.Context) error {
 		_, err := onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
 			return d.updateDurable(request, kept)
 		})
@@ -166,16 +178,16 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return
 	}
-	d.recordBound(finish, kept, resumeAt, "kept", true, "ack_floor", floor, "delivered_stream", deployed.Delivered.Stream)
+	d.recordBound(finish, conn, kept, resumeAt, "kept", true, "ack_floor", floor, "delivered_stream", deployed.Delivered.Stream)
 }
 
 func (d *heldDurable) updateDurable(call context.Context, config natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
 	return d.nats.UpdateExistingConsumer(call, bus.Stream, config)
 }
 
-func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.ConsumerConfig) bool {
-	return d.retryHeld(finish, "bind NATS consumer", func(call context.Context) error {
-		handling, abandon, err := d.handlingContext(call)
+func (d *heldDurable) subscribeHeld(finish context.Context, conn *pgx.Conn, config natsgo.ConsumerConfig) bool {
+	return d.retryHeld(finish, conn, "bind NATS consumer", func(call context.Context) error {
+		handling, abandon, err := d.handlingContext(call, conn)
 		if err != nil {
 			return err
 		}
@@ -184,12 +196,12 @@ func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.Consum
 	}, "subject", filterOf(config)) == nil
 }
 
-func (d *heldDurable) handlingContext(call context.Context) (context.Context, context.CancelFunc, error) {
+func (d *heldDurable) handlingContext(call context.Context, db duty.LeaseReader) (context.Context, context.CancelFunc, error) {
 	if !d.fencedHold {
 		handling, abandon := context.WithCancel(context.Background())
 		return handling, abandon, nil
 	}
-	fence, err := duty.AdvanceGeneration(call, d.leases, intakeHoldName(d.name))
+	fence, err := duty.AdvanceGeneration(call, db, intakeHoldName(d.name))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -197,12 +209,12 @@ func (d *heldDurable) handlingContext(call context.Context) (context.Context, co
 	return handling, abandon, nil
 }
 
-func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
+func (d *heldDurable) recordBound(finish context.Context, conn *pgx.Conn, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
 	bound := intakeHoldToken{subject: config.DeliverSubject, start: resumeAt}
 	d.recorded.start = resumeAt
 	d.oldEnd.forget()
-	if d.retryHeld(finish, "record the intake's deliver subject", func(call context.Context) error {
-		return d.hold.SetToken(call, bound.String())
+	if d.retryHeld(finish, conn, "record the intake's deliver subject", func(call context.Context) error {
+		return d.hold.SetTokenOn(call, conn, bound.String())
 	}) != nil {
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return
@@ -244,12 +256,16 @@ func isFallbackConfig(config natsgo.ConsumerConfig) bool {
 }
 
 var errHoldNotHeld = errors.New("the intake no longer holds its hold")
+var errConsumerLeaseClosed = errors.New("the connection holding the intake's consumer lease is closed")
 
-func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(context.Context) error, attributes ...any) error {
+func (d *heldDurable) retryHeld(finish context.Context, conn *pgx.Conn, doing string, step func(context.Context) error, attributes ...any) error {
 	wait := takeOverBackoff.Next(0)
 	for {
 		if !d.holds() {
 			return d.failedStep(doing, errHoldNotHeld, attributes)
+		}
+		if conn.IsClosed() {
+			return d.failedStep(doing, errConsumerLeaseClosed, attributes)
 		}
 		call, cancel := d.withinHold(finish, takeOverCallTimeout)
 		err := step(call)
@@ -257,7 +273,7 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, bus.ErrPublishDenied) {
+		if conn.IsClosed() || errors.Is(err, bus.ErrPublishDenied) {
 			return d.failedStep(doing, err, attributes)
 		}
 		if errors.Is(err, bus.ErrRequestLostWithConnection) {

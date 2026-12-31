@@ -239,7 +239,7 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 	if err == nil && d.boundElsewhere(info) {
 		return 0
 	}
-	duty.Exclusive(ctx, d.tuning.log, d.leases, consumerLease(d.name), time.Time{}, 0, d.takeOver)
+	d.takeOver(ctx)
 	return 0
 }
 

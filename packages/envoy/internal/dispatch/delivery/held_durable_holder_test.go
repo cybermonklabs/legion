@@ -165,7 +165,7 @@ func TestTheHandlingOfAHolderThatLostItsFencedHoldWritesNothingOnceASuccessorBou
 		}
 		hold := d.hold
 		t.Cleanup(func() { _ = hold.Release(context.Background()) })
-		handling, abandon, err := d.handlingContext(ctx)
+		handling, abandon, err := d.handlingContext(ctx, d.leases)
 		if err != nil {
 			t.Fatalf("the %s's bind: %v", who, err)
 		}

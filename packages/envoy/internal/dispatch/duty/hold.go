@@ -279,6 +279,12 @@ func (h *Hold) Deadline() time.Time {
 // what the next holder reads. A row that names another holder, or records a write this hold did not
 // make, answers ErrHoldLost and closes Lost.
 func (h *Hold) SetToken(ctx context.Context, token string) error {
+	return h.SetTokenOn(ctx, h.db, token)
+}
+
+// SetTokenOn applies SetToken's write fence on db, for a caller that already holds a connection
+// to the same database. Renewal and release still use the database handle that took the hold.
+func (h *Hold) SetTokenOn(ctx context.Context, db Holds, token string) error {
 	h.tokenMu.Lock()
 	defer h.tokenMu.Unlock()
 	write := newWriteID()
@@ -286,7 +292,7 @@ func (h *Hold) SetToken(ctx context.Context, token string) error {
 	h.newest = write
 	h.mu.Unlock()
 	expected := append([]uuid.UUID{h.write}, h.unanswered...)
-	tag, err := h.db.Exec(ctx, setHoldToken, h.name, h.holder, token, expected, write)
+	tag, err := db.Exec(ctx, setHoldToken, h.name, h.holder, token, expected, write)
 	if err != nil {
 		h.unanswered = append(h.unanswered, write)
 		return fmt.Errorf("set hold %q token: %w", h.name, err)

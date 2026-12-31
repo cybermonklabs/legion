@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -165,7 +166,9 @@ func TestAKeptDurablesUpdateLostWithItsConnectionIsSentAgainOnceTheConnectionIsB
 	kepts := make(chan struct{})
 	go func() {
 		defer close(kepts)
-		r.d.keepDurable(kept, deployed, deployed.AckFloor.Stream+1)
+		r.d.withConsumerLease(ctx, func(_ context.Context, conn *pgx.Conn) {
+			r.d.keepDurable(conn, kept, deployed, deployed.AckFloor.Stream+1)
+		})
 	}()
 	testwait.Receive(t, "the hold to withhold the update's answer", held.Withheld())
 	r.hold.Cut()
