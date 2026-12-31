@@ -308,12 +308,12 @@ func (a ciAnswer) attributes() []any {
 	if a.CIRepair == nil {
 		return attributes
 	}
-	kind := a.Kind
+	kind, named := a.Kind, a.Kind != contracts.GithubLaneStartCoverKind
 	if !contracts.CILaneKind(kind) {
-		kind = "unknown"
+		kind, named = "unknown", false
 	}
 	attributes = append(attributes, "kind", kind, "repo", a.Repo, "object_id", a.ObjectID, "reason", a.Reason, "status", a.Status, "attempt", a.Attempt)
-	if namedByItsHead := kind == contracts.GithubLaneStartCoverKind; !namedByItsHead {
+	if named {
 		attributes = append(attributes, "object_name", a.ObjectName)
 	}
 	if contracts.ValidCommitID(a.HeadSHA) {

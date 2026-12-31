@@ -252,11 +252,12 @@ func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "
 
 func New(cfg Config) (*Client, error) {
 	brokerURL := cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL.Raw())))
+	if err := brokerURL.RefuseProxiedLocalhost("brokerclient: the broker URL"); err != nil {
+		return nil, err
+	}
 	switch {
 	case brokerURL.Empty():
 		return nil, errors.New("brokerclient: no broker URL")
-	case ProxiedLocalhost(brokerURL.Raw()):
-		return nil, fmt.Errorf("brokerclient: the broker URL %w", ErrProxiedLocalhost)
 	case cfg.Key == nil:
 		return nil, errors.New("brokerclient: no DPoP key: a trade is judged on a proof of the caller's own key")
 	case cfg.Subject == nil:
@@ -797,7 +798,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer, said)
 		}
 		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
-		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(redact.Code(said)), withCode(sentence, said)}
+		return nil, shown, &quotingError{text: sentence + " " + c.brokerURL.Words(redact.Code(said)), unquoted: withCode(sentence, said), status: resp.StatusCode}
 	}
 	return body, shown, nil
 }
@@ -822,7 +823,10 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 // quotingError is a failure of a trade whose text quotes the broker's answer as the address lets
 // it print (cipheraddr.Address.Words), and unquoted the same failure with no text the broker chose,
 // as AirlockPlaceholder answers it (unquotedAnswer).
-type quotingError struct{ text, unquoted string }
+type quotingError struct {
+	text, unquoted string
+	status         int
+}
 
 func (e *quotingError) Error() string { return e.text }
 
@@ -830,7 +834,7 @@ func (e *quotingError) Error() string { return e.text }
 // the value it could not read, which is the answer's own text.
 func (c *Client) notJSON(shown string, err error) *quotingError {
 	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
-	return &quotingError{sentence + ": " + c.brokerURL.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
+	return &quotingError{text: sentence + ": " + c.brokerURL.Words(err.Error()), unquoted: sentence + "; the decoder's error, which quotes it, is not printed"}
 }
 
 // withCode is sentence followed by code, the error member of the broker's answer, where it is a

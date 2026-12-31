@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -194,7 +193,7 @@ func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceS
 		}
 		if j == 3 {
 			lock, ok := sent[i+j].Text(2)
-			if !ok || lock != accessrule.SessionOwnerLock {
+			if !ok || lock != store.SessionOwnerLock {
 				return
 			}
 		}

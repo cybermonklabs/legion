@@ -364,9 +364,9 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 		join pg_index x on x.indrelid = c.oid and x.indisprimary
 		join pg_class i on i.oid = x.indexrelid
 		where c.relkind = 'r' and `+userSchema("n.nspname")+`
-			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
+			and not (n.nspname = 'public' and c.relname = any($1))
 			and `+noExtensionMember("'pg_class'::regclass", "c.oid")+`
-		order by 1`)
+		order by 1`, runnerTables)
 	if err != nil {
 		return fmt.Errorf("list the keyed tables: %w", err)
 	}
@@ -445,6 +445,7 @@ var rightsNoBaselineCarries = `with o as (
 	), made as (
 		select o.*, pg_describe_object(o.class, o.oid, o.sub) as name from o where o.acl is not null
 			and (o.class, o.oid) is distinct from ('pg_class'::regclass::oid, to_regclass('public.schema_migrations')::oid)
+			and (o.class, o.oid) is distinct from ('pg_class'::regclass::oid, to_regclass('public.` + declarationsTable + `')::oid)
 			and (o.class = 'pg_namespace'::regclass and o.schema = 'public' or ` + madeObjects("o.class", "o.oid", "o.schema") + `)
 	)
 	select 'a right on ' || m.name || ' names the role ' || x.grantee::regrole::text

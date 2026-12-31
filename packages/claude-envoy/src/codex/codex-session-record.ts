@@ -3,16 +3,23 @@ import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from 
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import type { HostRecordPayloads } from "@legion/envoy-client/host/records"
 import { z } from "zod"
 import { processExists, processReads } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
-import { type PsOutcome, processStarted, psLater, psNow } from "./codex-process-reads"
+import {
+  type PsOutcome,
+  processStarted,
+  processStartedLater,
+  psLater,
+  psNow,
+} from "./codex-process-reads"
 import { threadIdShape } from "./codex-thread-id"
 
 export const CodexSessionRecord = z.object({
   session_id: z.string().min(1),
-  transcript_path: z.string().nullable(),
+  transcript_path: z.string(),
   codex_home: z.string().min(1),
   cwd: z.string().min(1),
   source: z.string().nullable(),
@@ -328,15 +335,32 @@ export async function markSessionEnded(
   await utimes(codexSessionRecordFile(stateDirectory, pid), now, now)
 }
 
+export async function codexThreadGone(
+  stateDirectory: string,
+  thread: string,
+  { pid, started, generation }: HostRecordPayloads["queued-input"]["process"],
+): Promise<boolean> {
+  const now = await processStartedLater(pid)
+  if (now === undefined ? !processExists(pid) : started !== undefined && now !== started)
+    return true
+  return generation === undefined
+    ? await sessionEnded(codexEndedFile(stateDirectory, pid, thread))
+    : !(await sharedCodexRecordActive(
+        sharedCodexRecordFile(stateDirectory, pid, thread),
+        generation,
+      ))
+}
+
 export function watchRecord(
   file: string,
   started: Promise<string | undefined>,
   ended: (sessionId: string) => Promise<boolean>,
   changed: (record: CodexSessionRecord, ended: boolean) => void,
   intervalMs: number,
+  refused?: (reason: string) => void,
 ): () => void {
   const look = (): void => {
-    void readCodexSessionRecord(file)
+    void readCodexSessionRecord(file, refused)
       .then(async (record) => {
         if (record === undefined || !recordOfProcess(record, await started)) return
         changed(record, await ended(record.session_id))
@@ -369,6 +393,7 @@ export async function writeCodexSessionRecord(
 
 export async function readCodexSessionRecord(
   file: string,
+  refused?: (reason: string) => void,
 ): Promise<CodexSessionRecord | undefined> {
   let text: string
   try {
@@ -379,7 +404,11 @@ export async function readCodexSessionRecord(
   }
   try {
     const parsed = CodexSessionRecord.safeParse(JSON.parse(text))
-    return parsed.success ? parsed.data : undefined
+    if (parsed.success) return parsed.data
+    if (parsed.error.issues.some(({ path }) => path[0] === "transcript_path")) {
+      refused?.(`the Codex session file ${file} names no rollout, so its session does not start`)
+    }
+    return undefined
   } catch {
     return undefined
   }

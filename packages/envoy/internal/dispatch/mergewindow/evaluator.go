@@ -59,28 +59,29 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
-	Pool           *store.Pool
-	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
-	GitHub         *githubapp.Client
-	Worker         *conflicts.Client
-	ContentsTokens githubapp.RepositoryTokenSource
-	ReadOnly       bool
-	Repos          []string
-	ClaimRepos     []string
-	QueueCaps      QueueCaps
-	Log            *slog.Logger
-	Clock          clock.Clock
-	Build          string
-	OnEvaluation   func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	WantsJudgement func(repo string) bool
-	OnPass         func(ctx context.Context, repo string)
-	Bot            BotView
-	CIGate         []string
-	Labels         LabelWrites
-	LabelBudget    time.Duration
-	FactWait       time.Duration
-	Events         *events.Broker
-	leaseMu        sync.Mutex
+	Pool                *store.Pool
+	Load                func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
+	GitHub              *githubapp.Client
+	Worker              *conflicts.Client
+	ContentsTokens      githubapp.RepositoryTokenSource
+	ReadOnly            bool
+	Repos               []string
+	ClaimRepos          []string
+	QueueCaps           QueueCaps
+	Log                 *slog.Logger
+	Clock               clock.Clock
+	Build               string
+	OnEvaluation        func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	WantsJudgement      func(repo string) bool
+	OnPass              func(ctx context.Context, repo string)
+	Bot                 BotView
+	CIGate              []string
+	Labels              LabelWrites
+	LabelBudget         time.Duration
+	FactWait            time.Duration
+	Events              *events.Broker
+	leaseMu             sync.Mutex
+	RunningHolderLimits RunningHolderLimits
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -138,19 +139,19 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 			}
 		}()
 	}
-	gate := &publicationLease{Leases: leases}
+	gate := &duty.HeldLease{Leases: leases}
 	duty.RunWoken(ctx, duty.WokenLoop{Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Clock: e.Clock,
 		Pass: func(ctx context.Context) time.Time {
 			next := e.clock().Now().Add(duty.Jittered(2 * time.Second))
-			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.conn) })
+			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
 			return next
 		}})
 }
 
 func (e *Evaluator) Pass(ctx context.Context) time.Time {
 	next := e.clock().Now().Add(2 * time.Second)
-	gate := &publicationLease{Leases: e.Pool}
-	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.conn) })
+	gate := &duty.HeldLease{Leases: e.Pool}
+	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
 	return next
 }
 
@@ -286,6 +287,7 @@ func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (S
 		return Snapshot{}, err
 	}
 	s = e.QueueCaps.Apply(s)
+	s = e.RunningHolderLimits.Apply(s, now)
 	if e.Bot != nil {
 		facts, err := e.Bot.Facts(ctx, s)
 		if err != nil {

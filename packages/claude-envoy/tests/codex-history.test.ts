@@ -364,6 +364,33 @@ describe("a Codex rollout whose older rows are past the replay", () => {
       }
     }
   })
+
+  test("keeps each row's kind on its page, after a restart too", () => {
+    for (const read of [pages, restartedPages]) {
+      const paged = new Map(older(read).map((frame): [string, RowFrame] => [keyOf(frame), frame]))
+      const kindOf = (key: string) => {
+        const frame = paged.get(key)
+        return frame?.kind === "message" ? (frame.message.eventKind ?? null) : "missing"
+      }
+      expect(
+        [
+          "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0",
+          "e:user-bundle:1",
+          "e:local-image-unread-input:1",
+          "e:codex-line-65",
+          "e:idle-envoy",
+          "e:realtime-delegation",
+        ].map((key) => [key, kindOf(key)]),
+      ).toEqual([
+        ["e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0", "notice"],
+        ["e:user-bundle:1", "notice"],
+        ["e:local-image-unread-input:1", "notice"],
+        ["e:codex-line-65", "compaction"],
+        ["e:idle-envoy", null],
+        ["e:realtime-delegation", null],
+      ])
+    }
+  })
 })
 
 test("brings in one page the rows a replay's byte budget leaves out, from the rows its ring holds", async () => {
@@ -775,7 +802,7 @@ test("a call's failure in one rollout does not reach a call of the same id in th
   }
 })
 
-test("a failure in the next rollout redraws no result of the rollout before", async () => {
+test("a failure in the next rollout redraws no result of the rollout before, and its record without a call there draws its own rows", async () => {
   const directory = directories()
   const doneFirst = join(directory, "done.jsonl")
   const failureNext = join(directory, "failure.jsonl")
@@ -791,7 +818,14 @@ test("a failure in the next rollout redraws no result of the rollout before", as
     expect(isErrorOf(shownByKey(host.frames()), "t:shell_fail")).toBe(false)
     const before = host.frames().length
     await host.follow(failureNext, join(directory, "inbox"))
-    expect(rows(host.frames().slice(before)).map(keyOf)).toEqual([])
+    const after = rows(host.frames().slice(before))
+    expect(after.map(keyOf)).toEqual(["shell_fail", "t:shell_fail"])
+    const result = after.find((frame) => frame.kind === "tool-result")
+    expect(result?.kind === "tool-result" && result.result).toMatchObject({
+      isError: true,
+      output: "boom\n",
+      toolName: "exec_command",
+    })
   } finally {
     await host.stop()
   }

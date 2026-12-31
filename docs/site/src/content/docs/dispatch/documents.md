@@ -223,7 +223,11 @@ answer, resolve, decline, close or reopen is that version's whole change, the ve
 the ask block's `state` and, where the ask is answered, `answered_by` and `answered_at`. The block
 of an open ask holds no `state`.
 
-A person's **Rewrite** of an ask block ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite)) is a new version of the document.
+[Rewrite](/legion/dispatch/inbox-and-asks/#rewrite) saves changes to an ask block in the document.
+If the block already matches the rewrite, Dispatch saves the pending edits it used.
+When the document settles, Dispatch adds a numbered version only if the content differs from the last version.
+If Dispatch cannot save a pending edit for the initial rewrite, the card shows **Rewrite failed**.
+If a later automatic refinement fails, the first rewrite stays in place.
 
 To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.

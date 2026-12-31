@@ -1454,6 +1454,11 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	}
 }
 
+const (
+	searchedRunID   = "47011001522"
+	nineDigitNumber = "470110015"
+)
+
 func TestEachSearchParameterMovesTheKey(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
@@ -1518,6 +1523,12 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 		{"every kind named explicitly",
 			base(),
 			url.Values{"q": {"lighthouse"}, "kind": core.SearchIndexedKindsForTest[:]}},
+		{"every kind named for a number of nine digits",
+			url.Values{"q": {nineDigitNumber}},
+			url.Values{"q": {nineDigitNumber}, "kind": core.SearchIndexedKindsForTest[:]}},
+		{"every kind named for a run ID at a cut",
+			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}},
+			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": core.SearchIndexedKindsForTest[:]}},
 		{"as_of sent twice",
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}},
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}}},
@@ -1529,6 +1540,14 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 		_, second := sendSearch(t, handler, logged, "/api/v1/search", same.second, false)
 		if first != second {
 			t.Errorf("%s: the two spellings were named %s and %s, want one key", same.name, first, second)
+		}
+	}
+
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		_, unnamed := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}}, false)
+		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": core.SearchIndexedKindsForTest[:]}, false)
+		if unnamed == named {
+			t.Errorf("%s named a run ID's search %s both with no kind and with every kind, which list its results in different orders; want two keys", path, named)
 		}
 	}
 }

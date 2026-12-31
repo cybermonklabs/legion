@@ -25,7 +25,7 @@ const CommitPullSettledFor = time.Hour
 // sweep finds such a commit still held and asks GitHub nothing about it; with 12 to 24 h, a sweep
 // 15 h or more after the last asked about most result commits again, 5,599 to 7,240 calls on one
 // installation (INFRA-3663). A head stored at the commit ends the hold at once
-// (upsertPullRequestHeadInTx's endCommitPullReads). A stored ETag cannot replace the hold: each
+// (upsertPullRequestHeadLocked's endCommitPullReads). A stored ETag cannot replace the hold: each
 // pull request in GitHub's answer embeds its repository's pushed_at, so the answer and its ETag
 // change at every push to the repository.
 const CommitPullHeldMost = 72 * time.Hour

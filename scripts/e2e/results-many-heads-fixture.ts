@@ -5,6 +5,7 @@ export const own = "acme/many-heads-own";
 const linkA = "acme/many-heads-linked-a";
 const linkB = "acme/many-heads-linked-b";
 export const repos = [own, linkA, linkB] as const;
+type Repository = (typeof repos)[number];
 
 export const installations: Readonly<Record<string, number>> = {
   [linkA]: 802,
@@ -34,7 +35,7 @@ function sha(label: string): string {
 
 export interface Pull {
   readonly issue: IssueRole;
-  readonly repo: string;
+  readonly repo: Repository;
   readonly number: number;
   readonly state: "open" | "merged" | "closed";
   readonly announced: boolean;
@@ -429,7 +430,7 @@ export function githubSeedOf(
 }
 
 export interface CIRun {
-  readonly repo: string;
+  readonly repo: Repository;
   readonly number: number;
   readonly head: string;
   readonly id: number;

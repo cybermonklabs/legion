@@ -86,6 +86,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 <!-- advisory lock order -->
 - `duty-lease`
 - `migration`
+- `workflow-task-attempt-keys-fill`
 - `event-ids-raise`
 - `lens-kind`
 - `going-agent`

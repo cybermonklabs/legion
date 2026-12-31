@@ -89,39 +89,52 @@ func TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack(t *testing.T) {
 	body := func(raw string) func(*contracts.RepairInput) {
 		return func(in *contracts.RepairInput) { in.Body = json.RawMessage(raw) }
 	}
-	const written, unwritten = 1, 0
+	marked := repairAnswer(t, func(in *contracts.RepairInput) {
+		in.Body = append(bytes.TrimSuffix(in.Body, []byte("}")), `,"output":{"summary":"`+logTextWords+`"}}`...)
+	})
+	const (
+		written, unwritten = 1, 0
+		handedBack         = "listener ci repairs: the answer was not written; it is folded again later"
+		unread             = "listener ci repairs: acknowledged an answer unread"
+	)
 	for _, tc := range []struct {
 		name   string
 		err    error
 		data   []byte
 		writes int
 		want   eventline.AckOutcome
+		line   string
 	}{
-		{name: "a write that succeeded", data: repairAnswer(t, nil), writes: written, want: eventline.AckAck},
-		{name: "a write a record's bounds refused", err: bus.ErrTooLarge, data: repairAnswer(t, nil), writes: written, want: eventline.AckGiveUp},
-		{name: "a copy that cannot be served yet", err: kvwatch.ErrRefilling, data: repairAnswer(t, nil), writes: written, want: eventline.AckNak},
-		{name: "any other failed write", err: errors.New("the CI bucket did not answer"), data: repairAnswer(t, nil), writes: written, want: eventline.AckNak},
-		{name: "a message that is no envelope", data: []byte("{"), writes: unwritten, want: eventline.AckGiveUp},
-		{name: "an envelope with no repair message", data: []byte(`{"payload":"{}"}`), writes: unwritten, want: eventline.AckGiveUp},
-		{name: "a check run whose body does not decode", data: repairAnswer(t, body(`[]`)), writes: unwritten, want: eventline.AckGiveUp},
+		{name: "a write that succeeded", data: marked, writes: written, want: eventline.AckAck, line: "listener ci repairs: folded an answer"},
+		{name: "a write a record's bounds refused", err: bus.ErrTooLarge, data: marked, writes: written, want: eventline.AckGiveUp, line: "listener ci repairs: a record's bounds refused the answer"},
+		{name: "a copy that cannot be served yet", err: kvwatch.ErrRefilling, data: marked, writes: written, want: eventline.AckNak, line: handedBack},
+		{name: "any other failed write", err: errors.New("the CI bucket did not answer"), data: marked, writes: written, want: eventline.AckNak, line: handedBack},
+		{name: "a message that is no envelope", data: []byte("{"), writes: unwritten, want: eventline.AckGiveUp, line: unread},
+		{name: "an envelope with no repair message", data: []byte(`{"payload":"{}"}`), writes: unwritten, want: eventline.AckGiveUp, line: unread},
+		{name: "a check run whose body does not decode", data: repairAnswer(t, body(`[]`)), writes: unwritten, want: eventline.AckGiveUp, line: unread},
 		{name: "a status list whose body does not decode", data: repairAnswer(t, func(in *contracts.RepairInput) {
 			in.Kind, in.ObjectID, in.ObjectName, in.Body = contracts.GithubStatusKind, 0, "deploy", json.RawMessage(`[]`)
-		}), writes: unwritten, want: eventline.AckGiveUp},
+		}), writes: unwritten, want: eventline.AckGiveUp, line: unread},
 		{name: "a workflow run whose body does not decode", data: repairAnswer(t, func(in *contracts.RepairInput) {
 			in.Kind, in.Body = contracts.GithubWorkflowRun, json.RawMessage(`[]`)
-		}), writes: unwritten, want: eventline.AckGiveUp},
-		{name: "an answer with no body", data: repairAnswer(t, body("")), writes: unwritten, want: eventline.AckAck},
-		{name: "a body that names nothing the record keeps", data: repairAnswer(t, body(`{}`)), writes: unwritten, want: eventline.AckAck},
+		}), writes: unwritten, want: eventline.AckGiveUp, line: unread},
+		{name: "an answer with no body", data: repairAnswer(t, body("")), writes: unwritten, want: eventline.AckAck, line: unread},
+		{name: "a body that names nothing the record keeps", data: repairAnswer(t, body(`{}`)), writes: unwritten, want: eventline.AckAck, line: unread},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store := &failingStore{err: tc.err}
-			r := &ciRepairs{store: store, verdictAppID: "77", logger: slog.New(slog.NewTextHandler(io.Discard, nil)), retry: 7 * time.Second}
+			var logs bytes.Buffer
+			r := &ciRepairs{store: store, verdictAppID: "77", logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})), retry: 7 * time.Second}
 			msg := &settledMessage{}
 			got := r.fold(t.Context(), contracts.GithubCIRepairSubject("example-org", "example-repo"), tc.data)
 			if got != tc.want || store.writes != tc.writes {
 				t.Fatalf("the fold answered %s after %d writes, want %s after %d", got, store.writes, tc.want, tc.writes)
 			}
+			if lines := linesIn(logs.String(), tc.line, nil); len(lines) != 1 {
+				t.Errorf("the log holds %d lines %q, want 1: %s", len(lines), tc.line, logs.String())
+			}
+			requireNoLogText(t, map[string]string{"own logger": logs.String()})
 			if !r.settle(msg, got) {
 				t.Fatal("the answer was not sent")
 			}

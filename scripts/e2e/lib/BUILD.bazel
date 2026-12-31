@@ -157,6 +157,7 @@ bun_test(
         "dispatch-request-line.ts",
         "live-socket.ts",
         "tsconfig.json",
+        "//:.claude-code-pin",
         "//packages/contracts:srcs",
         "//packages/dispatch:reads_scripts_e2e_lib",
         "//packages/pi-shared:srcs",
@@ -617,12 +618,6 @@ filegroup(
         "proof-wait.sh",
     ],
     visibility = ["//packages/envoy/loadtest:__pkg__"],
-)
-
-filegroup(
-    name = "reads_scripts_search_measure",
-    srcs = ["held-port.py"],
-    visibility = ["//scripts/search-measure:__pkg__"],
 )
 
 filegroup(

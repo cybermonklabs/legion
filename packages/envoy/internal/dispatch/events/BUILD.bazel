@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "events",
     srcs = [
@@ -8,12 +10,14 @@ go_library(
         "horizon_sharing.go",
         "horizon_writers.go",
         "identity.go",
+        "nohooks.go",
         "observer.go",
         "owner_rows.go",
         "raise_ids.go",
         "repository_projects.go",
         "reset.go",
         "stream.go",
+        "testhooks.go",
         "thread_logins.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/events",

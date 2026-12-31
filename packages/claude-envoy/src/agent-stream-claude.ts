@@ -7,6 +7,7 @@ import {
   isTypableCommandName,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
+import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import {
   type AgentStreamEvent,
   type AgentStreamSettingsState,
@@ -254,6 +255,8 @@ function contextOrigin(origin: ModAppendOrigin): string | undefined {
   }
 }
 
+const NOTICE_ORIGINS = new Set(["engine", "hook", "plugin", "tool"])
+
 function eventText(blocks: readonly ModContentBlock[], firstText?: string): string {
   let content = ""
   let replacement = firstText
@@ -272,17 +275,19 @@ function eventText(blocks: readonly ModContentBlock[], firstText?: string): stri
   return content
 }
 
-function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedCard?: string) {
-  if (claimedCard?.startsWith("envoy:\n  notice: ")) {
-    return { origin: agentStreamCardOrigin(undefined), content: claimedCard }
+function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimed?: string) {
+  const card = claimed === undefined ? undefined : withoutCardMark(claimed)
+  if (card?.startsWith("envoy:\n  notice: ")) {
+    return { origin: agentStreamCardOrigin(undefined), content: card }
   }
-  const text = claimedCard ?? blocks.find((block) => block.type === "text")?.["text"]
-  const raw = typeof text === "string" ? (prompt ? pluginWords(text) : text) : undefined
+  const text = card ?? blocks.find((block) => block.type === "text")?.["text"]
+  const raw =
+    typeof text === "string" ? withoutCardMark(prompt ? pluginWords(text) : text) : undefined
   const projected = raw === undefined ? undefined : agentStreamCard(raw)
   const shown = projected === undefined ? undefined : (projected.words ?? raw)
   return {
     origin: agentStreamCardOrigin(projected?.from),
-    content: claimedCard === undefined ? eventText(blocks, shown) : (shown ?? claimedCard),
+    content: card === undefined ? eventText(blocks, shown) : (shown ?? card),
   }
 }
 
@@ -550,6 +555,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           mode === "metadata"
             ? ""
             : capAgentStreamText(pictureSizes, AGENT_STREAM_LIMITS.partChars),
+        eventKind: "notice",
         id: uuid,
         origin: "Claude Code",
         role: "event",
@@ -581,6 +587,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     if (dispatchId === undefined && deliversTaskNotification(event)) {
       const summary = taskSummary(claudeRowText(message.content))
       yield {
+        eventKind: "notice",
         id: uuid,
         origin: "Claude Code task notification",
         role: "event",
@@ -593,7 +600,13 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       return
     }
     if (isEngineAttachment(event)) {
-      yield { id: uuid, origin: contextOrigin(origin) ?? "Claude Code", role: "event", timestamp }
+      yield {
+        eventKind: "notice",
+        id: uuid,
+        origin: contextOrigin(origin) ?? "Claude Code",
+        role: "event",
+        timestamp,
+      }
       return
     }
     if (door === "command") {
@@ -676,12 +689,14 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           : undefined
         const content = projectedCard?.content ?? legionText ?? eventText(message.content)
         if (content === "") return
+        const notice = !card && legionText === undefined && NOTICE_ORIGINS.has(origin.kind)
         const projected: AgentStreamEvent = {
           content,
           id: uuid,
           origin: projectedCard?.origin ?? source ?? "Claude Code",
           role: "event",
           timestamp,
+          ...(notice && { eventKind: "notice" }),
         }
         yield projected
         return

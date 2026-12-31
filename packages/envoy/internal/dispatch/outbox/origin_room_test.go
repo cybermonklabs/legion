@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -352,7 +353,7 @@ func handsOverInTheRoomItLeft(t *testing.T, form subjectnames.SessionCopyForm) {
 	if err != nil {
 		t.Fatalf("build the event's envelope: %v", err)
 	}
-	item.Topic = contracts.RoleTopicPrefix + role
+	item.Topic = subjectnamestest.RoleTopic(role)
 	encoded, err := json.Marshal(item)
 	if err != nil {
 		t.Fatalf("encode the event's envelope: %v", err)
@@ -365,7 +366,7 @@ func handsOverInTheRoomItLeft(t *testing.T, form subjectnames.SessionCopyForm) {
 	if item, err = envelope(body(atRoom), "", nil); err != nil {
 		t.Fatalf("build the event's envelope: %v", err)
 	}
-	item.Topic = contracts.RoleTopicPrefix + role
+	item.Topic = subjectnamestest.RoleTopic(role)
 	publisher := claimedUnderTheKeep(rig.client, func() {
 		if err := rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true}); err != nil {
 			t.Errorf("claim %s under the keep: %v", role, err)

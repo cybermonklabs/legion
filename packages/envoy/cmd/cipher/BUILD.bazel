@@ -52,6 +52,8 @@ RENEWER = [
 
 _POD_KEY_RETRY = "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter"
 
+_AIRLOCK_TLS = "TestACommandReachesAnOriginThroughTheAirlocksTLSPort"
+
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
 go_library(
@@ -487,7 +489,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + RENEWER + [_POD_KEY_RETRY]),
+        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + RENEWER + [
+            _AIRLOCK_TLS,
+            _POD_KEY_RETRY,
+        ]),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
@@ -765,6 +770,25 @@ go_test_part(
     ],
     deadline = 60,
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipher_airlock_tls_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored([_AIRLOCK_TLS]),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["requires-userns"],
+    tools = [
+        "bubblewrap",
+        "git",
+        "jq",
+    ],
 )
 
 _MODULE_PLATFORMS = [

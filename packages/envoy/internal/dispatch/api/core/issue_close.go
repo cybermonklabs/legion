@@ -93,14 +93,49 @@ func ScanCloseRecord(row pgx.Row) (IssueCloseRecord, error) {
 	return record, err
 }
 
-func readCloseRecord(ctx context.Context, q Queryer, issue, requestID string) (IssueCloseRecord, bool, error) {
+func legacyCloseDeliveryReason(reason string) string {
+	beforeWait, afterWait, waited := strings.Cut(reason, CloseProtectedMergeWait)
+	if !waited {
+		return reason
+	}
+	base, links, _ := strings.Cut(beforeWait, ". ")
+	hidden := map[string]struct{}{}
+	for link := range strings.SplitSeq(strings.TrimSuffix(links, "."), ". ") {
+		if _, pull, joined := strings.Cut(link, " merged through "); joined {
+			hidden[pull] = struct{}{}
+		}
+	}
+	return base + "." + CloseJoinWait(len(hidden)) + afterWait
+}
+
+func ReaderCloseRecord(record IssueCloseRecord, sees func(string) bool) IssueCloseRecord {
+	if record.Code == nil {
+		return record
+	}
+	switch *record.Code {
+	case apicode.CloseChildOpen.Name():
+		record.Reason, _ = CloseChildReason(record.Issue, record.ReasonDetails, sees)
+	case apicode.CloseDeliveryMissing.Name():
+		if len(record.ReasonDetails) > 0 && record.ReasonDetails[0].Delivery != nil {
+			record.Reason = record.ReasonDetails[0].Delivery.Render(sees)
+		} else {
+			record.Reason = legacyCloseDeliveryReason(record.Reason)
+		}
+	}
+	return record
+}
+
+func (c *issueCloseRequest) readHeld(ctx context.Context, q Queryer, issue string) (IssueCloseRecord, bool, error) {
 	record, err := ScanCloseRecord(q.QueryRow(ctx, `select `+CloseRecordColumns+` from issue_close_requests
-		where issue_key = $1 and request_id = $2`, issue, requestID))
+		where issue_key = $1 and request_id = $2`, issue, c.requestID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return IssueCloseRecord{}, false, nil
 	}
 	if err != nil {
-		return IssueCloseRecord{}, false, fmt.Errorf("read close request %s of %s: %w", requestID, issue, err)
+		return IssueCloseRecord{}, false, fmt.Errorf("read close request %s of %s: %w", c.requestID, issue, err)
+	}
+	if c.byToken {
+		record = ReaderCloseRecord(record, c.sees)
 	}
 	return record, true, nil
 }
@@ -123,6 +158,7 @@ type issueCloseRequest struct {
 	cancelled  bool
 	Inclusions map[workflowstore.MergeInclusion]bool `json:"-" dispatch:"private"`
 	sees       func(project string) bool
+	byToken    bool
 	Record     *IssueCloseRecord `json:"-" dispatch:"private"`
 }
 
@@ -150,7 +186,7 @@ func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model.Issue, c *issueCloseRequest,
 	read *verifiedCloseCheckRead, writer IssueWriter,
 ) (bool, error) {
-	held, found, err := readCloseRecord(ctx, tx, before.Key, c.requestID)
+	held, found, err := c.readHeld(ctx, tx, before.Key)
 	if err != nil {
 		return false, err
 	}

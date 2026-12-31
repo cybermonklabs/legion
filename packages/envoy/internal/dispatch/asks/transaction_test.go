@@ -137,7 +137,7 @@ func requireStored(t *testing.T, database *store.Store, returned Ask) {
 	encode := func(ask Ask) string {
 		ask = known{ask: ask}.bare()
 		ask.OpenedEventID, ask.CreatedAt = nil, ask.CreatedAt.UTC()
-		encoded, err := json.Marshal(ask)
+		encoded, err := json.Marshal(ask.Wire())
 		if err != nil {
 			t.Fatalf("encode ask %s: %v", ask.ID, err)
 		}

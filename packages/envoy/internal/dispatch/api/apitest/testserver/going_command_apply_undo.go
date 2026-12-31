@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,7 @@ type CommandWitness struct {
 	Alice, Bob  http.Handler
 	Handler     http.Handler
 	AliceCookie *http.Cookie
+	Person      func(login string) http.Handler
 	Server      *api.ServerForTest
 }
 
@@ -39,33 +41,63 @@ func NewCommandWitness(t *testing.T) CommandWitness {
 
 func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
 	t.Helper()
+	return newCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
+}
+
+func newCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandWitness {
+	t.Helper()
+	db := options.Store
 	people := peoplestore.NewPgPeopleStore(db.Pool, apitest.TestSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
-	mux, _, _, served := NewRegisteredTestServer(t, TestServerOptions{Store: db, TestHooks: testHooks, Identity: identity.CookieIdentity{
-		SigningKey: apitest.TestSigningKey, Sessions: sessions,
+	options.Identity = identity.CookieIdentity{
+		SigningKey: apitest.TestSigningKey, Sessions: sessions, Principals: people,
 		Membership: &identity.Membership{People: people},
-	}})
+	}
+	mux, _, _, served := NewRegisteredTestServer(t, options)
 	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
-		if err := people.SignIn(t.Context(), login, "fixture-refresh-token", login); err != nil {
+		run, err := people.SignInPrincipal(t.Context(), login, "fixture-refresh-token", login, "", auth.Principal{Issuer: "https://issuer.example", Subject: login})
+		if err != nil {
 			t.Fatal(err)
 		}
 		generation, err := sessions.EnsureSession(t.Context(), login)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, apitest.TestSigningKey, false))
+		session, principal := auth.IssuePrincipalSession(login, generation, run, apitest.TestSigningKey, false)
+		cookie, err := http.ParseSetCookie(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding, err := http.ParseSetCookie(principal)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return cookie, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.AddCookie(cookie)
+			r.AddCookie(binding)
 			mux.ServeHTTP(w, r.WithContext(t.Context()))
 		})
 	}
 	aliceCookie, alice := signIn(apitest.CommandWitnessAlice)
 	_, bob := signIn(apitest.CommandWitnessBob)
 	return CommandWitness{Db: db, Alice: alice, Bob: bob, Handler: mux, AliceCookie: aliceCookie, Server: served}
+}
+
+func NewHeaderCommandWitnessWithOptions(t *testing.T, options TestServerOptions) CommandWitness {
+	t.Helper()
+	mux, db, _, served := NewRegisteredTestServer(t, options)
+	return HeaderCommandWitness(mux, db, served, t.Context())
+}
+
+func HeaderCommandWitness(mux http.Handler, db *store.Store, served *api.ServerForTest, ctx context.Context) CommandWitness {
+	asPerson := func(login string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set(identity.UserHeader, login)
+			mux.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
 }
 
 func (w CommandWitness) Issues(t *testing.T) []apitest.CommandIssue {

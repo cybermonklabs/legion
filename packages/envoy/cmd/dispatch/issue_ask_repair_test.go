@@ -169,6 +169,7 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	second := startDispatchProcessWith(t, databaseURL, options)
 	second.waitHealthy(t)
 	second.awaitLoggedLine(t, askRepairLine)
+	second.awaitLinesQueuedSoFar(t)
 
 	if lines := second.linesMatching(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
 		t.Errorf("the first repair logged %q, want one line with restored 1 and left_resolved 1", rawLines(lines))
@@ -221,6 +222,7 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	restarted := startDispatchProcessWith(t, databaseURL, options)
 	restarted.waitHealthy(t)
 	restarted.awaitLoggedLine(t, askRepairLine)
+	restarted.awaitLinesQueuedSoFar(t)
 
 	if lines := restarted.linesMatching(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
 		t.Errorf("the first repair logged %q, want one line with restored 1 and left_resolved 1", rawLines(lines))

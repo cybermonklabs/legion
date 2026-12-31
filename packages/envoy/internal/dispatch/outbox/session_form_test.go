@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -63,7 +64,7 @@ func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 				}
 				recorded := subject
 				if !path.session {
-					topic = "notifications.role." + s.role
+					topic = subjectnamestest.RoleTopic(s.role)
 					recorded = topic
 				}
 				copied := newestStored(t, rig.roleRig, subject)
@@ -113,7 +114,7 @@ func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 						t.Fatalf("store the first copy: %v", err)
 					}
 				} else {
-					item.Topic = contracts.RoleTopicPrefix + s.role
+					item.Topic = subjectnamestest.RoleTopic(s.role)
 					first := &roleForward{project: "TT", holder: s.holder, resolvedAt: deps.now()}
 					if err := <-first.forward(deps, sender, item); err != nil {
 						t.Fatalf("store the first forward: %v", err)
