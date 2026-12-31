@@ -1,7 +1,8 @@
-import { heapStats } from "bun:jsc";
+import { heapStats, isRope } from "bun:jsc";
 import { expect, test } from "bun:test";
-import { AGENT_STREAM_LIMITS, type AgentStreamFrame } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS, type AgentStreamFrame, capAgentStreamText } from "@legion/contracts";
 import { type AgentStreamEvent, AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
+import { storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { until } from "@legion/test-fixtures/wait";
 import {
   DISPATCH_FIRST_ENTRY,
@@ -36,6 +37,68 @@ test("a message another agent sends over IRC names that agent and carries its wo
   expect(projected?.origin).not.toBe(GENERIC);
   expect(String(projected?.origin)).toContain("MeasureBrowser");
   expect(JSON.stringify(projected?.content ?? null)).toContain(words);
+});
+
+test("a message another agent or a collaborator sends keeps at most a part's length of the sender's name, read once", () => {
+  const from = "f".repeat(100_000);
+  for (const customType of ["irc:incoming", "collab-prompt"]) {
+    let detailsReads = 0;
+    const entry = {
+      customType,
+      get details() {
+        detailsReads += 1;
+        return { from, message: "hello" };
+      },
+      id: `${customType}-long`,
+      timestamp: "2026-12-03T04:39:56.158Z",
+      type: "custom_message",
+    };
+    const projected = transcriptMessage(entry) as Projected;
+    expect(projected?.origin).toBe(capAgentStreamText(from, AGENT_STREAM_LIMITS.partChars));
+    expect(isRope(String(projected?.origin))).toBe(false);
+    expect(transcriptMessage(entry)).toBe(projected);
+    expect(detailsReads).toBe(1);
+  }
+});
+
+test("a typed skill's command keeps at most a part's length of what was typed, as the live view shows no more", () => {
+  const args = "a".repeat(100_000);
+  const typed = `/skill:review ${args}`;
+  for (const details of [{ prompt: typed }, { args, name: "review" }]) {
+    const projected = transcriptMessage({
+      attribution: "user",
+      content: [{ text: "skill body", type: "text" }],
+      customType: "skill-prompt",
+      details,
+      id: "skill-long",
+      timestamp: "2026-12-03T04:39:56.158Z",
+      type: "custom_message",
+    }) as Projected;
+    const command = capAgentStreamText(typed, AGENT_STREAM_LIMITS.partChars);
+    expect(projected?.content).toEqual([{ text: command, type: "text" }]);
+  }
+});
+
+test("a card's projection and every reader of its facts read the card's tag once", () => {
+  let tagReads = 0;
+  const card = {
+    content: "card words",
+    customType: "envoy-message",
+    details: { event_id: "event-1" },
+    display: true,
+    id: "card-tag",
+    get tag() {
+      tagReads += 1;
+      return "assigned";
+    },
+    timestamp: "2026-12-03T04:39:56.158Z",
+    type: "custom_message",
+  };
+  const projected = transcriptMessage(card) as Record<string, unknown>;
+  expect(projected.tag).toBe("assigned");
+  expect(storedFacts(projected).tag).toBe("assigned");
+  expect(storedTag(card)).toBe("assigned");
+  expect(tagReads).toBe(1);
 });
 
 test("a picture in context a plug-in writes keeps its bytes and its own part in the projection", () => {

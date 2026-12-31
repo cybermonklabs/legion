@@ -1,5 +1,6 @@
 import { isRope } from "bun:jsc";
 import { expect, test } from "bun:test";
+import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import { storedFacts } from "./read-once";
 
 const card = (details: Record<string, unknown>) => ({
@@ -148,4 +149,16 @@ test("a skill prompt's facts keep its submitted words when it has them, and its 
     name: "review",
   });
   expect(skillPrompt({ args: "now", lineCount: 1 }).details).toEqual({});
+});
+
+test("a skill prompt's facts cut its words, its name and its arguments where the live view cuts a part", () => {
+  const long = "w".repeat(100_000);
+  const cut = capAgentStreamText(long, AGENT_STREAM_LIMITS.partChars);
+  const { prompt } = skillPrompt({ prompt: long }).details ?? {};
+  expect(prompt).toBe(cut);
+  expect(isRope(prompt ?? "")).toBe(false);
+  expect(skillPrompt({ args: long, name: long }).details).toEqual({ args: cut, name: cut });
+  expect(skillPrompt({ prompt: "/skill:review now" }).details).toEqual({
+    prompt: "/skill:review now",
+  });
 });

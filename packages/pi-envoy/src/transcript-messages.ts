@@ -52,6 +52,16 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
+function partText(words: string): string {
+  const cut = capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars);
+  return cut === words ? words : Buffer.from(cut, "utf16le").toString("utf16le");
+}
+
+function sender(details: unknown, unnamed: string): string {
+  const from = text(fields(details)?.from);
+  return from === undefined ? unnamed : partText(from);
+}
+
 function addText(parts: ConversationPart[], value: unknown): void {
   const words = text(value);
   if (words !== undefined) parts.push({ type: "text", text: words });
@@ -501,9 +511,9 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
     case "continue-reminder":
       return "Oh My Pi continued-turn reminder";
     case "irc:incoming":
-      return text(fields(message.details)?.from) ?? "Oh My Pi IRC message";
+      return sender(message.details, "Oh My Pi IRC message");
     case "collab-prompt":
-      return text(fields(message.details)?.from) ?? "Oh My Pi collaborator";
+      return sender(message.details, "Oh My Pi collaborator");
     case "mid-run-todo-nudge":
       return "Oh My Pi mid-run todo nudge";
     case "eval-state-context":
@@ -638,7 +648,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
     const args = text(details?.args);
     words = args === undefined ? `/skill:${name}` : `/skill:${name} ${args}`;
   }
-  const command = words;
+  const command = partText(words);
   return {
     role: "user" as const,
     streamId: `u:omp:${id}`,
@@ -897,12 +907,13 @@ function projectEntry(
   if (entry.type === "custom_message" && isDisplayedEnvoyCard(entry)) {
     const timestamp = entryTime(entry);
     if (!Number.isFinite(timestamp)) return undefined;
+    const { tag } = storedFacts(entry);
     const card = {
       customType: entry.customType,
       display: true,
       role: "custom",
       timestamp,
-      ...(typeof entry.tag === "string" && { tag: entry.tag }),
+      ...(tag !== undefined && { tag }),
       get content(): unknown {
         return entry.content;
       },

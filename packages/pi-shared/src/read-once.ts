@@ -1,3 +1,4 @@
+import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import { HandledIdentitySchema, PersonIdentitySchema } from "@legion/envoy-client/host/identity";
 import { CARD_HEAD_CAP, readInboundCardHead } from "@legion/envoy-client/inbound-card";
 import type { z } from "zod";
@@ -141,15 +142,19 @@ function cardDetails(raw: object): StoredDetails {
   return details;
 }
 
+function partCopy(value: string): string {
+  return copiedString(capAgentStreamText(value, AGENT_STREAM_LIMITS.partChars));
+}
+
 function skillPromptDetails(raw: object): StoredDetails {
   const prompt = stringField(raw, "prompt");
-  if (prompt !== undefined) return { prompt: copiedString(prompt) };
+  if (prompt !== undefined) return { prompt: partCopy(prompt) };
   const name = stringField(raw, "name");
   if (name === undefined) return {};
   const args = stringField(raw, "args");
   return args === undefined
-    ? { name: copiedString(name) }
-    : { args: copiedString(args), name: copiedString(name) };
+    ? { name: partCopy(name) }
+    : { args: partCopy(args), name: partCopy(name) };
 }
 
 function readFacts(value: object): StoredFacts | undefined {
