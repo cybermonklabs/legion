@@ -60,7 +60,7 @@ func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := blankMergeBotTargetReports(r.Context(), s.Deps.Store.Pool, s.Deps.MergeBot, viewer, repo, batches); err != nil {
+	if err := blankMergeBotTargetReports(r.Context(), s.Deps.Store.Pool, s.Deps.MergeBot, viewer, repo, nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
