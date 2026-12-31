@@ -1,0 +1,14 @@
+# nats-account-gate-counts-pods-before-the-controller-has-seen-a-write: the count of pods in the status is taken for one of the last change.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsForAServerThatADeployTookAway
+--- a/packages/envoy/infra/accountgate/compare.go
++++ b/packages/envoy/infra/accountgate/compare.go
+@@ -34,7 +34,7 @@
+ func statusGap(hub *appsv1.StatefulSet) string {
+ 	_, count := kubeclient.DeclaredRange(hub)
+ 	switch {
+-	case hub.Status.ObservedGeneration != hub.Generation:
++	case hub.Status.ObservedGeneration > hub.Generation:
+ 		return "its controller has not observed its last change, so its status does not tell which pods it has"
+ 	case int(hub.Status.Replicas) <= count:
+ 		return ""

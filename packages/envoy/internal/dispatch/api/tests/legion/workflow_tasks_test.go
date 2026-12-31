@@ -960,6 +960,74 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	}
 }
 
+// TestAnAdoptedImplementationNeedsAnIndependentPassAtItsRevision: an outside team takes the
+// source's original implementation task and its agent reports it at head R. A pass at R by the
+// same agent in another session is kept as an attestation of that exact attempt but is no
+// independent merge evidence; a pass at R by another agent is. Mutant: the author rule counts
+// the author's own pass as independent (the merge gate stops asking for independent_pass:work).
+func TestAnAdoptedImplementationNeedsAnIndependentPassAtItsRevision(t *testing.T) {
+	t.Parallel()
+	const head = apitest.TaskWorkflowHead
+	source := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer"},
+		map[string]any{"id": "own-review", "role": "reviewer", "attests": []string{"work"}},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+	outside := func(task, role, session string, facts report.Facts) (string, report.Receipt) {
+		t.Helper()
+		attempt := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "the outside team takes "+task, source.Call(t, http.MethodPost,
+			"/tasks/"+task+"/take", taker.Daemon, apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, task), apitest.SettlementRepo, role)),
+			http.StatusOK)).Attempt
+		worker, binding := taker.Worker(t, session), uuid.NewString()
+		apitest.WantStatus(t, "confirm the outside author's launch of "+task, source.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind,
+			taker.Daemon, map[string]any{"team_run": team, "session": worker.Token, "binding_id": binding, "agent_key": "author",
+				"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": head, "readiness_revision": source.LaunchRevision(t, attempt)}),
+			http.StatusOK)
+		return attempt, source.ReportFor(t, attempt, binding, worker, facts)
+	}
+	work, authored := outside("work", "implementer", "session-outside-author", report.Facts{Summary: "Implemented the change", Commit: head, Body: "{}"})
+	own, attested := outside("own-review", "reviewer", "session-outside-author-again", report.Facts{Summary: "My own change passes", Verdict: "pass", Commit: head, Body: "{}"})
+	gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(source.Served)), nil)
+	merge := func() []string {
+		t.Helper()
+		result, err := gate.ResultsAt(t.Context(), source.Issue.Key, head, apitest.SettlementRepo, "", apitest.SettlementPull)
+		if err != nil || !result.Read {
+			t.Fatalf("the merge gate read %+v, err=%v", result, err)
+		}
+		return result.Failing
+	}
+	if failing := merge(); !slices.Equal(failing, []string{"task_check:review", "independent_pass:work"}) {
+		t.Fatalf("with only the author's pass the merge gate fails %v, want task_check:review and independent_pass:work", failing)
+	}
+	kept := func(w workflowstore.TaskWorkflow) workflowstore.TaskAttempt {
+		t.Helper()
+		implemented, check := apitest.TaskAttemptIn(t, w, work), apitest.TaskAttemptIn(t, w, own)
+		if implemented.TeamIssue != taker.Issue.Key || implemented.LatestLaunch() == nil || implemented.LatestLaunch().Agent != "author" ||
+			implemented.Report == nil || !reflect.DeepEqual(*implemented.Report, authored) || !implemented.PassStands {
+			t.Fatalf("the adopted attempt does not keep its outside author's report at %s: %+v", head, implemented)
+		}
+		if check.Report == nil || !reflect.DeepEqual(*check.Report, attested) || !check.PassStands ||
+			!slices.Equal(check.Inputs, []workflowstore.AttemptInput{{Attempt: work, Attests: true}}) || len(check.Independent) != 0 {
+			t.Fatalf("the author's own pass is not kept as a non-independent attestation of %s: %+v", work, check)
+		}
+		return implemented
+	}
+	implemented := kept(source.Workflow(t))
+	review := source.Take(t, "review", source.Team)
+	reviewer := source.Worker(t, "session-independent-reviewer")
+	source.ReportReview(t, review, source.ConfirmAt(t, review, reviewer, head), reviewer, "pass")
+	if failing := merge(); len(failing) != 0 {
+		t.Fatalf("with an independent pass at %s the merge gate still fails %v", head, failing)
+	}
+	after := source.Workflow(t)
+	kept(after)
+	if independent := apitest.TaskAttemptIn(t, after, review); !independent.PassStands ||
+		!slices.Equal(independent.Inputs, []workflowstore.AttemptInput{{Attempt: work, Attests: true}}) ||
+		!slices.Equal(independent.Independent, []string{implemented.TaskKey}) {
+		t.Fatalf("the other agent's pass is not independent evidence for %s: %+v", implemented.TaskKey, independent)
+	}
+}
+
 func TestTaskConfirmationRefusesReadinessLostAfterTake(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"},
@@ -1170,6 +1238,13 @@ func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
 }
 
 func TestImportedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t *testing.T) {
+	for role, kind := range map[string]string{"implementer": "implementation", "reviewer": "review"} {
+		t.Run(role, func(t *testing.T) { checkImportedWorktreeLaunch(t, role, kind) })
+	}
+}
+
+func checkImportedWorktreeLaunch(t *testing.T, role, kind string) {
+	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const task = "recorded"
 	const repo = "acme/widgets"
@@ -1189,7 +1264,7 @@ func TestImportedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t *
 	importBody := map[string]any{
 		"import_id": importID, "team_run": team,
 		"plan": map[string]any{"id": planID, "source": "default", "generation": 2, "tasks": []map[string]any{{
-			"id": task, "role": "implementer", "type": "implementation", "workspace": "worktree", "merges": false,
+			"id": task, "role": role, "type": kind, "workspace": "worktree", "merges": false,
 		}}},
 		"attempts": []map[string]any{{
 			"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": task, "legacy_place": 1,

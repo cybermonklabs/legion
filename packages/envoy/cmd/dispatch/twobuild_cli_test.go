@@ -224,6 +224,10 @@ func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 				builds.buildName(direction.server), builds.buildName(direction.other))
 		})
 	}
+	previous, head := builds.previousCLI(), builds.current()
+	t.Run(previous.name+" reads the task records of the "+builds.buildName(head), func(t *testing.T) {
+		requireCLITaskRecords(t, previous, head, builds.buildName(head))
+	})
 }
 
 func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProcess, serverName, otherName string) {

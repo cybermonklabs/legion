@@ -39,7 +39,7 @@ func CommentBodyV2RevisionForTest(v *commentBodyV2) *int { return &v.revision }
 
 const CommentListCacheBytesForTest = CommentListCacheBytes
 
-type CommentThreadFollowerForTest = commentThreadFollower
+type CommentThreadFollowerForTest = CommentThreadFollower
 
 type CommentThreadFollowersForTest = commentThreadFollowers
 
@@ -80,8 +80,6 @@ func NewRelaySettleForTest(f RelaySettleFieldsForTest) *RelaySettle {
 func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention {
 	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
 }
-
-type PostHistoryReadForTest = postHistoryRead
 
 func RelaySettleAttemptStateForTest(v *RelaySettle) *string { return &v.attemptState }
 

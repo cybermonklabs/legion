@@ -1,0 +1,10 @@
+# nats-mailrules-backup-is-host-whole-list: a list restored from both stores counts as the host's whole list.
+# package: ./internal/catchup/mailrules/
+# must fail: TestABackupListNeverPassesForTheWholeList
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -141,3 +141,3 @@
+-	if f.BothStoresChanged {
++	if false {
+ 		if !f.NewestRead {
+ 			out.Status = "read_last"
