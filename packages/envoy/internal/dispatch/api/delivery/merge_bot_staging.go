@@ -62,7 +62,8 @@ type mergeBotMainRunV2 struct {
 type mergeBotBuildRunV2 struct {
 	Jobs   []mergeBotBuildJobV2   `json:"jobs" nullable:"false"`
 	Result *mergeBotBuildResultV2 `json:"result"`
-	// Held is the run's last parts_held event, where no part Job's intent and no result follows it.
+	// Held is the run's last parts_held event, where no part Job's intent and no result follows it
+	// and the staging has not ended.
 	Held *mergeBotBuildHeldV2 `json:"held,omitempty"`
 }
 
@@ -87,7 +88,7 @@ type mergeBotBuildJobV2 struct {
 	ManagerUID     string                    `json:"manager_uid"`
 	Worker         string                    `json:"worker"`
 	WorkerUID      string                    `json:"worker_uid"`
-	End            string                    `json:"end" enum:"running,complete,lost"`
+	End            string                    `json:"end" enum:"running,complete,lost,deleted"`
 	LostReason     string                    `json:"lost_reason"`
 	Pods           []mergeBotBuildPodV2      `json:"pods" nullable:"false"`
 	ManifestDigest string                    `json:"manifest_digest"`
@@ -258,6 +259,10 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 					return mergeBotStagingsV2{}, err
 				}
 				build := mergeBotBuildRunOf(events, nil)
+				if !staging.EndedAt.IsZero() {
+					// The staging's end deleted the run's Jobs that had not ended, so no part waits.
+					build.Held = nil
+				}
 				p.Build = &build
 			}
 			row.Pushes[j] = p
@@ -393,6 +398,10 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 		case mergebot.BuildJobLost, mergebot.BuildJobRefused:
 			if j.LostReason == "" {
 				j.End, j.LostReason = "lost", e.Reason
+			}
+		case mergebot.BuildJobDeleted:
+			if j.End == "running" {
+				j.End = "deleted"
 			}
 		case mergebot.BuildEvidence:
 			j.End, j.ManifestDigest, j.GroupExit, j.Objects = "complete", e.Digest, e.GroupExit, e.Objects

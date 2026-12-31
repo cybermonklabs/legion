@@ -1101,8 +1101,12 @@ journals `parts_held` with the count it read, the cap and the parts left (`runni
 parts again, also after a restart, writes neither. Each part Job's intent records the plan's
 number of parts, so a read after the last part is sent reads no plan from the bucket.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
+A Job's `end` is `running` until the journal shows its end: `complete` with its accepted evidence,
+`lost` with `lost_reason`, or `deleted` where the tester deleted the Job and journaled no loss, as at
+the end of a staging.
 While a run holds parts back, its `build.held` gives the last `parts_held` event's `at`, `running`,
-`max_running_parts` and `waiting`; a later part Job or the run's result removes it.
+`max_running_parts` and `waiting`; a later part Job, the run's result or the end of its staging
+removes it.
 
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or
 a GitHub stack's unit. The bot writes the row before it posts `merge-bot` success on the unit's

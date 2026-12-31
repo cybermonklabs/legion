@@ -120,7 +120,7 @@ type dispatchBuildJob struct {
 	ManagerUID     string                `json:"manager_uid"`
 	Worker         string                `json:"worker"`
 	WorkerUID      string                `json:"worker_uid"`
-	End            string                `json:"end" enum:"running|complete|lost"`
+	End            string                `json:"end" enum:"running|complete|lost|deleted"`
 	LostReason     string                `json:"lost_reason"`
 	Pods           []dispatchBuildPod    `json:"pods"`
 	ManifestDigest string                `json:"manifest_digest"`

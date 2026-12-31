@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  `GET /api/v2/merge-bot/staging` no longer shows `build.held` for a build run whose staging ended,
+  since the end of the staging deletes the run's Jobs and no part waits. A Job that the
+  build-service tester deleted and that is not lost now has the `end` `deleted` instead of
+  `running`.
+time: 2026-12-31T22:26:17Z
+custom:
+  Issue: INFRA-7964
