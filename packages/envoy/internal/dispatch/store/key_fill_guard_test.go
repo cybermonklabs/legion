@@ -401,7 +401,7 @@ func TestADirectFillCountsEveryRowOfItsTable(t *testing.T) {
 					}
 					column := pgx.Identifier{columns[0]}.Sanitize()
 					changed, err := tx.Exec(t.Context(), `update `+table+` set `+column+` = `+column)
-					guard.changed = changed.RowsAffected()
+					guard.changed = changed.RowsAffected() - 1
 					return err
 				})
 			}

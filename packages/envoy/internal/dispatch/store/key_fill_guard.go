@@ -204,7 +204,7 @@ func (guard *keyFillGuard) end(ctx context.Context, tx pgx.Tx) error {
 
 func (guard *keyFillGuard) refuses(name string, rows countedRows) string {
 	_, fed := guard.fed[name]
-	written, given := rows.Updated, rows.Passed
+	written, given := rows.Updated, int64(0)
 	for table, triggers := range serverTriggers {
 		if _, writes := guard.fed[table]; writes && slices.Contains(slices.Collect(maps.Values(triggers)), name) {
 			rows.Inserted = 0
