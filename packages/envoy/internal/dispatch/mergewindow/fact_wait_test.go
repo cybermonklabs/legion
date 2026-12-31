@@ -1003,11 +1003,14 @@ func newUnreadStackRig(t *testing.T) *unreadStackRig {
 }
 
 // judge reads GitHub, judges the repository, and answers when the pass asks to run again. A read
-// leaves the stack of #2 unread, so it records no complete read; the repository's read time is set
-// to the clock, as verdictRig.later sets it, so the repository does not give way at the bound.
+// leaves the stack of #2 unread, so it records no complete read; the read times of the repository
+// and of its merge queue are set to the clock, as verdictRig.later sets the first, so neither the
+// repository nor its queue gives way at the bound.
 func (r *unreadStackRig) judge() time.Time {
 	r.h.Reconcile()
-	r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
+	now := r.h.Clock.Now()
+	r.h.Exec(`update merge_window_repositories set read_at = $1`, now)
+	r.h.Exec(`update merge_window_queues set read_at = $1`, now)
 	return r.h.Pass()
 }
 
