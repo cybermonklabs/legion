@@ -144,7 +144,7 @@ func TestAPersonsTodoResumesAStoppedRootThatAListingRecordedFirst(t *testing.T) 
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: listedStopKey, Project: "LEGION", Revision: revision, Open: true, Labeled: true,
 				Status: "todo", Admission: dispatch.WorkflowAdmission{Eligible: true}}
-			if _, err := r.queue.applyLifecycle(t.Context(), snapshot, nativeLifecycleHint(listedStopKey, 3)); err != nil {
+			if _, err := r.queue.applyLifecycle(t.Context(), snapshot, nativeLifecycleHint(listedStopKey, 3), r.queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatalf("the issue worker's apply of the person's todo of %s at 3: %v", listedStopKey, err)
 			}
 			r.owedPass()

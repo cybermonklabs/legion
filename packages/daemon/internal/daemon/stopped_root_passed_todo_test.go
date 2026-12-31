@@ -103,10 +103,7 @@ func (r *issueReconcileRig) usePassedTodoWorker(t *testing.T) {
 	t.Cleanup(cancel)
 	w.life = life
 	w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		if err := w.recordEventPriorities(ctx, snapshot, hint); err != nil {
-			return err
-		}
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
 	if err != nil {
