@@ -147,7 +147,14 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 				"--commit", h.pulls[0].Head, "--run", runtimeGroupCheckRun, "--negative-control", negativeControl)
 		}
 	}
-	h := startMergeBotRuntime(t, "land", scenario)
+	// A passed GitHub staging lands in land mode (#18897). The green row proves the build-service
+	// landing, so its GitHub staging tests the group in stage mode, and land mode starts with the
+	// build service.
+	mode := "land"
+	if !red {
+		mode = "stage"
+	}
+	h := startMergeBotRuntime(t, mode, scenario)
 	s := h.awaitStaging("the merge train's completed decision", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 	h.mu.Lock()
 	pull := h.pulls[0]
@@ -167,7 +174,8 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 		if err := h.process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatal(err)
 		}
-		h.process.WaitExit(t, "switching from the GitHub staging to the build-service tester")
+		h.process.WaitExit(t, "switching from the GitHub staging in stage mode to the build-service tester in land mode")
+		h.mode = "land"
 		h.scenario.BuildService = true
 		h.startServer()
 		buildStaging := h.acceptBuildPassForLanding()
