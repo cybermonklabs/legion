@@ -72,12 +72,12 @@ export function rolesLeftBefore(
   const superseded: LeftRole[] = [];
   if (note.asked !== undefined) {
     const { role: asked, leaves: held, sessionID } = note.asked;
-    if (asked === "") superseded.push({ role: asked, session_id: sessionID });
+    superseded.push({ role: asked, session_id: sessionID });
     if (held !== undefined) superseded.push({ role: held.role, session_id: held.session_id });
   }
   const taken = new Set([listenerRoleKey(role)]);
   if (leaves !== undefined) taken.add(listenerRoleKey(leaves.role));
-  return [...note.left, ...superseded].filter((earlier) => {
+  return [...superseded].filter((earlier) => {
     const key = listenerRoleKey(earlier.role);
     if (taken.has(key)) return false;
     taken.add(key);
