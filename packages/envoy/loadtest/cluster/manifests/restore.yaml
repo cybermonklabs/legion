@@ -3,11 +3,12 @@
 # account of the namespace that may read the dump's bucket, and mounts the dump's prefix alone
 # (only-dir) read-only through the GKE Cloud Storage FUSE CSI driver at /dump. The prefix's colons
 # (dumps/2026-12-19T03:00:00Z) are safe there: the driver takes an option holding "=" as a flag and
-# only one without "=" as a config-file key. Its container is the copy's Postgres image, which
-# carries the pg_restore and psql of production's major; cluster.sh copies the run's loadgen into
-# its /work and runs loadgen restore there. For the copy's Postgres pod loadgen restore receives
-# the DSN on the exec's standard input. The pod reads the run's login Secret as secretKeyRef env
-# for SQL commands on either database mode.
+# only one without "=" as a config-file key. With --dump-claim the pod mounts, in place of the
+# bucket, a PersistentVolumeClaim of the namespace whose root holds the dump. Its container is the
+# copy's Postgres image, which carries the pg_restore and psql of production's major; cluster.sh
+# copies the run's loadgen into its /work and runs loadgen restore there. For the copy's Postgres
+# pod loadgen restore receives the DSN on the exec's standard input. The pod reads the run's login
+# Secret as secretKeyRef env for SQL commands on either database mode.
 # Rendered for a sealed dump (# @sealed in place of # @dump) it mounts no bucket: loadgen restore reads
 # the objects and their key from Google's APIs, whose names the pod resolves to Google's private API
 # address, the one that the namespace's egress reaches.
@@ -109,10 +110,6 @@ spec:
             sizeLimit: __RESTORE_WORK__
         # @dump
         - name: dump
-          csi:
-            driver: gcsfuse.csi.storage.gke.io
-            readOnly: true
-            volumeAttributes:
-              bucketName: __DUMP_BUCKET__
-              mountOptions: "implicit-dirs,only-dir=__DUMP_PREFIX__"
+          csi: {driver: gcsfuse.csi.storage.gke.io, readOnly: true, volumeAttributes: {bucketName: __DUMP_BUCKET__, mountOptions: "implicit-dirs,only-dir=__DUMP_PREFIX__"}}
+          persistentVolumeClaim: {claimName: __DUMP_CLAIM__, readOnly: true}
         # @end
