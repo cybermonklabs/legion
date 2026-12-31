@@ -167,6 +167,9 @@ struct Looks {
     /// a path hashes and compares itself by its parts, which is far more work, and byte equality is the stricter of the two,
     /// so a key that is not found can only cost a look and never give a wrong answer.
     there: [Map<Vec<u8>, Look>; 2],
+    /// The same for each look that was taken anew ([`World::anew_since`]). It serves only whoever needs one from its time on: one
+    /// request to the plug-in asks for many units, and what their answers rest on is mostly the same.
+    anew: [Map<Vec<u8>, Look>; 2],
     /// Where each link leads, by the bytes of the path.
     links: Map<Vec<u8>, Option<PathBuf>>,
     /// How each directory on the way of a path leads elsewhere ([`Ways`]), by the bytes of its path as [`Path::components`]
@@ -1036,10 +1039,11 @@ impl World {
     pub fn begin_looks(&self, at: Moment) -> Moment {
         if self.shares.get() {
             self.moved();
-            let (number, there) = (self.next(), [Map::default(), Map::default()]);
+            let (number, none) = (self.next(), || [Map::default(), Map::default()]);
+            let (there, anew) = (none(), none());
             let (links, ways, answers) = (Map::default(), Map::default(), Map::default());
             let (gone, put, by_path) = (Vec::new(), Vec::new(), None);
-            let looks = Looks { number, first: number, at, there, links, ways, answers, gone, put, by_path };
+            let looks = Looks { number, first: number, at, there, anew, links, ways, answers, gone, put, by_path };
             *self.looks.borrow_mut() = Some(looks);
         }
         at
@@ -1239,6 +1243,7 @@ impl World {
         looks.number = self.next();
         // One can lead through this path by a link, which its own path does not tell.
         looks.ways.clear();
+        looks.anew.iter_mut().for_each(Map::clear);
         for Seen { paths, questions } in by_path.take(at) {
             for path in paths {
                 for (follow, there) in [false, true].into_iter().zip(&mut looks.there) {
@@ -1316,6 +1321,11 @@ impl World {
                 return kept.clone().map(|there| (there, *at)).map_err(io::Error::from);
             }
             is_kept = true;
+            if let Some((anew, at, _)) = looks.anew[usize::from(follow)].get(bytes(path))
+                && fresh.is_some_and(|fresh| *at >= fresh)
+            {
+                return anew.clone().map(|there| (there, *at)).map_err(io::Error::from);
+            }
         }
         // A look at the path itself that found no link found what is there for one who follows links too.
         if follow
@@ -1341,7 +1351,8 @@ impl World {
         }
         let at = SystemTime::now();
         let found = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
-        // A look taken anew leaves the kept one in place, so that the decisions of this run see one look of each path.
+        // A look taken anew leaves the kept one in place, so that the decisions of this run see one look of each path. It is kept
+        // beside that for whoever needs one from the same time on.
         let kept = || (found.as_ref().map(Clone::clone).map_err(io::Error::kind), at, at);
         match &mut *self.looks.borrow_mut() {
             Some(looks) if !is_kept => {
@@ -1350,7 +1361,7 @@ impl World {
                     by_path.add_path(path);
                 }
             }
-            Some(_) => {}
+            Some(looks) => drop(looks.anew[usize::from(follow)].insert(bytes(path).to_vec(), kept())),
             None => {
                 if let Some(all) = &mut *self.all.borrow_mut() {
                     all.look(bytes(path).to_vec(), follow, kept());
@@ -4092,6 +4103,57 @@ mod tests {
             let new = World::new(&root).answer(&asked);
             assert_ne!(old, new);
             if then(&world, &at, &asked, time) != if is_new { new } else { old } {
+                wrong.push(what);
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(wrong.is_empty(), "another look served where {wrong:?}");
+    }
+
+    /// One request asks for many units, and what is kept of each answer rests on looks from after the request. One such look serves
+    /// all of them, and no longer than any other look: not after something was written there, and not whoever needs a later one.
+    #[test]
+    fn a_look_taken_anew_serves_all_who_need_one_from_the_same_time_on() {
+        type Then = fn(&World, &Path, SystemTime) -> SystemTime;
+        let root = std::env::temp_dir().join(format!("incremental-anew-{}", std::process::id()));
+        let (at, asked) = (root.join("dir/in"), Question::File("dir/in".to_owned()));
+        // What happens after the file was written once more, and the time from which on a look is needed then.
+        let table: [(&str, bool, Then); 4] = [
+            ("nobody says that it was", false, |_, _, time| time),
+            ("the engine put it there", true, |world, at, time| {
+                world.puts(at);
+                time
+            }),
+            ("a unit ended", true, |world, _, time| {
+                world.moved();
+                world.begin_looks(Moment::now(SystemTime::now()));
+                time
+            }),
+            ("a later look is needed", true, |_, _, _| SystemTime::now()),
+        ];
+        let mut wrong = Vec::new();
+        for (what, is_new, then) in table {
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("dir")).unwrap();
+            fs::write(&at, "1").unwrap();
+            std::thread::sleep(2 * TICK);
+            let world = World::new(&root);
+            world.share_looks();
+            let moment = world.begin_looks(Moment::now(SystemTime::now()));
+            assert_eq!(world.since(&asked, moment, false), Since::Same);
+            std::thread::sleep(2 * TICK);
+            let time = SystemTime::now();
+            let is_from = |time| world.anew_since(Some(time), || world.since(&asked, moment, false));
+            let before = world.looked_again();
+            assert_eq!(is_from(time), Since::Same);
+            let once = world.looked_again();
+            assert!(once > before, "UNKNOWN: no look was taken anew");
+            assert_eq!(is_from(time), Since::Same);
+            assert_eq!(world.looked_again(), once, "the same looks were taken twice");
+            fs::write(&at, "2").unwrap();
+            std::thread::sleep(2 * TICK);
+            let time = then(&world, &at, time);
+            if (is_from(time) == Since::Changed) != is_new {
                 wrong.push(what);
             }
         }
