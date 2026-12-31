@@ -31,7 +31,7 @@ const TURN_START_MS = 2_000
 const WAKE_PAUSE_MS = 1_000
 const WAKES_MAX = 4
 
-const STOPPED_PROMPTS_MS = 500
+const STOPPED_PROMPTS_MS = 0
 
 const OPEN_CARDS_MAX = 8
 
