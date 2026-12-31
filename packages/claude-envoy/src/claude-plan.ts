@@ -196,13 +196,17 @@ export class ClaudePlan {
       const edits =
         answered !== undefined && (call.name === "TaskCreate" || call.name === "TaskUpdate")
       const before = edits ? taskPlan(this.#tasks) : undefined
+      const beforeKeys = edits ? [...this.#tasks.keys()] : []
       changed = this.#result(call, outcome) || changed
       const after = before === undefined ? undefined : taskPlan(this.#tasks)
       answered?.(
         id,
         before === undefined || after === undefined
           ? undefined
-          : agentStreamPlanUpdate(before, after),
+          : agentStreamPlanUpdate(before, after, {
+              after: [...this.#tasks.keys()],
+              before: beforeKeys,
+            }),
       )
     }
     return changed

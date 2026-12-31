@@ -159,18 +159,22 @@ export function agentStreamPlan(entries: readonly AgentStreamPlanEntry[]): Agent
 
 export function agentStreamPlanUpdate(
   before: readonly AgentStreamPlanEntry[],
-  after: readonly AgentStreamPlanEntry[]
+  after: readonly AgentStreamPlanEntry[],
+  keys?: { readonly before: readonly string[]; readonly after: readonly string[] }
 ): Extract<AgentStreamToolResultView, { kind: "plan" }> {
-  const earlier = new Map(before.map((entry) => [entry.content, entry.status]));
+  const earlier = new Map(
+    before.map((entry, index) => [keys?.before[index] ?? entry.content, entry] as const)
+  );
   const changes: AgentStreamPlanChange[] = [];
-  for (const { content, status } of after) {
-    const from = earlier.get(content);
-    earlier.delete(content);
+  for (const [index, { content, status }] of after.entries()) {
+    const key = keys?.after[index] ?? content;
+    const from = earlier.get(key)?.status;
+    earlier.delete(key);
     if (from !== status) {
       changes.push({ content, ...(from !== undefined && { from }), to: status });
     }
   }
-  for (const [content, from] of earlier) changes.push({ content, from });
+  for (const { content, status: from } of earlier.values()) changes.push({ content, from });
   const capped = capAgentStreamList(changes, AGENT_STREAM_WORK_LIMITS.planEntries);
   const text = (value: string) => capAgentStreamText(value, AGENT_STREAM_WORK_LIMITS.textChars);
   return {

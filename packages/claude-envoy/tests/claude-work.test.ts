@@ -8,6 +8,7 @@ import {
   type AgentStreamPlanEntry,
   type AgentStreamSubagent,
 } from "@legion/contracts"
+import { ClaudePlan, type PlanView } from "../src/claude-plan"
 import { ClaudeWork } from "../src/claude-work"
 
 type Row = Record<string, unknown>
@@ -997,4 +998,31 @@ test("a task, a to-do and a subagent keep their words cut to the work text limit
   expect(lengths).toHaveLength(4)
   expect(lengths.every((length) => length <= WORK_TEXT_MAX)).toBe(true)
   expect(tasks[0]?.content.startsWith("update ")).toBe(true)
+})
+
+test("a TaskUpdate tells two tasks apart by their ids when their subjects share the words the list shows", () => {
+  const plan = new ClaudePlan()
+  const shared = "x".repeat(WORK_TEXT_MAX)
+  const answers = new Map<string, PlanView | undefined>()
+  for (const row of [
+    callRow("create-1", [{ id: "toolu_c1", input: {}, name: "TaskCreate", type: "tool_use" }]),
+    answerRow("created-1", "toolu_c1", { task: { id: "1", subject: `${shared} lane 1` } }),
+    callRow("create-2", [{ id: "toolu_c2", input: {}, name: "TaskCreate", type: "tool_use" }]),
+    answerRow("created-2", "toolu_c2", { task: { id: "2", subject: `${shared} lane 2` } }),
+    callRow("update", [
+      {
+        id: "toolu_update",
+        input: { status: "in_progress", taskId: "1" },
+        name: "TaskUpdate",
+        type: "tool_use",
+      },
+    ]),
+    answerRow("updated", "toolu_update", { success: true, taskId: "1" }),
+  ]) {
+    plan.row(row, (id, view) => answers.set(id, view))
+  }
+  const changes = answers.get("toolu_update")?.changes
+  expect(changes).toHaveLength(1)
+  expect(changes?.[0]).toMatchObject({ from: "pending", to: "in_progress" })
+  expect(plan.entries().map(({ status }) => status)).toEqual(["in_progress", "pending"])
 })
