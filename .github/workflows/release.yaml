@@ -438,7 +438,9 @@ jobs:
             /.github/scripts/ci-tools.sh
             /.github/scripts/release-bump.sh
             /.github/scripts/release-plan.sh
+            /.github/scripts/release-resolve-version.sh
             /.github/scripts/release-version-args.jq
+            /.github/scripts/release-worker-plugins.sh
       - &worker_source_checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -464,33 +466,23 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" legion-v packages/daemon "$RUNNER_TEMP/release-notes.md" "${args[@]}" >> "$GITHUB_OUTPUT"
       - name: Plan the test image's plugin versions
         id: plugins
-        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          resolved() {
-            local family=$1 prefix=$2 package=$3 raw plan
-            local -a args=()
-            raw=$(jq -er --arg family "$family" -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json") || return 1
-            mapfile -t args <<< "$raw" || return 1
-            plan=$("$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" "$prefix" "$package" /dev/null "${args[@]}") || return 1
-            awk -F= '$1=="version" {v=$2} $1=="previous" {p=$2} END {print v != "" ? v : p}' <<< "$plan"
-          }
-          pi_envoy=$(resolved pi_envoy pi-envoy-v packages/pi-envoy)
-          pi_legion=$(resolved pi_legion pi-legion-v packages/pi-legion)
-          printf 'pi_envoy=%s\npi_legion=%s\n' "$pi_envoy" "$pi_legion" >> "$GITHUB_OUTPUT"
+          "$GITHUB_WORKSPACE/.github/scripts/release-worker-plugins.sh" >> "$GITHUB_OUTPUT"
       - name: Read the worker image versions
         id: image
         env:
           VERSION: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).legion.version || steps.version.outputs.version }}
           PI_LEGION: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || steps.plugins.outputs.pi_legion }}
           PI_ENVOY: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || steps.plugins.outputs.pi_envoy }}
+          PI_DISPATCH: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_dispatch.resolved_version || steps.plugins.outputs.pi_dispatch }}
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
           omp_pin=$(<.omp-pin)
           printf 'omp_version=%s\n' "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
           printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${RELEASE_SHA::12}}" >> "$GITHUB_OUTPUT"
-          printf 'pi_legion=%s\npi_envoy=%s\n' "$PI_LEGION" "$PI_ENVOY" >> "$GITHUB_OUTPUT"
+          printf 'pi_legion=%s\npi_envoy=%s\npi_dispatch=%s\n' "$PI_LEGION" "$PI_ENVOY" "$PI_DISPATCH" >> "$GITHUB_OUTPUT"
       - name: Read the contract rank
         id: contract_order
         if: github.event_name == 'workflow_dispatch'
@@ -522,6 +514,7 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ steps.image.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ steps.image.outputs.pi_envoy }}
+            PI_DISPATCH_VERSION=${{ steps.image.outputs.pi_dispatch }}
       - id: archive
         run: |
           digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
@@ -553,6 +546,7 @@ jobs:
       version: ${{ steps.image.outputs.label }}
       pi_legion: ${{ steps.image.outputs.pi_legion }}
       pi_envoy: ${{ steps.image.outputs.pi_envoy }}
+      pi_dispatch: ${{ steps.image.outputs.pi_dispatch }}
     steps: *worker_image_steps
 
   dist_build:
@@ -627,6 +621,7 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || needs.worker_image_test.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || needs.worker_image_test.outputs.pi_envoy }}
+            PI_DISPATCH_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_dispatch.resolved_version || needs.worker_image_test.outputs.pi_dispatch }}
       - name: Build and check the distribution image
         if: *has_dist_recipe
         id: archive

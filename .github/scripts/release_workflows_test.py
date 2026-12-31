@@ -1907,14 +1907,16 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             *(("legion", target, "v1:fixture") for target in targets), ("legion-smoke", "linux/amd64", "v1:fixture"),
         ]))
         [worker] = run.ledger("worker-input")
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "org.opencontainers.image.version=11.2.3"} <= set(worker))
+        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6",
+                          "PI_DISPATCH_VERSION=77.8.9",
+                          "org.opencontainers.image.version=11.2.3"} <= set(worker))
         self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
         [dist] = run.ledger("dist-input")
         self.assertEqual(dist[1:3], (run.sha, run.sha))
         self.assertTrue(dist[3].startswith("worker-notice-sources="))
         self.assertIn(f"LEGION_REVISION={run.sha}", dist)
         self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
+        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(dist))
         self.assertEqual(run.ledger("dist-archive"), [("dist-archive", run.sha, run.sha, "11.2.3")])
         rows = run.ledger()
         dist_tag = f"{DIST_IMAGE}:11.2.3"
