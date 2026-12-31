@@ -2,6 +2,7 @@ package topics
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -54,7 +55,7 @@ func TestAStoreThatDoesNotAnswerLeavesACallHalfItsTime(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		conn := &nats.Conn{}
-		private := NewPrivate(clock.Real())
+		private := NewPrivate(clock.Real(), slog.New(slog.DiscardHandler))
 		private.last = &reading{conn: conn, began: time.Now(), ended: make(chan struct{})}
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 		defer cancel()

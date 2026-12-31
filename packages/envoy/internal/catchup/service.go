@@ -140,7 +140,7 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		Done: func(d lists.Did) { s.series.lists.Inc(string(d)) },
 	})
 	s.calls = calls.New(calls.Settings{
-		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(c), MayFollow: mayFollow, Found: s.found,
+		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(c, logger), MayFollow: mayFollow, Found: s.found,
 	})
 	return s
 }
