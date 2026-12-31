@@ -1,11 +1,10 @@
 import { DisclosureButton } from "@legion/design/ui";
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 
 import { ownStopOf } from "../../components/focus-place";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { placeInView } from "../doc/readers-place";
 import { useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
@@ -130,9 +129,7 @@ export function ThreadList({
 
   const list = useRef<HTMLDivElement>(null);
   const [arrived, setArrived] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    if (arrived !== null) placeInView(arrived, { block: "nearest" });
-  }, [arrived]);
+  void arrived;
   const cardMoved = useFocusHandOff((left) => {
     const key = left.dataset.threadPlace;
     const moved =
