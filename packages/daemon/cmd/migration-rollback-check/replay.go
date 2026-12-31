@@ -113,6 +113,9 @@ func replayCandidate(ctx context.Context, out io.Writer, databases replayDatabas
 	if err := json.Unmarshal(data, &catalog); err != nil {
 		return fmt.Errorf("read catalog checks for rollback replay: %w", err)
 	}
+	for _, part := range catalog.Outside {
+		fmt.Fprintf(out, "Not proven: %s, which an outside input gives: a configured or agent-supplied program can itself be an SQL client holding the store's credentials\n", part)
+	}
 	ctx = pg.InClass(ctx, pg.ClassBoot)
 	before, err := readCatalogObjects(ctx, databases.store)
 	if err != nil {

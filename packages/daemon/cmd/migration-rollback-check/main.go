@@ -167,7 +167,7 @@ func (catalog *replayCatalog) readPrevious(sources map[string]string) error {
 	if err != nil {
 		return err
 	}
-	catalog.Writes, catalog.Names, catalog.Bounded = use.Writes, use.Names, use.Bounded
+	catalog.Writes, catalog.Names, catalog.Bounded, catalog.Outside = use.Writes, use.Names, use.Bounded, use.Outside
 	catalog.Shipped, catalog.Migrations = code.summary, code.migrations()
 	return nil
 }

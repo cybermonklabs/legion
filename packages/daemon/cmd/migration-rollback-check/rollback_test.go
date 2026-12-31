@@ -2027,9 +2027,37 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
 		{name: "a program os/exec runs that the check cannot name", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" +
+				"import (\"os/exec\"; \"strings\")\n" +
+				"func forget(name string) error { return exec.Command(strings.TrimSpace(name), \"prune\").Run() }\n"),
+			refusal: []string{"an os/exec program the check cannot resolve (the result of strings.TrimSpace), which can be an SQL client at jobs/jobs.go:3:"}},
+
+		// A part of a command an outside input gives is outside the check and listed; every part
+		// the release builds is read, whatever program runs it, and a value that crosses a message
+		// from the release stays the release's.
+		{name: "a program an outside input names, whose arguments the release builds and name no SQL", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
 				"import (\"os\"; \"os/exec\")\n" +
 				"func forget() error { return exec.Command(os.Getenv(\"ROLLBACK_TOOL\"), \"prune\").Run() }\n"),
-			refusal: []string{"an os/exec program the check cannot resolve (the result of os.Getenv), which can be an SQL client at jobs/jobs.go:3:30, which can write any table"}},
+			accepted: []string{"the foreign key from public.probe_child to public.claims", "Not proven: a program from the result of os.Getenv at jobs/jobs.go:3:30"}},
+		{name: "a program an outside input names, with an UPDATE the release builds after -c", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("; \"os\"", "\treturn exec.Command(os.Getenv(\"PSQL\"), \"-c\", \"update claims set token = 2 where token = 1\").Run()"),
+			refusal: []string{"public.claims at jobs/jobs.go:7:"}},
+		{name: "a wrapper that runs a program an outside input names, with SQL the release builds", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("; \"os\"", "\treturn exec.Command(\"sudo\", os.Getenv(\"TOOL\"), \"-c\", \"delete from claims\").Run()"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:7:"}},
+		{name: "a standard input the release gives a program an outside input names", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("; \"os\"; \"strings\"", "\tcmd := exec.Command(os.Getenv(\"TOOL\"))\n\tcmd.Stdin = strings.NewReader(\"delete from claims\")\n\treturn cmd.Run()"),
+			refusal: []string{"a standard input jobs/jobs.go:8:2 gives a program an outside input names"}},
+		{name: "a wrapper argument an outside input gives", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("; \"os\"", "\treturn exec.Command(\"kubectl\", \"exec\", os.Getenv(\"POD\"), \"--\", \"true\").Run()"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims", "Not proven: an argument of kubectl from the result of os.Getenv at jobs/jobs.go:7:"}},
+		{name: "a command a message the release encodes carries to the program that runs it", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"encoding/json\"; \"os/exec\")\n" +
+				"type request struct{ Argv []string }\n" +
+				"func send() []byte { body, _ := json.Marshal(request{Argv: []string{\"psql\", \"-c\", \"delete from claims\"}}); return body }\n" +
+				"func serve(body []byte) error {\n\tvar r request\n\t_ = json.Unmarshal(body, &r)\n\treturn exec.Command(r.Argv[0], r.Argv[1:]...).Run()\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:"}},
 		{name: "a wrapper used as a value", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" +
 				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
@@ -2067,7 +2095,7 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"\t_ = json.Unmarshal(data, &c)\n" +
 				"\t_, _ = tx.Exec(ctx, c.Query)\n" +
 				"}\n"),
-			refusal: []string{"a field of config, which a call the check cannot follow can change at jobs/jobs.go:6:27, which can write any table"}},
+			refusal: []string{"a field of config, which a message a decoding call reads sets at jobs/jobs.go:6:27, which can write any table"}},
 		{name: "a parameter of a method no call reaches", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" +
 				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
@@ -2274,8 +2302,8 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: execJobs("", "\treturn exec.Command(\"pg_restore\", \"-d\", \"legion\", \"dump\").Run()"),
 			refusal: []string{"a run of pg_restore, whose SQL the check does not read at jobs/jobs.go:7:"}},
 		{name: "a wrapper whose argument the check cannot resolve", previous: claimsTable, candidate: probeChild,
-			sources: execJobs("; \"os\"", "\treturn exec.Command(\"kubectl\", \"exec\", os.Getenv(\"POD\"), \"--\", \"true\").Run()"),
-			refusal: []string{"an argument of kubectl the check cannot resolve, which can run an SQL client at jobs/jobs.go:7:"}},
+			sources: execJobs("; \"os\"", "\tpod, _ := os.Hostname()\n\treturn exec.Command(\"kubectl\", \"exec\", pod, \"--\", \"true\").Run()"),
+			refusal: []string{"an argument of kubectl the check cannot resolve, which can run an SQL client at jobs/jobs.go:8:"}},
 		{name: "a wrapper that names psql", previous: claimsTable, candidate: probeChild,
 			sources: execJobs("", "\treturn exec.Command(\"docker\", \"exec\", \"db\", \"psql\", \"-c\", \"delete from claims\").Run()"),
 			refusal: []string{"a docker command that runs psql, whose SQL the check does not read at jobs/jobs.go:7:"}},

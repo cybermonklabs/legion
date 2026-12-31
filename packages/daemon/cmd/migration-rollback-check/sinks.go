@@ -218,6 +218,7 @@ const (
 	baseOrigin                       // a path whose last element is text and whose directory the check cannot resolve
 	programOrigin                    // the path of the running program, which os.Executable gives
 	unknownOrigin                    // a value the check cannot resolve, for the reason in text
+	outsideOrigin                    // a value an outside input gives: an environment variable, or a field a decoded message sets; text says which
 )
 
 // origin is one value an expression can have, with the place that gives it.
@@ -463,6 +464,18 @@ type goFlow struct {
 	// be; bounded is what the walk from each sink to the nodes settle stopped found.
 	targets map[flowNode]struct{}
 	bounded string
+	// decoded is each struct type whose fields a message that a decoding call reads can set, at
+	// that call; decodes is each Decode call the walk found, whose receiver it tells afterwards;
+	// stdin is each os/exec command variable whose standard input the source sets.
+	decoded map[*types.TypeName]token.Pos
+	decodes []pendingCall
+	stdin   map[*types.Var]token.Pos
+}
+
+// pendingCall is a call whose meaning the walk can tell only once it has read the whole source.
+type pendingCall struct {
+	info *types.Info
+	call *ast.CallExpr
 }
 
 // flowReads is the nodes one computation read, and the round it ran in.
@@ -528,12 +541,22 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		bound:      map[string]boundRead{},
 		ids:        map[origin]int{},
 		targets:    map[flowNode]struct{}{},
+		decoded:    map[*types.TypeName]token.Pos{},
+		stdin:      map[*types.Var]token.Pos{},
 	}
 	flow.walk(flow.index)
 	if len(flow.builders) > 0 {
 		flow.walk(flow.indexBuilder)
 	}
-	flow.closeOutside()
+	for _, pending := range flow.decodes {
+		marks := flow.outside
+		if flow.isDecoder(pending.info, ast.Unparen(pending.call.Fun).(*ast.SelectorExpr).X, 0) {
+			marks = flow.decoded
+		}
+		flow.passedOutside(pending.info, pending.call, nil, marks)
+	}
+	flow.closeOutside(flow.outside)
+	flow.closeOutside(flow.decoded)
 	flow.settle()
 	return flow, nil
 }
@@ -569,7 +592,12 @@ func (flow *goFlow) read(reader *sqlReader) error {
 		return errors.New("found no call that sends SQL to PostgreSQL in the previous release's Go source")
 	}
 	reader.use.Bounded = flow.bounded
-	seen := map[origin]bool{}
+	type seenKey struct {
+		o    origin
+		exec bool
+	}
+	seen := map[seenKey]bool{}
+	listed := map[string]bool{}
 	parsed := map[string][]*pgquery.Node{}
 	statementsOf := func(text string) []*pgquery.Node {
 		statements, done := parsed[text]
@@ -584,10 +612,10 @@ func (flow *goFlow) read(reader *sqlReader) error {
 			continue
 		}
 		for _, o := range sink.values.sorted() {
-			if seen[o] {
+			if seen[seenKey{o, sink.exec}] {
 				continue
 			}
-			seen[o] = true
+			seen[seenKey{o, sink.exec}] = true
 			at := flow.program.position(o.pos)
 			switch o.kind {
 			case textOrigin:
@@ -602,6 +630,17 @@ func (flow *goFlow) read(reader *sqlReader) error {
 				reader.migration = migrationFile{}
 			case unknownOrigin:
 				reader.unknown(o.text, at)
+			case outsideOrigin:
+				// A part of a command an outside input gives is outside the check; SQL a call
+				// sends to PostgreSQL itself is not.
+				if !sink.exec {
+					reader.unknown(o.text, at)
+					continue
+				}
+				if line := o.text + " at " + at; !listed[line] {
+					listed[line] = true
+					reader.use.Outside = append(reader.use.Outside, line)
+				}
 			default:
 				reader.unknown("a value that is no string", at)
 			}
@@ -1068,6 +1107,10 @@ func (flow *goFlow) store(info *types.Info, lhs ast.Expr, a flowAssignment) {
 			if v, ok := info.Uses[holder].(*types.Var); ok {
 				flow.cmdChanged[v.Origin()] = l.Pos()
 			}
+		} else if holder, ok := ast.Unparen(l.X).(*ast.Ident); ok && l.Sel.Name == "Stdin" && !isNil(info, a.expr) {
+			if v, ok := info.Uses[holder].(*types.Var); ok {
+				flow.stdin[v.Origin()] = l.Pos()
+			}
 		}
 	case *ast.IndexExpr:
 		flow.elementStore(info, l.X, l.Pos())
@@ -1159,18 +1202,25 @@ func (flow *goFlow) call(info *types.Info, call *ast.CallExpr, stack []ast.Node)
 				followed, _ = fn.Type().(*types.Signature)
 			} else if name.Imported().Path() == "database/sql" && f.Sel.Name == "Open" {
 				flow.opens = true
+			} else if decoders[name.Imported().Path()] && f.Sel.Name == "Unmarshal" {
+				flow.passedOutside(info, call, nil, flow.decoded)
+				readOnly = true
 			} else {
 				readOnly = readOnlyCall(name.Imported().Path(), f.Sel.Name)
 			}
 		} else {
 			flow.byName[f.Sel.Name] = append(flow.byName[f.Sel.Name], call)
+			if f.Sel.Name == "Decode" {
+				flow.decodes = append(flow.decodes, pendingCall{info: info, call: call})
+				readOnly = true
+			}
 		}
 	case *ast.FuncLit:
 		flow.litCalls[f] = append(flow.litCalls[f], call)
 		followed, _ = info.Types[f].Type.(*types.Signature)
 	}
 	if typed := info.Types[fun]; !typed.IsType() && !typed.IsBuiltin() && !readOnly {
-		flow.passedOutside(info, call, followed)
+		flow.passedOutside(info, call, followed, flow.outside)
 	}
 	flow.sink(info, call, fun, stack)
 }
@@ -1189,10 +1239,51 @@ func (flow *goFlow) callee(info *types.Info, fun ast.Expr) ast.Expr {
 	return fun
 }
 
-// passedOutside records each struct type whose fields a call can change where the check cannot
-// see: one a pointer, slice or map of reaches as an argument of a call the check does not follow,
-// or as an argument of an interface parameter.
-func (flow *goFlow) passedOutside(info *types.Info, call *ast.CallExpr, followed *types.Signature) {
+// decoders are the packages whose Unmarshal function, and whose decoder's Decode method, set the
+// fields of the value an argument points to from a message they read.
+var decoders = map[string]bool{"encoding/json": true, "gopkg.in/yaml.v3": true, "gopkg.in/yaml.v2": true, "sigs.k8s.io/yaml": true}
+
+// isDecoder says whether expr is a decoder one of decoders' NewDecoder gives: the call, or a
+// variable the source assigns only such calls.
+func (flow *goFlow) isDecoder(info *types.Info, expr ast.Expr, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.CallExpr:
+		selector, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != "NewDecoder" {
+			return false
+		}
+		pkg := packageName(info, selector.X)
+		return pkg != nil && decoders[pkg.Imported().Path()]
+	case *ast.Ident:
+		v, ok := info.Uses[e].(*types.Var)
+		if !ok || len(flow.assigns[v.Origin()]) == 0 {
+			return false
+		}
+		for _, a := range flow.assigns[v.Origin()] {
+			if a.how != assignValue || !flow.isDecoder(flow.program.infoAt(a.expr.Pos()), a.expr, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func isNil(info *types.Info, expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	typed, ok := info.Types[expr]
+	return ok && typed.IsNil()
+}
+
+// passedOutside records in marks each struct type whose fields a call can change where the check
+// cannot see: one a pointer, slice or map of reaches as an argument of a call the check does not
+// follow, or as an argument of an interface parameter.
+func (flow *goFlow) passedOutside(info *types.Info, call *ast.CallExpr, followed *types.Signature, marks map[*types.TypeName]token.Pos) {
 	for i, arg := range call.Args {
 		if followed != nil {
 			params := followed.Params()
@@ -1210,12 +1301,12 @@ func (flow *goFlow) passedOutside(info *types.Info, call *ast.CallExpr, followed
 			}
 		}
 		if typed, ok := info.Types[arg]; ok && typed.Type != nil {
-			flow.reachOutside(typed.Type, false, arg.Pos(), map[types.Type]bool{})
+			flow.reachOutside(typed.Type, false, arg.Pos(), map[types.Type]bool{}, marks)
 		}
 	}
 }
 
-func (flow *goFlow) reachOutside(t types.Type, reference bool, pos token.Pos, seen map[types.Type]bool) {
+func (flow *goFlow) reachOutside(t types.Type, reference bool, pos token.Pos, seen map[types.Type]bool, marks map[*types.TypeName]token.Pos) {
 	if seen[t] {
 		return
 	}
@@ -1225,51 +1316,51 @@ func (flow *goFlow) reachOutside(t types.Type, reference bool, pos token.Pos, se
 		if fields, ok := typed.Underlying().(*types.Struct); ok {
 			if reference {
 				name := typed.Origin().Obj()
-				if _, marked := flow.outside[name]; !marked {
-					flow.outside[name] = pos
+				if _, marked := marks[name]; !marked {
+					marks[name] = pos
 				}
 				return
 			}
 			for field := range fields.Fields() {
-				flow.reachOutside(field.Type(), false, pos, seen)
+				flow.reachOutside(field.Type(), false, pos, seen, marks)
 			}
 			return
 		}
-		flow.reachOutside(typed.Underlying(), reference, pos, seen)
+		flow.reachOutside(typed.Underlying(), reference, pos, seen, marks)
 	case *types.Pointer:
-		flow.reachOutside(typed.Elem(), true, pos, seen)
+		flow.reachOutside(typed.Elem(), true, pos, seen, marks)
 	case *types.Slice:
-		flow.reachOutside(typed.Elem(), true, pos, seen)
+		flow.reachOutside(typed.Elem(), true, pos, seen, marks)
 	case *types.Map:
-		flow.reachOutside(typed.Key(), true, pos, seen)
-		flow.reachOutside(typed.Elem(), true, pos, seen)
+		flow.reachOutside(typed.Key(), true, pos, seen, marks)
+		flow.reachOutside(typed.Elem(), true, pos, seen, marks)
 	case *types.Chan:
-		flow.reachOutside(typed.Elem(), true, pos, seen)
+		flow.reachOutside(typed.Elem(), true, pos, seen, marks)
 	case *types.Array:
-		flow.reachOutside(typed.Elem(), reference, pos, seen)
+		flow.reachOutside(typed.Elem(), reference, pos, seen, marks)
 	case *types.Struct:
 		for field := range typed.Fields() {
-			flow.reachOutside(field.Type(), reference, pos, seen)
+			flow.reachOutside(field.Type(), reference, pos, seen, marks)
 		}
 	}
 }
 
 // closeOutside marks each struct type a marked one holds, whose fields the same call can change.
-func (flow *goFlow) closeOutside() {
+func (flow *goFlow) closeOutside(marks map[*types.TypeName]token.Pos) {
 	for changed := true; changed; {
 		changed = false
-		names := slices.Collect(maps.Keys(flow.outside))
+		names := slices.Collect(maps.Keys(marks))
 		slices.SortFunc(names, func(a, b *types.TypeName) int { return int(a.Pos()) - int(b.Pos()) })
 		for _, name := range names {
 			fields, ok := name.Type().Underlying().(*types.Struct)
 			if !ok {
 				continue
 			}
-			before := len(flow.outside)
+			before := len(marks)
 			for field := range fields.Fields() {
-				flow.reachOutside(field.Type(), true, flow.outside[name], map[types.Type]bool{})
+				flow.reachOutside(field.Type(), true, marks[name], map[types.Type]bool{}, marks)
 			}
-			changed = changed || len(flow.outside) > before
+			changed = changed || len(marks) > before
 		}
 	}
 }
@@ -1754,6 +1845,8 @@ func (flow *goFlow) variable(v *types.Var) originSet {
 		if owner := flow.owners[v]; owner != nil {
 			if pos, ok := flow.outside[owner]; ok {
 				values.add(unknownAt(fmt.Sprintf("a field of %s, which a call the check cannot follow can change", owner.Name()), pos))
+			} else if pos, ok := flow.decoded[owner]; ok {
+				values[origin{kind: outsideOrigin, text: fmt.Sprintf("a field of %s, which a message a decoding call reads sets", owner.Name()), pos: pos}] = struct{}{}
 			}
 		}
 		return values
@@ -2646,6 +2739,8 @@ func (flow *goFlow) outsideResult(importPath, name string, call *ast.CallExpr, i
 		return flow.joinPath(call, env)
 	case importPath == "os" && name == "Executable":
 		return one(origin{kind: programOrigin, pos: call.Pos()})
+	case importPath == "os" && (name == "Getenv" || name == "LookupEnv"):
+		return one(origin{kind: outsideOrigin, text: "the result of os." + name, pos: call.Pos()})
 	case importPath == "database/sql" && name == "Open":
 		handles := originSet{}
 		if len(call.Args) == 0 {
@@ -2698,6 +2793,9 @@ func (flow *goFlow) textsOf(values originSet, pos token.Pos, numbers bool) ([]an
 			}
 		case o.kind == unknownOrigin:
 			rest[o] = struct{}{}
+		case o.kind == outsideOrigin:
+			// Text the release builds around an outside input is a mixture the check cannot read.
+			rest.add(unknownAt(o.text, o.pos))
 		case o.kind == baseOrigin:
 			rest.add(unknownAt("a path whose directory the check cannot resolve", o.pos))
 		case o.kind == programOrigin:
@@ -3030,7 +3128,7 @@ func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originS
 			for _, name := range flow.globNames(o) {
 				found[textAt(name, o.pos)] = struct{}{}
 			}
-		case unknownOrigin:
+		case unknownOrigin, outsideOrigin:
 			found[o] = struct{}{}
 		default:
 			found.add(unknownAt("a range over a value that is no list", pos))
@@ -3062,7 +3160,7 @@ func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, 
 			for _, name := range flow.globNames(o) {
 				found[textAt(name, o.pos)] = struct{}{}
 			}
-		case unknownOrigin:
+		case unknownOrigin, outsideOrigin:
 			found[o] = struct{}{}
 		default:
 			found.add(unknownAt("an element of a value that is no list", pos))
@@ -3088,7 +3186,7 @@ func (flow *goFlow) slice(info *types.Info, values originSet, e *ast.SliceExpr) 
 				o.offset += low
 			}
 			found[o] = struct{}{}
-		case unknownOrigin, globOrigin:
+		case unknownOrigin, outsideOrigin, globOrigin:
 			found[o] = struct{}{}
 		default:
 			found.add(unknownAt("a slice of a value that is no list", e.Pos()))
@@ -3199,6 +3297,20 @@ func (flow *goFlow) execValues(sink *sinkCall) (originSet, bool) {
 					name = path.Base(program.text)
 				case programOrigin:
 					continue
+				case outsideOrigin:
+					// The program is the outside input's; every part the release builds is read
+					// as each program the check models would read it.
+					values[origin{kind: outsideOrigin, text: "a program from " + program.text, pos: sink.pos}] = struct{}{}
+					sends = true
+					if v := flow.resultVars[sink.node]; v != nil {
+						if pos, ok := flow.stdin[v]; ok {
+							values.add(unknownAt(fmt.Sprintf("a standard input %s gives a program an outside input names, which the check does not read", flow.program.position(pos)), sink.pos))
+						}
+					}
+					for _, arguments := range flow.sequences(e.items[1:], env) {
+						values.add(outsideRunSQL(arguments, sink.pos))
+					}
+					continue
 				default:
 					why := "a value that is no string"
 					if program.kind == unknownOrigin {
@@ -3235,8 +3347,14 @@ func runSQL(name string, arguments []originSet, at token.Pos) (originSet, bool) 
 	}
 	values := originSet{}
 	command := !shells[name]
+	outside := false
 	for _, argument := range arguments {
 		for _, o := range argument.sorted() {
+			if o.kind == outsideOrigin {
+				outside = true
+				values[origin{kind: outsideOrigin, text: "an argument of " + name + " from " + o.text, pos: at}] = struct{}{}
+				continue
+			}
 			if o.kind != textOrigin {
 				values.add(unknownAt("an argument of "+name+" the check cannot resolve, which can run an SQL client", at))
 				continue
@@ -3250,6 +3368,12 @@ func runSQL(name string, arguments []originSet, at token.Pos) (originSet, bool) 
 				}
 			}
 		}
+	}
+	if outside && !shells[name] {
+		// The program the wrapper runs can be the outside input's: read the arguments the release
+		// builds as psql's too.
+		commands, _ := psqlCommands(arguments, at)
+		values.add(commands)
 	}
 	if !command {
 		values.add(unknownAt("a "+name+" run of a script the check cannot read", at))
@@ -3369,6 +3493,8 @@ func (flow *goFlow) sequences(items []argItem, env flowEnv) [][]originSet {
 					elements = append(elements, flow.eval(element, nil))
 				}
 				elements = elements[min(item.from, len(elements)):]
+			} else if o.kind == outsideOrigin {
+				elements = []originSet{one(o)}
 			} else {
 				elements = []originSet{unknownAt("arguments the check cannot resolve", item.expr.Pos())}
 			}
@@ -3385,14 +3511,35 @@ func (flow *goFlow) sequences(items []argItem, env flowEnv) [][]originSet {
 }
 
 // psqlSQL gives the SQL psql runs with the arguments: each -c or --command value. A script file,
-// standard input, and an argument the check cannot resolve are SQL it cannot read.
+// standard input, and an argument the check cannot resolve are SQL it cannot read; an argument an
+// outside input gives is outside the check.
 func psqlSQL(arguments []originSet, at token.Pos) originSet {
+	values, command := psqlCommands(arguments, at)
+	for _, argument := range arguments {
+		for _, o := range argument.sorted() {
+			switch o.kind {
+			case textOrigin:
+			case outsideOrigin:
+				values[origin{kind: outsideOrigin, text: "a psql argument from " + o.text, pos: at}] = struct{}{}
+			default:
+				values.add(unknownAt("a psql argument the check cannot resolve", at))
+			}
+		}
+	}
+	if !command {
+		values.add(unknownAt("SQL psql reads from its standard input", at))
+	}
+	return values
+}
+
+// psqlCommands gives each -c or --command value among the arguments as psql reads it, and whether
+// there is one. A script file psql runs is SQL the check cannot read.
+func psqlCommands(arguments []originSet, at token.Pos) (originSet, bool) {
 	values := originSet{}
 	command := false
 	for i, argument := range arguments {
 		for _, o := range argument.sorted() {
 			if o.kind != textOrigin {
-				values.add(unknownAt("a psql argument the check cannot resolve", at))
 				continue
 			}
 			switch text := o.text; {
@@ -3400,9 +3547,12 @@ func psqlSQL(arguments []originSet, at token.Pos) originSet {
 				command = true
 				if i+1 < len(arguments) {
 					for _, sql := range arguments[i+1].sorted() {
-						if sql.kind == textOrigin {
+						switch sql.kind {
+						case textOrigin:
 							values[sql] = struct{}{}
-						} else {
+						case outsideOrigin:
+							values[origin{kind: outsideOrigin, text: "a psql command from " + sql.text, pos: at}] = struct{}{}
+						default:
 							values.add(unknownAt("a psql command the check cannot resolve", at))
 						}
 					}
@@ -3418,8 +3568,30 @@ func psqlSQL(arguments []originSet, at token.Pos) originSet {
 			}
 		}
 	}
-	if !command {
-		values.add(unknownAt("SQL psql reads from its standard input", at))
+	return values, command
+}
+
+// outsideRunSQL gives the SQL a program an outside input names can send with the arguments the
+// release builds, read as each program the check models would read them: each -c or --command
+// value as psql's, and each word that names an SQL client as a wrapper's. An argument the check
+// cannot resolve is SQL it cannot read; an argument an outside input gives is outside the check.
+func outsideRunSQL(arguments []originSet, at token.Pos) originSet {
+	values, _ := psqlCommands(arguments, at)
+	for _, argument := range arguments {
+		for _, o := range argument.sorted() {
+			switch o.kind {
+			case textOrigin:
+				for _, word := range shellWords(o.text) {
+					if client := path.Base(word); sqlClients[client] {
+						values.add(unknownAt(fmt.Sprintf("a command an outside input names that runs %s, whose SQL the check does not read", client), at))
+					}
+				}
+			case outsideOrigin:
+				values[origin{kind: outsideOrigin, text: "an argument from " + o.text, pos: at}] = struct{}{}
+			default:
+				values.add(unknownAt("an argument of a program an outside input names, which the check cannot resolve", at))
+			}
+		}
 	}
 	return values
 }

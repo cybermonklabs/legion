@@ -354,6 +354,9 @@ type sqlUse struct {
 	// Bounded is what the walk from each Go call that sends SQL to the values the scan stopped
 	// following found.
 	Bounded string
+	// Outside lists each part of a command an outside input gives, which the check leaves out:
+	// a configured or agent-supplied program, or its arguments.
+	Outside []string
 }
 
 func (write previousWrite) relation() relation {
