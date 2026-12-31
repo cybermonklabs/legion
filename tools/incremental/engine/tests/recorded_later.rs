@@ -7,7 +7,9 @@ mod common;
 use common::{Scratch, engine_program, program};
 use serde_json::{Value, json};
 use std::fs;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// So long nothing here takes, and what waits longer has failed.
@@ -181,4 +183,73 @@ fn a_result_that_a_run_without_the_recorder_contradicts() {
     assert!(said.contains(what), "{said}");
     let (lines, said) = again(&[]);
     assert_eq!(ends(&lines), ["failed", "kept"], "{lines:?}\n{said}");
+}
+
+/// A unit with a record that holds. Without the recorder it waits as long as the file `waits` is there, once it has written its number.
+struct Waiting {
+    scratch: Scratch,
+    waits: PathBuf,
+    number: PathBuf,
+    unit: String,
+}
+
+impl Waiting {
+    /// What these runs are given, as in the scene above.
+    const SAME: [&str; 6] = ["--accept", "plug-in", "--give", "HOME", "--give", "LANG"];
+
+    fn new() -> Self {
+        let scratch = Scratch::new();
+        let [waits, number] = ["waits", "number"].map(|name| scratch.store_dir().join(name));
+        let waiting = format!("{{ echo $$ > {}; exec sleep 600; }}", number.display());
+        let unit = format!("slow=fails:test -n \"$INCREMENTAL_MARK\" || ! test -e {} || {waiting}", waits.display());
+        let one = Self { scratch, waits, number, unit };
+        assert_eq!(one.run(&["--watch"]), "ran");
+        assert_eq!(one.run(&[]), "kept");
+        one
+    }
+
+    fn run(&self, options: &[&str]) -> String {
+        let (lines, _) = run(&self.scratch, &[&Self::SAME, options].concat(), &[&self.unit]);
+        end_of(&lines, "slow")
+    }
+
+    /// Runs it though it holds, in a group of processes of its own as a shell does, and gives the engine and the unit's process.
+    fn starts_again(&self) -> (std::process::Child, i32) {
+        fs::write(&self.waits, "").unwrap();
+        let mut engine = engine_program();
+        engine.args(["run", "--force", "--store"]).arg(self.scratch.store_dir());
+        engine.arg("--root").arg(self.scratch.path("")).args(Self::SAME).stdout(Stdio::null()).stderr(Stdio::null());
+        let engine =
+            engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin"), &self.unit]).process_group(0).spawn().unwrap();
+        until("the unit runs", || fs::read_to_string(&self.number).is_ok_and(|text| text.ends_with('\n')));
+        (engine, fs::read_to_string(&self.number).unwrap().trim().parse().unwrap())
+    }
+}
+
+fn send(signal: i32, to: i32) {
+    // SAFETY: a call with two numbers.
+    assert_eq!(unsafe { libc::kill(to, signal) }, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// Who ends a run by Ctrl-C has not seen the unit fail, so its earlier result stays.
+#[test]
+fn a_result_stays_where_the_user_ends_the_run_that_asks_for_it_again() {
+    let one = Waiting::new();
+    let (mut engine, unit) = one.starts_again();
+    send(libc::SIGINT, -engine.id().cast_signed());
+    assert!(!engine.wait().unwrap().success());
+    until("the unit ends", || !is_there(&json!(unit)));
+    fs::remove_file(&one.waits).unwrap();
+    assert_eq!(one.run(&[]), "kept");
+}
+
+/// The unit alone was ended, by whom nobody knows. That is a failure, as each other end without a result.
+#[test]
+fn a_result_goes_where_something_ends_the_unit_that_is_asked_for_again() {
+    let one = Waiting::new();
+    let (mut engine, unit) = one.starts_again();
+    send(libc::SIGKILL, unit);
+    assert_eq!(engine.wait().unwrap().code(), Some(1));
+    fs::remove_file(&one.waits).unwrap();
+    assert_eq!(one.run(&[]), "ran");
 }
