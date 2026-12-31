@@ -2782,6 +2782,16 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
 		}
+		if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
+			// The claim's issue moved out of the tree this launch names, as when a worker's pod dies after the move:
+			// the refusal is the move's, not a fault of the launch, so it charges nothing and no launch is tried
+			// there again. The claim waits, queued, for the start in the issue's new tree, which moves it there.
+			err = errors.Join(err, m.stopPrevious(starting))
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch names a tree its issue has left; it waits, charging nothing, for the start in the issue's tree", err,
+				"generation", m.claim.Generation, "tree", m.claim.Tree)
+			m.claim.State = StateQueued
+			return errors.Join(err, m.persist(starting))
+		}
 		if errors.Is(err, ErrLaunchWaits) {
 			err = errors.Join(err, m.stopPrevious(starting))
 			delay := m.deps.Timeouts.Probe

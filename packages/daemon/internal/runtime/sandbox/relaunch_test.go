@@ -446,8 +446,8 @@ func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
 	after := machine.Claim()
 	if err == nil || !strings.Contains(after.LastStartFailure, "does not take it back") ||
-		after.State != supervise.StateExhausted || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
-		t.Errorf("stale start = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want a charged refusal and no launch probe",
+		after.State != supervise.StateQueued || after.Budgets.LaunchFailures != 0 || clock.fire != nil {
+		t.Errorf("stale start = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want the refusal charged nothing, the claim queued for the start in its issue's tree, and no launch probe",
 			err, after.State, after.Budgets.LaunchFailures, clock.fire != nil, after.LastStartFailure)
 	}
 
