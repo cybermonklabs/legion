@@ -4275,6 +4275,17 @@ describe("envoy OMP extension", () => {
     const body = "!touch ran";
     const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
     const broker = stubBroker(slug);
+    const diagStart = Bun.nanoseconds();
+    const diag = (step: string) =>
+      process.stderr.write(
+        `DIAG ${((Bun.nanoseconds() - diagStart) / 1e6).toFixed(0)}ms ${step} traded=${JSON.stringify(broker.traded)} presented=${natsState.presented.length} timeline=${natsState.timeline.slice(-8).join(",")}\n`
+      );
+    const diagSink = logger.registerLogSink((entry) =>
+      process.stderr.write(
+        `DIAGLOG ${((Bun.nanoseconds() - diagStart) / 1e6).toFixed(0)}ms ${entry.level} ${entry.message}\n`
+      )
+    );
+    diag("start");
     try {
       const { session, answers, confirmedAt, frame, inbox, release } = await queueConfirmedCommand(
         slug,
@@ -4282,20 +4293,25 @@ describe("envoy OMP extension", () => {
         cwd,
         broker.trade
       );
+      diag("queued");
       const { accepts, agent, context, fixture, inputs, replies } = session;
       broker.watch();
       jest.useFakeTimers();
       setSystemTime(new Date(confirmedAt + 250));
       try {
         const moved = sessionContext("ses_after_unreturned_shell");
+        diag("switch1 begin");
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
+        diag("switch1 end");
         expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
         release();
         await turn();
+        diag("switch2 begin");
         await fixture.handlers.get("session_switch")?.(
           { reason: "new" },
           sessionContext("ses_after_unreturned_shell_again")
         );
+        diag("switch2 end");
         jest.advanceTimersByTime(59_749);
         await turn();
         expect(Date.now()).toBe(confirmedAt + 59_999);
@@ -4304,6 +4320,7 @@ describe("envoy OMP extension", () => {
 
         jest.advanceTimersByTime(1);
         await turnsUntil("the expired shell's reply without a return", () => replies.length > 0);
+        diag("expired reply");
         expect(Date.now()).toBe(confirmedAt + 60_000);
         expect(replies).toEqual([
           {
@@ -4321,7 +4338,9 @@ describe("envoy OMP extension", () => {
         ]);
         expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         jest.advanceTimersByTime(1);
+        diag("resume begin");
         await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        diag("resume end");
         const resumed = natsState.controls.get("notifications.agent.ses_delivery");
         if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
         resumed.push(frame(), `${inbox}.returned`);
@@ -4332,6 +4351,7 @@ describe("envoy OMP extension", () => {
             answers(`${inbox}.returned`).includes("done") &&
             answers(`${inbox}.copy`).includes("done")
         );
+        diag("frames settled");
         expect(accepts).toHaveLength(1);
         expect(replies).toHaveLength(1);
         expect(existsSync(join(cwd, "ran"))).toBe(false);
@@ -4339,12 +4359,15 @@ describe("envoy OMP extension", () => {
         expect(fixture.userMessages).toEqual([]);
         expect(fixture.deliveries.filter(({ content }) => content.includes(body))).toEqual([]);
       } finally {
+        diag("finally");
         jest.useRealTimers();
         setSystemTime();
         release();
         await fixture.handlers.get("session_shutdown")?.({}, context);
+        diag("shutdown done");
       }
     } finally {
+      diagSink();
       broker.stop();
     }
   });
