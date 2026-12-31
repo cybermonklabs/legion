@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -30,7 +31,6 @@ const (
 	changeQueryUnits   = 500
 	changeCommentsRead = 50
 	changeTextUnits    = 24000
-	changeBlockUnits   = 4000
 )
 
 var _ changeplan.Source = (*changeWork)(nil)
@@ -238,19 +238,53 @@ func (w *changeWork) Text(ctx context.Context, key string) (string, error) {
 	return all, nil
 }
 
-func (w *changeWork) block(ctx context.Context, ref string) (*changeplan.Block, error) {
-	if ref == "" {
-		return nil, nil
+func (w *changeWork) selection(ctx context.Context, page *goingrun.Context) (string, error) {
+	named := page.Blocks
+	if len(named) == 0 && page.Block != "" {
+		named = []string{page.Block}
 	}
-	var answer struct {
-		Node struct{ Text string } `json:"node"`
+	if len(named) == 0 || page.Selection == "" {
+		return "", nil
 	}
-	found, err := w.read(ctx, "/api/v2/references", url.Values{"to": {ref}, "limit": {"1"}}, &answer)
-	if err != nil || !found {
-		return nil, err
+	held := make([]string, 0, len(named))
+	for _, ref := range named {
+		var answer struct {
+			Node struct{ Text string } `json:"node"`
+		}
+		found, err := w.read(ctx, "/api/v2/references", url.Values{"to": {ref}, "limit": {"1"}}, &answer)
+		if err != nil || !found {
+			return "", err
+		}
+		held = append(held, answer.Node.Text)
 	}
-	written, _ := text.HeadUnits16(answer.Node.Text, changeBlockUnits)
-	return &changeplan.Block{Ref: ref, Text: written}, w.Note(ctx, "Read the selected text")
+	if !selectionHeld(page.Selection, held) {
+		return "", nil
+	}
+	return page.Selection, w.Note(ctx, "Read the selected text")
+}
+
+func selectionHeld(selection string, blocks []string) bool {
+	var shown strings.Builder
+	for _, markdown := range blocks {
+		writeShownWords(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), &shown)
+	}
+	want := strings.Join(strings.Fields(selection), " ")
+	return want != "" && strings.Contains(strings.Join(strings.Fields(shown.String()), " "), want)
+}
+
+func writeShownWords(node *pmdoc.Node, into *strings.Builder) {
+	switch {
+	case node == nil:
+	case node.Type == "text":
+		into.WriteString(node.Text)
+	case node.Type == "hardbreak":
+		into.WriteString("\n")
+	case len(node.Children) != 0:
+		for _, child := range node.Children {
+			writeShownWords(child, into)
+		}
+		into.WriteString("\n")
+	}
 }
 
 type changeComments struct {

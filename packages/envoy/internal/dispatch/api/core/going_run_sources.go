@@ -239,8 +239,16 @@ func (g goingSources) addNamed(value any) {
 				continue
 			case field == "project" || field == "project_key":
 				g.add(sourceProject, named)
-			case field == "artifact_id":
+			case goingDocumentFields[field]:
 				g.add(sourceDocument, named)
+			case field == "block_artifact":
+				id, _ := counted["id"].(string)
+				g.add(sourceDocument, id)
+			case goingNodeFields[field] && counted["kind"] != nil:
+				if rowDeleted(counted) {
+					continue
+				}
+				g.addNode(counted)
 			case field == "by_project":
 				for project := range counted {
 					g.add(sourceProject, project)
@@ -248,6 +256,36 @@ func (g goingSources) addNamed(value any) {
 			}
 			g.addNamed(each)
 		}
+	}
+}
+
+var (
+	goingDocumentFields = map[string]bool{"artifact_id": true, "question_document": true, "ask_question_document": true, "scope_artifact_id": true}
+	goingNodeFields     = map[string]bool{"node": true, "block": true, "parent": true}
+	goingBlockKinds     = map[string]bool{refs.BlockNodeKind: true, "ask_block": true, "comment_block": true, "message_block": true, "lens_block": true}
+)
+
+func (g goingSources) addNode(node map[string]any) {
+	kind, _ := node["kind"].(string)
+	id, _ := node["id"].(string)
+	if id == "" {
+		id, _ = node["address"].(string)
+	}
+	holder, _, _ := strings.Cut(id, "/")
+	switch {
+	case id == "":
+		g.add(sourceUnknown, cmp.Or(kind, "node"))
+	case kind == sourceDocument || kind == "document":
+		g.add(sourceDocument, id)
+	case kind == sourceComment || kind == sourceAsk || kind == sourceMessage || kind == sourceSession || kind == sourceProject:
+		g.add(kind, id)
+	case kind == "issue" && text.IsIssueKey(id):
+		g.addNamed(id)
+	case goingBlockKinds[kind] && node["parent"] != nil:
+	case goingBlockKinds[kind] && text.IsIssueKey(holder):
+		g.addNamed(holder)
+	default:
+		g.add(sourceUnknown, cmp.Or(kind, "node"))
 	}
 }
 

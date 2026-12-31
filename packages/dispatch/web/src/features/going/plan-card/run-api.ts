@@ -34,17 +34,20 @@ export type UndoAnswer = Undo;
 
 export interface RunContext {
   readonly block: string;
+  readonly blocks: readonly string[];
   readonly issue: string;
   readonly issues: readonly string[];
   readonly path: string;
   readonly project: string;
+  readonly selection: string;
   readonly session: string;
 }
 
-export function wireContext(context: RunContext): Omit<RunContext, "issues"> & {
+export function wireContext(context: RunContext): Omit<RunContext, "blocks" | "issues"> & {
+  readonly blocks: string[];
   readonly issues: string[];
 } {
-  return { ...context, issues: [...context.issues] };
+  return { ...context, blocks: [...context.blocks], issues: [...context.issues] };
 }
 
 export interface NewRun {

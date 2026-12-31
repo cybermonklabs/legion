@@ -74,25 +74,28 @@ type Source interface {
 }
 
 // Request is what the person asked, on which page, and what they asked before it in the same
-// conversation, the oldest first. Selected are the issues ticked in a list on the page, Block is
-// the block of a document that holds the text the person selected, and Session is the agent
-// session on the page.
+// conversation, the oldest first. Selected are the issues ticked in a list on the page. Selection
+// is the text the person selected in a document, given only where the person may read every block
+// that it touches and those blocks show the same words; nothing else of those blocks is given.
+// Blocks are the references of those blocks, given with Selection alone and never shown to a
+// model. Session is the agent session on the page.
 type Request struct {
-	Words    string
-	Earlier  []Turn
-	Issue    string
-	Project  string
-	Selected []string
-	Block    *Block
-	Session  string
-	Person   string
-	Now      time.Time
+	Words     string
+	Earlier   []Turn
+	Issue     string
+	Project   string
+	Selected  []string
+	Selection string
+	Blocks    []string
+	Session   string
+	Person    string
+	Now       time.Time
 }
 
-// Block is a block of a document, as the person may read it: its reference and its text.
-type Block struct {
-	Ref  string `json:"ref"`
-	Text string `json:"text"`
+func (r Request) selectionInto(input map[string]any) {
+	if r.Selection != "" {
+		input["selected_text"] = r.Selection
+	}
 }
 
 // Turn is an earlier request of the conversation. Reply is what the bar asked back. Done says that
@@ -323,9 +326,7 @@ func (p *planner) decide(state map[string]any, questions map[string]agentloop.Qu
 	} else if p.request.Project != "" {
 		state["this_project"] = p.request.Project
 	}
-	if p.request.Block != nil {
-		state["this_block"] = p.request.Block
-	}
+	p.request.selectionInto(state)
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return nil, err

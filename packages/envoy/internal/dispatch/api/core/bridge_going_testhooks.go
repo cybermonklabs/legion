@@ -188,6 +188,10 @@ func QuestionWorkChangeWorkForTest(v *QuestionWork) *changeWork { return v.chang
 
 const SourceProjectForTest = sourceProject
 
+const SourceUnknownForTest = sourceUnknown
+
+var SelectionHeldForTest = selectionHeld
+
 var WithoutWordsForTest = WithoutWords
 
 func NewPlanBackendForTest(f PlanBackendFieldsForTest) *PlanBackend {

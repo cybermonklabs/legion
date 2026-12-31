@@ -1,7 +1,19 @@
 {
   "properties": {
     "block": {
+      "description": "The reference of the block of a document that holds the start of the selected text, such as dispatch://KEY/spec#b-c1. When blocks is sent too, block must be the first of blocks.",
       "type": "string"
+    },
+    "blocks": {
+      "description": "The references of the blocks of documents that the selected text touches, in document order, at most 20; a longer list is refused. Each is at most 2,000 UTF-16 code units. The blocks are what the person sees: Dispatch reads each as the person and leaves out a block the person may not read.",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 20,
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "issue": {
       "type": "string"
@@ -19,6 +31,11 @@
       "type": "string"
     },
     "project": {
+      "type": "string"
+    },
+    "selection": {
+      "description": "The text the person selected, at most 4,000 UTF-16 code units; longer text is refused, and so is a selection without blocks. Dispatch keeps it only when the person may read every block in blocks and those blocks still hold the text.",
+      "maxLength": 4000,
       "type": "string"
     },
     "session": {

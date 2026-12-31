@@ -445,8 +445,11 @@ func (w *changeWork) asked(ctx context.Context, login string) (changeplan.Reques
 	asked := changeplan.Request{Words: w.run.Words, Person: login, Now: w.a.S.Clock().Now()}
 	if page != nil {
 		asked.Issue, asked.Project, asked.Selected, asked.Session = page.Issue, page.Project, page.Issues, page.Session
-		if asked.Block, err = w.block(ctx, page.Block); err != nil {
+		if asked.Selection, err = w.selection(ctx, page); err != nil {
 			return changeplan.Request{}, err
+		}
+		if asked.Selection != "" {
+			asked.Blocks = page.Blocks
 		}
 	}
 	for _, turn := range turns {

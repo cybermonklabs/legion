@@ -205,6 +205,22 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 		{name: "the text of a file", pattern: "/api/v2/artifacts/{id}/versions/{number}", path: "/api/v2/artifacts/" + one + "/versions/1",
 			body: `The harbour code is 4242`, want: `{"artifact":["` + one + `"]}`},
 		{name: "a route that the list does not name", pattern: "/api/v2/nowhere", path: "/api/v2/nowhere", body: `{}`, want: `{"unknown":["/api/v2/nowhere"]}`},
+		{name: "the links to a block, which a document and a comment hold", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1%2Fspec%23b-abcdefgh",
+			body: `{"node":{"kind":"block","id":"b-abcdefgh","project":"FERRY","text":"The harbour code is 4242.","parent":{"kind":"artifact","id":"` + one + `"}},` +
+				`"items":[{"kind":"mentions","direction":"in","node":{"kind":"comment_block","id":"b-ijklmnop","parent":{"kind":"comment","id":"` + two + `"}}}],"total":1}`,
+			want: `{"artifact":["` + one + `"],"comment":["` + two + `"],"project":["FERRY"]}`},
+		{name: "a linked node of a kind the reader of sources does not know", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"constrained_by","node":{"kind":"constraint","id":"FERRY/c1","parent":null}}],"total":1}`,
+			want: `{"project":["FERRY"],"unknown":["constraint"]}`},
+		{name: "blocks that name no holder but their address", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"mentions","block":{"kind":"block","id":"VAULT-2/spec#x","parent":null}},{"kind":"mentions","block":{"kind":"block","id":"notes#y"}}],"total":2}`,
+			want: `{"project":["FERRY","VAULT"],"unknown":["block"]}`},
+		{name: "a linked node deleted before the read", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+			body: `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"mentions","node":{"kind":"comment_block","id":"b-x","deleted_at":"2026-11-02T09:00:00Z","parent":{"kind":"comment","id":"` + two + `"}}}],"total":1}`,
+			want: `{"project":["FERRY"]}`},
+		{name: "the documents an ask names", pattern: "/api/v2/asks", path: "/api/v2/asks",
+			body: `{"items":[{"id":"` + one + `","scope_artifact_id":"` + two + `","block_artifact":{"id":"33333333-3333-4333-8333-333333333333","slug":"spec"},"question_document":"44444444-4444-4444-8444-444444444444"}],"total":1}`,
+			want: `{"artifact":["22222222-2222-4222-8222-222222222222","33333333-3333-4333-8333-333333333333","44444444-4444-4444-8444-444444444444"],"ask":["` + one + `"]}`},
 	} {
 		sources := make(core.GoingSourcesForTest)
 		everyProject := core.GoingSourcesReadFromForTest(sources, tc.pattern, tc.path, []byte(tc.body))
@@ -240,5 +256,42 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptThoughItNamesAProjectItsReaderNev
 	}
 	if sight := sights[claim.Run.ID]; !core.GoingRunSightListedForTest(&sight) || core.GoingRunSightHiddenForTest(&sight) || !core.GoingRunSightMadeFromForTest(&sight)[*core.NewGoingSourceForTest(core.GoingSourceFieldsForTest{Kind: core.SourceProjectForTest, Id: apitest.CommandWitnessProject})] {
 		t.Fatalf("the run is seen as %+v, want a list that names %s and hides nothing", sight, apitest.CommandWitnessProject)
+	}
+}
+
+func TestAnAnswerFromAnOpenListThatLinksANodeOfAnUnknownKindIsWithheld(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
+	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+	var listener *core.AgentListener
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", func(a *core.AgentListener) { listener = a })
+	reader := model.Actor{Kind: "user", ID: apitest.CommandWitnessBob, Credential: core.PersonCredentialForTest, Proven: true}
+	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: listener})
+	before, err := api.ServerViewerOfForTest(w.Server, t.Context(), reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"mentions","node":{"kind":"issue","id":"VAULT-1"}},` +
+		`{"kind":"constrained_by","node":{"kind":"future_kind","id":"future-1"}}],"total":2}`
+	if err := core.ChangeWorkRecordReadForTest(work, t.Context(), reader, before, "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+		agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(body)}); err != nil {
+		t.Fatal(err)
+	}
+	all := core.GoingSourceListAllForTest(core.ChangeWorkSourcesForTest(work))
+	made, err := json.Marshal(all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(made) != `{"project":["FERRY"],"unknown":["future_kind"]}` {
+		t.Errorf("the answer is made from %s, want FERRY and the node of an unknown kind, and not VAULT, which bob never saw", made)
+	}
+	lost, err := api.ServerHiddenSourcesForTest(w.Server, t.Context(), reader, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lost[*core.NewGoingSourceForTest(core.GoingSourceFieldsForTest{Kind: core.SourceUnknownForTest, Id: "future_kind"})] {
+		t.Errorf("an answer made from a node of a kind Dispatch does not know is shown to bob: hidden %v", lost)
 	}
 }

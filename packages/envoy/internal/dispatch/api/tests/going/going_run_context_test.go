@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func TestACommandBarRunKeepsTheTickedIssuesTheSelectedBlockAndTheAgentOnThePage(t *testing.T) {
+func TestACommandBarRunKeepsTheTickedIssuesTheSelectionAndTheAgentOnThePage(t *testing.T) {
 	t.Parallel()
 	mux, db, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	ticked := func(count int) []string {
@@ -28,6 +29,13 @@ func TestACommandBarRunKeepsTheTickedIssuesTheSelectedBlockAndTheAgentOnThePage(
 		}
 		return keys
 	}
+	blocks := func(count int) []string {
+		refs := make([]string, count)
+		for n := range refs {
+			refs[n] = fmt.Sprintf("dispatch://FERRY-1/spec#b-c%d", n+1)
+		}
+		return refs
+	}
 	for name, tc := range map[string]struct {
 		context api.GoingContextInputForTest
 		refusal string
@@ -35,7 +43,15 @@ func TestACommandBarRunKeepsTheTickedIssuesTheSelectedBlockAndTheAgentOnThePage(
 		"51 ticked issues":       {api.GoingContextInputForTest{Issues: ticked(51)}, "context.issues holds 51 issues, and one plan changes at most 50; select fewer"},
 		"a ticked word":          {api.GoingContextInputForTest{Issues: []string{"FERRY-1", "ferry"}}, "context.issues must hold issue keys only"},
 		"a session with a space": {api.GoingContextInputForTest{Session: "ses one"}, "context.session must be an agent session id or empty"},
-		"a bare block id":        {api.GoingContextInputForTest{Block: "c1"}, "context.block must be the reference of a block of a document"},
+		"a bare block id":        {api.GoingContextInputForTest{Block: "c1"}, "context.block and context.blocks must hold references of blocks of documents"},
+		"a bare block id among blocks": {api.GoingContextInputForTest{Blocks: []string{"dispatch://FERRY-1/spec#b-c1", "c2"}},
+			"context.block and context.blocks must hold references of blocks of documents"},
+		"21 blocks":                  {api.GoingContextInputForTest{Blocks: blocks(21)}, "context.blocks holds 21 blocks, and a selection touches at most 20; select less text"},
+		"4001 selected characters":   {api.GoingContextInputForTest{Blocks: blocks(1), Selection: strings.Repeat("a", 4001)}, "context.selection is longer than 4000 characters"},
+		"2001 selected faces":        {api.GoingContextInputForTest{Blocks: blocks(1), Selection: strings.Repeat("\U0001F600", 2001)}, "context.selection is longer than 4000 characters"},
+		"a selection with no blocks": {api.GoingContextInputForTest{Selection: "nightly"}, "context.selection needs context.blocks"},
+		"a block that is not the first of blocks": {api.GoingContextInputForTest{Block: blocks(2)[1], Blocks: blocks(2)},
+			"context.block must be the first of context.blocks"},
 	} {
 		res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "close these", Context: &tc.context}, "alice")
 		if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), tc.refusal) {
@@ -49,7 +65,16 @@ func TestACommandBarRunKeepsTheTickedIssuesTheSelectedBlockAndTheAgentOnThePage(
 		"50 ticked issues": {api.GoingContextInputForTest{Issues: ticked(50)}, goingrun.Context{Issues: ticked(50)}},
 		"the whole screen": {
 			api.GoingContextInputForTest{Project: "FERRY", Issues: []string{" FERRY-2", "FERRY-1", "FERRY-2"}, Block: "dispatch://FERRY-1/spec#b-c1", Session: "ses_01"},
-			goingrun.Context{Project: "FERRY", Issues: []string{"FERRY-2", "FERRY-1"}, Block: "dispatch://FERRY-1/spec#b-c1", Session: "ses_01"},
+			goingrun.Context{Project: "FERRY", Issues: []string{"FERRY-2", "FERRY-1"}, Block: "dispatch://FERRY-1/spec#b-c1",
+				Blocks: []string{"dispatch://FERRY-1/spec#b-c1"}, Session: "ses_01"},
+		},
+		"20 blocks and 4000 selected characters": {
+			api.GoingContextInputForTest{Blocks: blocks(20), Selection: strings.Repeat("a", 4000)},
+			goingrun.Context{Block: blocks(1)[0], Blocks: blocks(20), Selection: strings.Repeat("a", 4000)},
+		},
+		"blocks, a repeat and the first of them as block": {
+			api.GoingContextInputForTest{Block: blocks(1)[0], Blocks: append(blocks(2), blocks(1)...), Selection: " nightly at 02:00. It takes "},
+			goingrun.Context{Block: blocks(1)[0], Blocks: blocks(2), Selection: "nightly at 02:00. It takes"},
 		},
 	} {
 		res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "close these", Context: &tc.context}, "alice")
@@ -66,7 +91,8 @@ func TestACommandBarRunKeepsTheTickedIssuesTheSelectedBlockAndTheAgentOnThePage(
 			t.Fatal(err)
 		}
 		if kept.Path != tc.want.Path || kept.Project != tc.want.Project || kept.Issue != tc.want.Issue || kept.Block != tc.want.Block ||
-			kept.Session != tc.want.Session || !slices.Equal(kept.Issues, tc.want.Issues) {
+			kept.Session != tc.want.Session || !slices.Equal(kept.Issues, tc.want.Issues) || !slices.Equal(kept.Blocks, tc.want.Blocks) ||
+			kept.Selection != tc.want.Selection {
 			t.Errorf("%s: the run keeps %+v, want %+v", name, kept, tc.want)
 		}
 	}
@@ -108,7 +134,7 @@ func TestThePlannerReadsTheTickedIssuesAndTheSelectedTextAsThePerson(t *testing.
 	}
 
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "close these", Line: "do", Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
-		Issues: []string{first, vault.Key, second}, Block: shownBlock}})
+		Issues: []string{first, vault.Key, second}, Block: shownBlock, Selection: "The ferry leaves at noon."}})
 	w.Reaches(t, path, "waiting")
 	var planned []string
 	for _, row := range w.ReadPlan(t, path).Rows {
@@ -131,9 +157,164 @@ func TestThePlannerReadsTheTickedIssuesAndTheSelectedTextAsThePerson(t *testing.
 	}
 
 	hidden := w.Ask(t, api.GoingRunInputForTest{Words: "close these", Line: "do", Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
-		Issues: []string{first}, Block: vaultBlock}})
+		Issues: []string{first}, Block: vaultBlock, Selection: "The vault opens at dawn."}})
 	w.Reaches(t, hidden, "waiting")
 	if told := events(hidden); strings.Contains(told, "Read the selected text") || strings.Contains(heard.All(), "vault opens") {
 		t.Errorf("the planner read a block of %s, which alice cannot read:\n%s\n%s", vault.Key, told, heard.All())
+	}
+}
+
+func TestThePlannerKeepsTheSelectedTextOnlyWhereThePersonMayReadBlocksThatHoldIt(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	refsOf := func(issue model.Issue, words ...string) []string {
+		t.Helper()
+		ids := testserver.BlockIDsByText(t, w.Alice, issue.PrimaryArtifactID)
+		refs := make([]string, len(words))
+		for n, word := range words {
+			for shown, id := range ids {
+				if strings.Contains(shown, word) {
+					refs[n] = "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(id)
+				}
+			}
+			if refs[n] == "" {
+				t.Fatalf("the spec of %s holds no block with %q: %v", issue.Key, word, ids)
+			}
+		}
+		return refs
+	}
+	shown := apitest.CreateSpecIssue(t, w.Alice, apitest.CommandWitnessProject, "Past the pier, the ferry leaves at noon.\n\nIt returns at [dusk](https://example.com/dusk). Gulls follow it.\n")
+	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+	vault := apitest.CreateSpecIssue(t, w.Alice, "VAULT", "The vault opens at dawn.\n")
+	ferry, hidden := refsOf(shown, "ferry leaves", "returns"), refsOf(vault, "vault opens")[0]
+	apitest.SeedExec(t, w.Db, "make VAULT bob's private project", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessBob)
+	apitest.RequireCommandStatus(t, "control: alice cannot read "+vault.Key, apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+vault.Key, nil, ""), http.StatusNotFound)
+	script := testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "")
+	unselected := []string{"pier", "Gulls", "vault opens", "example.com"}
+	for name, tc := range map[string]struct {
+		blocks    []string
+		block     string
+		selection string
+		kept      string
+	}{
+		"two blocks that hold the text":   {blocks: ferry, selection: "leaves at noon.\n\nIt returns at dusk", kept: "leaves at noon.\n\nIt returns at dusk"},
+		"a text the blocks do not hold":   {blocks: ferry, selection: "leaves at midnight"},
+		"the letters of the text alone":   {blocks: ferry, selection: "leaves-at-noon"},
+		"a block the person may not read": {blocks: []string{ferry[1], hidden}, selection: "It returns at dusk. Gulls follow it.\n\nThe vault opens"},
+		"block alone, from an older page": {block: ferry[0]},
+	} {
+		heard := &apitest.ShownStates{}
+		script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:status", "selected"}, Picks: map[string]string{"status:" + first: "done"}, Shown: heard})
+		path := w.Ask(t, api.GoingRunInputForTest{Words: "close these: " + name, Line: "do", Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+			Issues: []string{first}, Block: tc.block, Blocks: tc.blocks, Selection: tc.selection}})
+		w.Reaches(t, path, "waiting")
+		heard.Lock()
+		states := slices.Clone(heard.States)
+		heard.Unlock()
+		if len(states) == 0 {
+			t.Fatalf("%s: the planner asked the model nothing", name)
+		}
+		told := false
+		for _, state := range states {
+			var given struct {
+				Text *string `json:"selected_text"`
+			}
+			if err := json.Unmarshal([]byte(state), &given); err != nil {
+				t.Fatal(err)
+			}
+			if given.Text != nil && *given.Text != tc.kept {
+				t.Errorf("%s: the planner was shown the selected text %q, want %q", name, *given.Text, tc.kept)
+			}
+			told = told || given.Text != nil
+			for _, word := range unselected {
+				if strings.Contains(state, word) {
+					t.Errorf("%s: the planner was shown %q, which the person did not select:\n%s", name, word, state)
+				}
+			}
+		}
+		if tc.kept != "" && !told {
+			t.Errorf("%s: no judgment showed the selected text %q:\n%s", name, tc.kept, strings.Join(states, "\n"))
+		}
+	}
+}
+
+func TestARunMadeFromSelectedTextIsWithheldOnceItsReaderLosesTheDocument(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+	reader := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest, Proven: true}
+	script := testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "")
+	for _, tc := range []struct {
+		name, project, words string
+		lose                 func(spec model.Issue)
+	}{
+		{"its document is deleted", apitest.CommandWitnessProject, "The ferry leaves at noon.", func(spec model.Issue) {
+			apitest.MarkDeleted(t, w.Db, spec.PrimaryArtifactID, 1)
+		}},
+		{"its project becomes another person's", "VAULT", "The vault opens at dawn.", func(model.Issue) {
+			apitest.SeedExec(t, w.Db, "make VAULT bob's private project", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessBob)
+		}},
+	} {
+		spec := apitest.CreateSpecIssue(t, w.Alice, tc.project, tc.words+"\n")
+		var block string
+		for _, id := range testserver.BlockIDsByText(t, w.Alice, spec.PrimaryArtifactID) {
+			block = "dispatch://" + spec.Key + "/spec#b-" + text.EncodeBlockID(id)
+		}
+		script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:status", "selected"}, Picks: map[string]string{"status:" + first: "done"}})
+		path := w.Ask(t, api.GoingRunInputForTest{Words: "close these", Line: "do", Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+			Issues: []string{first}, Block: block, Selection: tc.words}})
+		w.Reaches(t, path, "waiting")
+		run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
+		var said, saved string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce((select string_agg(data::text, ' | ' order by sequence) from going_run_events where run_id = $1::uuid), ''),
+			coalesce((select string_agg(body::text, ' | ' order by step) from going_run_steps where run_id = $1::uuid and body ? 'made_from'), '')`,
+			run).Scan(&said, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(said, "Read the selected text") {
+			t.Fatalf("%s: control: the run did not read the selected text, so it can say nothing of its document:\n%s", tc.name, said)
+		}
+		if !strings.Contains(saved, spec.PrimaryArtifactID) {
+			t.Errorf("%s: the run saved %s as what it is made from, want the document %s that holds the selected text", tc.name, saved, spec.PrimaryArtifactID)
+		}
+		hidden, err := api.ServerHidesRunWordsForTest(w.Server, t.Context(), reader, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hidden {
+			t.Fatalf("%s: control: alice may not read the words of the run before she loses anything", tc.name)
+		}
+		tc.lose(spec)
+		if hidden, err = api.ServerHidesRunWordsForTest(w.Server, t.Context(), reader, run); err != nil {
+			t.Fatal(err)
+		}
+		if !hidden {
+			t.Errorf("%s: alice still reads the words of a run made from text of %s, which she can no longer read", tc.name, spec.Key)
+		}
+	}
+}
+
+func TestASelectionIsKeptOnlyWhereItsBlocksShowTheSameWords(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		selected, held string
+		kept           bool
+	}{
+		{"leaves at noon", "The ferry leaves at noon.", true},
+		{"leaves  at\n\tnoon", "The ferry leaves at\nnoon.", true},
+		{"It returns at dusk. Gulls", "It returns at [dusk](https://example.com/dusk). Gulls follow it.", true},
+		{"a bold word", "It is a **bold** word.", true},
+		{"leaves-at-noon", "The ferry leaves at noon.", false},
+		{"Leaves at noon", "The ferry leaves at noon.", false},
+		{"can not sail", "The ferry cannot sail.", false},
+		{"$1000", "The budget is $10.00.", false},
+		{"dusk(https", "It returns at [dusk](https://example.com/dusk).", false},
+		{" ", "The ferry leaves at noon.", false},
+	} {
+		if kept := core.SelectionHeldForTest(tc.selected, []string{tc.held}); kept != tc.kept {
+			t.Errorf("selectionHeld(%q, %q) = %t, want %t", tc.selected, tc.held, kept, tc.kept)
+		}
 	}
 }

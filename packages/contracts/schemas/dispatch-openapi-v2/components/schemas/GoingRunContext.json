@@ -4,6 +4,12 @@
     "block": {
       "type": "string"
     },
+    "blocks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "issue": {
       "type": "string"
     },
@@ -17,6 +23,9 @@
       "type": "string"
     },
     "project": {
+      "type": "string"
+    },
+    "selection": {
       "type": "string"
     },
     "session": {

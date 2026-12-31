@@ -2038,6 +2038,87 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
 
+bun_script_test(
+    name = "e2e_going_new_issue",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-new-issue-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-new-issue.e2e.ts",
+        "e2e/going-new-issue-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_plan_edits",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-edits-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-plan-edits.e2e.ts",
+        "e2e/going-edits-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_page_context",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-page-context-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-page-context.e2e.ts",
+        "e2e/going-page-context-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
 _RELEASE_WEB_WALKS = {
     "1_assets": "the visits that load every asset render with their page from Dispatch A",
     "1_rest": "the visits that add no asset render with their page from Dispatch A",

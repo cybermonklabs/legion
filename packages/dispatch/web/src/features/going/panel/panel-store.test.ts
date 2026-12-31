@@ -16,10 +16,12 @@ import {
 
 const CONTEXT = {
   block: "",
+  blocks: [],
   issue: "DEMO-7",
   issues: [],
   path: "/issues/DEMO-7",
   project: "DEMO",
+  selection: "",
   session: "",
 };
 

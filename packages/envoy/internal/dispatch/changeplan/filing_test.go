@@ -123,7 +123,7 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 		source := scripted{issues: board(page), notes: &notes, yes: map[string]bool{tc.judged: tc.judged != ""},
 			titles: string(encoded(map[string]string{"title": tc.title, "spec": tc.spec}))}
 		outcome, filing, err := File(t.Context(), source, Request{Words: words, Issue: "DEMO-24", Project: "DEMO",
-			Block: &Block{Ref: ref, Text: paragraph}})
+			Selection: paragraph, Blocks: []string{ref}})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
