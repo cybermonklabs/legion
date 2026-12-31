@@ -240,9 +240,10 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
     let mut plan = Plan::for_status();
     list(engine, &mut plan, None, wanted)?;
     loop {
-        // As in the run, where nothing runs.
-        let all_hold = now.values().all(|one| matches!(one, Now::Holds(_) | Now::Restores(..)));
-        let ready = plan.take(all_hold, usize::MAX);
+        // Nothing runs in a status: where units only wait for each other to read, it takes them as the run does once nothing
+        // runs ([`Plan::take`]), also beside a unit that would run or rests on the load, so long as none of them reads from
+        // such a unit.
+        let ready = plan.take(true, usize::MAX);
         if ready.is_empty() {
             now.extend(plan.waiting().map(|(unit, need)| (unit.to_owned(), Now::Waits(need.to_owned()))));
             unordered(engine, &plan, &mut now);

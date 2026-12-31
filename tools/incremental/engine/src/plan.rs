@@ -42,6 +42,9 @@ pub struct Plan {
     took_early: bool,
     /// Whether no unit waits for those that it comes after ([`Unit::after`]): a status decides each from what lies there now.
     skips_after: bool,
+    /// Whether this is the plan of a status, in which a unit that is decided and has no end would run: one that reads from it
+    /// waits for it, as in a run while that one runs ([`Plan::take`]).
+    is_status: bool,
     /// The orders that were dropped since [`Plan::dropped`] was asked, each as the unit and the one that it comes after.
     dropped: Vec<(String, String)>,
 }
@@ -107,7 +110,7 @@ struct Planned {
 impl Plan {
     /// A plan for a status, in which no unit waits for those that it comes after ([`Unit::after`]).
     pub fn for_status() -> Self {
-        Self { skips_after: true, ..Self::default() }
+        Self { skips_after: true, is_status: true, ..Self::default() }
     }
 
     /// The orders that were dropped since this was asked last, because each would close a circle: the unit, and the one
@@ -270,9 +273,16 @@ impl Plan {
     /// others stay ready. Where none is ready and nothing runs, units wait for each other, and one of them reads from another
     /// without needing it: these are the units that wait only for what they turned out to read, or, where there is none,
     /// those that wait also where the plug-in says that another one writes. None of them waits for one that it comes after.
+    /// In a status, where nothing runs, none of them reads from one that would run: that one is decided and has no end.
     pub fn take(&mut self, is_idle: bool, most: usize) -> Vec<Listed> {
         if self.ready.is_empty() && self.held_back.is_empty() && is_idle {
-            let open = |one: &Planned| one.is_needed && !one.is_decided && one.waits + one.waits_after == 0;
+            let would_run = |other: &No| self.all[*other].is_decided && !self.all[*other].has_end;
+            let open = |one: &Planned| {
+                one.is_needed
+                    && !one.is_decided
+                    && one.waits + one.waits_after == 0
+                    && !(self.is_status && one.reads.iter().any(would_run))
+            };
             let waits = |one: &Planned| open(one) && one.waits_said == 0;
             self.ready = (0..self.all.len()).filter(|no| waits(&self.all[*no])).collect();
             if self.ready.is_empty() {
