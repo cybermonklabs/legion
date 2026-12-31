@@ -413,6 +413,79 @@ const SWIPE_WINDOWS = [
   { height: 768, width: SPLIT_WIDTH - 1 },
 ] as const;
 
+function observeSwipeDocument(): void {
+  const mode =
+    location.pathname === "/agents"
+      ? "agents"
+      : new URL(location.href).searchParams.has("item")
+        ? "reply"
+        : "list";
+  const ready = () => {
+    if (mode === "agents") {
+      return [...document.querySelectorAll('h1, h2, [role="heading"]')].some(
+        (heading) => heading.textContent?.trim() === "Agents"
+      );
+    }
+    if (mode === "reply") {
+      return document.querySelector("[data-inbox-reading-row] [data-inbox-thread-card]") !== null;
+    }
+    return document.querySelectorAll("[data-inbox-row]").length === 8;
+  };
+  const observer = new MutationObserver(() => {
+    if (!ready()) return;
+    observer.disconnect();
+    performance.mark("census-swipe-ready-dom");
+    requestAnimationFrame(() => performance.mark("census-swipe-ready-frame"));
+  });
+  observer.observe(document, {
+    attributeFilter: ["data-inbox-row", "data-inbox-reading-row", "data-inbox-thread-card"],
+    childList: true,
+    subtree: true,
+  });
+  new PerformanceObserver((list) => {
+    for (const task of list.getEntries()) {
+      performance.measure("census-swipe-long-task", {
+        start: task.startTime,
+        duration: task.duration,
+      });
+    }
+  }).observe({ type: "longtask", buffered: true });
+}
+
+function readSwipeDocument() {
+  const entries = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+  const resource = (entry: PerformanceResourceTiming) => ({
+    path: new URL(entry.name).pathname,
+    start: entry.startTime,
+    request: entry.requestStart,
+    response: entry.responseStart,
+    delivered: entry.responseEnd,
+    transferred: entry.transferSize,
+  });
+  const scripts = entries.filter((entry) => new URL(entry.name).pathname.endsWith(".js"));
+  const api = entries.filter((entry) =>
+    ["/auth/whoami", "/api/v2/me/inbox"].includes(new URL(entry.name).pathname)
+  );
+  return {
+    document: performance.timeOrigin,
+    observed: performance.now(),
+    navigation: (performance.getEntriesByType("navigation") as PerformanceNavigationTiming[]).map(
+      ({ responseEnd, domInteractive, loadEventEnd }) => ({
+        responseEnd,
+        domInteractive,
+        loadEventEnd,
+      })
+    ),
+    readyDom: performance.getEntriesByName("census-swipe-ready-dom").at(0)?.startTime,
+    readyFrame: performance.getEntriesByName("census-swipe-ready-frame").at(0)?.startTime,
+    api: api.map(resource),
+    scripts: scripts.map(resource),
+    tasks: performance
+      .getEntriesByName("census-swipe-long-task")
+      .map(({ startTime, duration }) => ({ startTime, duration })),
+  };
+}
+
 /** Swipes one finger `way` across the middle of the opened item, from one side to the other. */
 async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
   const box = await boxOf(paneScroller(page), "the opened item");
@@ -484,6 +557,17 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
     const page = await context.newPage();
     try {
       await page.setViewportSize(size);
+      await page.addInitScript(observeSwipeDocument);
+      const reportDocument = async (stage: string) => {
+        const data = await page.evaluate(readSwipeDocument);
+        console.log(
+          "census swipe document",
+          test.info().project.name,
+          named,
+          stage,
+          JSON.stringify(data)
+        );
+      };
       if (index > 0) {
         // The previous width leaves no site state, but the new page can reuse immutable assets.
         await context.clearCookies();
@@ -500,6 +584,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
         page.locator("[data-inbox-row]"),
         `${named}: the eight seeded items`
       ).toHaveCount(8);
+      await reportDocument("width-list");
       const drawn = await drawnIds(page);
       const from = Math.max(0, drawn.indexOf(approval) - 1);
       const [start, next, after] = drawn.slice(from, from + 3);
@@ -574,31 +659,33 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       expect(order.indexOf(secondReply), `${named}: the seeded replies are adjacent`).toBe(
         order.indexOf(firstReply) + 1
       );
-      const openReply = async (id: string) => {
+      const openReply = async (id: string, stage: string) => {
         await page.goto(`/?${new URLSearchParams({ item: id })}`);
         await opened("the seeded reply is open", id);
+        await reportDocument(stage);
       };
-      await openReply(firstReply);
+      await openReply(firstReply, "first-reply");
       const firstAddress = page.url();
       const agentsAddress = new URL("/agents", firstAddress).href;
-      const openSecondAfterAgents = async () => {
+      const openSecondAfterAgents = async (stage: string) => {
         await page.goto(agentsAddress);
         await expect(page).toHaveURL(agentsAddress);
-        await openReply(secondReply);
+        await reportDocument(`${stage}-agents`);
+        await openReply(secondReply, `${stage}-reply`);
       };
       await test.step(`${named}: native Back returns to Agents`, async () => {
-        await openSecondAfterAgents();
+        await openSecondAfterAgents("back");
         await page.goBack();
         await expect(page).toHaveURL(agentsAddress);
         await expect(view).toHaveCount(0);
       });
       await test.step(`${named}: right swipe returns to the first seeded reply`, async () => {
-        await openSecondAfterAgents();
+        await openSecondAfterAgents("swipe");
         await swipeTo("right", "one right swipe returns to the first seeded reply", firstReply);
         await expect(page).toHaveURL(firstAddress);
       });
       await test.step(`${named}: Previous returns to the first seeded reply`, async () => {
-        await openSecondAfterAgents();
+        await openSecondAfterAgents("previous");
         await moveTo(
           () => strip.getByRole("button", { exact: true, name: "Previous item" }).click(),
           "one Previous press returns to the first seeded reply",
