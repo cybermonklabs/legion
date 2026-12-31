@@ -45,7 +45,7 @@ const NO_PORT: &str = "the kernel had no port left for it, or somebody else list
 /// Why a call to the work's own server can fail all the same.
 const FEW_PORTS: &str = "this network has so many sockets that the kernel can have no port left for the work's own end";
 /// A call that stopped.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Call {
     /// The thread that made it.
     pub tid: i32,
@@ -583,9 +583,9 @@ impl State {
         Some(who)
     }
 
-    /// Whether what this span made at a path is gone, and nobody of the work took it away.
-    fn is_missed(&self, name: &[u8], target: usize) -> bool {
-        self.owned.is_missed(name, &|by| self.spans.is_own(by, target))
+    /// What this span made at a path, where it is gone and nobody of the work took it away ([`Owned::missed`]).
+    fn missed(&self, name: &[u8], target: usize) -> Option<(usize, Option<Call>)> {
+        self.owned.missed(name, &|by| self.spans.is_own(by, target))
     }
 
     /// A program uses what the span itself did at a path. No question says so, but the look has to be known
@@ -666,9 +666,6 @@ impl Answers {
     }
 }
 
-/// How long the kernel takes at most to make a call once it has the recorder's answer, but on a machine with far too much to do.
-const UNDER_WAY: std::time::Duration = std::time::Duration::from_millis(2);
-
 /// What is asked about a path, where this version of it has no answer yet. It gives back what it could not see.
 type Look<'a> = &'a dyn Fn(&World, &mut Answers) -> Option<(&'static str, String)>;
 
@@ -700,16 +697,19 @@ impl World {
         {
             return false;
         }
-        if state.is_missed(&to.name, target) {
-            // Another process of the unit can be at making it: the recorder hears of that call before the kernel makes it.
-            drop(state);
-            std::thread::sleep(UNDER_WAY);
-            state = self.state();
-            known = state.places.get(&*key(path, kind)).copied();
-            if state.is_missed(&to.name, target) {
+        let mut waited_for = None;
+        while let Some((turn, call)) = state.missed(&to.name, target) {
+            // Another thread of the unit can be at making it: the recorder hears of a call before the kernel makes it.
+            let Some(call) = call.filter(|call| call.tid != tid && waited_for != Some(turn)) else {
                 let what = "the unit made it, and somebody else took it away while the work ran";
                 state.spans.gap(target, "moved", path, what.to_owned());
-            }
+                break;
+            };
+            drop(state);
+            mem::until_made(&call);
+            waited_for = Some(turn);
+            state = self.state();
+            known = state.places.get(&*key(path, kind)).copied();
         }
         match state.owner(&to, kind, target) {
             // The recorder's own `/proc/self` led to it, and that of the unit leads elsewhere.

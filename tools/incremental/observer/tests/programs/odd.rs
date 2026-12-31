@@ -1033,6 +1033,43 @@ pub fn main() {
                 }
             });
         }
+        // The same where the thread that makes the file shares its processor with one that never rests, and gets it last of all. The
+        // other thread looks until the file is there, and makes files beside it meanwhile.
+        "starved" => unsafe {
+            let mut all: cpu_set_t = std::mem::zeroed();
+            must(sched_getaffinity(0, size_of::<cpu_set_t>(), &mut all) as _, "sched_getaffinity");
+            let mut one: cpu_set_t = std::mem::zeroed();
+            CPU_SET((0..CPU_SETSIZE as usize).find(|cpu| CPU_ISSET(*cpu, &all)).unwrap(), &mut one);
+            let pin = || must(sched_setaffinity(0, size_of::<cpu_set_t>(), &one) as _, "sched_setaffinity");
+            let (b, is_over) = (std::sync::Barrier::new(2), std::sync::atomic::AtomicBool::new(false));
+            let (file, over) = (|name: String| c(&format!("{}/{name}", s(1))), std::sync::atomic::Ordering::Relaxed);
+            std::thread::scope(|t| {
+                t.spawn(|| {
+                    pin();
+                    while !is_over.load(over) {
+                        std::hint::spin_loop();
+                    }
+                });
+                t.spawn(|| {
+                    pin();
+                    let last: sched_param = std::mem::zeroed();
+                    must(sched_setscheduler(0, SCHED_IDLE, &last) as _, "sched_setscheduler");
+                    for i in 0..20 {
+                        b.wait();
+                        close(open(file(format!("r{i}")).as_ptr(), O_CREAT | O_WRONLY, 0o644));
+                    }
+                    is_over.store(true, over);
+                });
+                for i in 0..20 {
+                    b.wait();
+                    let mut looks = 0;
+                    while access(file(format!("r{i}")).as_ptr(), F_OK) != 0 {
+                        close(open(file(format!("beside{i}-{looks}")).as_ptr(), O_CREAT | O_WRONLY, 0o644));
+                        looks += 1;
+                    }
+                }
+            });
+        },
         // Opens a pipe by its name in the directory, to read or to write. While that call waits for somebody at the other end, the other
         // thread goes to another directory, and then it is that one.
         "waits-beside" => unsafe {
