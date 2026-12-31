@@ -22,6 +22,7 @@ type buildStagings struct {
 	staging              *Staging
 	ended                []StagingVerdict
 	unknown              []string
+	stalled              []string
 	pushes               []StagingPush
 	pushParents          []buildPushParent
 	cancels              map[string]int
@@ -57,6 +58,11 @@ func (s *buildStagings) StagingUnitHold(context.Context, string, []Member) (Stag
 
 func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason string, _ bool, _ string, _ map[int]string) (bool, error) {
 	s.unknown = append(s.unknown, reason)
+	return true, nil
+}
+
+func (s *buildStagings) EndStalledStaging(_ context.Context, _ string, _ uuid.UUID, _ StagingProgress, reason, _ string, _ map[int]string) (bool, error) {
+	s.stalled = append(s.stalled, reason)
 	return true, nil
 }
 
@@ -146,6 +152,13 @@ func TestMergeBotBuildServiceReadsReadinessAtTheRunsEnd(t *testing.T) {
 
 func (r *buildRig) stepBot(b *Bot) {
 	r.t.Helper()
+	if err := r.stepBotErr(b); err != nil {
+		r.t.Fatalf("step: %v", err)
+	}
+}
+
+func (r *buildRig) stepBotErr(b *Bot) error {
+	r.t.Helper()
 	r.now = r.now.Add(time.Second)
 	if b.testerOf(r.s) == nil {
 		r.t.Fatalf("a staging of tester %q has no tester to step it", r.s.Tester)
@@ -158,9 +171,8 @@ func (r *buildRig) stepBot(b *Bot) {
 		}
 		r.s.Pushes = append([]StagingPush{first}, stagings.pushes...)
 	}
-	if _, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{}); err != nil {
-		r.t.Fatalf("step: %v", err)
-	}
+	_, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{})
+	return err
 }
 
 func (r *buildRig) finishSecondRun(b *Bot, stagings *buildStagings, end func(), named ...string) {

@@ -28,10 +28,12 @@ func (r *buildRig) failureOf(label string) *FailedTargetsFile {
 			Records: []string{label + " failed"}}}}
 }
 
+var rigBaseBuild = BuildRunRef{Staging: uuid.MustParse("01940000-0000-7000-8000-0000000000b1"), Push: 2}
+
 func (r *buildRig) baseFails(labels ...string) {
 	r.t.Helper()
 	r.tester.Settings.BazelOptions = []string{"--config=ci"}
-	base := BuildRunRef{Staging: uuid.MustParse("01940000-0000-7000-8000-0000000000b1"), Push: 2}
+	base := rigBaseBuild
 	intent := BuildEvent{Repo: r.s.Repo, Staging: base.Staging, Push: base.Push, Kind: BuildMainIntent,
 		MainCommit: r.s.BaseSHA, MainBase: strings.Repeat("e", 40), MainTree: "base-tree"}
 	result := intent
@@ -151,6 +153,47 @@ func TestBuildRestartKeepsTheBaseFailuresLeftOut(t *testing.T) {
 	r.stepBot(b)
 	if len(stagings.ended) != 1 || slices.ContainsFunc(stagings.left[0], func(l StagingLeft) bool { return l.Number == 1 }) {
 		t.Fatalf("ends %v, departures %+v; want #1 kept: the base already fails //a:a_test, which the first run's cause left out", stagings.ended, stagings.left)
+	}
+}
+
+// A restarted placeholder cause whose base builds cannot be read again, or no longer give the
+// failures that the cause left out, gives no verdict: the bot tries again, and StagingStallAfter
+// after the run's result the staging ends stalled, with no member judged. No cause drops a failure
+// that the base already has.
+func TestBuildRestartStallsWithoutThePinnedBase(t *testing.T) {
+	t.Parallel()
+	for _, lost := range []string{"unreadable", "gone"} {
+		t.Run(lost, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.baseFails("//a:a_test")
+			r.failWithFiles("//a:a_test", "//b:b_test")
+			b, stagings := r.bot()
+			b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"b/b.go"}}}}
+			r.stepBot(b)
+			if len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun {
+				t.Fatalf("pushes %+v; want the second run", stagings.pushes)
+			}
+			stagings.pushes = nil
+			r.draftInWindow(b, 2)
+			r.jr.mu.Lock()
+			if lost == "unreadable" {
+				r.jr.failReadOf = rigBaseBuild.Staging
+			} else {
+				r.jr.events = slices.DeleteFunc(r.jr.events, func(e BuildEvent) bool { return e.Staging == rigBaseBuild.Staging })
+			}
+			r.jr.mu.Unlock()
+			if err := r.stepBotErr(b); err == nil || len(stagings.ended)+len(stagings.unknown)+len(stagings.stalled) != 0 {
+				t.Fatalf("step: %v; ends %v %v %v; want an error and no end before StagingStallAfter", err, stagings.ended, stagings.unknown, stagings.stalled)
+			}
+			r.now = r.now.Add(StagingStallAfter)
+			if err := r.stepBotErr(b); err != nil {
+				t.Fatalf("step at StagingStallAfter: %v", err)
+			}
+			if len(stagings.stalled) != 1 || len(stagings.ended)+len(stagings.unknown) != 0 {
+				t.Fatalf("stalled %v, ends %v %v, departures %+v; want the staging stalled, with no member judged", stagings.stalled, stagings.ended, stagings.unknown, stagings.left)
+			}
+		})
 	}
 }
 

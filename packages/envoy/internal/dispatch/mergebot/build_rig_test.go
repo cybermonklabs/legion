@@ -291,6 +291,7 @@ type memJournal struct {
 	mu           sync.Mutex
 	events       []BuildEvent
 	readFail     bool
+	failReadOf   uuid.UUID
 	afterAppend  func(BuildEvent)
 	afterIntents func()
 	afterEvents  func()
@@ -331,7 +332,7 @@ func journaled(e BuildEvent) (BuildEvent, error) {
 
 func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error) {
 	j.mu.Lock()
-	if j.readFail {
+	if j.readFail || (j.failReadOf != uuid.Nil && staging == j.failReadOf) {
 		j.mu.Unlock()
 		return nil, errors.New("the journal's database is unreachable")
 	}
@@ -1308,14 +1309,17 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 		pkg, name, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
 		output := path.Join("testlogs", pkg, name, "test.xml")
 		status, testCase := "PASSED", passingRigCase
-		if result == "failed" {
+		if result == "failed" || result == "failed_beside_build_failed" {
 			status, testCase = "FAILED", failingRigCase
 		}
 		bep.WriteString(bepAttempt(label, config, status, output))
 		bep.WriteString(bepSummary(label, config, status))
 		objects[output] = []byte(`<testsuite name="worker">` + testCase + `</testsuite>`)
-		if result == "halted" {
+		switch result {
+		case "halted":
 			bep.WriteString(bepCompletion(label, "halted", true) + bepHaltedTest(label, "halted"))
+		case "failed_beside_build_failed":
+			bep.WriteString(bepCompletion(label, "other", false))
 		}
 	}
 	if len(part.Targets) != 0 {
