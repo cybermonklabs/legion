@@ -121,6 +121,14 @@ pub struct Today {
     partly: Set<Key>,
     /// Whether a layer was found in this run ([`Today::has_learned`]).
     has_learned: bool,
+    /// The rights on which an answer of the plug-in in this attempt rests, and at which the engine looked only after that
+    /// answer came. The plug-in may have seen another right than the engine then did: one that went between the two looks,
+    /// with something written after it, shows the same answer at both of the engine's looks and times that say nothing but
+    /// a write. So only the times of what such a right is about say whether it is the same ([`since_of`]).
+    late: Set<QuestionNo>,
+    /// The rights that the engine looks at first in the next attempt of a decision, before it asks the plug-in anything:
+    /// those that were late in the attempt before ([`Today::look_first_next`]).
+    first: Vec<QuestionNo>,
 }
 
 /// An answer of a layer that holds, to which the plug-in has another one.
@@ -240,7 +248,26 @@ impl Today {
         self.ended = ended;
         self.found = Map::default();
         self.given = Set::default();
+        self.late = Set::default();
         self.began = Some(now);
+    }
+
+    /// Before one more attempt of a decision in which something changed: the rights that were late in this one
+    /// ([`Today::late`]) are looked at first in the next, so that what the plug-in answers about them there comes after the
+    /// engine's look, and their answers are compared ([`Today::looks_first`]).
+    pub fn look_first_next(&mut self) {
+        self.first = self.late.iter().copied().collect();
+    }
+
+    /// Looks at the rights that [`Today::look_first_next`] named, as the first thing of this attempt. It is the look at them
+    /// that the attempt makes anyway once the plug-in answered, made before.
+    pub fn looks_first(&mut self, from: &mut Sources) -> Result<()> {
+        let first = std::mem::take(&mut self.first);
+        if first.is_empty() {
+            return Ok(());
+        }
+        crate::profile::note("rights_looked_first", u64::try_from(first.len()).unwrap_or(u64::MAX));
+        self.settle(from, None, &first, &mut Set::default())
     }
 
     /// Which changes count for nothing among the answers of this attempt. A unit can end between two of them.
@@ -301,7 +328,8 @@ impl Today {
             Question::MayKeep(_) | Question::Made(()) | Question::View(_) => Since::CannotTell,
             _ => {
                 let then = self.for_all(key.1).map(|found| &found.answer);
-                match since_of(from, question, then, moment, is_known && self.is_steady(key.1)) {
+                let is_late = self.late.contains(&key.1);
+                match since_of(from, question, then, moment, is_known && self.is_steady(key.1), is_late) {
                     Since::Same => Since::Same,
                     _ if made == Made::All && from.is_made(question) => Since::Same,
                     is => is,
@@ -333,7 +361,7 @@ impl Today {
                     other.insert(*key);
                 }
                 let since = if is_same {
-                    since_of(from, question, Some(&self.found[key].answer), began, true)
+                    since_of(from, question, Some(&self.found[key].answer), began, true, self.late.contains(&key.1))
                 } else {
                     Since::Changed
                 };
@@ -823,6 +851,15 @@ impl Today {
                     let rests_on: Vec<QuestionNo> = rests_on.map(number).collect();
                     if is_complete {
                         self.partly.remove(&key);
+                        // A right that the engine has not looked at yet, it looks at after this answer came
+                        for &rest in &rests_on {
+                            if matches!(from.store.facts.questions.get(rest), Question::May(..))
+                                && self.for_all(rest).is_none()
+                                && !self.found.contains_key(&(asker, rest))
+                            {
+                                self.late.insert(rest);
+                            }
+                        }
                         found.under = Some(rests_on.iter().copied().collect());
                         below.extend(&rests_on);
                         layers.push((key, found, rests_on, is_layer));
@@ -985,14 +1022,22 @@ impl Sources<'_> {
 /// owner and access list of what it is about, not from its times, so somebody who writes to a file leaves its rights as
 /// they were: where its times moved, the right is looked at once more, and only another answer counts
 /// ([`World::right_since`]). Rights are asked of each unit's record, and of what the plug-in answers about them, and this
-/// is so for both.
-fn since_of(from: &Sources, question: &Question, then: Option<&Answer>, moment: Moment, is_known: bool) -> Since {
+/// is so for both, but for a right that is `late` ([`Today::late`]): the engine's look at it came after the plug-in's, so
+/// its answer says nothing of what the plug-in saw, and only the times count.
+fn since_of(
+    from: &Sources,
+    question: &Question,
+    then: Option<&Answer>,
+    moment: Moment,
+    is_known: bool,
+    is_late: bool,
+) -> Since {
     match (question, then) {
-        (Question::May(..), Some(then)) => match from.world.since(question, moment, false) {
+        (Question::May(..), Some(then)) if !is_late => match from.world.since(question, moment, false) {
             Since::Same => Since::Same,
             _ => from.world.right_since(question, then, moment),
         },
-        _ => from.world.since(question, moment, is_known),
+        _ => from.world.since(question, moment, is_known && !is_late),
     }
 }
 
