@@ -1,4 +1,5 @@
 import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
+import { repositoryIdOf } from "./lib/dispatch-results-rig";
 
 export const project = "RMH";
 export const own = "acme/many-heads-own";
@@ -19,11 +20,8 @@ const repositoryIds: Readonly<Record<string, number>> = {
   [own]: 801_001,
 };
 
-export function repositoryId(repository: string): number {
-  const id = repositoryIds[repository];
-  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
-  return id;
-}
+export const repositoryId = (repository: string): number =>
+  repositoryIdOf(repositoryIds, repository);
 
 const ciRun = "proof";
 
