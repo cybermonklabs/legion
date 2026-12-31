@@ -2466,7 +2466,9 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 func (m *Machine) startAfterPodRound(ctx context.Context) error {
 	if m.podRoundWaiting && m.relaunch != nil {
 		m.disarm(TimerRelaunch)
-		return relaunchAgain(m, ctx, nil)
+		err := relaunchAgain(m, ctx, nil)
+		m.arm(TimerRelaunch, podRoundRetry, "")
+		return err
 	}
 	m.awaitsPod = nil
 	if due := m.deps.TaskStartDue; due != nil && m.claim.State == StateQueued {
