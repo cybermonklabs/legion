@@ -126,7 +126,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 	if !taskWait.Current {
 		return nil
 	}
-	if taskWait.WakeAt.After(r.now()) {
+	if taskWait.WakeAt.Before(r.now()) {
 		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
 	}
 	launch, found, err := store.TaskWaitLaunch(ctx, r.pool, row.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
