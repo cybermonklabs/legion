@@ -10,7 +10,7 @@ import type { TestInfo } from "@playwright/test";
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, patchIssue } from "./api";
+import { answerAsk, createAsk, createIssue, createProject, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { nextFrames } from "./frames";
 import {
@@ -755,6 +755,58 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
   await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
 
+  const draft = "half a reply";
+  await page.keyboard.press("r");
+  await page.keyboard.type(draft);
+  await clickWords("clock")(page, THREADS, seeded);
+  await page.keyboard.press("f");
+  await page.keyboard.type("interval");
+  await page.keyboard.press("Escape");
+  await expect(
+    threadsRow(page, seeded.rows.checkpoint),
+    "Escape from a search that hid the open thread left the focus off the row left"
+  ).toBeFocused();
+  await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
+  const loads: string[] = [];
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      loads.push(request.url());
+    }
+  });
+  await page.evaluate(() => {
+    document.documentElement.dataset.keysProbe = "kept";
+  });
+  await page.keyboard.press("o");
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.checkpoint));
+  await expect(threadsPane(page).getByText(WORDS.checkpoint).first()).toBeVisible();
+  await expect(
+    threadsRow(page, seeded.rows.checkpoint),
+    "o on a row that was not open moved the focus off it"
+  ).toBeFocused();
+  const steps = await page.evaluate(() => history.length);
+  await page.keyboard.press("o");
+  await nextFrames(page);
+  await sleep(300);
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.checkpoint));
+  expect(await page.evaluate(() => history.length), "o on the open thread navigated").toBe(steps);
+  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
+  expect(loads, "o loaded a page").toEqual([]);
+  expect(
+    await page.evaluate(() => document.documentElement.dataset.keysProbe),
+    "o reloaded the page"
+  ).toBe("kept");
+  await page.keyboard.press("f");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Escape");
+  await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
+  await page.keyboard.press("k");
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
+  await expect(
+    threadsPane(page).getByRole("textbox", { name: "Reply" }),
+    "the half-written reply of the clock was lost after o to another thread and back"
+  ).toHaveValue(draft);
+
   const far = (
     await sql(
       `select id from comments where issue_key = ${sqlLiteral(seeded.key)} and body = 'Mirror root 48'`
@@ -794,6 +846,19 @@ test("in the single layout of the Threads tab j moves the focus only, Enter open
     ).toBeFocused();
     await expectAt(page, threadsAt(seeded.key));
     await expect(threadsPane(page)).toHaveCount(0);
+    await page.keyboard.press("o");
+    await expectAt(page, threadsAt(seeded.key, seeded.ids[name]));
+    await expect(threadsPane(page).getByText(WORDS[name]).first()).toBeVisible();
+    await expect(
+      threadsPane(page).getByTestId("inbox-pane-scroller"),
+      `o did not open the ${name} at the pane's scroller at ${width} px`
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expectAt(page, threadsAt(seeded.key));
+    await expect(
+      threadsRow(page, seeded.rows[name]),
+      `Escape did not close the ${name} onto its row at ${width} px`
+    ).toBeFocused();
   }
 
   await page.keyboard.press("Enter");
@@ -860,6 +925,24 @@ test("on the Threads tab e, s and l away from the list and the open thread keep 
   await page.keyboard.press("Escape");
   await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
 
+  for (const [second, kind] of [
+    ["o", "collaborators"],
+    ["k", "verification"],
+  ] as const) {
+    await clickRow("message")(page, THREADS, seeded);
+    await expect(threadsRow(page, seeded.rows.message)).toBeFocused();
+    await page.keyboard.press("t");
+    await page.keyboard.press(second);
+    await expect
+      .poll(
+        () => new URL(page.url()).pathname,
+        `t ${second} with the focus in the list did not open the ${kind}`
+      )
+      .toBe(buildIssuePath({ key: seeded.key, kind }));
+    await page.goBack();
+    await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
+  }
+
   await page
     .getByRole("tablist", { name: "Issue detail" })
     .getByRole("tab", { name: "Conversation" })
@@ -887,4 +970,56 @@ test("on the Threads tab e, s and l away from the list and the open thread keep 
       `${key} on the Conversation tab moved the hidden Threads tab`
     ).toEqual(before);
   }
+});
+
+// SLOW(>=2s): probe.
+test("probe: Escape in the reply box of an answered question", async ({ browser }, testInfo) => {
+  const seeded = await seed({ more: false });
+  await answerAsk(seeded.ids.question, { expected_edited_at: null, selected: ["Ship"] });
+  const seen: Record<string, unknown> = {};
+  for (const [surface, address] of [
+    [INBOX, "/?show=done"],
+    [THREADS, threadsAt(seeded.key, seeded.ids.question)],
+  ] as const) {
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await holdReadMarks(page);
+      await page.goto(address);
+      if (surface === INBOX) {
+        await page.locator(surface.list).getByText(WORDS.question).first().click();
+      }
+      const box = page
+        .locator(surface.pane)
+        .locator("textarea, [contenteditable='true']")
+        .filter({ hasNot: page.locator("[data-ask-answer]") });
+      await expect(box.first()).toBeVisible();
+      const boxes = await box.evaluateAll((all) =>
+        all.map((one) => `${one.tagName} ${one.getAttribute("aria-label") ?? ""}`)
+      );
+      await box.first().click();
+      await page.keyboard.type("kept words");
+      const typed = await settledReading(page, surface, seeded, undefined);
+      await page.keyboard.press("Escape");
+      const after = await settledReading(page, surface, seeded, undefined);
+      const active = await page.evaluate(() => {
+        const element = document.activeElement;
+        return element === null
+          ? "none"
+          : `${element.tagName} ${element.getAttribute("data-inbox-row") ?? ""} ${element.getAttribute("aria-label") ?? ""} ${element.getAttribute("data-testid") ?? ""}`;
+      });
+      const words = await box
+        .first()
+        .evaluate((one) =>
+          one instanceof HTMLTextAreaElement ? one.value : (one.textContent ?? "")
+        );
+      seen[surface.name] = { active, after, boxes, typed, words };
+    } finally {
+      await alice.close();
+    }
+  }
+  const record = JSON.stringify(seen, null, 2);
+  console.log(`probe: ${record}`);
+  await testInfo.attach("probe", { body: record, contentType: "application/json" });
 });
