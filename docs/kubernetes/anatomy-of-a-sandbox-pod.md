@@ -769,7 +769,8 @@ A stop's SIGTERM can reach the build before the warm-up's own stop, so the warm-
 A build that died otherwise — at the cap, on a signal no stop of the role sent (the kernel's out-of-memory kill, the memory guard) or at the 30-minute timeout — holds every later warm-up of that workspace on that disk, each of which runs `status` alone and logs `codegraph warm-up for <workspace> skipped: its last build, codegraph <subcommand> started <instant>, ended "<outcome>", …`.
 A build that exited non-zero holds only after a second such exit in a row: the record counts them, and the first allows one more build at the next warm-up, since an exit can be one that does not repeat, such as the `database is locked` below.
 A build whose record still says `running` died with its container or its pod, and counts as such an exit: one more build runs, and a second death in a row holds.
-It counts as none where the record names an earlier run under the launcher that runs now: that launcher ended the build at a stop of the agent.
+It counts as none where the record names another run under the launcher that runs now: that launcher ended the build at a stop of the agent.
+The record cannot tell such a stop from the death of a build of another role that still runs, so that build is made once more and does not count.
 One of the very run that asks counts: its agent lives, so no stop ended the build, as when the memory guard ends the build of a task's working copy.
 A warm-up that finds the index current removes the record, whoever built it.
 A new workspace (`.jj/legion-created` after the recorded build's start), or another CodeGraph version or cap in the image, allows one new attempt; an agent's own `codegraph index` is never held by the record.
@@ -777,7 +778,7 @@ The cap, the parse-worker count and the record are the issue pod's: the daemon's
 
 The roles' CodeGraph queries (`impact`, `callers`, `affected`, `explore`) answer once `codegraph status --json` reports `index.state: "complete"`;
 before that, or when an answer is empty, a role reads the source itself, as its prompt says.
-Before its first query and before each `status`, a role checks the lease with `find <workspace>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, and while that prints the path it reads the source and makes no `codegraph` call: a `status` during a whole-repository `init` or `index` made that build fail with `database is locked` (measured on CodeGraph 1.6.4).
+Before each `codegraph` call, a role checks the lease of the working copy that it queries, with `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, and while that prints the path it reads the source and makes no `codegraph` call: a `status` during a whole-repository `init` or `index` made that build fail with `database is locked` (measured on CodeGraph 1.6.4).
 A role runs no `init`, `index`, `sync` or `unlock` itself: only the warm-up builds the index, under its lease, so the lease check sees every build.
 CodeGraph's own lock is no help between roles of a gVisor pod: it knows its holder by a process ID, and there each role, and each warm-up that the launcher runs beside an agent, has process IDs of its own.
 The `codegraph` tool says the same to every session, a task subagent's included: the worker image's patch of `@bopstack/pi-codegraph` replaces each line of the tool, and of the CLI's advice that the tool passes on, that tells a session to build, sync or repair the index, keeps each fact of that advice, and keeps every action, and `packages/daemon/docker/omp-plugins/codegraph-text.test.ts`, which `//packages/daemon:codegraph_text_test` runs against the plugin and CLI installed from the image's lockfiles, holds each such line of the pinned CLI.

@@ -188,7 +188,7 @@
   If you cannot give them, make that GitHub read yourself.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
 - **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly.
-  Before your first query, run `find <workspace>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`.
+  Before each `codegraph` call, run `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, where `<directory>` is the working copy that you query.
   If `find` prints the path, Legion is building the index: read the source, and make no `codegraph` call, `status` included.
   Do not run `codegraph init`, `index`, `sync` or `unlock`: Legion alone builds the index.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
