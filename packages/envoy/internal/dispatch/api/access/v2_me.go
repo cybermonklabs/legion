@@ -26,6 +26,7 @@ type MeV2 struct {
 	Service        *string  `json:"service"`
 	Project        *string  `json:"project"`
 	ProjectScope   *string  `json:"project_scope"`
+	ProjectLost    bool     `json:"project_lost,omitempty" description:"True for a token that named one project and lost it. Dispatch refuses it everything in a private project and, unlike a token that never named one, every write that belongs to the whole deployment. The lost project is not named. Absent for every other credential, and from a Dispatch older than the field."`
 	Scopes         []string `json:"scopes"`
 	Cut            *string  `json:"cut"`
 	MemberKind     *string  `json:"member_kind" enum:"full,restricted"`
@@ -50,7 +51,7 @@ func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func MeOf(r *http.Request, actor model.Actor, human bool) MeV2 {
-	me := MeV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: core.WhoamiScopes(actor.Credential)}
+	me := MeV2{Kind: "agent", Project: actor.Project, ProjectLost: core.TieOf(actor).Lost(), Service: actor.Service, Scopes: core.WhoamiScopes(actor.Credential)}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
