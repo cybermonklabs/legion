@@ -126,6 +126,11 @@ func (s *Server) RequireListenerCIAbsence(ctx context.Context, q core.Queryer, c
 	}
 	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: tested.Head, Number: tested.PullRequests[0].Number}
 	selected, _, problem := bucket.Selection(maps[refs.RepoKey(tested.Repo)], name, tested.Current, head)
+	if core.EventBridgeMarker(selected).Id != 0 {
+		// A counted run of the job, as on the event path: Dispatch keeps the agent's result beside
+		// it, and the run keeps its authority over the check here until the cut (spec R11a).
+		return nil
+	}
 	if problem != "" {
 		return refused(problem)
 	}
