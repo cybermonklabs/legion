@@ -3,8 +3,8 @@ import {
   type PictureType,
   pictureCaption,
   pictureSyntax,
+  UPLOAD_MAX_BYTES,
 } from "@legion/contracts";
-import { UPLOAD_MAX_BYTES } from "./dispatch-file-text";
 
 export const PICTURE_UPLOAD_MAX_BYTES = UPLOAD_MAX_BYTES;
 

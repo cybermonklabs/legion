@@ -1,6 +1,10 @@
 import { isUtf8 } from "node:buffer";
 import { closeSync, openSync, readSync } from "node:fs";
-import { JSON_REQUEST_MAX_BYTES } from "@legion/contracts";
+import {
+  JSON_REQUEST_MAX_BYTES,
+  UPLOAD_MAX_BYTES,
+  UPLOAD_REQUEST_MAX_BYTES,
+} from "@legion/contracts";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const encoder = new TextEncoder();
@@ -81,28 +85,26 @@ function utf8Text(bytes: Uint8Array): string {
   }
 }
 
-export const UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
-
 export interface ReadBound {
   readonly bytes: number;
-  readonly carrier: string;
 }
 
-export const REQUEST_BOUND: ReadBound = {
-  bytes: JSON_REQUEST_MAX_BYTES,
-  carrier: "the most one Dispatch request carries",
-};
+// The bound of a -file flag is the most bytes of the one request that carries its bytes unchanged.
+export const REQUEST_BOUND: ReadBound = { bytes: JSON_REQUEST_MAX_BYTES };
 
-export const UPLOAD_BOUND: ReadBound = {
-  bytes: UPLOAD_MAX_BYTES,
-  carrier: "the most one Dispatch upload takes",
-};
+// artifact --content-file carries one stored object.
+export const UPLOAD_BOUND: ReadBound = { bytes: UPLOAD_MAX_BYTES };
+
+// api --body-file can reach the upload routes, which take one object and 1 MiB more.
+export const UPLOAD_REQUEST_BOUND: ReadBound = { bytes: UPLOAD_REQUEST_MAX_BYTES };
 
 export class FileTooLongError extends Error {
   override readonly name = "FileTooLongError";
 
   constructor(bound: ReadBound) {
-    super(`it holds more than ${bound.bytes.toLocaleString("en-US")} bytes, ${bound.carrier}`);
+    super(
+      `it holds more than ${bound.bytes.toLocaleString("en-US")} bytes, the most this flag reads`
+    );
   }
 }
 

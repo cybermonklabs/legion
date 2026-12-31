@@ -229,13 +229,15 @@ Only one flag of a call may read stdin. The command refuses `--body -`, and its 
 `--body-file -`.
 
 A `-file` flag reads at most 1,048,576 bytes, the most one Dispatch request carries, from a file or
-from stdin. `artifact --content-file` and `api --body-file` read at most 26,214,400 bytes (25 MiB),
-the most one upload takes, because an upload and some routes `dispatch api` reaches take more than
-1,048,576 bytes. A longer input, such as `--body-file /dev/zero`, exits 2 before any request, and
-the refusal names the flag and its bound. The bound counts the bytes read, so the command refuses a
-JSON file padded with spaces past it even when its JSON is short, and a `result --observed-file` log
-past it even though `result --project` keeps only 2,000 characters of it. `--help` still prints the
-help in place of any refusal. `artifact --path` and `--image` keep their own bounds.
+from stdin. Two flags read more. `artifact --content-file` reads at most 26,214,400 bytes (25 MiB),
+the most one stored file holds. `api --body-file` reads at most 27,262,976 bytes (25 MiB and
+1 MiB), the most an upload route takes, because `dispatch api` can reach those routes. A longer
+input, such as `--body-file /dev/zero`, exits 2 before any request, and the refusal names the flag
+and its bound. The bound counts the bytes read, not the bytes sent. So the command refuses a JSON
+file padded with spaces past it even when its JSON is short, a text file that the command trims to
+less, and a `result --observed-file` log past it even though `result --project` keeps only 2,000
+characters of it. `artifact --summary-file` keeps the 1,048,576-byte bound. `--help` still prints
+the help in place of any refusal. `artifact --path` and `--image` keep their own bounds.
 
 ## Reading delivery rank
 

@@ -11,9 +11,18 @@ import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const BOUND = 1_048_576;
 const BOUND_TEXT = "1,048,576";
-const UPLOAD_BYTES = 26_214_400;
-const UPLOAD_TEXT = "26,214,400";
-const UPLOAD_FLAGS = ["artifact --content-file", "api --body-file"];
+const OBJECT_BYTES = 26_214_400;
+const OBJECT_TEXT = "26,214,400";
+const API_BYTES = 27_262_976;
+const API_TEXT = "27,262,976";
+const LARGER_BOUNDS: Record<string, [bytes: number, text: string]> = {
+  "artifact --content-file": [OBJECT_BYTES, OBJECT_TEXT],
+  "api --body-file": [API_BYTES, API_TEXT],
+};
+
+function boundOf(command: string): [bytes: number, text: string] {
+  return LARGER_BOUNDS[command] ?? [BOUND, BOUND_TEXT];
+}
 const STDIN_PATHS = ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"] as const;
 const makeDirectory = temporaryDirectories("dispatch-file-read-bound");
 
@@ -64,26 +73,32 @@ describe("every -file flag of every command", () => {
       const words = commandName(spec.name).split(" ");
       for (const flag of commandFlags(spec.name).filter((name) => name.endsWith("-file"))) {
         flags += 1;
-        const upload = UPLOAD_FLAGS.includes(`${words.join(" ")} ${flag}`);
-        const [bytes, text] = upload ? [UPLOAD_BYTES, UPLOAD_TEXT] : [BOUND, BOUND_TEXT];
-        const given = (length: number) =>
-          parseCommand([...words, flag, "-"], {
-            readText: (path, bound) =>
-              readFileText(path, bound, () => new Uint8Array(length).fill(0x61)),
+        const [bytes, text] = boundOf(`${words.join(" ")} ${flag}`);
+        const read: number[] = [];
+        const given = (length: number) => {
+          read.length = 0;
+          const parsed = parseCommand([...words, flag, "-"], {
+            readText: (path, bound) => {
+              const kept = readFileText(path, bound, () => new Uint8Array(length).fill(0x61));
+              read.push(kept.length);
+              return kept;
+            },
           });
-        const over = given(bytes + 1);
-        const problems = over.kind === "refused" ? over.problems : [];
+          return parsed.kind === "refused" ? parsed.problems : [];
+        };
+        const problems = given(bytes + 1);
         expect(
           problems.filter((problem) => problem.includes(flag) && problem.includes(text)),
           `${words.join(" ")} ${flag}`
         ).toHaveLength(1);
+        // At the bound the reader hands the parser every byte, and the parse has as many problems
+        // as it has one byte under the bound, whatever their words.
+        const under = given(bytes - 1).length;
         const whole = given(bytes);
-        expect(
-          (whole.kind === "refused" ? whole.problems : []).filter((problem) =>
-            problem.includes("the most one Dispatch")
-          ),
-          `${words.join(" ")} ${flag}`
-        ).toEqual([]);
+        expect({ read, problems: whole.length }, `${words.join(" ")} ${flag}`).toEqual({
+          read: [bytes],
+          problems: under,
+        });
       }
     }
     expect(flags).toBeGreaterThan(100);
@@ -110,10 +125,69 @@ describe("every -file flag of every command", () => {
   });
 });
 
+describe("the flags whose bound is not one request's, at the bound and one byte past it", () => {
+  const rows: [command: string, words: string[], field: string, bytes: number, text: string][] = [
+    [
+      "artifact --content-file",
+      ["artifact", "--issue", "DSP-1", "--name", "notes.txt", "--content-file"],
+      "content",
+      OBJECT_BYTES,
+      OBJECT_TEXT,
+    ],
+    [
+      "api --body-file",
+      ["api", "--method", "POST", "--path", "/api/v1/issues/DSP-1/comments", "--body-file"],
+      "body",
+      API_BYTES,
+      API_TEXT,
+    ],
+    [
+      "artifact --summary-file",
+      ["artifact", "--issue", "DSP-1", "--name", "notes.txt", "--content", "x", "--summary-file"],
+      "summary",
+      BOUND,
+      BOUND_TEXT,
+    ],
+  ];
+
+  test("each takes its bound whole and refuses one byte more, from a finite file and from stdin", () => {
+    const seen: Record<string, unknown> = {};
+    const expected: Record<string, unknown> = {};
+    for (const [command, words, field, bytes, text] of rows) {
+      const flag = words.at(-1) ?? "";
+      for (const length of [bytes, bytes + 1]) {
+        const file = join(makeDirectory(), "given.txt");
+        writeFileSync(file, "a".repeat(length));
+        for (const source of [file, "-"]) {
+          const parsed = parseCommand([...words, source], {
+            readText: (path, bound) =>
+              readFileText(path, bound, () => new Uint8Array(length).fill(0x61)),
+          });
+          const key = `${command} ${length} from ${source === "-" ? "stdin" : "a file"}`;
+          const value = parsed.kind === "call" ? parsed.args[field] : undefined;
+          seen[key] =
+            parsed.kind === "call"
+              ? typeof value === "string"
+                ? value.length
+                : value
+              : parsed.kind === "refused"
+                ? parsed.problems.filter(
+                    (problem) => problem.includes(flag) && problem.includes(text)
+                  ).length
+                : parsed.kind;
+          expected[key] = length === bytes ? bytes : 1;
+        }
+      }
+    }
+    expect(Object.keys(seen)).toHaveLength(12);
+    expect(seen).toEqual(expected);
+  });
+});
+
 describe("the real reader, counted by the kernel", () => {
   test("every -file flag, and each stdin spelling in both forms, reads exactly one byte past its bound of a longer regular file", () => {
     const big = join(makeDirectory(), "big.txt");
-    writeFileSync(big, "a".repeat(UPLOAD_BYTES + 1 + 65_536));
+    writeFileSync(big, "a".repeat(API_BYTES + 1 + 65_536));
     const script = `
       import { readFileSync } from "node:fs";
       import { dispatchToolSpecs } from ${JSON.stringify(Bun.resolveSync("@legion/contracts", import.meta.dir))};
@@ -156,8 +230,7 @@ describe("the real reader, counted by the kernel", () => {
       expect(Object.keys(counted).length).toBeGreaterThan(100);
       for (const [label, { bytes, problems }] of Object.entries(counted)) {
         const flag = label.split(" ").find((word) => word.startsWith("--")) ?? "";
-        const upload = UPLOAD_FLAGS.includes(label);
-        const [bound, text] = upload ? [UPLOAD_BYTES, UPLOAD_TEXT] : [BOUND, BOUND_TEXT];
+        const [bound, text] = boundOf(label);
         expect(bytes, label).toBeGreaterThanOrEqual(bound + 1);
         expect(bytes, label).toBeLessThan(bound + 1 + 1024);
         expect(
@@ -277,11 +350,11 @@ describe("the command against a server that records every request", () => {
     );
     expect(result.code).toBe(2);
     expect(result.output).toContain("--content-file");
-    expect(result.output).toContain(UPLOAD_TEXT);
+    expect(result.output).toContain(OBJECT_TEXT);
     expect(requests).toEqual([]);
   });
 
-  test("api --body-file given /dev/zero exits 2 before any request and names the flag and the upload bound", async () => {
+  test("api --body-file given /dev/zero exits 2 before any request and names the flag and the bound of the upload routes", async () => {
     const result = await run(
       [
         "api",
@@ -296,7 +369,7 @@ describe("the command against a server that records every request", () => {
     );
     expect(result.code, result.output).toBe(2);
     expect(result.output).toContain("--body-file");
-    expect(result.output).toContain(UPLOAD_TEXT);
+    expect(result.output).toContain(API_TEXT);
     expect(requests).toEqual([]);
   });
 

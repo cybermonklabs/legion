@@ -19,7 +19,13 @@ import {
   ENVOY_CREDENTIAL_SENTENCE,
   envoyCredentialHelp,
 } from "./dispatch-envoy-credential-command";
-import { NotUtf8Error, REQUEST_BOUND, type ReadBound, UPLOAD_BOUND } from "./dispatch-file-text";
+import {
+  NotUtf8Error,
+  REQUEST_BOUND,
+  type ReadBound,
+  UPLOAD_BOUND,
+  UPLOAD_REQUEST_BOUND,
+} from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { messageFor } from "./errors";
@@ -118,9 +124,15 @@ const OPTION_SEPARATOR = ": ";
 
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
 
-const UPLOAD_BOUND_FIELDS: readonly { readonly tool: string; readonly field: string }[] = [
-  { tool: "dispatch_artifact", field: "content" },
-  { tool: "dispatch_api", field: "body" },
+// Each -file read stops one byte past the limit of the request that carries its bytes unchanged:
+// one Dispatch request, except these two.
+const READ_BOUNDS: readonly {
+  readonly tool: string;
+  readonly field: string;
+  readonly bound: ReadBound;
+}[] = [
+  { tool: "dispatch_artifact", field: "content", bound: UPLOAD_BOUND },
+  { tool: "dispatch_api", field: "body", bound: UPLOAD_REQUEST_BOUND },
 ];
 
 const LOCAL_PICTURES_FIELD = "images";
@@ -541,9 +553,7 @@ export function parseCommand(
     try {
       return io.readText(
         path,
-        UPLOAD_BOUND_FIELDS.some((row) => row.tool === tool && row.field === field)
-          ? UPLOAD_BOUND
-          : REQUEST_BOUND
+        READ_BOUNDS.find((row) => row.tool === tool && row.field === field)?.bound ?? REQUEST_BOUND
       );
     } catch (error) {
       if (error instanceof NotUtf8Error) {

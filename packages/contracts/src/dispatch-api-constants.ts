@@ -306,6 +306,20 @@ export const PROJECT_NAME_MAX = 80;
 export const JSON_REQUEST_MAX_BYTES = 1 << 20;
 
 /**
+ * The most bytes one stored object holds: an artifact's file or picture. The server's
+ * `files.MaxObjectSize` (25 << 20); `dispatch artifact --content-file` and a picture read at most
+ * this many bytes.
+ */
+export const UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+
+/**
+ * The most bytes of a request body the upload routes read: one object and 1 MiB for the rest of
+ * the request. The server's `core.UploadBodyLimit` (`files.MaxObjectSize` + 1 MiB), the largest
+ * body any `/api/v1` route takes, so `dispatch api --body-file` reads at most this many bytes.
+ */
+export const UPLOAD_REQUEST_MAX_BYTES = UPLOAD_MAX_BYTES + JSON_REQUEST_MAX_BYTES;
+
+/**
  * The longest `TmuxPlace.layout` either side handles: the cap the session's own client applies
  * before it sends a place (`packages/envoy-client/src/tmux-place.ts`, which drops a longer
  * layout and reports the place without it) and the cap a reader applies before it parses one
