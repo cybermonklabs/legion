@@ -145,13 +145,10 @@ type spec struct {
 }
 
 func specsOf(fset *token.FileSet, file *ast.File, src []byte) []spec {
-	between := func(from, to token.Pos) string {
-		return string(src[fset.PositionFor(from, false).Offset:fset.PositionFor(to, false).Offset])
-	}
 	var out []spec
 	for _, s := range file.Imports {
 		p, _ := strconv.Unquote(s.Path.Value)
-		text := between(s.Pos(), s.End())
+		text := string(src[fset.PositionFor(s.Pos(), false).Offset:fset.PositionFor(s.End(), false).Offset])
 		if s.Comment != nil {
 			for _, c := range s.Comment.List {
 				text += " " + c.Text
