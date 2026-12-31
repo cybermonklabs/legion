@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/atefake"
+	"github.com/sjawhar/legion/atefake/internal/fork/preview"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -146,7 +147,7 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	name := fs.String("actor", "", "actor name")
 	uid := fs.String("uid", "", "expected actor UID (reads the current UID if omitted)")
 	template := fs.String("template", "local", "template name for create")
-	optIn := fs.Bool("preview", false, "send the Ate-Preview-Allowed header, which a create from a template with an external volume needs")
+	optIn := fs.Bool("preview", false, "send the "+preview.Header+" header with create, which a create from a template with an external volume needs")
 	worker := fs.String("worker", "local", "worker name for drain or terminate")
 	deadline := fs.Duration("timeout", 10*time.Second, "RPC deadline")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -155,6 +156,9 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	workerOp := op == "drain" || op == "terminate"
 	if fs.NArg() != 0 || !workerOp && *name == "" {
 		return errors.New("actor operations require --actor NAME; worker operations use --worker NAME")
+	}
+	if *optIn && op != "create" {
+		return errors.New("--preview applies to create only")
 	}
 	if err := loopback(*addr); err != nil {
 		return err
@@ -166,9 +170,6 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(ctx, *deadline)
 	defer cancel()
-	if *optIn {
-		ctx = metadata.AppendToOutgoingContext(ctx, "Ate-Preview-Allowed", "true")
-	}
 	c := ateapi.NewControlClient(conn)
 	ref := &ateapi.ObjectRef{Atespace: *space, Name: *name}
 	if *uid == "" && !workerOp && op != "create" && op != "get" {
@@ -181,6 +182,9 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	var result proto.Message
 	switch op {
 	case "create":
+		if *optIn {
+			ctx = metadata.AppendToOutgoingContext(ctx, preview.Header, "true")
+		}
 		result, err = c.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Atespace: *space, Name: *name}, ActorTemplate: &ateapi.ObjectRef{Atespace: *space, Name: *template}}})
 	case "get":
 		result, err = c.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref})
