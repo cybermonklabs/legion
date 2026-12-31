@@ -31,6 +31,9 @@ func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	if p.ApproveApprovalAsks {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}
+	if p.RefusesClosedOwner {
+		codes = append(codes, apicode.IssueClosed)
+	}
 	if facts.Keyed {
 		codes = append(codes, apicode.KeyInFlight)
 	}
