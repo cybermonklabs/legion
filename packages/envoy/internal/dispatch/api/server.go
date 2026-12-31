@@ -609,6 +609,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		deps.Notices.OnConnected(s.SettleNotices.Connected)
 		invalidate := func(string) { s.SocketAccess.Invalidate() }
 		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
+		s.AccessWake = deps.Notices.Wake(store.AccessChangedChannel)
 		// A tie any process writes may make a session another person's, so the sessions this
 		// process remembers tying are tied again on their next proof (sessionRecords).
 		deps.Notices.Handle(events.SessionAccessChannel, func(string) {
@@ -622,6 +623,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
+	s.TreeLocks = registerTreeLockSeries(deps.Metrics)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)

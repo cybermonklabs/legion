@@ -1105,9 +1105,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		tx, began = next, time.Now()
 		tx = docs.FenceTransactionSchema(ctx, tx)
-		if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-			return err
-		}
 		if err := c.events.LockOwners(ctx, tx, owner.Event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 			return err
 		}
