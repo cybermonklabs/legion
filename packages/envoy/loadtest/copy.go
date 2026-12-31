@@ -74,6 +74,7 @@ type copyRecord struct {
 	ReadyAt           *time.Time            `json:"ready_at,omitempty"`
 	OneSourceSeed     *copyOneSourceSeed    `json:"one_source_seed,omitempty"`
 	TitleCheck        *copyTitleCheckResult `json:"title_check,omitempty"`
+	RoomsKept         *copyRoomsKept        `json:"rooms_kept,omitempty"`
 	DumpCounts        *dumpCounts           `json:"dump_counts,omitempty"`
 	Builds            copyBuilds            `json:"builds,omitzero"`
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -843,7 +844,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		if err := mp.writeBulk(ctx, logger, r); err != nil {
 			return fmt.Errorf("replica %d: %w", r, err)
 		}
-		if err := mp.rooms(ctx, r); err != nil {
+		if err := mp.rooms(ctx, logger, r); err != nil {
 			return fmt.Errorf("seed rooms of replica %d: %w", r, err)
 		}
 		if err := copyReplicaEndCheck(logger, r, time.Since(began), mp.rec.Multiple-1-r, indexAllowance, time.Now(), opts.EndBy); err != nil {
@@ -906,6 +907,11 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	}
 	if err := mp.renewStatistics(ctx, copyStepStatistics, logger); err != nil {
 		return err
+	}
+	if rec.Multiple > 1 {
+		if rec.RoomsKept, err = mp.roomsKept(ctx, 1, rec.Multiple-1); err != nil {
+			return err
+		}
 	}
 	logger.Printf("the schema %s is gone, which the title check left out of its count as it holds the multiply's snapshots of rows from before the shift", copyScratchSchema)
 	return nil
@@ -976,6 +982,16 @@ func (mp *copyMultiplier) refuseStepsWithoutBoundaries(ctx context.Context) erro
 }
 
 func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, replica int, fn func(tx pgx.Tx) error) (bool, error) {
+	return mp.runRecordedStep(ctx, step, table, replica, func(tx pgx.Tx) ([]byte, error) {
+		var record []byte
+		if mp.boundariesRestOn(step, table) {
+			record = []byte(copyBoundaryMark)
+		}
+		return record, fn(tx)
+	})
+}
+
+func (mp *copyMultiplier) runRecordedStep(ctx context.Context, step, table string, replica int, fn func(tx pgx.Tx) ([]byte, error)) (bool, error) {
 	done, err := mp.progress.done(ctx, step, table, replica)
 	if err != nil || done {
 		return false, err
@@ -985,12 +1001,9 @@ func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, repli
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := fn(tx); err != nil {
+	record, err := fn(tx)
+	if err != nil {
 		return false, err
-	}
-	var record []byte
-	if mp.boundariesRestOn(step, table) {
-		record = []byte(copyBoundaryMark)
 	}
 	if err := mp.progress.markRaw(ctx, tx, step, table, replica, record); err != nil {
 		return false, err
@@ -1765,7 +1778,25 @@ func (meta *copyTableMeta) sourceKey() string {
 
 const copyRoomShards = 256
 
-func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
+// copyRoomsKept counts the replica documents that keep the room of their source, by why the parser
+// refuses their text. It names no document and none of the parser's own words, which can quote one:
+// a Job's log and copy.json are kept where production's texts may not be.
+type copyRoomsKept struct {
+	Documents int64            `json:"documents"`
+	Refusals  map[string]int64 `json:"refusals,omitempty"`
+}
+
+const copyRoomOtherRefusal = "a refusal of no known class"
+
+func copyRoomRefusal(err error) string {
+	class := docs.RefusalClass(err)
+	if class == "" && errors.Is(err, pmdoc.ErrPanic) {
+		class = pmdoc.ErrPanic.Error()
+	}
+	return cmp.Or(class, copyRoomOtherRefusal)
+}
+
+func (mp *copyMultiplier) rooms(ctx context.Context, logger *log.Logger, r int) error {
 	if done, err := mp.progress.done(ctx, copyStepRooms, "", r); err != nil || done {
 		return err
 	}
@@ -1778,13 +1809,16 @@ func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
 	}); err != nil {
 		return err
 	}
+	if err := mp.logRoomsKept(ctx, logger, r); err != nil {
+		return err
+	}
 	_, err := mp.runStep(ctx, copyStepRooms, "", r, func(pgx.Tx) error { return nil })
 	return err
 }
 
 func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 	first := fmt.Sprintf("%02x", shard)
-	_, err := mp.runStep(ctx, copyStepRoomShard, first, r, func(tx pgx.Tx) error {
+	_, err := mp.runRecordedStep(ctx, copyStepRoomShard, first, r, func(tx pgx.Tx) ([]byte, error) {
 		rows, err := tx.Query(ctx, `
 		select ra.id::text, rv.body
 		from loadtest_copy.src_artifacts s
@@ -1796,7 +1830,7 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 			and sa.kind = 'doc' and rv.body is not null and sv.body is distinct from rv.body
 		order by ra.id`, r, first)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		type room struct{ id, markdown string }
 		var seeds []room
@@ -1804,27 +1838,73 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 			var x room
 			if err := rows.Scan(&x.id, &x.markdown); err != nil {
 				rows.Close()
-				return err
+				return nil, err
 			}
 			seeds = append(seeds, x)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		persist := docs.NewPgVersioned(mp.db)
+		kept := copyRoomsKept{Refusals: map[string]int64{}}
 		for _, x := range seeds {
-			seed, err := copyDocumentSeed(x.id, x.markdown)
+			// CopySeedUpdate reads the text alone, so each of its errors is about the text.
+			seed, err := docs.CopySeedUpdate(x.markdown)
 			if err != nil {
-				return err
+				kept.Documents++
+				kept.Refusals[copyRoomRefusal(err)]++
+				continue
 			}
 			if err := reseedOneDocumentRoomTx(ctx, tx, persist, x.id, seed); err != nil {
-				return fmt.Errorf("seed room of %s: %w", x.id, err)
+				return nil, fmt.Errorf("seed room of %s: %w", x.id, err)
 			}
 		}
-		return nil
+		if kept.Documents == 0 {
+			return nil, nil
+		}
+		return json.Marshal(kept)
 	})
 	return err
+}
+
+// roomsKept sums what the shards of the replicas from to to recorded, so a shard that an earlier start
+// of the copy wrote counts too.
+func (mp *copyMultiplier) roomsKept(ctx context.Context, from, to int) (*copyRoomsKept, error) {
+	rows, err := mp.db.Pool.Query(ctx, `select record from public.loadtest_copy_progress
+		where copy_id = $1 and step = $2 and replica between $3 and $4 and record is not null`, mp.progress.copyID, copyStepRoomShard, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("read the rooms kept: %w", err)
+	}
+	shards, err := pgx.CollectRows(rows, pgx.RowTo[copyRoomsKept])
+	if err != nil {
+		return nil, fmt.Errorf("read the rooms kept: %w", err)
+	}
+	sum := &copyRoomsKept{Refusals: map[string]int64{}}
+	for _, shard := range shards {
+		sum.Documents += shard.Documents
+		for class, n := range shard.Refusals {
+			sum.Refusals[class] += n
+		}
+	}
+	return sum, nil
+}
+
+func (mp *copyMultiplier) logRoomsKept(ctx context.Context, logger *log.Logger, r int) error {
+	kept, err := mp.roomsKept(ctx, r, r)
+	if err != nil {
+		return err
+	}
+	var documents int64
+	if err := mp.db.Pool.QueryRow(ctx, `select count(*) from loadtest_copy.src_artifacts s join artifacts a on a.id = s.id where a.kind = 'doc'`).Scan(&documents); err != nil {
+		return fmt.Errorf("count the documents of replica %d: %w", r, err)
+	}
+	classes := make([]string, 0, len(kept.Refusals))
+	for _, class := range slices.Sorted(maps.Keys(kept.Refusals)) {
+		classes = append(classes, fmt.Sprintf("%d: %s", kept.Refusals[class], class))
+	}
+	logger.Printf("replica %d: %d of its %d documents keep the room of their source, since the parser refuses their text (%s)", r, kept.Documents, documents, cmp.Or(strings.Join(classes, "; "), "none"))
+	return nil
 }
 
 func (mp *copyMultiplier) finishSeed(ctx context.Context) error {

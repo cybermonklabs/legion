@@ -331,6 +331,7 @@ On a machine for heavy runs the manual target `loadtest_restore_proof_run` runs 
 `cluster.sh copy` multiplies rows per project by `--multiple` (or the smallest multiple reaching 10× per item kind;
 `cluster.sh --help`), scrubs private text, renames private project keys (recorded renamed in *copy.json*), and ranks source and copy;
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
+A document whose text the parser refuses does not stop the copy: each of its replicas keeps the room of its source, and *copy.json* counts them by refusal in `rooms_kept`.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
 `start --reuse-copy` restarts a finished copy.
 `loadgen copy -scrub-only` ends a copy after its scrub, before a multiple is chosen, so one scrub serves several copies of the database's disk.
