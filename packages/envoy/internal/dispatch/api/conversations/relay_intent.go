@@ -111,8 +111,15 @@ func (s *Server) tryIntent(
 		return model.IntentOutcome{LeftToLaterRelease: true}, nil
 	case state.heldByOther:
 		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
-	case state.done:
+	case state.missing:
+		return settle(RelaySettle{intentState: model.IntentRefused})
+	case state.done && intent.FirstTriedAt == nil:
 		return settle(RelaySettle{intentState: state.doneState, failure: state.doneError})
+	case state.done:
+		if message, ok := attempt.(*MessageRelay); ok {
+			message.title = s.storedSessionTitle(ctx, message.read.SessionID)
+		}
+		return settle(RelaySettle{updateAttempt: true, answeredOnly: true})
 	case state.refuseReason != "":
 		failure := state.refuseReason
 		return settle(RelaySettle{
@@ -211,22 +218,19 @@ func (s *Server) tryIntent(
 		}
 		outcome = s.SendResolvedDelivery(ctx, prepared)
 		*sendMade = *sendMade || outcome.sendMade
-		if outcome.leftUnsent() {
+		if outcome.notSent {
 			return s.endUnsentTry(ctx, intent, attempt, state, firstTryWritten, limit, sendBy, fence)
 		}
 		outcome.observeDelivered(fence)
 	}
 	fence.RunAfterAnswered()
 
-	if intentMayRetry(outcome) {
-		now, err := s.relayNow(ctx)
-		if err != nil {
-			return model.IntentOutcome{}, err
-		}
-		deadline := state.deadline(intent, attempt.createdAt(), now)
-		if s.intentShouldRetry(intent, attempt.createdAt(), deadline, outcome, now) {
-			return s.recordIntentRetry(ctx, intent, outcome, fence)
-		}
+	again, err := s.retries(ctx, intent, attempt, state, outcome)
+	if err != nil {
+		return model.IntentOutcome{}, err
+	}
+	if again {
+		return s.recordIntentRetry(ctx, intent, outcome, fence)
 	}
 
 	answer, err := attempt.answer(ctx, outcome, state)
@@ -237,17 +241,14 @@ func (s *Server) tryIntent(
 	if answer.secondarySend {
 		answer.outcome.observeDelivered(fence)
 	}
-	again := false
 	if answer.outcome.queueUnanswered {
-		now, err := s.relayNow(ctx)
+		again, err = s.retries(ctx, intent, attempt, state, answer.outcome)
 		if err != nil {
 			return model.IntentOutcome{}, err
 		}
-		deadline := state.deadline(intent, attempt.createdAt(), now)
-		again = s.intentShouldRetry(intent, attempt.createdAt(), deadline, answer.outcome, now)
 	}
 	if again || answer.cutoff != nil {
-		settled, err := settle(RelaySettle{claim: answer.claim, updateAttempt: true, answeredOnly: true})
+		settled, err := settle(RelaySettle{updateAttempt: true, answeredOnly: true})
 		if err != nil || settled.Settled {
 			return settled, err
 		}
@@ -314,7 +315,7 @@ type RelayedAttempt interface {
 	post() listenerwire.DispatchPost
 	ownerEvent() model.Event
 	settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle) (settledAttempt, error)
-	readRow(ctx context.Context, tx pgx.Tx, claim AttemptClaim) (state string, failure *string, err error)
+	readRow(ctx context.Context, tx pgx.Tx) (row settledAttempt, mine bool, err error)
 }
 
 func (s *Server) relayedAttemptOf(intent model.DeliveryIntent) RelayedAttempt {
@@ -325,6 +326,7 @@ func (s *Server) relayedAttemptOf(intent model.DeliveryIntent) RelayedAttempt {
 }
 
 type relayAttemptState struct {
+	missing       bool
 	done          bool
 	doneState     string
 	doneError     *string
@@ -392,6 +394,8 @@ type listenerAnswered struct {
 
 type settledAttempt struct {
 	state     string
+	error     *string
+	replied   bool
 	sessionID string
 	createdAt time.Time
 	receipt   model.Event
@@ -416,6 +420,7 @@ func (s *Server) settleRelayIntentAttempt(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var receipt *settledAttempt
+	var wrote bool
 	intentState, lastError := in.intentState, in.failure
 	if in.updateAttempt {
 		if err := s.Deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
@@ -431,16 +436,19 @@ func (s *Server) settleRelayIntentAttempt(
 		}
 		switch {
 		case err == nil:
-			receipt = &row
+			wrote, receipt = true, &row
 		case errors.Is(err, pgx.ErrNoRows):
-			settled, settledError, readErr := attempt.readRow(ctx, tx, in.claim)
+			existing, mine, readErr := attempt.readRow(ctx, tx)
 			if readErr != nil {
 				return model.IntentOutcome{}, readErr
 			}
-			if settled == model.DeliveryStatePending {
+			if existing.state == model.DeliveryStatePending {
 				return model.IntentOutcome{}, nil
 			}
-			intentState, lastError = attemptStateToIntentState(settled), settledError
+			intentState, lastError = attemptStateToIntentState(existing.state), existing.error
+			if mine && existing.replied {
+				receipt = &existing
+			}
 		default:
 			return model.IntentOutcome{}, err
 		}
@@ -452,7 +460,7 @@ func (s *Server) settleRelayIntentAttempt(
 			if err := s.Deps.Events.QueueAppend(b, receipt.receipt, func(written model.Event) { event = written }); err != nil {
 				return err
 			}
-			if receipt.reached {
+			if wrote && receipt.reached {
 				if err := graphstore.QueueReached(b, receipt.state, receipt.sessionID, receipt.receipt.Actor, receipt.createdAt, graphstore.LatestEvent); err != nil {
 					return err
 				}
@@ -467,14 +475,14 @@ func (s *Server) settleRelayIntentAttempt(
 		receiptID = &event.ID
 	}
 	var comment model.CommitComment
-	if receipt != nil && in.undelivered != nil {
+	if wrote && in.undelivered != nil {
 		if comment, err = s.QueueUndelivered(ctx, tx, rolesend.End{
 			Role: routeRole(intent.Target), Known: *in.undelivered, Post: attempt.post(), Attempts: []int{intent.Attempt},
 		}); err != nil {
 			return model.IntentOutcome{}, err
 		}
 	}
-	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, receipt == nil, fence, comment); err != nil {
+	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if receipt != nil {
@@ -629,12 +637,23 @@ func intentStateForOutcome(outcome SendOutcome) string {
 	}
 }
 
+func (s *Server) retries(
+	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, state relayAttemptState, outcome SendOutcome,
+) (bool, error) {
+	if !intentMayRetry(outcome) {
+		return false, nil
+	}
+	now, err := s.relayNow(ctx)
+	if err != nil {
+		return false, err
+	}
+	deadline := state.deadline(intent, attempt.createdAt(), now)
+	return s.intentShouldRetry(intent, attempt.createdAt(), deadline, outcome, now), nil
+}
+
 func (s *Server) intentShouldRetry(
 	intent model.DeliveryIntent, attemptCreatedAt, deadline time.Time, outcome SendOutcome, now time.Time,
 ) bool {
-	if !intentMayRetry(outcome) {
-		return false
-	}
 	if outcome.roleNotKept {
 		return now.Sub(attemptCreatedAt) < roleHolderWait
 	}
@@ -783,6 +802,14 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 func intentClaimHeldHere(intentParam string) string {
 	return `(claimed_at is not distinct from (select claimed_at from delivery_intents where id = ` +
 		intentParam + `) or ` + model.DeliveryClaimFreeSQL + `)`
+}
+
+func pendingIntentHoldsClaim(attemptTable, intentParam string) string {
+	return `exists (
+		select 1 from delivery_intents i
+		where i.id = ` + intentParam + ` and i.state = 'pending' and i.receipt_event_id is null
+		  and i.claimed_at = ` + attemptTable + `.claimed_at
+	)`
 }
 
 func (s *Server) relayNow(ctx context.Context) (time.Time, error) {

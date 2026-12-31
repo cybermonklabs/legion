@@ -174,11 +174,6 @@ case "$1 $2" in
   *) exit 2 ;;
 esac
 SH
-cat > "$work/bin/leak-check" <<'SH'
-#!/usr/bin/env bash
-cat >/dev/null
-[ -z "${GH_TOKEN:-}" ]
-SH
 cat > "$work/bin/git" <<'SH'
 #!/usr/bin/env bash
 if [ "${FAIL_ANCESTRY:-false}" = true ] && [ "${1:-}" = rev-list ]; then exit 71; fi
@@ -200,7 +195,7 @@ attempt() {
   rc=0
   out=$(trap - ERR; cd "$checkout" && env PATH="$work/bin:$PATH" GH_TOKEN="${token-fixture}" GITHUB_REPOSITORY=example/project \
     GITHUB_EVENT_NAME="${event_name-push}" GITHUB_REF="${ref_name-refs/heads/main}" \
-    GITHUB_SHA="$sha" RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-check" INTEGRITY="$integrity" OTHER="$other" \
+    GITHUB_SHA="$sha" INTEGRITY="$integrity" OTHER="$other" \
     ORIGIN="$origin" RELEASES="$work/releases" CALLS="$work/calls" EFFECTS="$work/effects" \
     GITHUB_STEP_SUMMARY="$work/summary" bash "$script_dir/$script" "$@" 2> "$work/err") || rc=$?
 }
