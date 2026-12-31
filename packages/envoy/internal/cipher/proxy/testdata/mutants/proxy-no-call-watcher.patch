@@ -9,7 +9,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -424,9 +424,13 @@
+@@ -368,9 +368,13 @@
  	if picksAccount {
  		watched.slot = ""
  	}
@@ -22,19 +22,19 @@
 +		joined = s.watchCarried(connection, info, r, watched, id, message, end)
 +		defer s.leaveCarried(joined)
 +	}
- 	// refuseCut answers a call the watch has ended with the refusal its end names, on the line of
- 	// call c with the fields upstream adds.
- 	refuseCut := func(w http.ResponseWriter, why *cutCall, c call, upstream ...any) {
-@@ -750,9 +754,11 @@
+ 	refuseCut := func(w http.ResponseWriter, why *cutCall) {
+ 		if r.ProtoMajor == 1 {
+ 			// The cut set a read deadline in the past on this HTTP/1.1 connection
+@@ -687,9 +691,11 @@
  	}
  
  	// The body has settled the route and the slot of the call.
 -	if why := s.settleCarried(joined, info.route, chosen.slot); why != nil {
--		refuseCut(w, why, info.callFor(chosen))
+-		refuseCut(w, why)
 -		return
 +	if joined != nil {
 +		if why := s.settleCarried(joined, info.route, chosen.slot); why != nil {
-+			refuseCut(w, why, info.callFor(chosen))
++			refuseCut(w, why)
 +			return
 +		}
  	}

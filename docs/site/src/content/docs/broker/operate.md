@@ -4277,14 +4277,7 @@ carrying the call while its answer streamed. Its `status` is the status the comm
 `upstream_status` the one the service answered, and its `cache` is as below. A call whose grant
 stopped carrying it also writes
 `airlock proxy: a carried call its grant no longer carries`, which says why it was ended; that line
-is no second call line. A call whose answer reached its end names no `aborted`. A call whose grant
-stopped carrying it after the service answered and before any of that answer reached the command
-is answered with the cut's refusal, whose one line, `broker: answer refused`, names the call as
-its call line would: the same `slot`, `account` and `account_source`, and for a request that
-carries no placeholder of its grant, `credential` and `user_agent_family`. It also names the
-service's `upstream_status` and `observed_timestamp_seconds`, the `cache` and `installation` as
-below, and for a GitHub host the rate headers and, for a refusal, its `class` and `inspection_gap`
-`true`, since the rule never read that body.
+is no second call line. A call whose answer reached its end names no `aborted`.
 
 Each forwarded call also records `upstream_status`, the status that the service answered, and
 `observed_timestamp_seconds`, the Unix time in seconds when that answer's status and headers

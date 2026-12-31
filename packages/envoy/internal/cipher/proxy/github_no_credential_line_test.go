@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -99,92 +98,6 @@ func TestACallWithNoPlaceholderNamesNoInstallation(t *testing.T) {
 	requireCalls(t, registry, "after the placeholder's call", map[string]int{
 		callsLabelled("", routedApp, false): 6, callsLabelled("7001", routedApp, false): 1,
 	})
-}
-
-// TestACutCallsLineNamesTheCallAsItsCarriedLineWould: the one line of a call whose grant stops
-// carrying it after GitHub answered and before any of that answer reached the command, the cut's
-// refusal (ErrorHandler), names the call as the line of its uncut twin, the same request carried
-// whole, names it. A call that carries no placeholder of its grant names credential and
-// user_agent_family and neither the slot it fell to nor that slot's installation, with no
-// Authorization header (none) and with a token of the command's own (command), the callers of
-// TestACallWithNoPlaceholderNamesNoInstallation. A call that carries acme's placeholder names
-// acme's slot, its installation 7001, account and account_source, and no credential. Each row
-// sends its twin first and reads in the twin's line the fields it names (the row's control: two
-// lines that both lack a field compare equal whatever the cut writes), then sends the same request
-// again, held once GitHub's answer arrived (Options.upstreamAnswered) while its grant stops
-// carrying it. The named revert: proxy-cut-line-names-chosen-pair.
-func TestACutCallsLineNamesTheCallAsItsCarriedLineWould(t *testing.T) {
-	for _, row := range []struct {
-		name string
-		// authorization is the request's Authorization header, "" for none; placeholder sends
-		// acme's placeholder in it instead.
-		authorization string
-		placeholder   bool
-		agent         string
-		// twin is what the twin's line names, the row's control.
-		twin map[string]any
-	}{
-		{name: "gh with no Authorization header", agent: "GitHub CLI 2.98.0 Agent/claude-code",
-			twin: map[string]any{"credential": "none", "user_agent_family": "gh"}},
-		{name: "curl with its own token", authorization: "token not-a-placeholder", agent: "curl/8.14.1",
-			twin: map[string]any{"credential": "command", "user_agent_family": "curl"}},
-		{name: "curl carrying acme's placeholder", placeholder: true, agent: "curl/8.14.1",
-			twin: map[string]any{"slot": requests.GitHubSlot("acme"), "installation": int64(7001), "account": "acme", "account_source": "path"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			var holding atomic.Bool
-			held, release := make(chan struct{}), make(chan struct{})
-			fake := newFakeGrants()
-			rr := newRoutedRigWith(t, fake, Options{Clock: fakeClock(), upstreamAnswered: func(*http.Request) {
-				if holding.CompareAndSwap(true, false) {
-					close(held)
-					<-release
-				}
-			}}, routedStand(), appGrant(routedApp, "acme", "beta"))
-			headers := []string{"User-Agent", row.agent}
-			switch {
-			case row.placeholder:
-				headers = append(headers, "Authorization", "token "+rr.holder(routedApp, "acme"))
-			case row.authorization != "":
-				headers = append(headers, "Authorization", row.authorization)
-			}
-			client := rr.client(rr.password)
-			target := "https://" + boundHost + "/repos/acme/a"
-			if answer, body := rr.do(client, http.MethodGet, target, "", headers...); answer.StatusCode == http.StatusProxyAuthRequired {
-				t.Fatalf("the uncut twin was answered %d %q; want the stand's answer", answer.StatusCode, body)
-			}
-			twin := rr.logs.callsAtLeast(t, 1)[0].fields
-			for name, want := range row.twin {
-				if got := twin[name]; got != want {
-					t.Fatalf("control: the uncut twin's line names %s=%#v; want %#v (line %v)", name, got, want, twin)
-				}
-			}
-
-			holding.Store(true)
-			done := rr.callInBackground(client, http.MethodGet, target, "", headers...)
-			testwait.Receive(t, "GitHub's answer to the second call to reach the proxy", held)
-			fake.refuseConnection(rr.password, requests.ErrGrantNotLive)
-			rr.watchTick(t)
-			rr.logs.linesAtLeast(t, cutMessage, 1)
-			close(release)
-			got := testwait.Receive(t, "the second call to be answered", done)
-			if got.err != nil || got.answer.StatusCode != http.StatusProxyAuthRequired {
-				t.Fatalf("the call the grant stopped carrying was answered %v (error %v); want the grant's 407", got.answer, got.err)
-			}
-			refusals := rr.logs.refusals()
-			if len(refusals) != 1 {
-				t.Fatalf("the proxy wrote %d refusal lines; want the cut call's one: %v", len(refusals), refusals)
-			}
-			cut := refusals[0].fields
-			for _, name := range []string{"credential", "user_agent_family", "slot", "installation", "account", "account_source"} {
-				want, wanted := twin[name]
-				if got, named := cut[name]; named != wanted || got != want {
-					t.Errorf("the cut call's line names %s=%#v (named %t); want %#v (named %t), as its uncut twin's line does (cut line %v; twin's line %v)",
-						name, got, named, want, wanted, cut, twin)
-				}
-			}
-		})
-	}
 }
 
 // TestUserAgentFamily: the family is the first product userAgentFamilies names, or gh for gh's

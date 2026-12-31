@@ -3,7 +3,6 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
-	"context"
 	"encoding/base64"
 	"io"
 	"net"
@@ -550,126 +549,6 @@ func TestTheCallLineNamesTheClassOfARateLimitRefusal(t *testing.T) {
 			}
 			if got, named := line.fields["inspection_gap"]; named != row.gap || row.gap && got != true {
 				t.Errorf("the call line's inspection_gap = %#v (named %t); want named %t (line %v)", got, named, row.gap, line.fields)
-			}
-		})
-	}
-}
-
-// heldRecordGrants is the fake grants with the broker's record of Event Streams subscriptions,
-// whose record of a create waits for the row: the proxy records a create's subscription once
-// GitHub has answered it and before any of that answer reaches the command
-// (eventSubscriptionTransport), so a grant that ends while the record waits ends the call between
-// GitHub's answer and the command's.
-type heldRecordGrants struct {
-	*subscriptionGrants
-	recording, release chan struct{}
-}
-
-func (g *heldRecordGrants) RecordEventSubscription(ctx context.Context, subscription requests.EventSubscription) error {
-	close(g.recording)
-	<-g.release
-	return g.subscriptionGrants.RecordEventSubscription(ctx, subscription)
-}
-
-// TestACallCutAfterGitHubAnsweredNamesGitHubsAnswerOnItsOneLine: GitHub answers a call, and the
-// grant stops carrying the call before any of that answer reaches the command; here an Event
-// Streams create, which the proxy holds while it records the subscription. The command is refused
-// as every call of the grant now is, and that refusal's line, the call's one line, names the answer
-// GitHub gave as a carried call's line does: upstream_status, and the installation whose token the
-// call carried; a create GitHub answered 201 names no class and no inspection_gap. No call line is
-// written beside it. The named revert: proxy-cut-after-answer-names-no-upstream.
-func TestACallCutAfterGitHubAnsweredNamesGitHubsAnswerOnItsOneLine(t *testing.T) {
-	fake := newFakeGrants()
-	grants := &heldRecordGrants{subscriptionGrants: newSubscriptionGrants(fake), recording: make(chan struct{}), release: make(chan struct{})}
-	rr := newRoutedRigWith(t, fake, Options{Grants: grants, Clock: fakeClock()}, routedStand(), appGrant(routedApp, "acme"))
-	done := rr.callInBackground(rr.client(rr.password), http.MethodPost, "https://"+boundHost+"/event-subscriptions",
-		subscribe("https://github.com/acme/a/pull/1"), "Authorization", "token "+rr.holder(routedApp, "acme"))
-	testwait.Receive(t, "GitHub to answer the create and the proxy to record its subscription", grants.recording)
-	fake.refuseConnection(rr.password, requests.ErrGrantNotLive)
-	rr.watchTick(t)
-	rr.logs.linesAtLeast(t, cutMessage, 1)
-	close(grants.release)
-	got := testwait.Receive(t, "the command to be answered", done)
-	if got.err != nil || got.answer.StatusCode != http.StatusProxyAuthRequired {
-		t.Fatalf("the create the grant stopped carrying was answered %v (error %v); want the grant's 407", got.answer, got.err)
-	}
-	refusals := rr.logs.refusals()
-	if len(refusals) != 1 {
-		t.Fatalf("the proxy wrote %d refusal lines; want the call's one: %v", len(refusals), refusals)
-	}
-	line := refusals[0].fields
-	if line["upstream_status"] != int64(http.StatusCreated) || line["installation"] != int64(7001) {
-		t.Errorf("the refusal line names upstream_status %#v and installation %#v; want GitHub's 201 and acme's 7001 (line %v)", line["upstream_status"], line["installation"], line)
-	}
-	for _, field := range []string{"class", "inspection_gap"} {
-		if got, named := line[field]; named {
-			t.Errorf("the refusal line names %s %#v; want none for a 201 (line %v)", field, got, line)
-		}
-	}
-	for _, call := range rr.logs.calls() {
-		if call.fields["path"] == "/event-subscriptions" {
-			t.Errorf("the proxy wrote a call line beside the refusal: %v", call.fields)
-		}
-	}
-}
-
-// TestARefusalCutAfterGitHubAnsweredNamesItsClassOnItsOneLine: GitHub refuses a call for a rate
-// limit, and the grant stops carrying the call after GitHub's answer arrived and before any of it
-// reached the command; the row holds the call in that window (Options.upstreamAnswered). The
-// command is refused as every call of the grant now is, and that refusal's line, the call's one
-// line, names GitHub's answer once: upstream_status, the class its headers give, and
-// inspection_gap, since the body the rule needed was never read, whether GitHub sent it whole or
-// cut it off. The named revert: proxy-cut-after-answer-names-no-upstream.
-func TestARefusalCutAfterGitHubAnsweredNamesItsClassOnItsOneLine(t *testing.T) {
-	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
-	for _, row := range []struct {
-		name   string
-		status int
-		header http.Header
-		cut    bool
-		class  string
-	}{
-		{"a 429 with Retry-After", http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}}, false, "secondary"},
-		{"a 403 with no request remaining whose body GitHub cut off", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Used": {"5000"}}, true, "primary"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			held, release := make(chan struct{}), make(chan struct{})
-			r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost, Clock: fakeClock(), upstreamAnswered: func(*http.Request) {
-				close(held)
-				<-release
-			}})
-			r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
-				for name, values := range row.header {
-					w.Header()[name] = values
-				}
-				if row.cut {
-					w.Header().Set("Content-Length", "1000")
-				}
-				w.WriteHeader(row.status)
-				_, _ = io.WriteString(w, secondary)
-				return true
-			})
-			done := r.callInBackground(r.client(workerPlaceholder), http.MethodGet, "https://"+boundHost+"/repos/acme/a", "", "Authorization", "Bearer "+workerPlaceholder)
-			testwait.Receive(t, "GitHub's answer to reach the proxy", held)
-			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
-			r.watchTick(t)
-			r.logs.linesAtLeast(t, cutMessage, 1)
-			close(release)
-			got := testwait.Receive(t, "the command to be answered", done)
-			if got.err != nil || got.answer.StatusCode != http.StatusProxyAuthRequired {
-				t.Fatalf("the call the grant stopped carrying was answered %v (error %v); want the grant's 407", got.answer, got.err)
-			}
-			refusals := r.logs.refusals()
-			if len(refusals) != 1 {
-				t.Fatalf("the proxy wrote %d refusal lines; want the call's one: %v", len(refusals), refusals)
-			}
-			line := refusals[0].fields
-			if line["upstream_status"] != int64(row.status) || line["class"] != row.class || line["inspection_gap"] != true {
-				t.Errorf("the refusal line names upstream_status %#v, class %#v and inspection_gap %#v; want %d, %s and true (line %v)",
-					line["upstream_status"], line["class"], line["inspection_gap"], row.status, row.class, line)
-			}
-			if calls := r.logs.calls(); len(calls) != 0 {
-				t.Errorf("the proxy wrote call lines beside the refusal: %v", calls)
 			}
 		})
 	}
