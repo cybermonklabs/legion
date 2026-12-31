@@ -24,6 +24,7 @@ const notThisProcess = -1
 const heldDialBound = 3 * time.Second
 
 func TestGenerationWriterLifetime(t *testing.T) {
+	t.Parallel()
 	t.Run("independent-proof", func(t *testing.T) {
 		up := newUpstream(t)
 		gen := NewGeneration()
@@ -285,6 +286,7 @@ func TestGenerationWriterLifetime(t *testing.T) {
 // TestTheLaunchersOwnConnectionsOutliveItsGeneration checks that a connection from the proxy's own
 // process, the launcher, is no writer one: it lives until Close, after the generation ended.
 func TestTheLaunchersOwnConnectionsOutliveItsGeneration(t *testing.T) {
+	t.Parallel()
 	requirePeerReads(t)
 	up := newUpstream(t)
 	gen := NewGeneration()

@@ -444,8 +444,8 @@ const (
 )
 
 // Generation is the lifetime of one launcher generation's writer connections. The launcher makes it
-// before it starts the generation's proxy, and ends it once the generation stops, is replaced, is
-// abandoned during its start or exits, before it closes the proxy.
+// with NewGeneration before it starts the generation's proxy, and ends it once the generation stops,
+// is replaced, is abandoned during its start or exits, before it closes the proxy.
 type Generation struct {
 	ctx    context.Context
 	cancel context.CancelFunc
