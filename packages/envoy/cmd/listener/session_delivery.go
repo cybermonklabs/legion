@@ -187,6 +187,12 @@ func (d *listenerDeps) admitHeld(r *http.Request, sessionID string) (ended func(
 	}
 }
 
+func (d *listenerDeps) withdrawHeld(r *http.Request, sessionID string) {
+	if _, held := heldProjects(r); held && d.consumers != nil {
+		d.consumers.admissions.withdrawUnstored(sessionID)
+	}
+}
+
 func (d *listenerDeps) admitStored(r *http.Request, sessionID string) {
 	if projects, revision, stored := d.storedAsHeld(r, sessionID); stored {
 		d.consumers.admissions.admitAt(sessionID, projects, revision)
@@ -226,6 +232,10 @@ var sessionAckWaitBuild string
 
 var listenerSessionAckWait = listenerBuildDuration("sessionAckWaitBuild", sessionAckWaitBuild, 0)
 
+var sessionPullStallBuild string
+
+var listenerSessionPullStall = listenerBuildDuration("sessionPullStallBuild", sessionPullStallBuild, 0)
+
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
 	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
 	if err != nil {
@@ -233,6 +243,9 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	}
 	if listenerSessionAckWait > 0 {
 		consumers.SetAckWait(listenerSessionAckWait)
+	}
+	if listenerSessionPullStall > 0 {
+		consumers.SetPullStall(listenerSessionPullStall)
 	}
 	if stream != nil {
 		stream.ReadSessionConsumersThrough(consumers)

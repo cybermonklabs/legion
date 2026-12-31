@@ -16,7 +16,7 @@ prepare() {
   for program in gh gcloud psql; do stand_in "$program" <<<'exit 1'; done
   stand_in bun <<<'echo "{\"key\": \"CORE-1\", \"said\": \"Created CORE-1: a title\"}"'
   export DISPATCH_TOKEN_FILE=$watch/given/token DISPATCH_URL=http://dispatch.example.test
-  echo '{"priorities": [{"id": 1, "work": {"by_status": {"todo": 1}}}]}' >"$watch/given/answer"
+  echo '{"items": [{"id": 1, "work": {"by_status": {"todo": 1}}}], "total": 1}' >"$watch/given/answer"
 }
 
 driver() {

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch's outbox gives up the wait for the first answer of a fast batch as soon as its pass
+  stops, its NATS connection is lost or its publisher hold ends, where that wait went on for up to
+  6 seconds. So a process that lost NATS hands the sending over without that delay. The wait itself
+  now lasts 5 seconds at most, as that of a single publish.
+time: 2026-12-31T09:00:00Z
+custom:
+    Issue: INFRA-9586
