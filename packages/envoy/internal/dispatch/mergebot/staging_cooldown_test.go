@@ -258,7 +258,11 @@ func TestStagingANewHeadEndsTheWaitOfItsPullRequest(t *testing.T) {
 	for i, pr := range r.readiness.Snapshot.PullRequests {
 		if pr.Number == 2 {
 			pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
-			pr.Approvals[0].Commit = head
+			readiness := *pr.GitHubReadiness
+			checks := *readiness.HeadChecks
+			checks.Commit = head
+			readiness.Head, readiness.HeadChecks = head, &checks
+			pr.GitHubReadiness = &readiness
 			r.readiness.Snapshot.PullRequests[i] = pr
 		}
 	}
@@ -516,7 +520,7 @@ func TestStagingHalvesThatEndUnknownDoNotStageTheGroupForEver(t *testing.T) {
 		if ok, err := r.s.StartStaging(t.Context(), s, nil); err != nil || !ok {
 			t.Fatalf("control: the half %v did not start: %t %v", stagedNumbers(s), ok, err)
 		}
-		if ok, err := r.s.EndUnknownStaging(t.Context(), stagingRepo, s.ID, 0, 0, "fixture: unknown cause", true, mergebot.ModeStage); err != nil || !ok {
+		if ok, err := r.s.EndUnknownStaging(t.Context(), stagingRepo, s.ID, 0, 0, "fixture: unknown cause", true, mergebot.ModeStage, nil); err != nil || !ok {
 			t.Fatalf("control: the half %v did not end unknown: %t %v", stagedNumbers(s), ok, err)
 		}
 	}
