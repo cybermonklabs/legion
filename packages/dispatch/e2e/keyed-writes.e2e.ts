@@ -252,6 +252,10 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
     await expect(composer).toContainText(expiredRetryNote(SEND_KIND_WORDS.comment.made));
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    expect(attempts).toHaveLength(spent);
     const readClock = await page.evaluateHandle(() => {
       type Timer = { type: string; func: string | ((...args: unknown[]) => unknown) };
       type Clock = {
