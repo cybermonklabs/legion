@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
@@ -187,7 +188,9 @@ func TestARowsOwnFillIsNotTriedAgainForACallerThatLeft(t *testing.T) {
 
 func TestAKeyFillGivesWayToARouteAlreadyWaitingForItsRow(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["deadlock_timeout"] = "4s"
+	})
 	deadlock := keyFillDeadlockTimeout(t, database)
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)

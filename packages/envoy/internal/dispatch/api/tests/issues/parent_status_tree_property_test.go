@@ -280,8 +280,11 @@ func (m *treeModel) outcome(e treeEvent) treeOutcome {
 			if _, ok := m.issues[e.parent]; !ok {
 				return treeRefused("PARENT_INPUT")
 			}
-			if e.parent == e.key || m.isAbove(e.parent, e.key) {
+			if e.parent == e.key {
 				return treeRefused("PARENT_INPUT")
+			}
+			if m.isAbove(e.parent, e.key) {
+				return treeRefused("ISSUE_CYCLE")
 			}
 		}
 		if m.closed(e.key) {
@@ -322,7 +325,7 @@ func (m *treeModel) cases(e treeEvent, want treeOutcome) []string {
 			met = append(met, treeCaseMoveRefused)
 		case refusedBy("PARENT_INPUT") && slices.Contains(m.gone, e.parent):
 			met = append(met, treeCaseDeletedParent)
-		case refusedBy("PARENT_INPUT") && parentHeld:
+		case refusedBy("PARENT_INPUT") && parentHeld, refusedBy("ISSUE_CYCLE"):
 			met = append(met, treeCaseCycle)
 		case refusedBy("ISSUE_CLOSED"):
 			met = append(met, treeCaseClosedMove)

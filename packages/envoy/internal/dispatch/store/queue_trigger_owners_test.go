@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const queueTriggerOwners = 20261229080241
@@ -132,6 +134,7 @@ func wantInsufficientPrivilege(t *testing.T, what string, err error) {
 func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedQueueRows(t, database)
 	for _, test := range queueWrites {
 		t.Run(test.name, func(t *testing.T) {
@@ -161,6 +164,7 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 func TestTheServersOwnWritesQueueTheRowsOfTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	earlier, current := openMigratedTestStore(t, queueTriggerOwners-1), openTestStore(t)
+	facts.LoadHandWrittenRows(t, current.Pool)
 	seedQueueRows(t, earlier)
 	seedQueueRows(t, current)
 	for _, test := range queueWrites {

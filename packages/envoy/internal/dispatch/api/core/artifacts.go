@@ -49,7 +49,8 @@ import (
 const (
 	maxArtifactBlobSize      = files.MaxObjectSize
 	MaxDocumentMarkdownBytes = pmdoc.MaxDocumentBytes // A Markdown document, and what a write may grow one to (docs' refuseGrowth); maxJSONRequestBytes bounds an issue's spec and every edit the same way (LEGION-465).
-	MaxNewArtifactKeyBytes   = 2692
+	MaxNewArtifactKeyBytes   = 512
+	MaxNewArtifactNameBytes  = 2692
 )
 
 func IncludeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted, ok bool) {
@@ -1895,16 +1896,9 @@ func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
 	return refusal
 }
 
-const storedHistoryStatementTimeout = 250 * time.Millisecond
-
-const storedHistoryBytesStatement = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
-
 func (s *Server) noteStoredHistory(ctx context.Context, onLine accesslog.Edit, artifactID string) {
-	var bytes int64
-	batch := &pgx.Batch{}
-	store.QueueBoundedRead(batch, storedHistoryStatementTimeout)
-	batch.Queue(storedHistoryBytesStatement, artifactID).QueryRow(func(row pgx.Row) error { return row.Scan(&bytes) })
-	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	bytes, err := s.Deps.Docs.StoredHistoryBytes(ctx, s.Deps.Store.Pool, artifactID)
+	if err != nil {
 		if ctx.Err() == nil {
 			s.Log().Warn("dispatch: read the size of an edited document's stored history for its request line", "artifact", artifactID, "error", docs.LoggedError(err))
 		}
@@ -2825,12 +2819,12 @@ func fileUnderRoleNameRefusal(target ArtifactTarget, kind, name string, found *m
 }
 
 func NewArtifactNameRefusal(name string) error {
-	if len(name) <= MaxNewArtifactKeyBytes {
+	if len(name) <= MaxNewArtifactNameBytes {
 		return nil
 	}
 	return Errorf(apicode.InvalidArtifact,
 		"artifact name is %d bytes, past the %d bytes a new artifact's name may hold; give it a shorter name",
-		len(name), MaxNewArtifactKeyBytes)
+		len(name), MaxNewArtifactNameBytes)
 }
 
 func newArtifactKeyRefusal(target ArtifactTarget, slug string) error {
