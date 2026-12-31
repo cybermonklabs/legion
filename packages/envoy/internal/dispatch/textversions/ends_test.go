@@ -2,6 +2,7 @@ package textversions
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -144,44 +145,72 @@ func TestTheFillsLoopWritesTheEndsOnce(t *testing.T) {
 	requireBothFormsAlike(t, database, false)
 }
 
-func TestTwoWritersOfOneItemLeaveOneVersionOpen(t *testing.T) {
+func TestTwoWritersOfOneItemLeaveEachVersionItsEnd(t *testing.T) {
 	t.Parallel()
 	database := storeWithoutEnds(t)
 	fill := testFiller(database, nil, io.Discard)
-	if result, err := fill.endsBatch(t.Context(), itemKey{}); err != nil || !result.done {
-		t.Fatalf("write the ends of the stored versions: %+v, %v", result, err)
-	}
-	open := func(id string) (count int) {
+	wrongEnds := func(id string) (count int) {
 		t.Helper()
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions where id = $1 and ended_at = 'infinity'`, id).
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions v where v.id = $1
+			and v.ended_at <> coalesce((select min(l.started_at) from search_text_versions l
+			                             where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq), 'infinity')`, id).
 			Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
 	}
-	write := func(tx pgx.Tx, id string, seq int, locks bool) error {
-		if locks {
-			if _, err := fill.lockCursor(t.Context(), tx); err != nil {
-				return err
+	insert := func(id string, seq, minute int, locks bool) func(tx pgx.Tx) error {
+		return func(tx pgx.Tx) error {
+			if locks {
+				if _, err := fill.lockCursor(t.Context(), tx); err != nil {
+					return err
+				}
 			}
+			return insertVersion(t.Context(), tx, "comment", id, seq, minute)
 		}
-		return insertVersion(t.Context(), tx, "comment", id, seq, seq)
 	}
+	const inserts, insertsNoLock = "two inserts", "two inserts without the cursor's lock"
+	const batch, batchNoLock = "an insert and a batch of the pass", "an insert and the batch's statement without the cursor's lock"
 	for _, row := range []struct {
-		id    string
-		locks bool
-		want  int
-	}{{"under the cursor's lock", true, 1}, {"without the lock", false, 2}} {
-		if err := insertVersion(t.Context(), database.Pool, "comment", row.id, 1, 1); err != nil {
-			t.Fatal(err)
+		id     string
+		first  func(tx pgx.Tx) error
+		second func(tx pgx.Tx) error
+		wrong  int
+	}{
+		{inserts, insert(inserts, 3, 2, true), insert(inserts, 4, 4, true), 0},
+		{insertsNoLock, insert(insertsNoLock, 3, 2, false), insert(insertsNoLock, 4, 4, false), 3},
+		{batch, insert(batch, 3, 2, true), func(pgx.Tx) error {
+			result, err := fill.endsBatch(t.Context(), itemKey{})
+			if err == nil && (!result.done || result.rows == 0) {
+				err = fmt.Errorf("the batch did %+v; want it to write the ends of the stored versions", result)
+			}
+			return err
+		}, 0},
+		{batchNoLock, insert(batchNoLock, 3, 2, true), func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), writeEndsQuery, []string{"comment"}, []string{batchNoLock})
+			return err
+		}, 1},
+	} {
+		for _, statement := range []string{
+			`alter table search_text_versions disable trigger search_text_versions_inserted`,
+			insertVersionSQL,
+			`alter table search_text_versions enable trigger search_text_versions_inserted`,
+		} {
+			var args []any
+			if statement == insertVersionSQL {
+				args = []any{[]string{"comment", "comment"}, []string{row.id, row.id}, []int{1, 2}, []int{1, 3}}
+			}
+			if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
+				t.Fatalf("store two versions as the release before did (%s): %v", statement, err)
+			}
 		}
 		one, _ := textversionstest.BeginTransaction(t, database)
 		two, _ := textversionstest.BeginTransaction(t, database)
-		if err := write(one, row.id, 2, row.locks); err != nil {
+		if err := row.first(one); err != nil {
 			t.Fatal(err)
 		}
 		second := make(chan error, 1)
-		go func() { second <- write(two, row.id, 3, row.locks) }()
+		go func() { second <- row.second(two) }()
 		testwait.Eventually(t, "the second writer to wait for the first", func() bool {
 			var waits bool
 			err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity
@@ -197,8 +226,8 @@ func TestTwoWritersOfOneItemLeaveOneVersionOpen(t *testing.T) {
 		if err := two.Commit(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if got := open(row.id); got != row.want {
-			t.Errorf("two writers %s leave %d versions open, want %d", row.id, got, row.want)
+		if got := wrongEnds(row.id); got != row.wrong {
+			t.Errorf("%s leave %d versions with a wrong end, want %d", row.id, got, row.wrong)
 		}
 	}
 }
