@@ -2093,7 +2093,10 @@ interface ClaimingWorker {
   readonly rolePaths: readonly string[];
   readonly holder: () => string | undefined;
   readonly takenBy: (session: string) => void;
-  readonly claim: () => { readonly landed: Promise<void>; readonly ended: () => boolean };
+  readonly claim: (failed?: () => void) => {
+    readonly landed: Promise<void>;
+    readonly ended: () => boolean;
+  };
 }
 
 async function withClaimingWorker(
@@ -2136,13 +2139,19 @@ async function withClaimingWorker(
         takenBy: (other) => {
           holder = other;
         },
-        claim: () => {
+        claim: (failed) => {
           let ended = false;
           const landed = claimRoleAgainOnBusy(
             (retryState) =>
               claimEnvoyRole(session, WORKER_ROLE, host.context, undefined, retryState),
             roleClaimWords(WORKER_ROLE),
-            { log: (line) => lines.push(line), firstDelayMs: 1 }
+            {
+              log: (line) => {
+                lines.push(line);
+                failed?.();
+              },
+              firstDelayMs: 1,
+            }
           ).finally(() => {
             ended = true;
           });
@@ -2326,13 +2335,8 @@ describe("a role claim made while the session cannot register", () => {
       query: "claim-registers-first",
       first: "the claim's own retry",
       run: async (worker: ClaimingWorker, restore: () => void) => {
-        const claim = worker.claim();
-        await until(
-          "a failed try, or the claim's end",
-          rowProbe(() => worker.lines.length >= 1 || claim.ended())
-        );
-        restore();
-        await settled("the claim to land", claim.landed);
+        await settled("the claim to land", worker.claim(restore).landed);
+        expect(worker.lines).toHaveLength(1);
       },
     },
     {
