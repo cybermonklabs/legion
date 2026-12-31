@@ -131,13 +131,14 @@ function drawsMissingPicture(element: Element): boolean {
       part.nodeName !== "BR" &&
       !(part.nodeName === "IMG" && part.id === "alttext-image" && !part.hasAttribute("src"))
   );
-  const words = picture.getAttribute("alt") ?? picture.getAttribute("title") ?? "";
+  const words = collapsed(picture.getAttribute("alt") ?? picture.getAttribute("title") ?? "");
   return (
     parts.length === 1 &&
     parts[0].nodeName === "SPAN" &&
     parts[0].id === "alttext" &&
     parts[0].childElementCount === 0 &&
-    collapsed(element.textContent ?? "") === collapsed(words)
+    collapsed(parts[0].textContent ?? "") === words &&
+    collapsed(element.textContent ?? "") === words
   );
 }
 
@@ -147,6 +148,7 @@ function collapsed(words: string): string {
 
 const missingPictureRule: TagParseRule = {
   tag: "span#alttext-container",
+  priority: 60,
   ignore: true,
   getAttrs: (element) => (drawsMissingPicture(element) ? null : false),
 };

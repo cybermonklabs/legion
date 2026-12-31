@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -108,6 +109,9 @@ type Caller struct {
 	PathProblem     string
 	PathInstall     string
 	ListDiffers     string
+
+	IssuedProjects    []string
+	ProjectsCheckedAt int64
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
@@ -128,14 +132,15 @@ type Options struct {
 
 	// No deadline is ever an instant the broker wrote: an answer's 'exp' and not_held_until
 	// describe it and time nothing.
-	Now               func() time.Time
-	Logger            *slog.Logger
-	ServesReadOnly    bool
-	ServesResults     bool
-	ServesApproveOnly bool
-	ServesDelegation  bool
-	ServesDeploys     bool
-	AsksStoredPath    bool
+	Now                 func() time.Time
+	Logger              *slog.Logger
+	ServesReadOnly      bool
+	ServesResults       bool
+	ServesApproveOnly   bool
+	ServesDelegation    bool
+	ServesDeploys       bool
+	AsksStoredPath      bool
+	AsksCurrentProjects bool
 }
 
 type Verifier struct {
@@ -162,12 +167,13 @@ type Verifier struct {
 	introspectLimit time.Duration
 	holdTimingScale clock.DurationScale
 
-	servesReadOnly    bool
-	servesResults     bool
-	servesApproveOnly bool
-	servesDelegation  bool
-	servesDeploys     bool
-	asksStoredPath    bool
+	servesReadOnly      bool
+	servesResults       bool
+	servesApproveOnly   bool
+	servesDelegation    bool
+	servesDeploys       bool
+	asksStoredPath      bool
+	asksCurrentProjects bool
 }
 
 type proofOrigin struct {
@@ -245,12 +251,13 @@ func New(options Options) (*Verifier, error) {
 		introspectLimit: introspectLimit,
 		holdTimingScale: options.HoldTimingScale,
 
-		servesReadOnly:    options.ServesReadOnly,
-		servesResults:     options.ServesResults,
-		servesApproveOnly: options.ServesApproveOnly,
-		servesDelegation:  options.ServesDelegation,
-		servesDeploys:     options.ServesDeploys,
-		asksStoredPath:    options.AsksStoredPath,
+		servesReadOnly:      options.ServesReadOnly,
+		servesResults:       options.ServesResults,
+		servesApproveOnly:   options.ServesApproveOnly,
+		servesDelegation:    options.ServesDelegation,
+		servesDeploys:       options.ServesDeploys,
+		asksStoredPath:      options.AsksStoredPath,
+		asksCurrentProjects: options.AsksCurrentProjects,
 	}, nil
 }
 
@@ -476,7 +483,17 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	if answer.Thumbprint == "" {
 		return Caller{}, ErrKeyMismatch
 	}
-	shape, run := shapeOf(answer)
+	issued := answer
+	if answer.IssuedProjects != nil {
+		if answer.Projects == nil {
+			return Caller{}, ErrNotASession
+		}
+		if slices.ContainsFunc(answer.Projects, func(project string) bool { return !slices.Contains(answer.IssuedProjects, project) }) {
+			return Caller{}, ErrNotASession
+		}
+		issued.Projects = answer.IssuedProjects
+	}
+	shape, run := shapeOf(issued)
 	named := oauthwire.BaseProjectScope(answer.ProjectScope) == ProjectScopeNamed
 	jobScope := answer.ProjectScope == ProjectScopeNamed || answer.ProjectScope == ProjectScopePublic
 	cut, cutErr := cutOf(answer)
@@ -485,10 +502,10 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
 		(shape == shapeDelegated && !servesDelegation) ||
 		(shape == shapeDeploys && !servesDeploys) ||
-		(named && len(answer.Projects) > 1) ||
-		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
-		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
-		oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
+		(named && len(issued.Projects) > 1) ||
+		(named && answer.Person == "" && len(issued.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
+		(answer.Person == "" && len(issued.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
+		oauthwire.ValidProjects(issued.Projects) != nil || oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
 		return Caller{}, ErrNotASession
 	}
 	return callerOf(answer, shape, run, cut), nil

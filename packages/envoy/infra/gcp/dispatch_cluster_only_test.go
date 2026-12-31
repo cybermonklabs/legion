@@ -135,6 +135,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = dispatchMergeWindowImage }},
 		{"mergeWindowRepos", func(a *gcp.DispatchArgs) { a.MergeWindowRepos = []string{"owner-a/repo-a"} }},
 		{"mergeWindowQueueCaps", func(a *gcp.DispatchArgs) { a.MergeWindowQueueCaps = map[string]int{"owner-a/repo-a": 6} }},
+		{"mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
+			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/repo-a": "90m"}
+		}},
 		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
 		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
@@ -186,6 +189,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"existingCluster", func(a *gcp.DispatchArgs) { a.ExistingCluster = exampleExistingCluster() }},
 		{"existingDatabaseInstance", func(a *gcp.DispatchArgs) { a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName) }},
 		{"existingNetwork", func(a *gcp.DispatchArgs) { a.ExistingNetwork = pulumi.StringRef(exampleExistingNetwork) }},
+		{"adoptedNetwork", func(a *gcp.DispatchArgs) { a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{} }},
 		{"replicas", func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(2) }},
 		{"roles", func(a *gcp.DispatchArgs) {
 			a.Roles = []gcp.DispatchRoleArgs{{Name: a.Hostname, Roles: []string{"all"}, Replicas: pulumi.IntRef(2)}}
@@ -204,7 +208,16 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"senderMessagesPerMinute", func(a *gcp.DispatchArgs) { a.SenderMessagesPerMinute = pulumi.IntRef(60) }},
 		{"senderMessageBurst", func(a *gcp.DispatchArgs) { a.SenderMessageBurst = pulumi.IntRef(10) }},
 		{"signingKeyGenerations", func(a *gcp.DispatchArgs) { a.SigningKeyGenerations = []int{0, 1} }},
+		{"signingKeys", func(a *gcp.DispatchArgs) {
+			a.SigningKeys = []gcp.DispatchSigningKeyArgs{{Generation: pulumi.IntRef(0)}}
+		}},
 		{"sharedAgentToken", func(a *gcp.DispatchArgs) { a.SharedAgentToken = pulumi.BoolRef(false) }},
+		{"pushKeySecretName", func(a *gcp.DispatchArgs) { a.PushKeySecretName = "example-push-key" }},
+		{"pushKeySecretKey", func(a *gcp.DispatchArgs) { a.PushKeySecretKey = "value" }},
+		{"keepGeneratedPushKey", func(a *gcp.DispatchArgs) { a.KeepGeneratedPushKey = true }},
+		{"signInClientSecretName", func(a *gcp.DispatchArgs) { a.SignInClientSecretName = "example-sign-in" }},
+		{"signInClientSecretKey", func(a *gcp.DispatchArgs) { a.SignInClientSecretKey = "value" }},
+		{"listenerSharedToken", func(a *gcp.DispatchArgs) { a.ListenerSharedToken = pulumi.BoolRef(false) }},
 		{"appCpu", func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("1") }},
 		{"appMemory", func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("4Gi") }},
 		{"proxyCpu", func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef("1") }},

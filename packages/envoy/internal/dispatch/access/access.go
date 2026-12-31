@@ -67,8 +67,7 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
 // It names projects by its schema, public.projects, so a statement bound at a cut still reads
-// present projects. Resolve's other access tables have no shadows. Keep the statement in a
-// variable so the keyed-write analyzer can inspect the SQL that Resolve sends.
+// present projects. Resolve's other access tables have no shadows.
 var VisibleProjectsSQL = visibleProjectsMarker + `
 		select resolved.*
 		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))
@@ -681,7 +680,10 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 // objects that a credential naming no project may write, but for a private project that the token
 // does not name. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
+//
+// Under a context that carries a span (WithSpan), the call is inside it, refused or not.
 func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
+	defer Span(ctx)()
 	credential, err := visibilityCredentialOf(actor)
 	if err != nil {
 		return model.Viewer{}, err
@@ -703,6 +705,25 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	}
 	viewer.Open = !viewer.Restricted
 	return viewer, nil
+}
+
+type spanKey struct{}
+
+// WithSpan is ctx under which every Resolve and every Span calls begin as it starts and the end
+// begin answered as it ends, so a caller that measures the reads that decide what it sees reaches
+// the ones other packages make for it. begin is given the context of that call, not ctx: what it
+// measures into is found there, and work that dropped it from its context is measured into nothing.
+func WithSpan(ctx context.Context, begin func(context.Context) (end func())) context.Context {
+	return context.WithValue(ctx, spanKey{}, begin)
+}
+
+// Span begins the span ctx carries (WithSpan), for a read of another package's own that decides
+// what its caller sees, and answers its end. Under a context that carries none, both do nothing.
+func Span(ctx context.Context) (end func()) {
+	if begin, carried := ctx.Value(spanKey{}).(func(context.Context) func()); carried {
+		return begin(ctx)
+	}
+	return func() {}
 }
 
 // ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names
