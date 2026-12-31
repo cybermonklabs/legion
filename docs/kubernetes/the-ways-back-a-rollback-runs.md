@@ -64,12 +64,14 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 
 **How to run them.**
 
-1. Read the header of each migration the command printed, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start.
+1. For a rollback past `20261228153458_task_workflow_imports`, run the read-only block in [Rolling back past the task import](../rollbacks/20261228153458_task_workflow_imports.md) first.
+   If it fails, stop before any step deletes a row and keep the store on this release.
+   Read the header of each migration the command printed, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start.
    Read "The SQL that belongs to no migration" below as well, and take here the steps its entries place while this release still runs, such as the Dispatch check that `attestation_record_way_back.sql` says to stop requiring before the daemon goes back.
    The command prints none of those procedures, so this step is the only place a rollback meets them.
-   A rollback past `20261228153458_task_workflow_imports` starts with the query that [Rolling back past the task import](../rollbacks/20261228153458_task_workflow_imports.md) gives, run while the daemons still run: where it names a project, stop the rollback here, before any step deletes a row, and keep the store on this release.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
+   For a rollback past the task import, run the same read-only block again and stop if it fails.
 
 3. Run, with every daemon still stopped, each procedure of "The SQL that belongs to no migration" below whose entry applies to this rollback.
    They belong to changes that carry no migration, so no header holds them and nothing prints them; run them before step 5 runs the first way back, unless their entry names another moment.
@@ -93,7 +95,8 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Rerun an ungrouped way back before the next one.
    Where a way back refuses work that only the release the rollback leaves can resolve, as those of `20261213172834_claim_pod_replacement_hold` and `20261209072212_children_wait_owner` refuse an open preparation or a wait beside another task, those of the two `issue_stopped_by` migrations refuse a stop their target cannot keep or a queued row their target cannot read (SQLSTATE `LGW04`), and that of `20261229143831_kept_forgotten` refuses an approval that its target could lose, start that release again: its `Migrate` applies again each migration whose way back deleted its version row (each of the 26 from `legion-v30.0.2` does), though what those ways back deleted stays deleted.
    Resolve what the refusal names with it running, then start again from step 1.
-   The way back of `20261228174929_open_check_claims_over` refuses a rollback past `20261228153458_task_workflow_imports` with SQLSTATE `LGW05` while Dispatch has or may have a project's task workflow work, and nothing resolves that refusal: keep the store, with every project in it, on the release that the rollback leaves ([Rolling back past the task import](../rollbacks/20261228153458_task_workflow_imports.md)).
+   The way back of `20261228174929_open_check_claims_over` refuses a rollback past `20261228153458_task_workflow_imports` with SQLSTATE `LGW05` while Dispatch has or may have a project's task workflow work.
+   If that way back refuses, stop and keep the store and all its projects on the release that the rollback leaves ([Rolling back past the task import](../rollbacks/20261228153458_task_workflow_imports.md)).
    That way back runs in the grouped transaction that the header of `20261228153509_issue_stopped_by` asks for, so its refusal leaves the store as it was.
 
 6. Take the steps that come after the ways back: those that each printed migration's header asks for after its way back, such as issues of a saved list to set back to `todo`.

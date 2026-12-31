@@ -3,6 +3,8 @@ package store
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testrollback"
 )
 
 const (
@@ -19,8 +21,10 @@ const savedRequest = `update task_workflow_imports set payload = coalesce(payloa
 	jsonb_build_object('import_id', import_id::text, 'plan', jsonb_build_object('id', issue || '/1'), 'attempts', '[]'::jsonb))
 	where issue = 'LEGION-209'`
 
-const savedRequestWithNothingToSend = `update task_workflow_imports set payload = coalesce(payload,
-	jsonb_build_object('import_id', import_id::text, 'attempts', '[]'::jsonb))
+const savedRequestWithPersonWait = `update task_workflow_imports set payload = coalesce(payload,
+	jsonb_build_object('import_id', import_id::text, 'person_wait',
+		jsonb_build_object('id', '101c99af-6b27-4d91-9bac-39f1fd2193ef',
+			'ask_id', '2cc113c2-d5af-4334-a631-9ed5a6f1f614', 'ask_revision', 2), 'attempts', '[]'::jsonb))
 	where issue = 'LEGION-211'`
 
 const taskTeamAfterTheUpgrade = `insert into task_issue_custody (issue) values ('LEGION-310')`
@@ -46,9 +50,8 @@ func TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWo
 		state   func(t *testing.T, st *Store)
 		refused bool
 	}{
-		{name: "Dispatch answered the import", seed: legacyGroupSeed, refused: true, state: func(t *testing.T, st *Store) {
-			execAll(t, st, savedRequest)
-			completeTheImport(t, st, "LEGION-209", []byte(`{}`))
+		{name: "the daemon saved a request with only a wait for a person", seed: noPlanSeed, refused: true, state: func(t *testing.T, st *Store) {
+			execAll(t, st, savedRequestWithPersonWait)
 		}},
 		{name: "the daemon saved the request and lost the answer", seed: legacyGroupSeed, refused: true, state: func(t *testing.T, st *Store) {
 			execAll(t, st, savedRequest)
@@ -60,13 +63,16 @@ func TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWo
 			execAll(t, st, taskTeamAfterTheUpgrade, launchAfterTheUpgrade)
 		}},
 		{name: "the import sent nothing for an issue still in the workflow", seed: noPlanSeed, refused: true, state: func(t *testing.T, st *Store) {
-			execAll(t, st, savedRequestWithNothingToSend)
-			completeTheImport(t, st, "LEGION-211", nil)
+			completeTheEmptyImport(t, st)
 		}},
 		{name: "the import sent nothing for an issue that left the workflow", seed: noPlanSeed, state: func(t *testing.T, st *Store) {
-			execAll(t, st, savedRequestWithNothingToSend)
-			completeTheImport(t, st, "LEGION-211", nil)
+			completeTheEmptyImport(t, st)
 			execAll(t, st, `update issues set status = 'icebox' where key = 'LEGION-211'`)
+		}},
+		{name: "an issue was recorded after the upgrade", seed: noPlanSeed, refused: true, state: func(t *testing.T, st *Store) {
+			completeTheEmptyImport(t, st)
+			execAll(t, st, `update issues set status = 'icebox' where key = 'LEGION-211'`)
+			recordIssue(t, st, "LEGION-310", "LEGION")
 		}},
 		{name: "the import is only prepared", seed: legacyGroupSeed, state: func(*testing.T, *Store) {}},
 	} {
@@ -82,9 +88,8 @@ func TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWo
 				t.Fatalf("the upgrade staged imports of %v, want one", got)
 			}
 			tc.state(t, st)
-			before := schemaShape(t, st)
-			held := rowsAsText(t, st, heldTaskWork)
-			_, err := openWayBackConn(t, st).run(t, stopTargetChain(t, taskWorkflowImportsVersion-1), "LEGION")
+			before := databaseState(t, st)
+			_, err := openWayBackConn(t, st).run(t, testrollback.Grouped(t, taskWorkflowImportsVersion-1, 0, []string{"LEGION"}), "")
 			if !tc.refused {
 				if err != nil {
 					t.Fatalf("the ways back of a rollback past the task import refused (SQLSTATE %q) where Dispatch cannot hold the work: %v", refusedWith(err), err)
@@ -97,28 +102,57 @@ func TestARollbackPastTheTaskWorkflowImportRefusesWhileDispatchHasOrMayHaveTheWo
 			if refusedWith(err) != taskImportRollbackRefusal || !strings.Contains(err.Error(), "LEGION") {
 				t.Fatalf("the rollback past the task import refused with %v (SQLSTATE %q), want SQLSTATE %s naming LEGION", err, refusedWith(err), taskImportRollbackRefusal)
 			}
-			if extra, missing := shapeDiff(schemaShape(t, st), before); len(extra)+len(missing) > 0 {
-				t.Fatalf("after the refusal the schema differs from the store before the rollback:\nmissing:\n%s\nextra:\n%s", strings.Join(missing, "\n"), strings.Join(extra, "\n"))
-			}
-			if extra, missing := shapeDiff(rowsAsText(t, st, heldTaskWork), held); len(extra)+len(missing) > 0 {
-				t.Fatalf("after the refusal the task work rows differ:\nmissing:\n%s\nextra:\n%s", strings.Join(missing, "\n"), strings.Join(extra, "\n"))
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("after the refusal the database differs from before the rollback:\nmissing:\n%s\nextra:\n%s", strings.Join(missing, "\n"), strings.Join(extra, "\n"))
 			}
 		})
 	}
+	t.Run("a reopened issue's old plan is staged on the next upgrade", func(t *testing.T) {
+		t.Parallel()
+		st := emptyStore(t)
+		migrateThrough(t, st, taskWorkflowImportsVersion-1)
+		execAll(t, st, noPlanSeed)
+		if _, err := st.Migrate(t.Context()); err != nil {
+			t.Fatalf("upgrade to this release: %v", err)
+		}
+		completeTheEmptyImport(t, st)
+		execAll(t, st, `update issues set status = 'icebox' where key = 'LEGION-211'`)
+		if _, err := openWayBackConn(t, st).run(t, testrollback.Grouped(t, taskWorkflowImportsVersion-1, 0, []string{"LEGION"}), ""); err != nil {
+			t.Fatalf("rollback past the empty import: %v", err)
+		}
+		execAll(t, st, `
+			update issues set status = 'in_progress' where key = 'LEGION-211';
+			insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-211', 1, 1, 'owner', '13723ecd-e060-4e38-844d-c807b20cf201', 'legion-legion-legion-211-architect', now());
+			insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state)
+			values ('LEGION-211', 1, 'reopen', 1, 'Plan the reopened issue.', '{}', 'waiting');
+			insert into plan_steps (issue, generation, task, position, role, type)
+			values ('LEGION-211', 1, 'reopen', 1, 'planner', 'planning');
+		`)
+		if _, err := st.Migrate(t.Context()); err != nil {
+			t.Fatalf("roll forward after reopening the issue: %v", err)
+		}
+		got := rowsAsText(t, st, `select task->>'id' from task_workflow_imports i
+			cross join lateral jsonb_array_elements(i.tasks) task
+			where i.issue = 'LEGION-211' and i.imported_at is null`)
+		if len(got) != 1 || got[0] != "reopen" {
+			t.Fatalf("the upgrade staged pending tasks %v for the reopened issue, want [reopen]", got)
+		}
+	})
 }
 
-const heldTaskWork = `select 'import ' || issue || ' ' || coalesce(payload::text, '') || ' ' || coalesce(receipt::text, '') || ' ' || (imported_at is not null)::text from task_workflow_imports
-	union all select 'take ' || issue || ' ' || task_key from task_take_requests
-	union all select 'launch ' || issue || ' ' || task_key from task_agent_launches`
-
-func completeTheImport(t *testing.T, st *Store, issue string, receipt []byte) {
+func completeTheEmptyImport(t *testing.T, st *Store) {
 	t.Helper()
+	const issue = "LEGION-211"
+	execAll(t, st, `update task_workflow_imports set payload = coalesce(payload,
+		jsonb_build_object('import_id', import_id::text, 'attempts', '[]'::jsonb))
+		where issue = 'LEGION-211'`)
 	staged := rowsAsText(t, st, `select import_id::text from task_workflow_imports where issue = $1`, issue)
 	if len(staged) != 1 {
 		t.Fatalf("the upgrade staged %v imports of %s, want one", staged, issue)
 	}
-	if err := CompleteTaskWorkflowImport(t.Context(), st.Pool(), issue, staged[0], receipt, nil); err != nil {
-		t.Fatalf("complete the import of %s: %v", issue, err)
+	if err := CompleteTaskWorkflowImport(t.Context(), st.Pool(), issue, staged[0], nil, nil); err != nil {
+		t.Fatalf("complete the empty import of %s: %v", issue, err)
 	}
 }
 

@@ -24,8 +24,9 @@ A test that runs the earlier way back without the new one leaves the new migrati
 Add the new migration's way back before the earlier one in every test that selects ways back by hand, and count it in that test's roll forward; `git grep` the earlier migration's version and the name of its file to find them.
 Add it too wherever a test builds a database of a release that never ran the earlier migration by leaving migrations out (`notOnMainVersions` in `internal/store`, and the helpers in `internal/daemon` that list what the release before lacks).
 
-A migration that carries no way back keeps what it made across a rollback, except a fence trigger: the way back of `20261222035058_tree_fence` drops `legion_tree_fence()` with cascade, and with it every fence trigger, and the roll forward does not apply the migration again.
-So a migration above the tree fence that carries no way back and fences a table comes with a second migration whose way back deletes only its version row and that makes each of those triggers where it is missing, as `20261231045510_task_fence_triggers` does for the tables of `20261228153458_task_workflow_imports` and `20261228153502_task_launch_custody`.
-A rollback below the fence leaves the second migration unrecorded, so each roll forward applies it again.
+The way back of `20261222035058_tree_fence` drops `legion_tree_fence()` and its triggers.
+If a new migration must keep a table and its rows across a rollback, its way back can drop the fence triggers and delete the migration's version row.
+For example, the way back of `20261228153500_task_retros` does this so the roll forward applies that migration again and restores its triggers.
+For tables from released migrations that carry no way back, `20261231045510_task_fence_triggers` restores the triggers that the roll forward would miss.
 
 A new outbox kind takes its constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, beside its lane and its decode there, and no migration: the store holds no list of the kinds.
