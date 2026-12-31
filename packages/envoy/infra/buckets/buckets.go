@@ -175,7 +175,8 @@ a grant just applied reaches a hub at its next reload; then the refusal fails th
 
 The hold's commands, recreate, restore and backup: with no --hold, restore prepares and sets a hold
 of its workflow itself, as envoy-infra hold set does; recreate is refused without --hold. With
---hold they run in that hold, setting it first when its hold set is not done. The hold stays set:
+--hold they run in that hold, setting it first when its hold set is not done, unless that hold's
+workflow would then refuse them. The hold stays set:
 envoy-infra hold release --hold ID --reason R --nats URL... ends it.
 
   --hold ID            the hold to run in
@@ -356,8 +357,8 @@ func (o options) usageProblem(given []string) string {
 			add("recreate needs each --bucket it deletes")
 		}
 		// namesHold let the run past recreateRefusal on --hold's spelling alone; an empty value
-		// (--hold= or --hold "") would set a new hold, which RunHeld then refuses to run the
-		// recreate in, leaving the hub held. A recreate deletes each bucket, so the hold's table
+		// (--hold= or --hold "") would prepare a new hold, which RunHeld then refuses to set for
+		// the recreate, leaving it prepared. A recreate deletes each bucket, so the hold's table
 		// admits it only after a done backup of its hold: it runs in the hold `buckets backup
 		// --workflow recreate` set.
 		if o.holdID == "" {

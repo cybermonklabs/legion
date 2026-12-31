@@ -76,7 +76,7 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 		{"control: --hold", with("--hold", "h"), 2, []string{"envoy-infra buckets recreate: --broker-url is required"}},
 		// An empty --hold names the flag, so no refusal stands in front of it, but it names no hold:
 		// with every other flag the held path takes, the parse refuses it for the hold alone, before
-		// a run that would set a new hold and leave the hub held.
+		// a run that would prepare a new hold and leave it so.
 		{"--hold=", with(append([]string{"--hold="}, heldFlags...)...), 2, []string{"recreate needs --hold, the buckets-recreate hold"}},
 		{"--hold \"\"", with(append([]string{"--hold", ""}, heldFlags...)...), 2, []string{"recreate needs --hold, the buckets-recreate hold"}},
 	} {

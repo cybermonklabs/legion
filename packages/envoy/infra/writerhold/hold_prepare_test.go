@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 )
 
@@ -40,6 +41,43 @@ func TestHoldAHeldCommandSettingAPreparedHoldWritesTheSetsDoneEntry(t *testing.T
 	require.Zero(t, code, "streams update --hold of the prepared hold: %s", stderr)
 	_, ok := h.journal(id).Latest(holdrecord.CommandSet, holdrecord.StateDone)
 	require.True(t, ok, "the held command's set wrote no done entry")
+}
+
+// A held command given --hold of a prepared hold that would refuse it once set leaves that hold as
+// it was, its row prepared and its journal empty: `streams census` in a hold whose workflow does not
+// have it (streams-update), and in one where the command it needs first is not done (convert in
+// cutover). The session row is done, so no census is refused for it. The control for each is a RunHeld
+// that sets the hold and leaves the refusal to the command's admission, which moves the row to held;
+// the control for both is TestHoldAHeldCommandSettingAPreparedHoldWritesTheSetsDoneEntry, in which the
+// command that the hold admits sets it.
+func TestHoldAHeldCommandThatItsPreparedHoldWouldRefuseSetsNoHold(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	stub := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }
+	converted := h.s.Prepare(t, holdrecord.WorkflowCutover)
+	h.s.HoldWithoutTheSteps(t, converted)
+	_, err := h.s.Records.PutCutover(context.Background(), "session", "done", converted)
+	require.NoError(t, err)
+	h.s.Release(t, converted)
+	h.awaitStreamLeaders()
+
+	for _, c := range []struct {
+		workflow holdrecord.Workflow
+		says     string
+	}{
+		{holdrecord.WorkflowStreamsUpdate, holdrecord.ErrNotAdmitted.Error()},
+		{holdrecord.WorkflowCutover, holdrecord.ErrOutOfOrder.Error() + ": convert"},
+	} {
+		id := h.prepared(c.workflow)
+		row, journal := h.row(), h.journalCommands(id)
+		code, _, stderr := h.streamsRun(stub, "census", "--hold", id)
+		require.Equal(t, 1, code, "%s: the census in a prepared hold that would refuse it: %s", c.workflow, stderr)
+		require.Contains(t, stderr, c.says, "%s: the census's refusal", c.workflow)
+		require.Equal(t, row, h.row(), "%s: the refused census set the prepared hold", c.workflow)
+		require.Equal(t, journal, h.journalCommands(id), "%s: the refused census wrote to the prepared hold's journal", c.workflow)
+		code, _, stderr = h.run(actionAbort, "--hold", id, "--reason", "the census cannot run in it")
+		require.Zero(t, code, "%s: abort of the hold left prepared: %s", c.workflow, stderr)
+	}
 }
 
 // A prepare or set that the reads of the broker's routes refuse anyway is refused before it

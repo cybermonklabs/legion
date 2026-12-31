@@ -49,8 +49,8 @@ the cutover row of the family session is done, reports each stream and consumer 
 set does not name or that differs from it, and changes and deletes none of them, inside a
 streams-census, cutover or hub-restore hold. With no --hold each prepares and sets a hold of its own
 workflow (streams-update, streams-census), as hold set does; with --hold it runs in that hold,
-setting it first when its hold set is not done. The census sets either hold only once the cutover
-rows let it run.
+setting it first when its hold set is not done, unless that hold's workflow would then refuse it.
+The census sets either hold only once the cutover rows let it run.
 The hold stays set: envoy-infra hold release --hold ID --reason R --nats URL... ends it.
 
 The census prints LEFT, and passes over, each undeclared stream older than the hold, each consumer of

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -46,7 +47,9 @@ type HeldCommand struct {
 // c's workflow (startHold) and sets it (Set), its preflight recording c's targets as expected
 // absence; with one whose `hold set` has no done entry, it runs Set on it, the set of a hold `hold
 // prepare` made or `hold set`'s rerun, which reads the row first and refuses one that is not
-// prepared or held under that id. Then, on
+// prepared or held under that id. Before that set it asks the table whether it would admit c once the
+// set is done (holdrecord.Decide), and refuses c with the hold as it was when it would not: the set
+// stops every writer, and then c would only be refused. Then, on
 // the operator's connection under the held grant: its admission (holdrecord.Admit:
 // the row held under the hold id, c's command admitted in the workflow, its intent written), the
 // protected streams read, c's change, the postcheck (Postcheck) against what the change says it
@@ -73,6 +76,11 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		return id, refusef(StepPreflight, "hold %s is a %s hold: %s runs only in a %s hold", id, d.Workflow, c.Command, c.Workflow)
 	}
 	if !latestIs(d, holdrecord.CommandSet, holdrecord.StateDone) {
+		set := d
+		set.Ops = append(slices.Clip(d.Ops), holdrecord.Operation{Command: holdrecord.CommandSet, State: holdrecord.StateDone})
+		if err := holdrecord.Decide(set, holdrecord.Request{Command: c.Command}); err != nil {
+			return id, refusef(StepPreflight, "hold %s is not set, and %s does not set it: the %s hold would then refuse it: %v", id, c.Command, d.Workflow, err)
+		}
 		reading, err := Set(ctx, records, op, id, c.Reason, c.Absent, nil, nil)
 		if err != nil {
 			return id, err

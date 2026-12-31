@@ -258,7 +258,9 @@ the one-command lock and writes a new intent before it restarts anything, then r
 again, and its done entry follows that intent. A buckets or streams command given `--hold` of a
 hold whose `hold set` is not done (one `hold prepare` made, or one whose set stopped) runs that set
 first, as `hold set` does.
-`streams census` checks the broker's cutover rows before that set.
+It does not set a hold that would then refuse it: it exits 1 and leaves the hold as it is.
+That is a hold whose workflow does not have the command, or one in which a command that it needs first is not done, such as `convert` before the census of a `cutover` hold.
+`streams census` also checks the broker's cutover rows before that set.
 
 ### When a stream is absent
 

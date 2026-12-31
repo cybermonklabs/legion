@@ -10,7 +10,8 @@ body: |-
   on a declared stream with a source, a mirror, a republish or a subject transform that its
   declaration does not have, a source of the same name with another filter among them, and sends no
   update. When the check after a clean `streams census` or `streams update` fails, the command no
-  longer prints `CLEAN`.
+  longer prints `CLEAN`. A `buckets` or `streams` command with `--hold` of a hold that is not set
+  yet leaves it so when that hold's workflow would then refuse the command.
 time: 2026-12-31T09:00:00Z
 custom:
     Issue: INFRA-7006
