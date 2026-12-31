@@ -118,6 +118,7 @@ type heldDurable struct {
 	hold        *duty.Hold
 	settled     *atomic.Bool
 	recorded    intakeHoldToken
+	oldEnd      oldEnd
 	subject     string
 	resumeAt    uint64
 	refusedAt   time.Time

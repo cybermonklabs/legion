@@ -151,18 +151,18 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 }
 
 func (socket *relaySocket) noticeOriginal(ctx context.Context, shown, stored string, seq uint64) (bus.StoredMessage, error) {
-	original, err := storedMessageOn(ctx, socket.sockets.client, stored, seq)
-	if err == nil || stored == shown {
-		return original, err
+	original, err := readStoredAt(ctx, socket.sockets.client, stored, seq)
+	switch {
+	case err != nil:
+		return bus.StoredMessage{}, err
+	case original.Subject == stored:
+		return original, nil
+	case original.Subject != shown:
+		return bus.StoredMessage{}, fmt.Errorf("the message at sequence %d is on neither %s nor %s", seq, stored, shown)
+	case original.Keep.Origin != stored:
+		return bus.StoredMessage{}, fmt.Errorf("the message at sequence %d of %s was first published on %s, not %s", seq, shown, original.Keep.Origin, stored)
 	}
-	copied, copiedErr := storedMessageOn(ctx, socket.sockets.client, shown, seq)
-	if copiedErr == nil && copied.Keep.Origin != stored {
-		copiedErr = fmt.Errorf("the message at sequence %d of %s was first published on %s, not %s", seq, shown, copied.Keep.Origin, stored)
-	}
-	if copiedErr != nil {
-		return bus.StoredMessage{}, errors.Join(err, copiedErr)
-	}
-	return copied, nil
+	return original, nil
 }
 
 func relayNoticeIdentity(header nats.Header) (subject string, seq uint64, streamID string, err error) {
