@@ -453,25 +453,84 @@ A failed job is not automatically blamed on a member.
 [FindStagingCause](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cause.go)
 uses the failed-target artifacts and the staged members' changed files. An ordinary target
 reaches a member through its recorded inputs and the global and package rules in its artifact.
-A target marked as depending on `//:tree` that records named paths reaches a member only
-through a named path, a file in its Bazel package, a `BUILD` or `BUILD.bazel` file in an
-ancestor directory, or a global file. A target without named paths uses the ordinary reach
-rule.
+A target marked as depending on `//:tree` that failed (status `FAILED`) and records named paths
+reaches a member only through a named path, a file in its Bazel package, a `BUILD` or
+`BUILD.bazel` file in an ancestor directory, or a global file. A staging applies that one rule to
+such a target wherever the reader asks whether a member reaches it, also beside a Bazel exit for a
+fault of the build service (below). A target without named paths, a target with another status
+(such as `TIMEOUT`), and any target outside a staging, uses the ordinary reach rule.
 
-- `leaves` names members that alone reach a failed target.
-- `splits` applies when a failed target reaches several members without a uniquely attributable
-  failure, or the cause is unknown. Stacked chains remain whole.
-- `lands` requires complete evidence that no member reaches any failure left in the verdict
-  after comparison with the base, and no cancellation.
-- `runs_again` applies to cancellation when no member is uniquely named and no shared failure
-  requires a split.
+The verdict takes the first of these that applies, in this order:
+
+- `splits` where the cause is unknown: a failed job with no readable failed-target file, a file
+  with no build graph or with a mark it does not explain, or a failure the reader cannot attribute
+  to a member's change or clear of it.
+- `leaves` for the members that alone reach a failed target.
+- `splits` where a failed target reaches several members and none alone, or where a file is not
+  complete.
+- `runs_again` for cancellation, or for a failed job that has no result. Each run with no result
+  counts toward the limit of three runs, whichever jobs gave no result, after which the staging
+  ends as `cancelled_three_times`.
+- `lands` otherwise: complete evidence that no member reaches any failure left in the verdict
+  after comparison with the base.
+
+Stacked chains remain whole where a verdict splits.
 
 For a recorded split run, the reader uses `failed-targets.json` in each failed test leg's
 `bazel-failed-<check run id>` artifact. The file must explain the job's failed `Judge this leg`
 step. The aggregate `ci-ok` does not itself supply target evidence. An action's own failure,
 `spawn.NON_ZERO_EXIT`, can identify a member when its inputs and diagnostic are known.
-Infrastructure and signal failures of a build do not identify a member. Where a build failure coincided with a rise in the recorded machine or job-cgroup
-out-of-memory kill count, the reader treats the file as infrastructure evidence.
+A build failure of a class that Bazel gives where the remote cache lost a blob or an input,
+`spawn.REMOTE_CACHE_EVICTED`, `execution.ACTION_INPUT_LOST` or
+`actionRewinding.LOST_INPUT_TOO_MANY_TIMES`, names no member and is not an unknown cause where no
+member's change reaches the target. Then a group with no other failure lands, and a member that
+another failed target names alone leaves. Such a target's rule may read a state that no input
+shows, such as the network; as its failure is no result of that rule, the file stays complete for
+its other targets. Bazel 8.9.0 also gives `spawn.REMOTE_CACHE_EVICTED` where it cannot write a
+parameter file whose name the rule decides, so a member's change can cause that class. Where a
+member's change reaches the target, through an input, the target's `BUILD` file or a global file,
+or where the writer could not read the target's inputs, the cause is unknown, as for any other
+failure that names no member. Every other infrastructure class, such as `spawn.TIMEOUT`,
+`spawn.OUT_OF_MEMORY`, `spawn.EXEC_IO_EXCEPTION`, `worker.NO_RESPONSE` or `worker.BORROW_FAILURE`
+(an undeclared flagfile), and a signal failure of a build leave the cause unknown, also where no
+member reaches the target, since an action's own work can cause them. Where a build failure
+coincided with a rise in the recorded machine or job-cgroup out-of-memory kill count, the reader
+treats the file as infrastructure evidence, and the cause is unknown.
+
+Where the writer marks the file for a Bazel exit none of 0, 1 and 3, it records the exit as
+`infrastructure_exit`. Exit 8, an interrupted run, means the job has no result, whatever its failed
+targets. Exits 32 (an error of a remote environment, such as a module registry), 34 (a remote
+execution or cache error), 36 (the local environment), 38 (publishing the build's events) and 39
+(the remote cache evicted a blob) mean the job has no result only where the file names the build
+graph, keeps every failed target, names the files the job runs outside Bazel, no member's change
+reaches one of its failed targets, and no member's change reaches a global file or a file the job
+runs. A member reaches a file the job runs as it reaches a target's input: it changes, adds or
+deletes the file, or deletes a file of a package whose `BUILD` file the job runs, such as a source
+file of a tool. The file does not keep every failed target where the writer left one out because the
+files it reads did not read whole, or dropped the leg defects to cut targets to the reader's size.
+The writer names the files the job runs as `executed_files`: the files `ci-executed.json` lists and
+the inputs of the tools it lists, as the checkout holds them, and the names in its `Missing` list.
+`executed-inputs` writes there each script or `.github` file that a file it reads names and the
+checkout does not hold, such as one a member deleted while another script still names it; such a
+name is in no target's inputs. Where the checkout does not hold a file that `ci-executed.json` lists
+as found, the writer names no files the job runs. A file from a writer that does not name them
+cannot show that no member changed one, so its exit is an unknown cause. To fit the reader's size,
+the writer drops `executed_files` first, before any other evidence, so such a cut file gives an
+unknown cause too. A member's change can cause each of these exits, also before any target fails: a
+registry override in `MODULE.bazel` gives 32, a block in the file that `--downloader_config` in
+`.bazelrc` names gives 32 during module resolution, a strategy in `.bazelrc` gives 36, a Build Event
+Protocol file flag gives 38, and a script the job runs can give any of them. So a global file
+includes each checkout file that `.bazelrc`, or a file it imports, names as an option value, and
+each file in the package of a checkout target that such a value labels (`//pkg:name`, `@//pkg:name`
+or `@@//pkg:name`), as `--run_under=//bazel/sh:test_path` does: Bazel runs that target with every
+test, and no test's inputs name its files. The writer records such a package in `global_dirs`; it
+leaves out the root package and labels of other repositories. Otherwise the exit is an unknown
+cause. The failed targets of a job that has no result name no member. A target beside exit 32, 34,
+36, 38 or 39 that failed for a class an action's own work can cause makes the cause unknown. So does
+every other exit, since a member's change can cause it: 2 (a bad option), 4 (no test target), 7
+(analysis), 33 (Bazel out of memory), 37 (Bazel's crash), 48 (a broken `MODULE.bazel`) and the rest.
+The bot reads the members' changes for each file with a build graph and such a class or exit, so
+that it can apply these rules.
 
 For a recorded one-job staging run, the reader takes `bep.json` from the root of `bazel-bep`.
 The Bazel Build Event Protocol can name failed tests and actions, but not the input files needed
@@ -565,11 +624,12 @@ check-run ID or unreadable annotations leave the job cancelled and produce a fal
 Ordinary queue reads keep their existing classification.
 
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
-once for that push; counts survive new runs, attempts and process restarts. The **third**
-observation for any work ends `cancelled_three_times` and records the affected work names for all
-members. This does not create an own-failure exclusion, but it starts an infrastructure cooldown.
-If no matching run appears more than **10 database-time minutes** after a sent push, the same
-counter is advanced for the work `start`. A selected run that disappears from a successfully
+once for that push; the records survive new runs, attempts and process restarts. The **third** run
+with no result, counted from the staging's pushes whichever jobs it names, ends
+`cancelled_three_times` and records the affected work names for all members. This does not create
+an own-failure exclusion, but it starts an infrastructure cooldown.
+If no matching run appears more than **10 database-time minutes** after a sent push, that run has
+no result and is recorded for the work `start`. A selected run that disappears from a successfully
 read listing on its ref after that grace takes the same path, retaining its selected run id.
 An unreadable listing is not evidence that the run disappeared. Production staging claims
 are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
@@ -1179,7 +1239,9 @@ retains the collected evidence, including an unsuccessful check.
   run GitHub lets through stands at the day's end on the head of a pull request open when the check runs, or one in the day's journal, that the bot was not merging; and checks the
   bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
   day, which GitHub's `main` must hold.
-- `goal` checks group timing, cancellations and new failures on exact landed trees.
+- `goal` checks group timing, cancellations and new failures on exact landed trees. It reads a
+  target that failed to build for a fault of the build service as unread, since the landed record
+  holds no member change to show that no member reaches it.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
