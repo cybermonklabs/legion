@@ -20,6 +20,7 @@ type API interface {
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error)
 	Text(ctx context.Context, artifactID string) (string, error)
+	ChangedSinceVersion(ctx context.Context, artifactID, markdown string) (bool, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
 	TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)

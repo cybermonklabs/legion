@@ -184,13 +184,70 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 // A CloseLook asks for no close and does not count.
 func (s *Postgres) CloseRequestQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
 	var queued bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where issue = $1 and kind = $2
-		and payload->>'kind' = $3 and coalesce((payload->>'closeGeneration')::bigint, 0) in (0, $4)
-		and (`+onlyLooksSQL+`) is not true)`,
-		issue, string(OutboxKindDispatchStatus), string(CloseStatusRow), int64(generation)).Scan(&queued); err != nil {
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where `+closeRequestSQL+`)`, issue, int64(generation)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued close request of %s: %w", issue, err)
 	}
 	return queued, nil
+}
+
+const closeRequestSQL = `issue = $1 and kind = '` + string(OutboxKindDispatchStatus) + `' and payload->>'kind' = '` + string(CloseStatusRow) + `'
+	and coalesce((payload->>'closeGeneration')::bigint, 0) in (0, $2) and (` + onlyLooksSQL + `) is not true`
+
+// QueuedCloseRequest is a close request that waits in the outbox, or that a run holds under a live lease.
+type QueuedCloseRequest struct {
+	Reason string
+	Held   bool
+}
+
+// NewestCloseRequest is the newest of the issue's close requests that CloseRequestQueued counts, nil
+// where there is none. The requests of an issue run in order, so a held newest one is the only one.
+// No run claims or ends it before the caller's transaction is over.
+func (s *Postgres) NewestCloseRequest(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*QueuedCloseRequest, error) {
+	var newest QueuedCloseRequest
+	err := tx.QueryRow(ctx, `select coalesce(payload->>'reason', ''), coalesce(lease_token <> '' and lease_until > now(), false)
+		from outbox where `+closeRequestSQL+` order by id desc limit 1 for update`, issue, int64(generation)).Scan(&newest.Reason, &newest.Held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the newest queued close request of %s: %w", issue, err)
+	}
+	return &newest, nil
+}
+
+// CloseRequestBeside states whether another close request of the row's issue is queued beside the
+// row, which is a close request of the given generation. It locks the row before it looks, so it
+// sees a request that a transaction holding the row through NewestCloseRequest queues at that moment.
+func (s *Postgres) CloseRequestBeside(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) (bool, error) {
+	if _, err := tx.Exec(ctx, `select 1 from outbox where id = $1 for update`, row.ID); err != nil {
+		return false, fmt.Errorf("lock the close request %d of %s: %w", row.ID, row.Issue, err)
+	}
+	var beside bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where `+closeRequestSQL+` and id <> $3)`,
+		row.Issue, int64(generation), row.ID).Scan(&beside); err != nil {
+		return false, fmt.Errorf("read the close request beside row %d of %s: %w", row.ID, row.Issue, err)
+	}
+	return beside, nil
+}
+
+// DropCloseRequestsBeside drops the close requests that CloseRequestBeside finds, for a run that ends
+// the row with no refusal. It drops none where the row asks for no close any more: a request queued
+// after another write dropped the row stands on its own.
+func (s *Postgres) DropCloseRequestsBeside(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	var generation int64
+	err := tx.QueryRow(ctx, `select coalesce((payload->>'closeGeneration')::bigint, 0) from outbox
+		where id = $1 and issue = $2 and kind = $3 and payload->>'kind' = $4 and (`+onlyLooksSQL+`) is not true for update`,
+		row.ID, row.Issue, string(OutboxKindDispatchStatus), string(CloseStatusRow)).Scan(&generation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("lock the close request %d of %s: %w", row.ID, row.Issue, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from outbox where `+closeRequestSQL+` and id <> $3`, row.Issue, generation, row.ID); err != nil {
+		return fmt.Errorf("drop the close requests beside row %d of %s: %w", row.ID, row.Issue, err)
+	}
+	return nil
 }
 
 // OutboxWaiting is the issue's next row of the kind that no lane runs. A CloseLook writes nothing

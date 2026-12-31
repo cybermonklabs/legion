@@ -19289,7 +19289,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestASentRequestWhoseReadTimedOutIsAReceiptTimeoutInEitherShape"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestASessionLookupsNotFoundCarriesTheListenersHandoff"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne"]	300	-
-//packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestEachCallPresentsTheAccountTokenTheFileHoldsWhenTheCallIsMade"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestEverySendIsMadeOnDispatchsIdentityAlone"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestEverySessionReadAsksForTheUnresponsiveSessionsToo"]	300	-

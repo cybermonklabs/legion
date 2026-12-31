@@ -206,7 +206,7 @@ func TestAddingARoleOverlaysMountDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
 	})()
 	g.connectRunning(workerToken, testerLoc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, testerLoc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, testerLoc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	obs := readopt(t, g.ctx, r2, testerLoc)[0]
