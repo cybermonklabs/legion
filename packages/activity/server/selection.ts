@@ -556,6 +556,14 @@ export type SelectionRead = {
   to: number;
   scoped: string;
   bindings: Bindings;
+  /**
+   * Why the walk over the parents places some issues under no top-level issue (the `issue tree`
+   * receipt's detail), for a project or all projects. Their receipt leaves it out because they
+   * pick their issues by project, but a figure that reads an issue's descendants, such as the
+   * agent hours of an issue's tree, still depends on the walk. An issue-tree selection states it
+   * in its `issue snapshots` receipt instead, and an experiment selection reads no issues.
+   */
+  walkGap?: string;
 };
 
 // Read the selection and its data in the same SQLite transaction so the receipt describes those rows.
@@ -631,13 +639,14 @@ function resolveSelection(
   // The issue-snapshot receipt proves the parents. An issue tree's count also needs the walk over
   // those parents to place every issue (the refresh's `issue tree` receipt) and the read model's
   // ancestor links to agree with the parents, which this read checks. A project or all projects
-  // picks its issues by project, so neither depends on the tree.
+  // picks its issues by project, so its counts depend on neither, but the agent hours of each
+  // issue's tree read the walk's ancestor links, so the read keeps the walk's reason for them.
+  // An experiment selection reads no `issue tree` row.
   const walk = rows.find((row) => row.source === issueTreeSource && row.host === null);
+  const walkGap = (walk?.state === "complete" ? null : walk?.detail) || undefined;
   const treeGap =
     scope.kind === "roots"
-      ? [walk?.state === "complete" ? null : walk?.detail, issueTreeGap(model.db, scope.roots)]
-          .filter(Boolean)
-          .join(" ") || undefined
+      ? [walkGap, issueTreeGap(model.db, scope.roots)].filter(Boolean).join(" ") || undefined
       : undefined;
   const kept = rows.filter((row) => row.source !== issueTreeSource);
   const coverage = stageMarksNotesIn(model.db, scope, kept).map((row) => {
@@ -689,5 +698,6 @@ function resolveSelection(
     to,
     scoped,
     bindings: { ...bindings, from, to },
+    ...(scope.kind !== "roots" && walkGap !== undefined ? { walkGap } : {}),
   };
 }

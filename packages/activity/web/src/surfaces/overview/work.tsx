@@ -89,27 +89,24 @@ export function OpenWorkFigure({ work }: { work: Work }) {
  */
 export function ShouldMoveFigure({ work }: { work: Work }) {
   const { shouldMove } = work;
+  const claim = work.claims.shouldMove;
   return (
     <Kpi
       label="Should move, does not"
       href="#should-move"
       value={
-        <Claimed figure="shouldMove" claim={work.claims.shouldMove} value={shouldMove.count}>
+        <Claimed figure="shouldMove" claim={claim} value={shouldMove.count}>
           {(count) =>
-            `${formatCount(count)} critical or high ${count === 1 ? "issue" : "issues"} nobody moves`
+            `${formatCount(count)} critical or high ${count === 1 ? "issue" : "issues"}${recorded(claim) ? " recorded that" : ""} nobody moves`
           }
         </Claimed>
       }
       detail={
-        <Claimed
-          quiet
-          figure="shouldMove"
-          claim={work.claims.shouldMove}
-          value={shouldMove.unclaimed}
-        >
+        <Claimed quiet figure="shouldMove" claim={claim} value={shouldMove.unclaimed}>
           {(unclaimed) => (
             <>
-              of {formatCount(unclaimed)} that nobody claims, unchanged since{" "}
+              of {formatCount(unclaimed)}
+              {recorded(claim) && " recorded"} that nobody claims, unchanged since{" "}
               <Timestamp at={shouldMove.checkpoint} />
             </>
           )}
@@ -413,7 +410,9 @@ export function WorkCards({
               )}
               {count === 0 ? (
                 <p className="overview-muted" data-should-move-none>
-                  Nothing of these priorities is standing still.
+                  {recorded(claims.shouldMove)
+                    ? "Nothing of these priorities is recorded as standing still."
+                    : "Nothing of these priorities is standing still."}
                 </p>
               ) : (
                 <PagedRows

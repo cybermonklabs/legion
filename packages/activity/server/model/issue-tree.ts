@@ -49,9 +49,11 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 
 /**
  * The receipt source the refresh writes for the walk over the parents: partial, with
- * `unplacedIssuesDetail`, when parents loop. Only an issue-tree selection depends on the walk, so
- * only it takes this receipt into its `issue snapshots` receipt; a project or all projects picks
- * its issues by project and leaves it out.
+ * `unplacedIssuesDetail`, when parents loop. An issue-tree selection depends on the walk for
+ * every figure, so it takes this receipt into its `issue snapshots` receipt. A project or all
+ * projects picks its issues by project and leaves it out of its receipt, but the agent hours of
+ * each issue's tree read the walk's ancestor links, so its read keeps the reason for them
+ * (`SelectionRead.walkGap`).
  */
 export const issueTreeSource = "issue tree";
 

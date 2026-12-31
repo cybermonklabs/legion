@@ -47,6 +47,7 @@ async function figures(f: Fixture, scope: string | { project: string } | { scope
     receipt: overview.receipt.coverage
       .filter(({ source }) => source === "issue snapshots")
       .map(({ state, detail }) => ({ state, detail })),
+    sources: overview.receipt.coverage.map(({ source }) => source),
     values: {
       issues: overview.activity.issues,
       open: work.counts?.open ?? null,
@@ -470,6 +471,17 @@ describe.each([
     expect(page.receipt).toEqual([{ state: "partial", detail: loopReason(unplaced) }]);
   });
 
+  test("no receipt lists the walk's own issue tree row: a tree states it in its issue snapshots, a project or all projects in its hours", async () => {
+    for (const scope of ["DEMO-1", { project: "DEMO" }, { scope: "all" }] as const) {
+      const { sources } = await figures(looped, scope);
+      expect([scope, sources.includes("issue snapshots"), sources.includes("issue tree")]).toEqual([
+        scope,
+        true,
+        false,
+      ]);
+    }
+  });
+
   test("each figure the loop takes issues from is unknown or a lower bound, never 0", () => {
     for (const figure of unknown) expect([figure, page.values[figure]]).toEqual([figure, null]);
     expectNoBareZero(page, loopReason(unplaced));
@@ -490,16 +502,23 @@ describe.each([
     expectUnknown(await figures(looped, "DEMO-99"), loopReason(unplaced));
   });
 
-  test("a project or all projects picks its issues by project, so the loop leaves its figures complete", async () => {
+  test("a project or all projects picks its issues by project, so the loop leaves its counts complete, but each row's tree hours read the walk and are partial", async () => {
     for (const scope of [{ project: "DEMO" }, { scope: "all" }] as const) {
       const scoped = await figures(looped, scope);
       expect([scope, scoped.receipt]).toEqual([scope, [{ state: "complete", detail: null }]]);
       for (const [name, claim] of Object.entries(scoped.claims))
-        expect([scope, name, claim.detail ?? ""]).toEqual([
+        expect([scope, name, claim.state, claim.detail ?? ""]).toEqual([
           scope,
           name,
+          "complete",
           expect.not.stringContaining("never reach a top-level issue"),
         ]);
+      // A row's tree is its issue and every issue the walk places below it, so the loop can
+      // leave issues out of it.
+      expect([scope, scoped.agentHours]).toEqual([
+        scope,
+        expect.objectContaining({ state: "partial", detail: loopReason(unplaced) }),
+      ]);
     }
   });
 });

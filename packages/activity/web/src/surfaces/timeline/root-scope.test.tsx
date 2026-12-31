@@ -539,7 +539,8 @@ test.each([
         const notes = [...(figure?.querySelectorAll(".work-coverage-note") ?? [])].map((note) =>
           (note.textContent ?? "").replace(/^ · /, "")
         );
-        expect(notes.some((note) => reason.test(note))).toBe(true);
+        // The note after the unknown count states the reason once, never also in the tree's note.
+        expect(notes.filter((note) => reason.test(note)).length).toBe(1);
         expect(screen.queryByRole("heading", { name: /no issues in this scope/i })).toBeNull();
         expect(screen.getByRole("heading", { name: /issue list incomplete/i })).toBeDefined();
       } else if (fixture.count === 0) {
@@ -561,6 +562,10 @@ test.each([
           (note.textContent ?? "").replace(/^ · Issue snapshots\. /, "")
         );
         expect(notes.some((note) => reason.test(note))).toBe(true);
+        // The session count states the reason, so the figures of the same sessions beside it
+        // read unknown without repeating it.
+        expect(summaryFigure(container, "Active effort:")).toBe("Active effort: Unknown");
+        expect(summaryFigure(container, "Classified waiting:")).toBe("Classified waiting: Unknown");
       } else if (fixture.count === 0) expect(sessionText).toBe("0 linked sessions");
     } finally {
       client.clear();

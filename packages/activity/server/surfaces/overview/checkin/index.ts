@@ -11,6 +11,7 @@ import {
   claimsFor,
   issueCountClaim,
   type OverviewSources,
+  productionSources,
   pullsRefused,
   readOverviewSources,
   tablesObserved,
@@ -380,22 +381,7 @@ class CheckinRead {
         pullsRead: this.pullRead,
         pullsUnknown: this.pullRead.counts.unknown,
         pullsBehind: this.pullRead.behind,
-        ...(this.pullRead.production
-          ? {
-              productionNotKnown: {
-                merges: this.pullRead.production.counts.notKnown,
-                reasons: this.pullRead.production.reasons,
-              },
-              productionRecorded:
-                this.pullRead.production.counts.inProduction +
-                this.pullRead.production.counts.partly +
-                this.pullRead.production.counts.waiting +
-                this.pullRead.production.counts.notKnown,
-              ...(this.pullRead.production.unknownReason
-                ? { productionUnknown: this.pullRead.production.unknownReason }
-                : {}),
-            }
-          : {}),
+        ...(this.pullRead.production ? productionSources(this.pullRead.production) : {}),
       };
     return this.pullRead;
   }

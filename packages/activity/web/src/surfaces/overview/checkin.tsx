@@ -152,7 +152,10 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
         <Claimed quiet figure="merged" claim={claims.merged} value={issue.merges}>
           {(merges) => (
             <>
-              {formatCount(merges)} merged pull request{merges === 1 ? "" : "s"}
+              {formatCount(merges)}
+              {recorded(claims.merged)
+                ? ` pull request${merges === 1 ? "" : "s"} recorded as merged`
+                : ` merged pull request${merges === 1 ? "" : "s"}`}
               {issue.newestMerge && (
                 <>
                   {" "}
@@ -183,6 +186,7 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
               <span data-row-hours={ms}>
                 {" · "}
                 {hours.format(ms / 3_600_000)} agent hours
+                {recorded(claims.agentHours) && " recorded"}
               </span>
             )}
           </Claimed>
@@ -197,7 +201,13 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
       >
         {(reasons) => (
           <p className="overview-meta" data-row-open={issue.key}>
-            Open: {reasons.map(({ label, count }) => `${label} ${formatCount(count)}`).join(" · ")}
+            Open:{" "}
+            {reasons
+              .map(
+                ({ label, count }) =>
+                  `${label} ${formatCount(count)}${recorded(claims.openPulls) ? " recorded" : ""}`
+              )
+              .join(" · ")}
           </p>
         )}
       </Claimed>
@@ -452,6 +462,7 @@ export function NotMergedFigure({
                       >
                         {formatCount(count)}
                       </a>
+                      {recorded(checkin.claims.openPulls) && " recorded"}
                     </li>
                   ))}
                 </ul>
@@ -490,7 +501,7 @@ export function ProductionFigure({
         checkin ? (
           <Claimed figure="production" claim={checkin.claims.production} value={checkin.production}>
             {({ inProduction, partly, waiting }) =>
-              `${formatCount(inProduction)} ${inProduction === 1 ? "merge" : "merges"} live, ${formatCount(partly)} partly, ${formatCount(waiting)} waiting for a deploy`
+              `${formatCount(inProduction)} ${inProduction === 1 ? "merge" : "merges"}${recorded(checkin.claims.production) ? " recorded as" : ""} live, ${formatCount(partly)} partly, ${formatCount(waiting)} waiting for a deploy`
             }
           </Claimed>
         ) : pending ? (
@@ -521,7 +532,10 @@ export function ProductionFigure({
                   )}
                   {notKnown > 0 && (
                     <p data-production-not-known={notKnown}>
-                      Not known for {formatCount(notKnown)}:{" "}
+                      Not known for {formatCount(notKnown)}
+                      {recorded(checkin.claims.production) &&
+                        ` recorded ${notKnown === 1 ? "merge" : "merges"}`}
+                      :{" "}
                       {reasons
                         .map(({ reason, merges }) => `${reason} (${formatCount(merges)})`)
                         .join("; ")}

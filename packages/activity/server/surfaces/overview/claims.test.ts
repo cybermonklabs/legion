@@ -2,9 +2,16 @@ import { expect, test } from "bun:test";
 import type { Coverage } from "../../../shared/contract";
 import { pullCreditCoverageReason, pullsCoverageSources } from "../pulls/contract";
 import { type Checkin, checkinSchema } from "./checkin/contract";
-import { type ClaimContext, claimsFor, type OverviewSources, type SourceState } from "./claims";
+import {
+  type ClaimContext,
+  claimsFor,
+  type OverviewSources,
+  productionSources,
+  type SourceState,
+} from "./claims";
 import { fixtureCut, fixtureQuery, fixtureSince, overviewFixture } from "./claims-fixture";
 import { type Overview, overviewSchema } from "./contract";
+import type { Production } from "./deploys";
 import { claimsSchema } from "./figures";
 
 const minute = 60_000;
@@ -1269,4 +1276,43 @@ test("C4: production's 0 is unknown wherever the merged count's 0 is, so no '0 m
     state: "unknown",
     detail: expect.stringContaining(pullCreditCoverageReason),
   });
+});
+
+test("C5: the production step answered for each merge it placed or could not place, so only no answer is a 0", () => {
+  const reason = "Activity could not verify issue snapshots for this selection.";
+  const found = { ...base, pullsRead: { coverage: [], counts: { open: 0, merged: 1 } } };
+  const notPlaced = "its repository has no deploy record";
+  const answer = (notKnown: number, unknownReason: string | null = null): Production => ({
+    rows: new Map(),
+    counts: { inProduction: 0, partly: 0, waiting: 0, notKnown },
+    reasons: notKnown > 0 ? [{ reason: notPlaced, merges: notKnown }] : [],
+    repositories: [],
+    newestDeployAt: null,
+    unknownReason,
+    readThrough: fixtureCut.to,
+    coversFrom: fixtureCut.from,
+  });
+  // The one merge cannot be placed: none is live, but the step answered for it, so the figure
+  // is a lower bound with the reason, not a 0 no receipt proves.
+  const placedNone = productionSources(answer(1));
+  expect(placedNone).toEqual({
+    productionNotKnown: { merges: 1, reasons: [{ reason: notPlaced, merges: 1 }] },
+    productionRecorded: 1,
+  });
+  expect(claimsFor({ ...found, issueGap: reason, ...placedNone }, ctx).production).toMatchObject({
+    state: "partial",
+    detail: expect.stringContaining(reason),
+  });
+  // No answer for any merge is that 0.
+  const answeredNone = productionSources(answer(0));
+  expect(answeredNone.productionRecorded).toBe(0);
+  expect(claimsFor({ ...found, issueGap: reason, ...answeredNone }, ctx).production).toMatchObject({
+    state: "unknown",
+    through: null,
+    detail: reason,
+  });
+  // Why current production is unknown passes on as it is.
+  expect(productionSources(answer(1, "the deploys are not read")).productionUnknown).toBe(
+    "the deploys are not read"
+  );
 });
