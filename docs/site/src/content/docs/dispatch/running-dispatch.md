@@ -743,16 +743,17 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   - `no_answer`: GitHub gave no usable answer: none, one of a server error, or one cut short or too
     large.
   - `database`: Dispatch's database refused a statement of the read, or was out of reach.
-  - Any other failure says only that the read failed.
+  - Any other failure says only that the read failed, as does one that a server of an earlier release
+    recorded.
 
 `github` never decides `ok` or the status: a server serves everything but these reads while GitHub fails.
 Each `worker` process with a GitHub App configured keeps a copy of the record of attempts in memory (`githubreads.Copy`), reads it again each time any server records an attempt, and answers from that copy, so `github` sends the database nothing and waits on nothing.
 
-The words of the failure are only in the server's log, because they can name an issue, a branch or a
-file of a private project, and `/healthz` needs no credential. The line is
-`dispatch: a GitHub read failed`, on the server that made the read. Its `read` is the entry's name,
-its `kind` is one of the words above, or empty for any other failure, and its `cause` is the text,
-at most 1,024 bytes. A longer text is cut, and ends with `… (cut from <n> bytes)`.
+`/healthz` never gives the words of the failure, because they can name an issue, a branch or a file
+of a private project, and it needs no credential. The server that made the read logs them, in the
+line `dispatch: a GitHub read failed`. Its `read` is the entry's name, its `kind` is one of the words
+above, or empty for any other failure, and its `cause` is the text, at most 1,024 bytes. A longer
+text is cut, and ends with `… (cut from <n> bytes)`.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 

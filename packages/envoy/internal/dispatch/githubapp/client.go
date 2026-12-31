@@ -1202,8 +1202,8 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // is noted once recordGraphQLLimit has recorded it, so the cause carries the wait every process
 // now holds. At 200 the pacing error takes its wording from the provider's error entries or
 // headers, never the query's data. A delivered answer can still ask Dispatch to wait, without being
-// a quota refusal. The data can be a private repository's, and GET /healthz serves
-// the cause to whoever reaches it, with no credential, so neither the note nor the error the
+// a quota refusal. The data can be a private repository's, and the server's log keeps
+// the cause, so neither the note nor the error the
 // caller is given carries it, however a loop wraps and notes that error. The caller is given the
 // answer's body as the first result beside the error, and reads the data there if at all.
 // Without Limits, the client still notes REST-shaped rate limits and records confirmed quota

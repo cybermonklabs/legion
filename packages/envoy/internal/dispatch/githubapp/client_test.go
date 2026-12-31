@@ -916,6 +916,9 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 		if !sent || !failed || cause != readErr.Error() {
 			t.Fatalf("sent %v, failed %v, cause %q; want sent and the read's own error %q", sent, failed, cause, readErr)
 		}
+		if kind := attempt.Failure().Kind; kind != githubreads.NoAnswer {
+			t.Errorf("the failure is of the kind %q, want %q", kind, githubreads.NoAnswer)
+		}
 	})
 
 	t.Run("a caller that ended", func(t *testing.T) {
@@ -934,6 +937,11 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 		}
 		if sent, failed, cause := attempt.Outcome(); !sent || failed {
 			t.Fatalf("sent %v, failed %v, cause %q; want sent and nothing noted", sent, failed, cause)
+		}
+		ctx, attempt = githubreads.Begin(context.Background(), githubreads.ArchitectureImport)
+		githubreads.NoteFailuref(ctx, "sync the source: %w", readErr)
+		if kind := attempt.Failure().Kind; kind != "" {
+			t.Errorf("a loop that gives up at its own end is told as %q, want no kind, since GitHub had more time", kind)
 		}
 	})
 }
@@ -1217,6 +1225,12 @@ func TestGraphQLRefusalWithIncompleteJSONAtEOFKeepsOnlyTheResponseMetadata(t *te
 // of the loop that gave the part up, and still tells what sort of failure it is. A tree too large for
 // GitHub's API tells none.
 func TestAnErrorThatALoopGivesUpOnTellsItsKind(t *testing.T) {
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }})
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
 	for _, failed := range []struct {
 		err  error
 		kind githubreads.Kind
@@ -1234,6 +1248,7 @@ func TestAnErrorThatALoopGivesUpOnTellsItsKind(t *testing.T) {
 		{ErrNoContentsRead, githubreads.Refused},
 		{ErrRepositoryUnreadable, githubreads.Refused},
 		{ErrTreeTruncated, ""},
+		{client.Redeliver(t.Context(), 7), githubreads.Refused},
 	} {
 		ctx, attempt := githubreads.Begin(t.Context(), githubreads.DeliveryReconcile)
 		githubreads.NoteFailuref(ctx, "complete partial pull request acme/web #7: %w", failed.err)

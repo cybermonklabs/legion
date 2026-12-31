@@ -1254,7 +1254,7 @@ func TestHealthzNamesNothingOfAPrivateProjectWhereAGitHubReadFailed(t *testing.T
 	for _, read := range githubreadstest.Reads() {
 		rows = append(rows, githubreads.Recorded{Read: read, At: failedAt, Cause: "read the Legion state of VAULT-1: status 503"})
 		runs[read] = true
-		want[string(read)] = map[string]any{"state": "failed", "at": failedAt.Format(time.RFC3339Nano), "cause": githubreads.Failure{}.Public()}
+		want[string(read)] = map[string]any{"state": "failed", "at": failedAt.Format(time.RFC3339Nano), "cause": "The read failed."}
 	}
 	_, health := probeGitHubReads(t, storetest.Open(t), &gitHubReads{recordCopy: loadedGitHubReadCopy(t, rows), runs: runs})
 	if strings.Contains(string(health.GitHub), "VAULT") {

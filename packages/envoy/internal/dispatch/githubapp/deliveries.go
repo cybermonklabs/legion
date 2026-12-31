@@ -142,7 +142,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 		return fmt.Errorf("POST %s: status %d: %w", ShownBody(target), status, ErrNoDelivery)
 	}
 	if status != http.StatusAccepted {
-		return fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
+		return githubreads.OfKind(kindOfStatus(status), fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body)))
 	}
 	return nil
 }
@@ -153,7 +153,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 //
 // Body is GitHub's refusal, the body it answered the request with, and the error's text carries
 // it only at a status other than 2xx, as StatusText does: a 2xx body is the data the request asked
-// for, which can be a private repository's, and the text reaches GET /healthz as a cause however a
+// for, which can be a private repository's, and the server's log keeps the text as a cause however a
 // loop wraps it. At a 2xx the text carries wording in Body's place, whoever builds the error:
 // GitHub's limit wording or headers, leaving Body empty there.
 //
@@ -701,8 +701,8 @@ func (e *shownError) Temporary() bool {
 // a failure: `status <n>: <body>`, or `status <n>` alone for an answer with no body (withBody)
 // and for every answer at a 2xx status, whatever its body. A 2xx body is the data the request
 // asked for, not GitHub's refusal of it -- the token mint expects 201, so a 200 there would carry
-// an installation token -- and a loop notes such a text as its cause, which GET /healthz serves
-// with no credential. The status alone says what went wrong, an answer other than the one its
+// an installation token -- and a loop notes such a text as its cause, which the server's log
+// keeps. The status alone says what went wrong, an answer other than the one its
 // reader expected, so no marker stands in for the body, and every text that carries no body has
 // the one shape. Every error of this package that words such an answer words it so, and so does
 // any other package's (cmd/dispatch's merge-state query, mergebotgithub's land writes).

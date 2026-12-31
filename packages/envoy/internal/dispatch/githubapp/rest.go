@@ -339,11 +339,19 @@ type restReadError struct{ error }
 
 func (e *restReadError) Unwrap() error { return e.error }
 
-type noAnswerError struct{ error }
+type noAnswerError struct {
+	error
+	callerEnded bool
+}
 
 func (e *noAnswerError) Unwrap() error { return e.error }
 
-func (e *noAnswerError) FailureKind() githubreads.Kind { return githubreads.NoAnswer }
+func (e *noAnswerError) FailureKind() githubreads.Kind {
+	if e.callerEnded {
+		return ""
+	}
+	return githubreads.NoAnswer
+}
 
 // NoAnswer reports whether a REST request failed before receiving a response or while reading
 // a successful response body. It does not report status errors, body size limits or decode errors.
@@ -600,7 +608,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 			err = fmt.Errorf("%s %s: %w", method, target, ShownErr(err))
 		}
 		if noAnswer {
-			err = &noAnswerError{err}
+			err = &noAnswerError{error: err, callerEnded: call.caller.Err() != nil}
 		}
 		noteFailure(call.caller, err)
 		return nil, 0, nil, err

@@ -21,10 +21,13 @@ const (
 	Database    Kind = "database"
 )
 
-const inTheLog = ` Its words are in the server's log, in the line "` + failedLine + `".`
+const (
+	failed   = "The read failed."
+	inTheLog = ` Its words are in the server's log, in the line "` + failedLine + `".`
+)
 
 var publicCauses = map[Kind]string{
-	"":          "The read failed." + inTheLog,
+	"":          failed + inTheLog,
 	NotFound:    "GitHub did not find what the read asked for." + inTheLog,
 	Refused:     "GitHub refused a request, or the App lacks the access that the read needs." + inTheLog,
 	RateLimited: "A GitHub rate limit stopped the read." + inTheLog,
@@ -42,13 +45,13 @@ type Failure struct {
 // Public is the sentence that anyone may read of the failure.
 func (f Failure) Public() string { return publicCauses[f.Kind] }
 
-// PublicCause is a stored cause where it is a sentence of Public, and the sentence of an unknown failure
-// where it is another text, as a server of an earlier release stores the failure's words.
+// PublicCause is a stored cause where it is a sentence of Public. Another text is the words that a server
+// of an earlier release stored and did not log, and only that the read failed is told of them.
 func PublicCause(stored string) string {
 	if slices.Contains(slices.Collect(maps.Values(publicCauses)), stored) {
 		return stored
 	}
-	return publicCauses[""]
+	return failed
 }
 
 // Kinder is an error that knows what sort of failure it is.

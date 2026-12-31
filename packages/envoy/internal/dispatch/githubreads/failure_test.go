@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 
@@ -81,7 +80,7 @@ func TestAFailureTellsItsKindAndTheLogItsWords(t *testing.T) {
 	if len(sentences) != len(publicCauses) {
 		t.Errorf("the cases reach %d of %d sentences", len(sentences), len(publicCauses))
 	}
-	if said := PublicCause(words); said != (Failure{}).Public() || slices.Contains([]string{"", words}, said) {
+	if said := PublicCause(words); said != "The read failed." {
 		t.Errorf("the stored words of a server of an earlier release are told to everyone as %q", said)
 	}
 }
