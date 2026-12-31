@@ -25,6 +25,8 @@ import {
 } from "./codex-rollouts"
 import type { CodexSourceReads } from "./codex-source-reads"
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 interface ShownInput {
   readonly kind: "user" | "hook"
   readonly text: string
@@ -431,6 +433,11 @@ export function createCodexRecordRows(options: {
       const { journal, location } = row
       const from = shown.get(rolloutRowKey(row))
       const rollout = held.get(journal.incarnation)
+      if (rollout?.placed === false && takesOut("gone-is-absent")) {
+        throw new Error(
+          `the Codex rollout ${rollout.path} is gone, so its rows cannot be confirmed`,
+        )
+      }
       if (
         location.kind !== "bytes" ||
         rollout?.placed !== true ||
