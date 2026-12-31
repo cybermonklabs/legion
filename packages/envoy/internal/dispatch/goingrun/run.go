@@ -73,10 +73,10 @@ var (
 	ErrIssueUnseen   = errors.New("the asker sees no issue of that name")
 )
 
-// RequireSeen holds what a run or a question is about, each empty where it names none, to what its asker sees, once a
-// project is private. A name that nobody made counts as unseen: what is about a hidden project isn't there for its own
-// asker, and what is about a project that nobody made would be, so an asker of both could tell which of them exists.
-func RequireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string) error {
+// requireSeen holds what a run is about, each empty where it names none, to what its asker sees, once a project is
+// private. A name that nobody made counts as unseen: a run about a hidden project isn't there for its own asker, and one
+// about a project that nobody made would be, so an asker of both could tell which of them exists.
+func requireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string) error {
 	switch {
 	case !viewer.AnyPrivate:
 		return nil
@@ -86,8 +86,7 @@ func RequireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, proj
 		return nil
 	}
 	var seen bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1 and `+access.ProjectClause("project_key", "$2")+`)`,
-		issue, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+	if err := q.QueryRow(ctx, `select `+access.IssueProjectClause("$1::text", "$2"), issue, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
 		return fmt.Errorf("read whether the asker sees %s: %w", issue, err)
 	}
 	if !seen {
@@ -201,7 +200,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		if err != nil {
 			return Run{}, err
 		}
-		if err := RequireSeen(ctx, tx, viewer, project, issue); err != nil {
+		if err := requireSeen(ctx, tx, viewer, project, issue); err != nil {
 			return Run{}, err
 		}
 	}
