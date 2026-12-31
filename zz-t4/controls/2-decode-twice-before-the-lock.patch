@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+index d64d28c6310..1c893ceff4d 100644
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -66,6 +66,9 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
+ 				}
+ 				return editLoadError(err)
+ 			}
++			if again, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID()); err == nil && again.Doc != nil {
++				again.Doc.Destroy()
++			}
+ 			edit.loaded, edit.foldFirst = loaded, loaded.Doc == nil
+ 			if !edit.foldFirst {
+ 				s.readPreloaded(edit)
