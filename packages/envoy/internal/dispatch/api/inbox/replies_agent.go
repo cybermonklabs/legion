@@ -69,6 +69,11 @@ func myAgentRootSeen(root, viewerParam string) string {
 		` and ` + access.MessageClause("seen_root", viewerParam) + ` offset 0)`
 }
 
+func withSeenConversations(roots, viewerParam string) string {
+	return roots + `,
+	` + inboxsql.SeenConversations(`with roots as (select root_id from roots)`, viewerParam)
+}
+
 func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward bool, viewerParam string) string {
 	if state == myRepliesStateDismissed {
 		head := myAgentDismissedRootsHead + `
@@ -88,8 +93,8 @@ func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward 
 	if counted {
 		rows = myAgentCountedRowsSelect
 	}
-	return roots + rows + `
-	where ` + myAgentRootSeen("r.root_id", viewerParam) + myAgentRowsOrder
+	return withSeenConversations(roots, viewerParam) + rows + `
+	where ` + inboxsql.ConversationSeen("r.root_id", viewerParam) + myAgentRowsOrder
 }
 
 func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string {

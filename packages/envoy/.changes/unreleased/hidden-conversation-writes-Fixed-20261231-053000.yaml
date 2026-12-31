@@ -5,7 +5,9 @@ body: |-
   not exist, and changes nothing. A credential other than the person's own sign-in, such as a personal token
   or the person's agent, gets 403 `SESSION_SCOPE` when it writes the mark of an agent session that it does
   not read, whether or not the session exists. `GET /api/v2/me/threads?state=dismissed&after=` refuses a
-  position that only a dismissal the caller cannot read lies above. While no project is private, every
+  position that only a dismissal the caller cannot read lies above. The open lists of direct conversations
+  (`/me/threads` and `/me/replies` with `state=inbox` and `state=unread`) ask once for each agent, and no
+  longer once for each conversation, whether the caller may read it. While no project is private, every
   answer is as before.
 time: 2026-12-31T05:30:00Z
 custom:
