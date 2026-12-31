@@ -161,6 +161,45 @@ tool_harness_test(
     ],
 )
 
+# The controls for where an UNKNOWN fails and where it prints a notice run in their own target, which
+# keeps each target well inside the small timeout.
+tool_harness_test(
+    name = "bun_action_routing_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.bun_action_routing_test",
+    ],
+    data = [
+        "bun-action-timeout-ast.cjs",
+        "bun-timeout-ast.cjs",
+        "bun_action_routing_test.py",
+        "bun_action_timeouts.py",
+        "bun_timeouts.py",
+        "capture_bun_registrations.py",
+        "capture_bun_registrations_test.py",
+        "graph.py",
+        "registrations.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
+        "//bazel/bun:BUILD.bazel",
+        "//bazel/bun:case-timeout.sh",
+        "//bazel/bun:defs.bzl",
+        "//bazel/bun:registration-mode.sh",
+        "//bazel/bun:registrations.ts",
+        "//bazel/bun:runner.sh",
+        "//bazel/bun:typescript",
+    ],
+    env = {
+        "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)",
+    },
+    tools = [
+        "git",
+        "node",
+    ],
+)
+
 tool_harness_test(
     name = "bun_timeouts_moves_test",
     size = "small",
