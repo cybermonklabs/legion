@@ -318,8 +318,8 @@ func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
 
 func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
+			t.Fatalf("request = %s %s, want GET /api/v2/issues", r.Method, r.URL.Path)
 		}
 		if got := r.URL.Query().Get("project"); got != "LEGION" {
 			t.Fatalf("project query = %q, want LEGION", got)
@@ -328,11 +328,11 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 			t.Fatalf("status query = %q, want no server-side status filter", got)
 		}
 		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 			{"key": "LEGION-1", "title": "Triage", "status": "triage", "rank": "a"},
 			{"key": "LEGION-3", "title": "First todo", "status": "todo", "rank": "b", "labels": []string{"frontend", "Legion"}},
 			{"key": "LEGION-2", "title": "Second todo", "status": "todo", "rank": "c", "parent": "LEGION-1", "labels": []string{}},
-		})
+		}))
 	}))
 	defer server.Close()
 
@@ -358,17 +358,17 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 
 func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
+			t.Fatalf("request = %s %s, want GET /api/v2/issues", r.Method, r.URL.Path)
 		}
 		if got := r.URL.Query(); got.Get("parent") != "LEGION-1" || got.Has("project") {
 			t.Fatalf("query = %q, want parent LEGION-1 and no project", r.URL.RawQuery)
 		}
 		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 			{"key": "LEGION-2", "title": "Own child", "status": "todo", "rank": "a", "parent": "LEGION-1", "labels": []string{"legion"}},
 			{"key": "OTHR-5", "title": "Child of another project", "status": "in_progress", "rank": "b", "parent": "LEGION-1", "last_seq": 7},
-		})
+		}))
 	}))
 	defer server.Close()
 
@@ -384,8 +384,8 @@ func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
 
 func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
+			t.Fatalf("request = %s %s, want GET /api/v2/issues", r.Method, r.URL.Path)
 		}
 		query := r.URL.Query()
 		if got := query.Get("project"); got != "LEGION" {
@@ -398,10 +398,11 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 			t.Fatalf("status query = %q, want [backlog icebox]", got)
 		}
 		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 			{"key": "LEGION-4", "title": "Parked root", "status": "icebox", "rank": "a", "labels": []string{"Legion"}, "primary_artifact_id": "artifact-4", "last_seq": 12},
 			{"key": "LEGION-5", "title": "Parked child", "status": "backlog", "rank": "b", "parent": "LEGION-4", "labels": []string{"legion"}, "primary_artifact_id": ""},
-		})
+			{"key": "LEGION-6", "title": "Parked issue whose label went while the pages were read", "status": "backlog", "rank": "c", "labels": []string{"other"}, "primary_artifact_id": ""},
+		}))
 	}))
 	defer server.Close()
 
@@ -410,7 +411,7 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 		t.Fatalf("read the parked labelled issues: %v", err)
 	}
 	if len(issues) != 2 {
-		t.Fatalf("parked labelled issues = %#v, want the two Dispatch listed", issues)
+		t.Fatalf("parked labelled issues = %#v, want the two listed rows that hold the label", issues)
 	}
 	root, child := issues[0].Issue(), issues[1].Issue()
 	if root.Key != "LEGION-4" || root.Status != "icebox" || root.Parent != nil || !root.HandedOver || root.PrimaryArtifactID != "artifact-4" || root.LastSeq != 12 {
@@ -693,7 +694,7 @@ func TestTheClientNamesItself(t *testing.T) {
 					writeJSON(t, w, map[string]string{"id": "message-5"})
 					return
 				}
-				writeJSON(t, w, []map[string]any{})
+				writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{}))
 			}))
 			defer server.Close()
 
@@ -704,7 +705,7 @@ func TestTheClientNamesItself(t *testing.T) {
 			if err := client.PostComment(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 				t.Fatalf("post comment: %v", err)
 			}
-			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/comments " + tc.want}
+			want := []string{"GET /api/v2/issues " + tc.want, "POST /api/v1/issues/LEGION-5/comments " + tc.want}
 			if !slices.Equal(sent, want) {
 				t.Fatalf("requests = %q, want %q", sent, want)
 			}
@@ -733,7 +734,7 @@ func TestEveryRequestStatesTheContractItsClientWasMadeWith(t *testing.T) {
 	client := New(server.URL, contract, BearerTransport(dispatchToken, nil))
 	ctx := context.Background()
 
-	answers["GET /api/v1/issues"] = "[]"
+	answers["GET /api/v2/issues"] = `{"items":[],"total":0,"limit":250,"offset":0}`
 	if _, err := client.ListIssues(ctx, "LEGION", nil); err != nil {
 		t.Fatalf("list issues: %v", err)
 	}
@@ -741,7 +742,7 @@ func TestEveryRequestStatesTheContractItsClientWasMadeWith(t *testing.T) {
 	if _, found, err := client.IssueEvent(ctx, "ACME-1", 4); err != nil || found {
 		t.Fatalf("IssueEvent(ACME-1, 4) = %t, %v; want a miss", found, err)
 	}
-	want := []string{"GET /api/v1/issues", "GET /api/v2/issues/ACME-1/events"}
+	want := []string{"GET /api/v2/issues", "GET /api/v2/issues/ACME-1/events"}
 	for _, write := range clientWrites() {
 		answers[write.route] = cmp.Or(write.answer, "{}")
 		if err := write.call(ctx, client); err != nil {
@@ -760,11 +761,11 @@ func TestEveryRequestStatesTheContractItsClientWasMadeWith(t *testing.T) {
 func TestListAndDetailCarryTheResolvedRepository(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/issues":
-			writeJSON(t, w, []map[string]any{
+		case r.URL.Path == "/api/v2/issues":
+			writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 				{"key": "LEGION-1", "status": "todo", "rank": "a", "repo": nil, "resolved_repo": "acme/widgets"},
 				{"key": "LEGION-2", "status": "todo", "rank": "b", "repo": nil, "resolved_repo": nil},
-			})
+			}))
 		case r.URL.Path == "/api/v2/issues/LEGION-3" && r.URL.RawQuery == "exclude=artifacts":
 			writeJSON(t, w, map[string]any{"key": "LEGION-3", "status": "todo", "rank": "c", "repo": "acme/gadgets", "resolved_repo": "acme/gadgets"})
 		default:
@@ -818,14 +819,14 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 
 func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects" {
-			t.Errorf("request = %s %s, want GET /api/v1/projects", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects" {
+			t.Errorf("request = %s %s, want GET /api/v2/projects", r.Method, r.URL.Path)
 		}
 		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
-			{"key": "ACME", "name": "Acme", "default_repo": "acme/widgets", "open_asks": 0, "gated_steps": nil, "proven_sessions": false},
+		writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
+			{"key": "ACME", "name": "Acme", "default_repository": "acme/widgets", "open_asks": 0, "gated_steps": nil, "proven_sessions": false},
 			{"key": "BARE", "name": "Bare", "open_asks": 2, "gated_steps": []string{"spec"}, "proven_sessions": true},
-		})
+		}))
 	}))
 	defer server.Close()
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
@@ -1348,12 +1349,12 @@ func TestReadsCarryTheClaimHolder(t *testing.T) {
 	actorless := map[string]any{"actor": map[string]any{"kind": "user"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch row := r.URL.RawQuery == "exclude=artifacts"; {
-		case r.URL.Path == "/api/v1/issues":
-			writeJSON(t, w, []map[string]any{
+		case r.URL.Path == "/api/v2/issues":
+			writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
 				{"key": "LEGION-1", "status": "todo", "rank": "a", "claim": claimed},
 				{"key": "LEGION-2", "status": "todo", "rank": "b", "claim": nil},
 				{"key": "LEGION-3", "status": "todo", "rank": "c", "claim": actorless},
-			})
+			}))
 		case row && r.URL.Path == "/api/v2/issues/LEGION-1":
 			writeJSON(t, w, map[string]any{"key": "LEGION-1", "status": "todo", "rank": "a", "claim": claimed})
 		case row && r.URL.Path == "/api/v2/issues/LEGION-2":

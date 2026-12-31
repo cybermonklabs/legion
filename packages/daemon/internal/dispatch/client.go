@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -121,8 +122,8 @@ func (c *HTTPClient) ListChildren(ctx context.Context, parent string) ([]IssueSu
 }
 
 func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses []string) ([]IssueSummary, error) {
-	var response []issueSummaryResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
+	response, err := c.wholeIssueList(ctx, query)
+	if err != nil {
 		return nil, err
 	}
 
@@ -200,15 +201,11 @@ func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]Issu
 	query.Set("label", LegionLabel)
 	query["status"] = ParkedStatuses
 
-	var response []issueSummaryResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
+	issues, err := c.listIssues(ctx, query, ParkedStatuses)
+	if err != nil {
 		return nil, err
 	}
-	issues := make([]IssueSummary, len(response))
-	for i, issue := range response {
-		issues[i] = issue.summary()
-	}
-	return issues, nil
+	return slices.DeleteFunc(issues, func(issue IssueSummary) bool { return !issue.HandedOver }), nil
 }
 
 // IssueRowPath is the read of an issue without its documents.
@@ -234,11 +231,8 @@ func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool
 }
 
 func (c *HTTPClient) ProjectDefaultRepo(ctx context.Context, project string) (string, error) {
-	var projects []struct {
-		Key         string `json:"key"`
-		DefaultRepo string `json:"default_repo"`
-	}
-	if err := c.request(ctx, http.MethodGet, "/api/v1/projects", nil, &projects); err != nil {
+	projects, err := wholeList(ctx, c, "/api/v2/projects", func(listed projectResponse) string { return listed.Key })
+	if err != nil {
 		return "", err
 	}
 	for _, listed := range projects {
@@ -931,7 +925,7 @@ func documentNotFound(err error) error {
 
 func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 	var caller Caller
-	if err := c.request(ctx, http.MethodGet, "/api/v1/whoami", nil, &caller); err != nil {
+	if err := c.request(ctx, http.MethodGet, "/api/v2/me", nil, &caller); err != nil {
 		return Caller{}, err
 	}
 	return caller, nil
@@ -945,7 +939,7 @@ func (c *HTTPClient) CheckProjectRead(ctx context.Context, project string) error
 	var setting *struct {
 		Project string `json:"project"`
 	}
-	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, path, "", nil, &setting); err != nil {
+	if _, err := c.exchange(ctx, c.readBack, http.MethodGet, path, "", nil, &setting); err != nil {
 		return err
 	}
 	if setting != nil && setting.Project != project {
@@ -959,28 +953,26 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 }
 
 func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) error {
-	return c.requestThrough(ctx, c.httpClient, method, path, key, body, into)
+	_, err := c.exchange(ctx, c.httpClient, method, path, key, body, into)
+	return err
 }
 
-func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any) error {
-	payload, err := c.callWithHeaders(ctx, client, method, path, key, body, into != nil, nil)
-	if err != nil {
-		return err
-	}
-	if into == nil {
-		return nil
+func (c *HTTPClient) exchange(ctx context.Context, client *http.Client, method, path, key string, body, into any) (http.Header, error) {
+	payload, header, err := c.callWithHeaders(ctx, client, method, path, key, body, into != nil, nil)
+	if err != nil || into == nil {
+		return header, err
 	}
 	if err := c.decode(payload, into); err != nil {
 		failure := fmt.Errorf("decode Dispatch %s %s response: %w", method, path, err)
 		if method == http.MethodGet {
-			return failedRead(path, "the response does not match the expected JSON", failure)
+			failure = failedRead(path, "the response does not match the expected JSON", failure)
 		}
-		return failure
+		return nil, failure
 	}
-	return nil
+	return header, nil
 }
 
-func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) (_ []byte, err error) {
+func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) (_ []byte, _ http.Header, err error) {
 	bounded, cancel := c.bounded(ctx, method, path)
 	defer cancel()
 	var unreadBodyStatus int
@@ -1007,32 +999,32 @@ func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, m
 	if body != nil {
 		encoded, err = c.encode(body)
 		if err != nil {
-			return nil, fmt.Errorf("encode Dispatch %s %s: %w", method, path, err)
+			return nil, nil, fmt.Errorf("encode Dispatch %s %s: %w", method, path, err)
 		}
 	}
 	response, err := c.open(bounded, client, method, path, key, encoded, headers)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer response.Body.Close()
 	echoed, replayed := keyedHeaders(response, key)
 	if decoded && response.StatusCode/100 == 2 && (key == "" || echoed) && attachment(response.Header) {
-		return nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)
+		return nil, nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)
 	}
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {
 		unreadBodyStatus = response.StatusCode
-		return nil, c.unreadAnswer(method, path, err)
+		return nil, nil, c.unreadAnswer(method, path, err)
 	}
 	if response.StatusCode/100 != 2 {
 		refusal := dispatchError(response.StatusCode, response.Status, payload)
 		refusal.Echoed, refusal.Replayed = echoed, replayed
-		return nil, refusal
+		return nil, nil, refusal
 	}
 	if key != "" && !echoed {
-		return nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
+		return nil, nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
 	}
-	return payload, nil
+	return payload, response.Header, nil
 }
 
 func (c *HTTPClient) bounded(ctx context.Context, method, path string) (context.Context, context.CancelFunc) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -251,11 +252,11 @@ func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string,
 		}
 		var body any
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues":
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues":
 			if req.URL.Query().Get("project") != r.cfg.Project {
 				t.Errorf("issue listing was not scoped to %s: %s", r.cfg.Project, req.URL)
 			}
-			body = []any{}
+			body = dispatchtest.Page(req.URL.Query(), []any{})
 		case outsideTaskRosterRequest(req, r.cfg.Project):
 			body = map[string]any{"grants": grants}
 		case cutoverSnapshot(req, source):

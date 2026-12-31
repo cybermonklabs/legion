@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -164,7 +165,7 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 	seen := make(chan dispatch.WorkflowSnapshot, 1)
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues":
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues":
 			close(listed)
 			select {
 			case <-releaseList:
@@ -172,7 +173,7 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 				return true
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte("[]"))
+			_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []any{}))
 			return true
 		case cutoverSnapshot(req, issue):
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, 6)
@@ -411,9 +412,9 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	var historyReads atomic.Int64
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && !visible.Load():
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && !visible.Load():
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte("[]"))
+			_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []any{}))
 			select {
 			case initialRoster <- struct{}{}:
 			default:

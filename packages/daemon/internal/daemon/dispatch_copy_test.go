@@ -328,8 +328,8 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		}
 		var body any
 		switch issue := b.issues[key]; {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = b.listing
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+			body = dispatchtest.Page(r.URL.Query(), b.listing)
 		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/events") &&
 			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
 			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})

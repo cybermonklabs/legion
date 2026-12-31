@@ -36,8 +36,8 @@ func listingBoard(t *testing.T, listing []map[string]any) string {
 		key, events := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/issues/"), "/events")
 		var body any
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = listing
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+			body = dispatchtest.Page(r.URL.Query(), listing)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/rank-order"):
 			project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/projects/"), "/rank-order")
 			body = map[string]any{"project": project, "revision": 1, "keys": []string{}}

@@ -1064,7 +1064,7 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
 		approvalRead = "GET /api/v2/artifacts/" + planDoc
 		versionRead  = approvalRead + "/versions/1?include=blocks&task-identities=true"
-		listRead     = "GET /api/v1/issues?project=LEGION"
+		listRead     = "GET /api/v2/issues?continuation=true&limit=250&project=LEGION"
 		marker       = "SYNTHETIC-TEST-CREDENTIAL-ownership-response"
 	)
 	const versionBody = `{"number":1,"markdown":":::plan_task{#default}\nShip the parser.\n:::","blocks":[{"id":"default","type":"plan_task","from":0,"to":43}]}`
@@ -1092,10 +1092,10 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 				case listRead:
 					if row.listStatus == http.StatusOK {
 						if row.issueInList {
-							_, _ = w.Write([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`))
+							_, _ = w.Write(dispatchtest.RawPage([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`)))
 							return
 						}
-						_, _ = w.Write([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`))
+						_, _ = w.Write(dispatchtest.RawPage([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`)))
 						return
 					}
 					w.WriteHeader(row.listStatus)

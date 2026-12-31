@@ -51,7 +51,7 @@ A deployment that sets it also gives the daemon these:
 
 **The boot.**
 The daemon makes its first trade at boot, before it opens its store, for a token of the session `legion-daemon:<PROJECT>` (`tradeBrokerCredential` and `dispatchCredential`, `packages/daemon/internal/daemon/daemon_credentials.go`).
-Then it reads `GET /api/v1/whoami` with that token.
+Then it reads `GET /api/v2/me` with that token.
 After checking the identity in that answer, the daemon checks project access with `GET /api/v2/projects/{key}/legion/daemon`.
 Dispatch must return JSON `null` if the project has no daemon setting, or a daemon setting that names the requested project.
 It waits out a broker or a Dispatch that does not answer, and no boot budget bounds that wait.
@@ -70,10 +70,10 @@ The boot refuses, in words that name the cause:
 - a trade the broker refuses for good (`cipherclient.RefusedError.Permanent`), in the broker's words.
   The boot logs any other failed trade and tries it again, after a broker's `503` with `Retry-After` no sooner than that wait;
 
-- a `whoami` answer whose session is not `legion-daemon:<PROJECT>`, whose project is not the daemon's, or whose owner is `null`.
+- an answer of `GET /api/v2/me` whose `session` is not `legion-daemon:<PROJECT>`, whose `project` is not the daemon's, or whose `person` is `null`.
   The session refusal names the `403 ACTOR_SESSION_MISMATCH` that Dispatch would answer every write of the daemon's with.
   The project refusal says that the token's project is not the daemon's, which is a fault of the exchange entry.
-  The owner refusal says that an exchange entry that names a project names the person it acts for.
+  The person refusal says that an exchange entry that names a project names the person it acts for.
   Each refusal says to fix the daemon's `BROKER_EXCHANGE_ACCOUNTS` entry.
 
 - a `404 PROJECT_NOT_FOUND` on the project read.

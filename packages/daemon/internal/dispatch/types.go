@@ -705,7 +705,7 @@ func artifactNotFound(refusal *Error) bool {
 type Caller struct {
 	Session *string `json:"session"`
 	Project *string `json:"project"`
-	Owner   *string `json:"owner"`
+	Person  *string `json:"person"`
 }
 
 type Error struct {
