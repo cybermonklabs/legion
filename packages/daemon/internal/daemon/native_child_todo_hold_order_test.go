@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -343,19 +344,40 @@ func TestASlottedChildReentersOnItsOwnTodoWhileWaitingOnALink(t *testing.T) {
 	link["blocked_by"], link["changed"] = []string{blocker}, []string{"blocked_by"}
 	todo := fields()
 	todo["blocked_by"] = []string{blocker}
-	log := []json.RawMessage{
+	throughLink := []json.RawMessage{
 		nativeStatusMove(writeChild, 6, person, "in_progress", fields()),
 		nativeStatusMove(writeChild, 7, person, "in_progress", link),
 		issueEvent(writeChild, 8, "issue.role_holders_changed", daemon, map[string]any{"holders": []any{}}),
-		nativeStatusMove(writeChild, 9, person, "todo", todo),
 	}
-	for _, readFirst := range []bool{true, false} {
-		name := "todo event first"
-		if readFirst {
-			name = "listing first"
-		}
-		t.Run(name, func(t *testing.T) {
+	const session = "ses-child-architect"
+	for _, tc := range []struct {
+		name      string
+		readFirst bool
+		session   bool
+		labelStop bool
+	}{
+		{name: "listing first", readFirst: true},
+		{name: "todo event first"},
+		{name: "session todo listing first", session: true, readFirst: true},
+		{name: "session todo event first", session: true},
+		{name: "listing after the child's own stop", labelStop: true, readFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			actor := person
+			if tc.session {
+				actor = dispatch.Actor{Kind: "session", ID: session}
+			}
+			log := append(append([]json.RawMessage{}, throughLink...), nativeStatusMove(writeChild, 9, actor, "todo", todo))
+			var revision int64 = 9
+			if tc.labelStop {
+				removed, added := fields(), fields()
+				removed["labels"], removed["changed"], removed["legion_label_change"] = []string{}, []string{"labels"}, "removed"
+				added["changed"], added["legion_label_change"] = []string{"labels"}, "added"
+				log = append(log, nativeStatusMove(writeChild, 10, person, "todo", removed),
+					nativeStatusMove(writeChild, 11, person, "todo", added))
+				revision = 11
+			}
 			slot := record.Slot{Issue: writeChild, Index: 1, AdmittedAt: catchUpClock()}
 			r := newHeldChildRig(t, log, 6, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 				if _, err := tx.Exec(ctx, `update issues set phase = 'admitted', issue_state = 'admitted',
@@ -364,6 +386,13 @@ func TestASlottedChildReentersOnItsOwnTodoWhileWaitingOnALink(t *testing.T) {
 				}
 				return records.PutSlot(ctx, tx, slot)
 			})
+			if tc.session {
+				token, err := claim.NewToken("capture", writeChild, claim.RoleArchitect)
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedSessionClaim(t, r.w.pool, string(token), "capture", writeRoot, writeChild, session)
+			}
 			r.snaps.snapshot.Parent, r.snaps.snapshot.Labeled = nil, true
 			r.snaps.snapshot.Admission.BlockedBy = []string{blocker}
 			r.w.admission.UseTaskAdmission(func(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -375,15 +404,20 @@ func TestASlottedChildReentersOnItsOwnTodoWhileWaitingOnALink(t *testing.T) {
 			}, func(string) {})
 			listed := func() {
 				t.Helper()
-				r.snaps.at("todo", 9)
+				r.snaps.at("todo", revision)
 				summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo",
-					Rank: "B", Parent: new(writeRoot), HandedOver: true, BlockedBy: []string{blocker}, LastSeq: 9}
+					Rank: "B", Parent: new(writeRoot), HandedOver: true, BlockedBy: []string{blocker}, LastSeq: revision}
 				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
 					t.Fatalf("list the slotted child at its todo: %v", err)
 				}
 				if _, err := r.w.applyOwedAdmissionPass(t.Context(), "slotted-child-todo-listing", intake.OwedPass{Since: time.Now()}); err != nil {
 					t.Fatalf("apply the retained listing at its todo: %v", err)
 				}
+				testwait.Eventually(t, "the issue worker applies events the listing handed it", func() bool {
+					r.queue.mu.Lock()
+					defer r.queue.mu.Unlock()
+					return len(r.queue.issues) == 0
+				})
 			}
 			r.snaps.at("in_progress", 7)
 			if err := r.queue.reconcile(t.Context(), intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1007, Revision: 7}); err != nil {
@@ -399,25 +433,47 @@ func TestASlottedChildReentersOnItsOwnTodoWhileWaitingOnALink(t *testing.T) {
 				t.Fatalf("child before processing todo: status=%s dispatch=%s cursor=%d generation=%d tree=%s stop=%q/%d",
 					before.Status, before.DispatchStatus, before.LastDispatchSeq, before.Generation, before.Tree, before.StoppedBy, before.StopSeq)
 			}
-			if readFirst {
+			deliver := func() {
+				t.Helper()
+				if err := r.queue.reconcile(t.Context(), nativeLifecycleHint(writeChild, 9)); err != nil {
+					t.Fatalf("apply the stored todo: %v", err)
+				}
+			}
+			check := func(when string) {
+				t.Helper()
+				after := readIssue(t, r.w.pool, writeChild)
+				switch {
+				case tc.labelStop:
+					if after.StoppedBy != writeChild || after.StopSeq != 10 || after.Generation != 2 {
+						t.Fatalf("%s, after label removal at 10: cursor=%d generation=%d stop=%q/%d; want generation 2 held by its own stop at 10",
+							when, after.LastDispatchSeq, after.Generation, after.StoppedBy, after.StopSeq)
+					}
+				case tc.session:
+					if after.Generation != 1 || after.ReadmittedSeq != 0 || after.Status != "in_progress" || after.Tree != writeRoot {
+						t.Fatalf("%s, after a session's todo: cursor=%d generation=%d readmitted=%d status=%s tree=%s; want to keep the first run",
+							when, after.LastDispatchSeq, after.Generation, after.ReadmittedSeq, after.Status, after.Tree)
+					}
+				default:
+					if after.Generation != 2 || after.ReadmittedSeq != 9 || after.Tree != writeRoot || after.Status != "todo" ||
+						after.StoppedBy != "" || after.StopSeq != 0 {
+						t.Fatalf("%s, child after todo: status=%s dispatch=%s cursor=%d todo=%d generation=%d readmitted=%d tree=%s stop=%q/%d; want generation 2 in the parent tree at todo 9 with no hold",
+							when, after.Status, after.DispatchStatus, after.LastDispatchSeq, after.TodoMoveSeq, after.Generation,
+							after.ReadmittedSeq, after.Tree, after.StoppedBy, after.StopSeq)
+					}
+				}
+			}
+			if tc.readFirst {
 				listed()
-				afterListing := readIssue(t, r.w.pool, writeChild)
-				t.Logf("child after listing and before todo event: status=%s dispatch=%s cursor=%d todo=%d generation=%d tree=%s stop=%q/%d",
-					afterListing.Status, afterListing.DispatchStatus, afterListing.LastDispatchSeq, afterListing.TodoMoveSeq,
-					afterListing.Generation, afterListing.Tree, afterListing.StoppedBy, afterListing.StopSeq)
-			}
-			if err := r.queue.reconcile(t.Context(), nativeLifecycleHint(writeChild, 9)); err != nil {
-				t.Fatalf("apply the person's todo: %v", err)
-			}
-			if !readFirst {
+				check("after the listing")
+				deliver()
+			} else {
+				deliver()
+				check("after the event")
 				listed()
 			}
-			after := readIssue(t, r.w.pool, writeChild)
-			if after.Generation != 2 || after.ReadmittedSeq != 9 || after.Tree != writeRoot || after.Status != "todo" ||
-				after.StoppedBy != "" || after.StopSeq != 0 {
-				t.Fatalf("child after todo: status=%s dispatch=%s cursor=%d todo=%d generation=%d readmitted=%d tree=%s stop=%q/%d; want generation 2 in the parent tree at todo 9 with no hold",
-					after.Status, after.DispatchStatus, after.LastDispatchSeq, after.TodoMoveSeq, after.Generation,
-					after.ReadmittedSeq, after.Tree, after.StoppedBy, after.StopSeq)
+			check("after both inputs")
+			if tc.labelStop {
+				return
 			}
 			seedCatchUp(t, r.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 				slots, err := records.Slots(ctx, tx)
@@ -464,7 +520,9 @@ func TestAnEligibilityNoticeClearsASlottedRootsKeptBlocker(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.taskIssues, w.life = queue, t.Context()
-	w.admission.UseTaskAdmission(plans.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseTaskAdmission(func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+		return dispatch.WorkflowSnapshot{}, &dispatch.TransientError{Err: context.DeadlineExceeded}
+	}, w.wakeIssueReconcile)
 	if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: writeRoot, Kind: "issue.eligibility_changed", Event: 1002, Revision: 2}); err != nil {
 		t.Fatalf("apply the eligibility notice of %s: %v", writeRoot, err)
 	}
@@ -472,5 +530,55 @@ func TestAnEligibilityNoticeClearsASlottedRootsKeptBlocker(t *testing.T) {
 	got, kept := keptBlockers(t, w.pool, "CAPTURE")[writeRoot]
 	if !kept || got.Revision != 2 || len(got.Keys) != 0 || len(got.ClosedWithoutDelivery) != 0 {
 		t.Fatalf("kept Dispatch blockers of %s after its eligibility notice = %+v, present=%t; want a kept empty answer at revision 2", writeRoot, got, kept)
+	}
+}
+
+func TestAStoppedRootTakesItsTodoBeforeAListingPassesIt(t *testing.T) {
+	t.Parallel()
+	const root, blocker = nativeReadmitKey, "LEGION-209"
+	log := []json.RawMessage{
+		nativeStatusMove(root, 2, nativeReadmitPerson, "backlog", nil),
+		nativeStatusMove(root, 3, nativeReadmitPerson, "todo", map[string]any{"blocked_by": []string{blocker}}),
+		issueEvent(root, 5, "issue.role_holders_changed", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(root)},
+			map[string]any{"holders": []any{}}),
+	}
+	r := newNativeReadmitRig(t, log, nil)
+	seedCatchUp(t, r.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if _, err := tx.Exec(ctx, `update issues set status = 'backlog', dispatch_status = 'backlog', last_dispatch_seq = 2
+			where key = $1`, root); err != nil {
+			return err
+		}
+		if _, err := records.MarkStopped(ctx, tx, []string{root}, root); err != nil {
+			return err
+		}
+		_, err := records.HoldStopSeq(ctx, tx, root, root, 2)
+		return err
+	})
+	r.w.dispatch = heldChildLog{r.client}
+	r.client.issues = map[string]dispatch.Issue{
+		root: {Key: root, Project: "LEGION", Status: "todo", HandedOver: true, LastSeq: 5, BlockedBy: []string{blocker}},
+	}
+	shown := &heldChildSnapshots{snapshot: dispatch.WorkflowSnapshot{
+		Issue: root, Project: "LEGION", Open: true, Status: "todo", Labeled: true, Revision: 5,
+		Admission: dispatch.WorkflowAdmission{BlockedBy: []string{blocker}},
+	}}
+	r.queue.client = shown
+	r.w.admission.UseTaskAdmission(shown.WorkflowSnapshot, r.w.wakeIssueReconcile)
+	ready := make(chan struct{})
+	r.queue.ready = ready
+	r.list()
+	if got := r.issue(); got.LastDispatchSeq != 2 || got.Generation != 1 || got.StoppedBy != root {
+		t.Fatalf("the listing passed the stopped root's unprocessed todo: cursor=%d generation=%d stop=%q; want the stop at 2 until the worker takes todo 3",
+			got.LastDispatchSeq, got.Generation, got.StoppedBy)
+	}
+	close(ready)
+	testwait.Eventually(t, "the issue worker applies the root's todo", func() bool {
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return len(r.queue.issues) == 0
+	})
+	if got := r.issue(); got.Generation != 2 || got.ReadmittedSeq != 3 || got.StoppedBy != "" {
+		t.Fatalf("the root after replaying its todo: generation=%d readmitted=%d stop=%q; want generation 2 at todo 3 without a stop",
+			got.Generation, got.ReadmittedSeq, got.StoppedBy)
 	}
 }

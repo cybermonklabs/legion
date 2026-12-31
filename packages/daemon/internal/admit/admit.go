@@ -2390,8 +2390,21 @@ func (a *operation) observePendingRank(ctx context.Context, tx pgx.Tx) error {
 	return a.observeRankFact(ctx, tx, fact)
 }
 
-func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
+// KeepTaskAdmissionBlockers stores the answer the issue worker already read for an eligibility notice.
+// The caller holds the admission lock, as a pass that reads its own answers does.
+func (a *Admission) KeepTaskAdmissionBlockers(ctx context.Context, tx pgx.Tx, snapshot dispatch.WorkflowSnapshot) error {
+	return a.storeVisibleBlockers(ctx, tx, map[string]taskAdmissionRead{
+		snapshot.Issue: {revision: snapshot.Revision, facts: snapshot.Admission,
+			visibleBlockers: snapshot.Admission.BlockedBy, positionalPlan: snapshot.PositionalPlan()},
+	})
+}
+
+func (a *Admission) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
 	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	return a.storeVisibleBlockers(ctx, tx, readings)
+}
+
+func (a *Admission) storeVisibleBlockers(ctx context.Context, tx pgx.Tx, readings map[string]taskAdmissionRead) error {
 	if len(readings) == 0 {
 		return nil
 	}
