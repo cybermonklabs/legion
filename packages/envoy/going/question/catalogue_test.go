@@ -3,6 +3,7 @@ package question
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -172,8 +173,8 @@ func TestACatalogueListThatLosesAMemberAndGainsOneBetweenTwoPagesIsReadAgain(t *
 		t.Errorf("the answer holds the member m-a, who left, or says the list is not whole:\n%.2000s", facts)
 	}
 	var made []string
-	for _, path := range run.steps {
-		if strings.HasPrefix(path, "/api/v2/projects/FERRY/members") {
+	for _, step := range slices.Sorted(maps.Keys(run.steps)) {
+		if path := run.steps[step]; strings.HasPrefix(path, "/api/v2/projects/FERRY/members") {
 			made = append(made, path)
 		}
 	}
