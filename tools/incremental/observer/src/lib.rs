@@ -161,7 +161,8 @@ pub struct Settings {
     pub mark: Option<PathBuf>,
     /// How to watch.
     pub way: Way,
-    /// How many threads serve the stops.
+    /// How many threads serve the stops at most. There are two until more calls come at once than these can serve, and never
+    /// more than this process may use processors.
     pub threads: usize,
     /// A file with the digests of files whose stamp has not moved, from an earlier run.
     pub cache: Option<PathBuf>,
@@ -185,7 +186,7 @@ impl Default for Settings {
             accepted: Vec::new(),
             mark: None,
             way: Way::Either,
-            threads: 2,
+            threads: 8,
             cache: None,
             known: Arc::default(),
             blind: Vec::new(),

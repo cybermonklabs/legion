@@ -27,7 +27,7 @@ options of run:
   --mark <dir>       where the work says that a unit begins and ends
   --unit <name>      write the record of this unit, and not of the whole process
   --by notify|trace|none   how to watch
-  --threads <n>      how many threads serve the stops
+  --threads <n>      how many threads serve the stops at most
   --cache <file>     the digests of files whose stamp has not moved
 
 Exit status of check: 0 nothing changed. 10 something did. 11 the record is incomplete. 65 the record could not be read.";

@@ -8,8 +8,8 @@ use crate::world::{Call, World};
 use libc::*;
 use std::io::Error;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -66,12 +66,100 @@ pub fn works() -> bool {
         && child::can_listen()
 }
 
+/// What the threads that serve wait for. None in it where the work did not start.
+type Begin = Arc<OnceLock<Option<Shared>>>;
+
 /// The threads that serve the stops of one process and of all that it starts.
 pub struct Watching {
     pub keeper: Keeper,
-    /// None in it where the work did not start.
-    shared: Arc<OnceLock<Option<Shared>>>,
-    threads: Vec<(i32, JoinHandle<()>)>,
+    shared: Begin,
+    threads: Arc<Threads>,
+}
+
+/// One of them at a time waits for the next call, and the others sleep: the kernel wakes all that wait there for each call, and with 16
+/// of them it did little else. Whoever gets a call wakes the next one before it serves that, since a look can take until another call of
+/// the work is made. Where all serve another one comes, so work that asks one call at a time has [`FIRST`] of them.
+struct Threads {
+    /// Each with its number, once it runs.
+    all: Mutex<Vec<(Arc<AtomicI32>, JoinHandle<()>)>>,
+    turn: Mutex<Turn>,
+    is_free: Condvar,
+    most: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Turn {
+    /// Somebody waits for the next call.
+    is_taken: bool,
+    /// How many sleep until they are to do that.
+    asleep: usize,
+    is_over: bool,
+}
+
+const FIRST: usize = 2;
+
+impl Threads {
+    fn turn(&self) -> MutexGuard<'_, Turn> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// This thread is the next one that waits for a call. Not where the watch is over.
+    fn takes_turn(&self) -> bool {
+        let mut turn = self.turn();
+        turn.asleep += 1;
+        turn = self
+            .is_free
+            .wait_while(turn, |turn| turn.is_taken && !turn.is_over)
+            .unwrap_or_else(PoisonError::into_inner);
+        turn.asleep -= 1;
+        turn.is_taken = true;
+        !turn.is_over
+    }
+
+    /// It does not wait any more.
+    fn gives_turn(&self) {
+        let mut turn = self.turn();
+        turn.is_taken = false;
+        let has_next = turn.asleep > 0;
+        drop(turn);
+        if has_next {
+            self.is_free.notify_one();
+        }
+    }
+
+    /// Nobody waits any more, and nobody comes.
+    fn ends(&self) {
+        self.turn().is_over = true;
+        self.is_free.notify_all();
+    }
+
+    /// Adds one where so many that serve a call are all. Where the system gives no more threads, that is an error, and those that are
+    /// there go on.
+    fn add(self: &Arc<Self>, begin: &Begin, served: usize) -> std::io::Result<()> {
+        // One is added at a time.
+        let Ok(mut all) = self.all.try_lock() else { return Ok(()) };
+        if served < all.len() {
+            return Ok(());
+        }
+        if all.len() == FIRST && self.most.load(Relaxed) > FIRST {
+            // What this process may use of them, by its cgroup too. That takes some looks, so only who needs it asks.
+            let processors = std::thread::available_parallelism().map_or(1, usize::from);
+            self.most.fetch_min(processors.max(FIRST), Relaxed);
+        }
+        if all.len() >= self.most.load(Relaxed) || self.turn().is_over {
+            return Ok(());
+        }
+        let (threads, shared, tid) = (self.clone(), begin.clone(), Arc::new(AtomicI32::new(0)));
+        let own = tid.clone();
+        let thread = std::thread::Builder::new().spawn(move || {
+            own.store(unsafe { gettid() }, SeqCst);
+            if let Some(serving) = shared.wait() {
+                serving.serve(&threads, &shared);
+            }
+        })?;
+        all.push((tid, thread));
+        Ok(())
+    }
 }
 
 struct Shared {
@@ -115,9 +203,10 @@ impl HandOver {
         }
     }
 
-    /// A thread that serves took a call.
-    fn takes(&self) {
-        let is_beside = self.served.fetch_add(1, Relaxed) > 0;
+    /// A thread that serves took a call. Gives how many are served now.
+    fn takes(&self) -> u32 {
+        let others = self.served.fetch_add(1, Relaxed);
+        let is_beside = others > 0;
         // Two can write this at the same moment, and then one call does not count.
         let old = self.beside.load(Relaxed);
         let beside = old - old / 32 + if is_beside { ALL / 32 } else { 0 };
@@ -126,6 +215,7 @@ impl HandOver {
         if is_on != (beside < if is_on { ALL / 4 } else { ALL / 8 }) {
             self.change(!is_on);
         }
+        others + 1
     }
 
     /// It is about to answer it. After the answer the same thread of the work could make its next call at once.
@@ -142,15 +232,20 @@ fn is_over(listener: i32, within: Duration) -> bool {
 }
 
 impl Shared {
-    fn serve(&self) {
-        while !self.done.load(Relaxed) {
+    fn serve(&self, threads: &Arc<Threads>, begin: &Begin) {
+        while threads.takes_turn() {
             let mut call: Notif = unsafe { std::mem::zeroed() };
             crate::span::waits();
-            if unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0 {
-                self.hand_over.takes();
+            let failed = (unsafe { ioctl(self.listener, RECV as _, &raw mut call) } != 0).then(Error::last_os_error);
+            threads.gives_turn();
+            if failed.is_none() {
+                let served = self.hand_over.takes();
+                let _ = threads.add(begin, served as usize);
                 self.answer(&call);
-            } else if Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(self.listener, Duration::ZERO) {
-                return; // Since Linux 6.11 each try fails so from now on.
+            } else if failed.and_then(|error| error.raw_os_error()) == Some(ENOENT)
+                && is_over(self.listener, Duration::ZERO)
+            {
+                return threads.ends(); // Since Linux 6.11 each try fails so from now on.
             }
             // Else EINTR, which is the end or nothing, or ENOENT for a call that a signal ended. The kernel makes that one again
             // ([`crate::guard`]).
@@ -246,19 +341,14 @@ impl Watching {
     /// takes time may come in between.
     ///
     /// Where the system gives no more threads, those that are there already end with what this began.
-    pub fn new(threads: usize) -> std::io::Result<Self> {
+    pub fn new(most: usize) -> std::io::Result<Self> {
         guard::can_wake();
-        let mut watching = Self { keeper: Keeper::new()?, shared: Arc::default(), threads: Vec::new() };
-        for _ in 0..threads.max(1) {
-            let shared = watching.shared.clone();
-            let (say, said) = std::sync::mpsc::channel();
-            let thread = std::thread::Builder::new().spawn(move || {
-                let _ = say.send(unsafe { gettid() });
-                if let Some(shared) = shared.wait() {
-                    shared.serve();
-                }
-            })?;
-            watching.threads.push((said.recv().unwrap_or(0), thread));
+        let most = most.max(1);
+        let threads =
+            Threads { all: Mutex::default(), turn: Mutex::default(), is_free: Condvar::new(), most: most.into() };
+        let watching = Self { keeper: Keeper::new()?, shared: Arc::default(), threads: Arc::new(threads) };
+        for number in 0..FIRST.min(most) {
+            watching.threads.add(&watching.shared, number)?;
         }
         Ok(watching)
     }
@@ -307,10 +397,15 @@ impl Drop for Watching {
         if let Some(shared) = self.shared.get_or_init(|| None) {
             shared.done.store(true, SeqCst);
         }
-        while !self.threads.iter().all(|(_, thread)| thread.is_finished()) {
-            for (tid, thread) in &self.threads {
-                if !thread.is_finished() {
-                    unsafe { syscall(SYS_tgkill, getpid(), *tid, wake()) };
+        self.threads.ends();
+        // Whoever adds one has this lock, and from now on nobody adds one.
+        let all = std::mem::take(&mut *self.threads.all.lock().unwrap_or_else(PoisonError::into_inner));
+        while !all.iter().all(|(_, thread)| thread.is_finished()) {
+            for (tid, thread) in &all {
+                // One that does not run yet sees that it is over before it waits for a call.
+                let tid = tid.load(SeqCst);
+                if tid != 0 && !thread.is_finished() {
+                    unsafe { syscall(SYS_tgkill, getpid(), tid, wake()) };
                 }
             }
             std::thread::sleep(Duration::from_micros(200));
@@ -323,7 +418,7 @@ mod tests {
     use super::*;
     use crate::{Settings, Way};
     use std::io::{BufRead, Write};
-    use std::sync::atomic::{AtomicI32, AtomicU64};
+    use std::sync::atomic::AtomicU64;
 
     /// The process of which the recorder fails at a call of `chdir`.
     static FAILS: AtomicI32 = AtomicI32::new(0);
@@ -331,6 +426,10 @@ mod tests {
     static LATE: AtomicI32 = AtomicI32::new(0);
     static LATE_FOR: AtomicU64 = AtomicU64::new(0);
     static WAS_LATE: AtomicI32 = AtomicI32::new(0);
+    /// The process of which those that it starts have their calls of `chdir` served only once so many are at it, how many, and how many are.
+    static MEETS: AtomicI32 = AtomicI32::new(0);
+    static MEETS_AT: AtomicU32 = AtomicU32::new(0);
+    static MET: AtomicU32 = AtomicU32::new(0);
 
     thread_local! {
         static IS_LATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -349,6 +448,51 @@ mod tests {
         IS_LATE.set(late != 0 && c_long::from(call.nr) == SYS_rmdir && mem::status(tid, "PPid") == Some(late));
         let is_it = c_long::from(call.nr) == SYS_chdir && call.pid.cast_signed() == FAILS.load(SeqCst);
         assert!(!is_it, "planted");
+        let meets = MEETS.load(SeqCst);
+        if meets != 0 && c_long::from(call.nr) == SYS_chdir && mem::status(tid, "PPid") == Some(meets) {
+            MET.fetch_add(1, SeqCst);
+            let by = Instant::now() + Duration::from_secs(10);
+            while MET.load(SeqCst) < MEETS_AT.load(SeqCst) && Instant::now() < by {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    /// Each call here is served only once as many are at it as threads may serve. With fewer threads that would never be.
+    #[test]
+    fn more_threads_serve_only_where_more_calls_come_at_once() {
+        if !works() {
+            return;
+        }
+        let root = std::env::temp_dir();
+        let settings = Settings { root: root.clone(), way: Way::Notify, threads: 5, ..Settings::default() };
+        // How many threads serve once that is done, and how long it took.
+        let after = |line: &str, meets: u32| {
+            let line = format!("read x; {line}; echo on; read x");
+            let line = ["/bin/sh", "-c", &line].map(Into::into);
+            let mut watched = crate::start(&line, &root, &[], &settings, true).unwrap();
+            let (mut to, from) = watched.pipes().unwrap();
+            MET.store(0, SeqCst);
+            MEETS_AT.store(meets, SeqCst);
+            MEETS.store(watched.pid(), SeqCst);
+            let began = Instant::now();
+            to.write_all(b"\n").unwrap();
+            std::io::BufReader::new(from).read_line(&mut String::new()).unwrap();
+            let (took, number) =
+                (began.elapsed(), watched.watching.as_ref().unwrap().threads.all.lock().unwrap().len());
+            to.write_all(b"\n").unwrap();
+            assert_eq!(watched.wait().unwrap(), 0);
+            (number, took)
+        };
+        assert_eq!(
+            after("for x in 1 2 3 4 5 6 7 8 9; do [ -e /tmp ]; (cd /; exit); done", 1).0,
+            2,
+            "one call at a time"
+        );
+        let most = std::thread::available_parallelism().map_or(1, usize::from).clamp(2, 5);
+        let (number, took) = after("for x in 1 2 3 4 5 6 7 8 9; do (cd /; exit) & done; wait", most as u32);
+        assert!(took < Duration::from_secs(9), "{number} threads never served {most} calls at once");
+        assert_eq!(number, most);
     }
 
     /// Only one thread serves here, and it has to be there for the calls after that one too.
