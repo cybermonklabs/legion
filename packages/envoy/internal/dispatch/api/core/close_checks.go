@@ -280,7 +280,7 @@ func (s *Server) readCloseChecksUnderSchema(
 	if err != nil || read == nil || read.basisRefused || read.inputs.artifact == "" {
 		return read, err
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	if projection == nil {
 		if approved := read.inputs.approvedVersion; approved != 0 {
 			projection = &IssueStateVerification{Artifact: read.inputs.artifact, Approved: approved}

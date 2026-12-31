@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,12 +17,12 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// importFirstKey marks a context whose list read holds its ask statement until the importer holds
-// its connection (WithImportFirst).
+// importFirstKey marks a context whose list read holds its ask statement until the importer's
+// transaction stands (WithImportFirst).
 type importFirstKey struct{}
 
 // WithImportFirst is ctx for a test that pins the statements of the list's import shape: Read
-// holds its ask statement until the importer holds its connection, so the importer always imports
+// holds its ask statement until the importer's transaction stands, so the importer always imports
 // the snapshot and reads the thread statement, which no race between the halves decides. Without
 // it, the ask half reads the thread statement itself where its own statement ends first (Read).
 // Only tests set it: on a pool whose every connection a read already holds, the ask half would
@@ -39,8 +38,8 @@ func importsFirst(ctx context.Context) bool {
 
 // Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
 // read one snapshot: the ask half's repeatable-read transaction exports its snapshot, and the
-// thread half runs on a second connection that imports it, or, where that connection is not yet
-// held when the ask statement ends, on the exporter's own transaction; Read refuses an answer
+// thread half runs on a second connection whose transaction begins with it, or, where that one does
+// not stand yet when the ask statement ends, on the exporter's own transaction; Read refuses an answer
 // whose halves report two snapshots. A read that counts runs its halves side by side on the pool
 // with no transaction (readCounts). A read at the cut ctx carries is the ask half alone, one
 // statement on the pool: it answers the asks open at the cut and no thread and no agent
@@ -74,8 +73,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
-	snapshotOptions := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-	exporter, err := pool.BeginTx(exportCtx, snapshotOptions)
+	exporter, err := pool.Snapshot(exportCtx)
 	if err != nil {
 		return Page{}, fmt.Errorf("read the inbox: %w", err)
 	}
@@ -84,60 +82,48 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if err := exporter.QueryRow(exportCtx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
 		return Page{}, fmt.Errorf("export the inbox read's snapshot: %w", err)
 	}
-	if !snapshotID.MatchString(snapshot) {
-		return Page{}, fmt.Errorf("export the inbox read's snapshot: %q is no snapshot id", snapshot)
-	}
 	var askPage, threadPage Page
-	// The importer may import the snapshot only while the exporter's transaction is open. The ask
-	// half waits for the import where the importer already holds its connection; where it holds
-	// none yet, the ask half reads the thread half itself on the exporter's transaction, the same
-	// snapshot, since waiting for a connection while it holds one could take every connection.
+	// The importer can begin with the snapshot only while the exporter's transaction is open. Where it
+	// has not begun when the ask half ends, the ask half drops it and reads the thread half itself on
+	// the exporter's transaction, the same snapshot, since waiting for a connection while it holds one
+	// could take every connection.
 	const (
 		importPending int32 = iota
-		importHeld
+		importSettled
 		importDropped
 	)
 	var importState atomic.Int32
-	imported := make(chan struct{})
-	// held closes once the importer holds its connection or gives up; only a read under
+	// settled closes once the importer's transaction stands or it gives up; only a read under
 	// WithImportFirst waits for it.
-	held := make(chan struct{})
-	var heldOnce sync.Once
-	markHeld := func() { heldOnce.Do(func() { close(held) }) }
+	settled := make(chan struct{})
 	importerCtx, dropImporter := context.WithCancel(ctx)
 	defer dropImporter()
 	err = beside(importerCtx, func(ctx context.Context) error {
-		var signal sync.Once
-		done := func() { signal.Do(func() { close(imported) }) }
-		defer done()
-		defer markHeld()
+		var once sync.Once
+		settle := func() { once.Do(func() { close(settled) }) }
+		defer settle()
 		importCtx, err := poolguard.ForConcurrentRead(ctx)
 		if err != nil {
 			return err
 		}
-		importer, err := pool.BeginTx(importCtx, snapshotOptions)
-		if !importState.CompareAndSwap(importPending, importHeld) {
+		importer, err := pool.ImportSnapshot(importCtx, snapshot)
+		if !importState.CompareAndSwap(importPending, importSettled) {
 			if err == nil {
 				endReadOnly(importCtx, importer)
 			}
 			return nil
 		}
-		markHeld()
-		if err != nil {
-			return fmt.Errorf("read the inbox: %w", err)
-		}
-		defer endReadOnly(importCtx, importer)
-		_, err = importer.Exec(importCtx, `set transaction snapshot `+store.QuoteLiteral(snapshot))
-		done()
+		settle()
 		if err != nil {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)
 		}
+		defer endReadOnly(importCtx, importer)
 		threadPage, err = readHalf(importCtx, importer, threads)
 		return err
 	}, func(context.Context) error {
 		var err error
 		if importsFirst(ctx) {
-			<-held
+			<-settled
 		}
 		askPage, err = readHalf(exportCtx, exporter, asks)
 		if importState.CompareAndSwap(importPending, importDropped) {
@@ -145,8 +131,6 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			if err == nil {
 				threadPage, err = readHalf(exportCtx, exporter, threads)
 			}
-		} else {
-			<-imported
 		}
 		endReadOnly(exportCtx, exporter)
 		return err
@@ -215,10 +199,6 @@ func beside(ctx context.Context, aside, here func(context.Context) error) error 
 	}
 	return hereErr
 }
-
-// snapshotID is what pg_export_snapshot answers, which Read writes into the importer's SET
-// TRANSACTION SNAPSHOT: that statement takes no parameter.
-var snapshotID = regexp.MustCompile(`^[0-9A-F]+-[0-9A-F]+-[0-9]+$`)
 
 // readHalf runs one half's statement on q and reads its one row.
 func readHalf(ctx context.Context, q store.Queryer, built statement) (Page, error) {
