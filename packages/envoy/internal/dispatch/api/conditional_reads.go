@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -33,19 +32,11 @@ type taggingWriter struct {
 	held    *bytes.Buffer
 }
 
-var heldAnswers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
-
 const heldAnswerPoolBytes = 1 << 20
-
-func holdAnswer() *bytes.Buffer {
-	held := heldAnswers.Get().(*bytes.Buffer)
-	held.Reset()
-	return held
-}
 
 func releaseAnswer(held *bytes.Buffer) {
 	if held.Cap() <= heldAnswerPoolBytes {
-		heldAnswers.Put(held)
+		core.HeldAnswers.Put(held)
 	}
 }
 
@@ -65,7 +56,7 @@ func (w *taggingWriter) decide(status int) bool {
 	}
 	w.holding = status == http.StatusOK && answersJSON(header)
 	if w.holding {
-		w.held = holdAnswer()
+		w.held = core.HoldAnswer()
 	}
 	return w.holding
 }

@@ -1,19 +1,18 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
+
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,25 +25,25 @@ func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) ht
 			return
 		}
 		r = core.RequestWithViewer(r, caller)
-		answer := &originWriter{ResponseWriter: w, ctx: r.Context(), stored: stored, byBlock: route.Read.HidesOriginsByBlock}
+		answer := &core.OriginWriter{ResponseWriter: w, Ctx: r.Context(), Stored: stored, ByBlock: route.Read.HidesOriginsByBlock}
 		next(answer, r)
-		if answer.held != nil {
+		if answer.Held != nil {
 			s.writeWithoutHiddenOrigins(answer, r)
-			releaseAnswer(answer.held)
+			releaseAnswer(answer.Held)
 		}
 	}
 }
 
-func (s *server) writeWithoutHiddenOrigins(answer *originWriter, r *http.Request) {
+func (s *server) writeWithoutHiddenOrigins(answer *apiMoveCore.OriginWriter, r *http.Request) {
 	ctx, header := r.Context(), answer.Header()
-	body, err := s.withoutHiddenOrigins(ctx, header, answer.held.Bytes())
+	body, err := s.withoutHiddenOrigins(ctx, header, answer.Held.Bytes())
 	if err != nil {
 		header.Del("Content-Length")
 		header.Del("ETag")
 		s.WriteHandlerError(answer.ResponseWriter, r, fmt.Errorf("read the agents that the answer names: %w", err))
 		return
 	}
-	answer.ResponseWriter.WriteHeader(answer.status)
+	answer.ResponseWriter.WriteHeader(answer.Status)
 	if len(body) > 0 {
 		_, _ = answer.ResponseWriter.Write(body)
 	}
@@ -79,112 +78,6 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 // can work in more projects than the one it names. Where the question fails, it hides all that it
 // asked for and answers the failure too.
 func (s *server) hiddenAgents(ctx context.Context, viewer model.Viewer, agents []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), agentsToAskFor(viewer, agents), viewer)
-	return agentsHiddenFrom(viewer, seen), err
+	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), apiMoveCore.AgentsToAskFor(viewer, agents), viewer)
+	return apiMoveCore.AgentsHiddenFrom(viewer, seen), err
 }
-
-func agentsToAskFor(viewer model.Viewer, agents []contracts.DispatchWorkflowActor) []string {
-	var asked []string
-	for _, agent := range agents {
-		if agent.ID != "" && !isCaller(viewer, agent) && !namesHiddenProject(viewer, agent) {
-			asked = append(asked, agent.ID)
-		}
-	}
-	slices.Sort(asked)
-	return slices.Compact(asked)
-}
-
-func agentsHiddenFrom(viewer model.Viewer, seen map[string]bool) func(contracts.DispatchWorkflowActor) bool {
-	return func(agent contracts.DispatchWorkflowActor) bool {
-		return !isCaller(viewer, agent) && (namesHiddenProject(viewer, agent) || !seen[agent.ID])
-	}
-}
-
-func isCaller(viewer model.Viewer, agent contracts.DispatchWorkflowActor) bool {
-	return agent.ID != "" && agent.ID == viewer.Session
-}
-
-func namesHiddenProject(viewer model.Viewer, agent contracts.DispatchWorkflowActor) bool {
-	return slices.ContainsFunc(agent.Projects(), func(project string) bool { return !viewer.Reads(project) })
-}
-
-func (s *server) seenSessionTitles(ctx context.Context, q core.Queryer, ids []string) (map[string]string, error) {
-	if viewer, held := core.ViewerFrom(ctx); held {
-		seen, err := s.ProjectVisibleSessions(ctx, q, ids, viewer)
-		if err != nil {
-			return nil, err
-		}
-		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !seen[id] })
-	}
-	return delivery.ResolveSessionTitles(ctx, q, ids)
-}
-
-// originWriter holds an answer that can name an agent the caller does not see. It passes the bytes
-// of a file, which every route that serves one sends as an attachment, the answer of a route that
-// declares nothing but stored bytes, and a list whose stream hides the origins in each block.
-type originWriter struct {
-	http.ResponseWriter
-	ctx     context.Context
-	stored  bool
-	byBlock bool
-	passes  bool
-	status  int
-	held    *bytes.Buffer
-}
-
-func (w *originWriter) decide(status int) {
-	if w.status != 0 {
-		return
-	}
-	w.status = status
-	viewer, read := core.ViewerFrom(w.ctx)
-	switch {
-	case read && access.SeesEveryRow(viewer), !compressibleAnswer(w.Header()):
-		return
-	case (w.stored || w.passes) && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
-		return
-	}
-	w.held = holdAnswer()
-}
-
-func (w *originWriter) WriteHeader(status int) {
-	if status >= http.StatusOK {
-		w.decide(status)
-	}
-	if w.held == nil {
-		w.ResponseWriter.WriteHeader(status)
-	}
-}
-
-func (w *originWriter) Write(body []byte) (int, error) {
-	w.decide(http.StatusOK)
-	if w.held != nil {
-		return w.held.Write(body)
-	}
-	return w.ResponseWriter.Write(body)
-}
-
-func (w *originWriter) ReadFrom(body io.Reader) (int64, error) {
-	w.decide(http.StatusOK)
-	if w.held != nil {
-		return w.held.ReadFrom(body)
-	}
-	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
-		return from.ReadFrom(body)
-	}
-	return io.Copy(core.WriteOnly{Writer: w.ResponseWriter}, body)
-}
-
-func (w *originWriter) FlushError() error {
-	w.decide(http.StatusOK)
-	if w.held != nil {
-		return nil
-	}
-	return http.NewResponseController(w.ResponseWriter).Flush()
-}
-
-func (w *originWriter) Flush() {
-	_ = w.FlushError()
-}
-
-func (w *originWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

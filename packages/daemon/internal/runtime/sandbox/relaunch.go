@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -938,7 +939,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 	}
 	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
 	reason, below := r.contracts.ReviewRolesGap(made, l.spec.Role)
-	if !below && len(l.spec.ReviewHead) == 64 {
+	if !below && commitid.FormatName(l.spec.ReviewHead) == commitid.SHA256 {
 		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
 	}
 	if !below {

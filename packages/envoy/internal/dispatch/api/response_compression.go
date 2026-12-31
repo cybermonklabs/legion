@@ -7,8 +7,6 @@ import (
 	"net"
 	"net/http"
 
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -32,16 +30,6 @@ func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 			panic(http.ErrAbortHandler)
 		}
 	}
-}
-
-func compressibleAnswer(header http.Header) bool {
-	if header.Get("Content-Encoding") != "" {
-		return false
-	}
-	mediaType, _, _ := strings.Cut(header.Get("Content-Type"), ";")
-	mediaType = strings.TrimSpace(mediaType)
-	return strings.EqualFold(mediaType, "application/json") ||
-		(len(mediaType) > len("+json") && strings.EqualFold(mediaType[len(mediaType)-len("+json"):], "+json"))
 }
 
 type compressingWriter struct {
@@ -164,7 +152,7 @@ func (w *compressingWriter) WriteHeader(status int) {
 	if w.status == 0 {
 		w.status = status
 	}
-	if !compressibleAnswer(w.Header()) {
+	if !core.CompressibleAnswer(w.Header()) {
 		_, _ = w.pass(nil, false)
 	}
 }
@@ -173,7 +161,7 @@ func (w *compressingWriter) Write(body []byte) (int, error) {
 	if w.settled {
 		return w.pass(body, false)
 	}
-	if !compressibleAnswer(w.Header()) {
+	if !core.CompressibleAnswer(w.Header()) {
 		return w.pass(body, false)
 	}
 	if len(w.held)+len(body) >= core.CompressibleMinimum {
@@ -187,7 +175,7 @@ func (w *compressingWriter) Write(body []byte) (int, error) {
 }
 
 func (w *compressingWriter) ReadFrom(body io.Reader) (int64, error) {
-	if !w.settled && compressibleAnswer(w.Header()) {
+	if !w.settled && core.CompressibleAnswer(w.Header()) {
 		return io.Copy(core.WriteOnly{Writer: w}, body)
 	}
 	if !w.settled {
@@ -204,7 +192,7 @@ func (w *compressingWriter) ReadFrom(body io.Reader) (int64, error) {
 
 func (w *compressingWriter) FlushError() error {
 	if !w.settled {
-		if _, err := w.pass(nil, compressibleAnswer(w.Header()) && len(w.held) >= core.CompressibleMinimum); err != nil {
+		if _, err := w.pass(nil, core.CompressibleAnswer(w.Header()) && len(w.held) >= core.CompressibleMinimum); err != nil {
 			return err
 		}
 	}

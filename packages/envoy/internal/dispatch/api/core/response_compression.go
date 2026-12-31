@@ -15,6 +15,16 @@ const (
 	CompressibleMinimum = 1024
 )
 
+func CompressibleAnswer(header http.Header) bool {
+	if header.Get("Content-Encoding") != "" {
+		return false
+	}
+	mediaType, _, _ := strings.Cut(header.Get("Content-Type"), ";")
+	mediaType = strings.TrimSpace(mediaType)
+	return strings.EqualFold(mediaType, "application/json") ||
+		(len(mediaType) > len("+json") && strings.EqualFold(mediaType[len(mediaType)-len("+json"):], "+json"))
+}
+
 func AcceptsEncoding(header, coding string) bool {
 	if header == "" {
 		return false
