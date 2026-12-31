@@ -5,6 +5,7 @@
 package reposettings
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 )
@@ -79,8 +81,17 @@ func Parse(raw string) (Settings, error) {
 			return nil, fmt.Errorf("read the repository settings: %w", err)
 		}
 		name, _ := key.(string)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("repository %q: %w", name, err)
+		}
+		if err := uniqueMembers(value); err != nil {
+			return nil, fmt.Errorf("repository %q: %w", name, err)
+		}
 		var entry repositoryJSON
-		if err := decoder.Decode(&entry); err != nil {
+		strict := json.NewDecoder(bytes.NewReader(value))
+		strict.DisallowUnknownFields()
+		if err := strict.Decode(&entry); err != nil {
 			return nil, fmt.Errorf("repository %q: %w", name, err)
 		}
 		repository, err := entry.repository(name)
@@ -153,9 +164,59 @@ func workflowPath(file string) error {
 	return nil
 }
 
+// uniqueMembers refuses an object, at any depth of value, that names one member twice in any case,
+// or names a member in other than ASCII: Go's decoder matches a member to its field under Unicode
+// case folding and keeps the last of two.
+func uniqueMembers(value json.RawMessage) error {
+	type frame struct {
+		object, wantKey bool
+		keys            map[string]bool
+	}
+	decoder := json.NewDecoder(bytes.NewReader(value))
+	var stack []*frame
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var top *frame
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		}
+		switch token {
+		case json.Delim('{'), json.Delim('['):
+			if top != nil && top.object {
+				top.wantKey = true
+			}
+			stack = append(stack, &frame{object: token == json.Delim('{'), wantKey: true, keys: map[string]bool{}})
+		case json.Delim('}'), json.Delim(']'):
+			stack = stack[:len(stack)-1]
+		default:
+			switch {
+			case top == nil || !top.object:
+			case top.wantKey:
+				name := fmt.Sprint(token)
+				if strings.ContainsFunc(name, func(r rune) bool { return r > unicode.MaxASCII }) {
+					return fmt.Errorf("member %q is not ASCII, which Go's decoder could match to another member's field", name)
+				}
+				key := strings.ToLower(name)
+				if top.keys[key] {
+					return fmt.Errorf("member %q is named twice", name)
+				}
+				top.keys[key], top.wantKey = true, false
+			default:
+				top.wantKey = true
+			}
+		}
+	}
+}
+
 // branchName answers whether name is a branch name that git check-ref-format --branch takes.
 func branchName(name string) bool {
-	if name == "" || name == "@" || strings.HasPrefix(name, "-") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") ||
+	if name == "" || name == "@" || name == "HEAD" || strings.HasPrefix(name, "-") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") ||
 		strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "//") || strings.Contains(name, "@{") ||
 		strings.ContainsAny(name, " ~^:?*[\\") {
 		return false

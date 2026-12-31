@@ -67,7 +67,7 @@ var (
 	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
 )
 
-// The conditions of POST /api/v2/projects/{key}/test-reports (INFRA-4843 R11a).
+// The conditions of POST /api/v2/projects/{key}/test-reports, which takes a CI run's test report.
 var (
 	TestReportNeedsResultsToken   = Condition{"a test report sent with a credential that is not a CI job's results token"}
 	TestReportInputInvalid        = Condition{"a test report whose repository, commit, run, attempt, kind, event or parents are malformed"}

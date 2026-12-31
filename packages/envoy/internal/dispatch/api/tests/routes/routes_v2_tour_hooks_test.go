@@ -39,7 +39,8 @@ func witnessedTour(t *testing.T) *testserver.RouteTour {
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
 //     naming the key and every key the route declares, and writes nothing (R4).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
-//     route does not declare is answered the status the step names, as it is without it (R4).
+//     route does not declare is answered the status the step names, as it is without it (R4). A
+//     step that refuses the member writes nothing but its credential's own use, as unknown-keys.
 //   - missing-objects: each step whose path names a stored object, sent naming one that does not
 //     exist, is answered 404 with that object's code (decision 11, R7).
 //   - refused-writer-on-a-key-of-no-issue: each step of a Legion daemon's write, sent by its own
@@ -145,16 +146,28 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				request.Body = withUndeclaredMember(t, body)
 				if step.RefusesUndeclared {
 					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
+					sending := tour.Request(t, route, request, "")
+					proof, carried := apitest.DpopProofOf(t, sending)
 					testserver.AwaitBackgroundWrites(t, tour.Served)
-					before := apitest.DatabaseFingerprint(t, tour.Database)
-					response := tour.Send(t, route, request, "")
+					if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
+						t.Fatalf("stamp the personal tokens' last use: %v", err)
+					}
+					before, proofsBefore, ownersBefore := apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
+					sessionsBefore := apitest.AgentSessionRows(t, tour.Database)
+					response := tour.Serve(sending)
 					if code, text := testserver.RefusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
 						!strings.Contains(text, "zz_undeclared") {
 						t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
 							response.Code, response.Body.String(), want.Status(), want.Name())
 					}
 					testserver.AwaitBackgroundWrites(t, tour.Served)
-					apitest.AssertUnchanged(t, step.NameMethod()+" with an undeclared member", before, apitest.DatabaseFingerprint(t, tour.Database))
+					after := apitest.DatabaseFingerprint(t, tour.Database)
+					apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessionsBefore, apitest.AgentSessionRows(t, tour.Database))
+					for _, problem := range apitest.RefusedWriteProblems(before, after,
+						proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
+						tour.ExpectedTie(request.As.Token)) {
+						t.Errorf("%s with an undeclared member %s", step.NameMethod(), problem)
+					}
 					return
 				}
 				if response := tour.Send(t, route, request, ""); response.Code != step.Status {

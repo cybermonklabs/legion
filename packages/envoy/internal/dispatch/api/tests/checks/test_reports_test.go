@@ -7,12 +7,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -90,7 +90,14 @@ func (r *testReportRig) requireNothingStored(t *testing.T, why string) {
 // its key and k1's current revision.
 func (r *testReportRig) issueWithCheck(t *testing.T) (string, int) {
 	t.Helper()
-	created := r.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.SpecResultsProject, "title": "A check a test proves"})
+	return r.issueWithCheckIn(t, apitest.SpecResultsProject, "A check a test proves")
+}
+
+// issueWithCheckIn creates an issue of project, titled title, whose Verification document holds
+// check k1, and answers its key and k1's current revision.
+func (r *testReportRig) issueWithCheckIn(t *testing.T, project, title string) (string, int) {
+	t.Helper()
+	created := r.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create an issue: %d %s", created.Code, created.Body.String())
 	}
@@ -101,16 +108,29 @@ func (r *testReportRig) issueWithCheck(t *testing.T) (string, int) {
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the Verification document of %s: %d %s", key, uploaded.Code, uploaded.Body.String())
 	}
-	document := apitest.DecodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, uploaded).Artifact
-	testserver.AwaitSettled(t, r.Database, document.ID)
+	return key, r.revisionOf(t, key, apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded).Artifact.ID)
+}
+
+// reviseCheck uploads a version of issue's Verification document that changes the words of check
+// k1, and answers k1's revision after it.
+func (r *testReportRig) reviseCheck(t *testing.T, issue string) int {
+	t.Helper()
+	uploaded := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue, "verification.md",
+		strings.Replace(apitest.TourChecks, "records a result", "records one result", 1))
+	return r.revisionOf(t, issue, uploaded.Artifact.ID)
+}
+
+// revisionOf answers the revision of check k1 once Dispatch has settled document, issue's
+// Verification document.
+func (r *testReportRig) revisionOf(t *testing.T, issue, document string) int {
+	t.Helper()
+	testserver.AwaitSettled(t, r.Database, document)
 	var revision int
 	if err := r.Database.Pool.QueryRow(context.Background(),
-		`select changed_version from document_blocks where artifact_id = $1 and block_id = 'k1'`, document.ID).Scan(&revision); err != nil {
-		t.Fatalf("read the revision of %s's check k1: %v", key, err)
+		`select changed_version from document_blocks where artifact_id = $1 and block_id = 'k1'`, document).Scan(&revision); err != nil {
+		t.Fatalf("read the revision of %s's check k1: %v", issue, err)
 	}
-	return key, revision
+	return revision
 }
 
 func pushReport(declared ...apitest.TestReportDeclared) map[string]any {
@@ -202,17 +222,23 @@ func TestAGroupReportMarksEachMembersIssue(t *testing.T) {
 }
 
 // A complete report of a push to main is stored with a binding for each declaration of a check it
-// may prove; a declaration of no check is refused, and one at another revision of its check is
-// kept and named stale. The same report sent again answers its first receipt and stores nothing
-// more; another report of the same attempt is stored beside it.
+// may prove. A declaration of no check is refused, and so is one of a revision above the check's,
+// which no text of the check has had yet; one of an older revision is kept and named stale. The
+// same report sent again answers its first receipt and stores nothing more; another report of the
+// same attempt is stored beside it.
 func TestATestReportOfAPushToTheDefaultBranchIsStoredWithItsBindings(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
-	issue, revision := rig.issueWithCheck(t)
+	issue, first := rig.issueWithCheck(t)
+	revision := rig.reviseCheck(t, issue)
+	if revision <= first {
+		t.Fatalf("check k1 is at revision %d after its words changed, want a revision above %d", revision, first)
+	}
 	body := pushReport(
 		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"},
 		apitest.TestReportDeclared{TestID: "//pkg:missing_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k9", Revision: 1, Outcome: "pass"},
-		apitest.TestReportDeclared{TestID: "//other:stale_test", File: "other/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision + 1},
+		apitest.TestReportDeclared{TestID: "//other:stale_test", File: "other/BUILD.bazel", Issue: issue, Block: "k1", Revision: first},
+		apitest.TestReportDeclared{TestID: "//other:ahead_test", File: "other/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision + 1, Outcome: "pass"},
 	)
 	token := rig.token(apitest.SpecResultsCommit, nil)
 	answer := rig.send(t, token, body)
@@ -220,25 +246,32 @@ func TestATestReportOfAPushToTheDefaultBranchIsStoredWithItsBindings(t *testing.
 		t.Fatalf("the report answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
 	receipt := apitest.DecodeBody[testReportReceipt](t, answer)
-	if receipt.ReportID <= 0 || len(receipt.Refused) != 1 || receipt.Refused[0].Block != "k9" || receipt.Refused[0].TestID != "//pkg:missing_test" ||
-		len(receipt.Stale) != 1 || receipt.Stale[0].TestID != "//other:stale_test" || receipt.Stale[0].CurrentRevision != revision {
-		t.Fatalf("the receipt is %s, want a report that refuses k9 and names //other:stale_test stale at %d", answer.Body.String(), revision)
+	refused := map[string]string{}
+	for _, refusal := range receipt.Refused {
+		refused[refusal.TestID] = refusal.Block
+	}
+	if receipt.ReportID <= 0 || len(refused) != 2 || refused["//pkg:missing_test"] != "k9" || refused["//other:ahead_test"] != "k1" ||
+		len(receipt.Stale) != 1 || receipt.Stale[0].TestID != "//other:stale_test" || receipt.Stale[0].Revision != first || receipt.Stale[0].CurrentRevision != revision {
+		t.Fatalf("the receipt is %s, want a report that refuses k9 and k1 at revision %d, and names //other:stale_test stale at %d, k1's revision %d",
+			answer.Body.String(), revision+1, first, revision)
 	}
 	var commit, tested, kind, branch, workflow, publisher string
 	var repositoryID int64
-	if err := rig.Database.Pool.QueryRow(context.Background(), `select commit_sha, tested_sha, run_kind, branch, workflow, publisher, repository_id
-		from test_reports where id = $1`, receipt.ReportID).Scan(&commit, &tested, &kind, &branch, &workflow, &publisher, &repositoryID); err != nil {
+	var pullRequest *int64
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select commit_sha, tested_sha, run_kind, branch, workflow, publisher, repository_id, pull_request
+		from test_reports where id = $1`, receipt.ReportID).Scan(&commit, &tested, &kind, &branch, &workflow, &publisher, &repositoryID, &pullRequest); err != nil {
 		t.Fatalf("read the stored report: %v", err)
 	}
 	if commit != apitest.SpecResultsCommit || tested != apitest.SpecResultsCommit || kind != "main" || branch != apitest.TestReportDefaultBranch ||
-		workflow != apitest.TestReportProducer || publisher != apitest.TestReportPublisher || repositoryID != apitest.TestReportRepositoryID {
-		t.Fatalf("stored commit %s tested %s kind %s branch %s workflow %s publisher %s repository %d, want the token's push to main",
-			commit, tested, kind, branch, workflow, publisher, repositoryID)
+		workflow != apitest.TestReportProducer || publisher != apitest.TestReportPublisher || repositoryID != apitest.TestReportRepositoryID || pullRequest != nil {
+		t.Fatalf("stored commit %s tested %s kind %s branch %s workflow %s publisher %s repository %d pull request %v, want the token's push to main",
+			commit, tested, kind, branch, workflow, publisher, repositoryID, pullRequest)
 	}
-	var bound int
-	if err := rig.Database.Pool.QueryRow(context.Background(), `select count(*) from test_report_bindings
-		where report_id = $1 and issue_key = $2 and block_id = 'k1' and branch = $3`, receipt.ReportID, issue, apitest.TestReportDefaultBranch).Scan(&bound); err != nil || bound != 2 {
-		t.Fatalf("the report holds %d bindings of k1 on main (%v), want 2", bound, err)
+	var bound, ahead int
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select count(*), count(*) filter (where test_id = '//other:ahead_test') from test_report_bindings
+		where report_id = $1 and issue_key = $2 and block_id = 'k1' and branch = $3`, receipt.ReportID, issue, apitest.TestReportDefaultBranch).Scan(&bound, &ahead); err != nil ||
+		bound != 2 || ahead != 0 {
+		t.Fatalf("the report holds %d bindings of k1 on main, %d of them of the refused test (%v), want 2 and none", bound, ahead, err)
 	}
 
 	again := rig.send(t, token, body)
@@ -293,9 +326,10 @@ func TestATestReportOfAnotherAttemptIsRefused(t *testing.T) {
 	rig.requireNothingStored(t, "a report of another attempt")
 }
 
-// A report with no declaration list, or one whose counts, tree or files do not hold, is 400
-// REPORT_DECLARATIONS_INCOMPLETE and stores nothing: Dispatch never reads it as an empty list. A
-// file list of the wrong JSON type does not fit the schema, so it is 400 INVALID_JSON.
+// A report with no declaration list, or one whose counts, tree or files do not hold, or one that
+// names a test longer than 1,024 bytes, is 400 REPORT_DECLARATIONS_INCOMPLETE and stores nothing:
+// Dispatch never reads it as an empty list, and its answer does not repeat the long name. A file
+// list of the wrong JSON type does not fit the schema, so it is 400 INVALID_JSON.
 func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
@@ -319,10 +353,60 @@ func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 			t.Errorf("%s: answered %d %s, want 400 REPORT_DECLARATIONS_INCOMPLETE", name, answer.Code, answer.Body.String())
 		}
 	}
+	longName := "//pkg:" + strings.Repeat("x", 1024)
+	long := rig.send(t, token, pushReport(apitest.TestReportDeclared{TestID: longName, File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"}))
+	rig.RefusedWith(t, long, http.StatusBadRequest, "REPORT_DECLARATIONS_INCOMPLETE")
+	if strings.Contains(long.Body.String(), longName) {
+		t.Errorf("the refusal of a test id of %d bytes repeats it", len(longName))
+	}
 	body := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
 	inventory(body)["files"] = "pkg/BUILD.bazel"
 	rig.RefusedWith(t, rig.send(t, token, body), http.StatusBadRequest, "INVALID_JSON")
 	rig.requireNothingStored(t, "an incomplete report")
+}
+
+// A results token reaches only its own project, so its report binds no check of another project,
+// even one that is not private: the declaration is refused, and its receipt names no revision of
+// that check. The same report's declaration of its own project's check is bound.
+func TestATestReportBindsOnlyItsOwnProjectsChecks(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	own, revision := rig.issueWithCheck(t)
+	const other = "OTHERS"
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": other, "name": "Another project"}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: %d %s", other, created.Code, created.Body.String())
+	}
+	var visibility string
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select visibility from projects where key = $1`, other).Scan(&visibility); err != nil || visibility == "private" {
+		t.Fatalf("project %s is %q (%v), want a project that is not private", other, visibility, err)
+	}
+	theirs, theirRevision := rig.issueWithCheckIn(t, other, "Another project's check")
+	answer := rig.send(t, rig.token(apitest.SpecResultsCommit, nil), pushReport(
+		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: own, Block: "k1", Revision: revision, Outcome: "pass"},
+		apitest.TestReportDeclared{TestID: "//pkg:theirs_test", File: "pkg/BUILD.bazel", Issue: theirs, Block: "k1", Revision: theirRevision, Outcome: "pass"},
+	))
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("the report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	receipt := apitest.DecodeBody[testReportReceipt](t, answer)
+	if len(receipt.Refused) != 1 || receipt.Refused[0].Issue != theirs || len(receipt.Stale) != 0 {
+		t.Fatalf("the receipt is %s, want a report that refuses %s's check and names no revision of it", answer.Body.String(), theirs)
+	}
+	var bound []string
+	rows, err := rig.Database.Pool.Query(context.Background(), `select issue_key from test_report_bindings where report_id = $1`, receipt.ReportID)
+	if err == nil {
+		for rows.Next() {
+			var key string
+			if err = rows.Scan(&key); err != nil {
+				break
+			}
+			bound = append(bound, key)
+		}
+		rows.Close()
+	}
+	if err != nil || len(bound) != 1 || bound[0] != own {
+		t.Fatalf("the report binds %v (%v), want %s's check alone", bound, err, own)
+	}
 }
 
 // Only the repository's publisher at its default branch, called by a producer the repository's
@@ -428,13 +512,14 @@ func TestAPullRequestsReportIsBoundToItsCheckRunsHead(t *testing.T) {
 		t.Fatalf("the bound report answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
 	var commit, tested, kind, branch string
-	if err := rig.Database.Pool.QueryRow(context.Background(), `select commit_sha, tested_sha, run_kind, branch from test_reports where id = $1`,
-		apitest.DecodeBody[testReportReceipt](t, answer).ReportID).Scan(&commit, &tested, &kind, &branch); err != nil {
+	var pullRequest int
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select commit_sha, tested_sha, run_kind, branch, pull_request from test_reports where id = $1`,
+		apitest.DecodeBody[testReportReceipt](t, answer).ReportID).Scan(&commit, &tested, &kind, &branch, &pullRequest); err != nil {
 		t.Fatalf("read the stored report: %v", err)
 	}
-	if commit != apitest.SpecResultsCommit || tested != testReportMerge || kind != "pull_request" || branch != "legion/work" {
-		t.Fatalf("stored commit %s tested %s kind %s branch %s, want H %s tested at M %s on legion/work",
-			commit, tested, kind, branch, apitest.SpecResultsCommit, testReportMerge)
+	if commit != apitest.SpecResultsCommit || tested != testReportMerge || kind != "pull_request" || branch != "legion/work" || pullRequest != testReportPull {
+		t.Fatalf("stored commit %s tested %s kind %s branch %s pull request %d, want H %s tested at M %s on legion/work for pull request %d",
+			commit, tested, kind, branch, pullRequest, apitest.SpecResultsCommit, testReportMerge, testReportPull)
 	}
 
 	// Dispatch prunes the head of a closed pull request: the same report sent again still answers
