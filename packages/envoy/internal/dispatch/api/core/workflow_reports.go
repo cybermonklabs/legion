@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 type RunReportRecovery struct {
@@ -59,6 +60,11 @@ var (
 	ErrReportDaemon  = Errorf(apicode.RunReportForbidden, ReportDaemonRefusal)
 	ErrReportMissing = Errorf(apicode.RunReportMissing, "this issue and run hold no matching launch or report receipt")
 )
+
+type RunReportRead struct {
+	report.Receipt
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
+}
 
 var (
 	RunReportInputRefusal     = apicode.Refusal{Condition: apicode.RunReportInputInvalid, Code: apicode.RunReportInput}

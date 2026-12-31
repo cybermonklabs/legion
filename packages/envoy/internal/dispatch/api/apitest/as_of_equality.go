@@ -72,7 +72,7 @@ func AsOfSessionWrite(t *testing.T, handler http.Handler, method, target string,
 func AsOfIssue(t *testing.T, handler http.Handler, body map[string]any) model.Issue {
 	t.Helper()
 	body["force"] = true
-	return DecodeBody[model.Issue](t, AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues", body, "alice"))
+	return DecodeBody[model.Issue](t, AsOfWrite(t, handler, http.MethodPost, "/api/v2/issues", body, "alice"))
 }
 
 func AsOfUpload(t *testing.T, handler http.Handler, owner, name, content string) model.Artifact {
