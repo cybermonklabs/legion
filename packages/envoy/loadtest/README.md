@@ -952,6 +952,7 @@ A run with such a line passes no load at ten times (`load.one_project`).
 Its test derives requests from server code.
 Unknown paths and queries answer 501 and count as unhandled.
 It counts requests by endpoint/token and installation budgets between window snapshots.
+It logs a line for each counted request, with numbers in place of the repository and the commit.
 `cluster.sh up --github-fake sample|0 --github-fake-image <ref>` gives the copy a throwaway App, one installation per repository owner and production-shaped rate-limit headers.
 The copy runs production's merge window with `stub-merge-window` answering conflicts;
 its listener uses production's GitHub route, `ENVOY_CI_VERIFY=on` and a throwaway webhook secret in state.json.
