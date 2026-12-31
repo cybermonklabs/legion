@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, target string) model.DecisionLink {
+func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -47,7 +47,7 @@ func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, ta
 		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, apitest.AsJSON(t, decision.Links))
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, apitest.AsJSON(t, read.Decisions))
-	return model.DecisionLink{}
+	return displaymodel.DecisionLink{}
 }
 
 func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key string) {
