@@ -1297,7 +1297,12 @@ test("on a narrow phone the buttons that show more rows break their words and st
           const inner =
             around.getBoundingClientRect().right -
             Number.parseFloat(getComputedStyle(around).paddingRight);
-          return Math.max(0, Math.round(button.getBoundingClientRect().right - inner));
+          const box = button.getBoundingClientRect();
+          const drawn = document.createRange();
+          drawn.selectNodeContents(button);
+          const words = drawn.getBoundingClientRect();
+          const past = [box.right - inner, words.right - box.right, box.left - words.left];
+          return Math.max(0, Math.round(Math.max(...past)));
         },
         await control.elementHandle()
       );
@@ -1321,8 +1326,15 @@ test("on a narrow phone the buttons that show more rows break their words and st
       const list = more.locator("xpath=ancestor::*[@data-thread-list]");
       return { ...pastDashboard, threads: await pastPlace(more, list) };
     };
-    expect(await readIn(16), "px past its place").toEqual({ threads: 0, tile: 0, waiting: 0 });
-    expect(await readIn(32), "px past its place in a font of 32 px").toMatchObject({
+    expect(await readIn(16), "px the button is past its place, or its words past it").toEqual({
+      threads: 0,
+      tile: 0,
+      waiting: 0,
+    });
+    expect(
+      await readIn(32),
+      "px the button is past its place, or its words past it, in a font of 32 px"
+    ).toMatchObject({
       threads: 0,
       waiting: 0,
     });
