@@ -179,7 +179,7 @@ func newUnreadableAskService(t *testing.T) (*Service, string) {
 	return service, id
 }
 
-func installAtSettlementVersionChecks(t *testing.T, service *Service, since map[int32]int) *atomic.Int32 {
+func installAtSettlementVersionChecks(t *testing.T, service *Service, installs map[int32]func(*testing.T)) *atomic.Int32 {
 	t.Helper()
 	var first atomic.Bool
 	checks := new(atomic.Int32)
@@ -192,10 +192,8 @@ func installAtSettlementVersionChecks(t *testing.T, service *Service, since map[
 		if !first.Load() {
 			return
 		}
-		if from, installs := since[checks.Add(1)]; installs {
-			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, from)); err != nil {
-				t.Errorf("install the schema that makes callout's kind creatable from %d: %v", from, err)
-			}
+		if install, listed := installs[checks.Add(1)]; listed {
+			install(t)
 		}
 	})
 	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
@@ -277,7 +275,7 @@ func TestTwoInstallsDuringASettlementsVersionRenderWithAPageOpenStoreTheVersionI
 	typeUnstampedBlock(t, peer, typedOnAPage)
 	waitForLandedAppends(t, service, id)
 	versions, _ := documentRowCounts(t, service, id)
-	checks := installAtSettlementVersionChecks(t, service, map[int32]int{2: pmdoc.BuiltSchemaVersion() + 1})
+	checks := installAtSettlementVersionChecks(t, service, map[int32]func(*testing.T){2: installThirdSpellingSchema})
 	settleCurrentGeneration(t, service, id)
 	if got := checks.Load(); got != 3 {
 		t.Fatalf("the settlement ran its version step %d times, want once and once more after each of two installs", got)
@@ -289,7 +287,7 @@ func TestTwoInstallsDuringASettlementsVersionRenderWithAPageOpenStoreTheVersionI
 	if got, _ := documentRowCounts(t, service, id); got != versions+1 {
 		t.Errorf("the settlement left %d versions, want %d", got, versions+1)
 	}
-	if stored := latestVersionMarkdown(t, service, id); strings.Count(stored, typedOnAPage) != 1 || strings.Contains(stored, calloutKindDefault) {
+	if stored := latestVersionMarkdown(t, service, id); strings.Count(stored, typedOnAPage) != 1 || strings.Count(stored, calloutKindThird) != 2 {
 		t.Errorf("the settlement stored %q, want the typed text once in the served schema's spelling", stored)
 	}
 }
@@ -301,16 +299,17 @@ func TestTwoInstallsDuringASettlementsVersionRenderWithAPageOpenStoreTheVersionI
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestARepairedSettlementInstallsOvertakeStoresWhatOneRunAfterThemStores(t *testing.T) {
 	useCalloutKindUncreatable(t)
-	uncreatable := pmdoc.BuiltSchemaVersion() + 1
+	two := map[int32]func(*testing.T){2: installThirdSpellingSchema}
+	four := map[int32]func(*testing.T){2: installEarlierSchemaAgain, 3: installRespellingSchema, 4: installThirdSpellingSchema}
 	for _, row := range []struct {
 		name     string
 		stamp    bool
-		installs map[int32]int
+		installs map[int32]func(*testing.T)
 	}{
-		{name: "two installs, repair alone", installs: map[int32]int{2: uncreatable}},
-		{name: "two installs, stamp and repair", stamp: true, installs: map[int32]int{2: uncreatable}},
-		{name: "four installs, repair alone", installs: map[int32]int{2: uncreatable, 3: 1, 4: uncreatable}},
-		{name: "four installs, stamp and repair", stamp: true, installs: map[int32]int{2: uncreatable, 3: 1, 4: uncreatable}},
+		{name: "two installs, repair alone", installs: two},
+		{name: "two installs, stamp and repair", stamp: true, installs: two},
+		{name: "four installs, repair alone", installs: four},
+		{name: "four installs, stamp and repair", stamp: true, installs: four},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			type stored struct {
@@ -318,7 +317,7 @@ func TestARepairedSettlementInstallsOvertakeStoresWhatOneRunAfterThemStores(t *t
 				version           string
 				events            []string
 			}
-			settled := func(installs map[int32]int) (stored, int32) {
+			settled := func(installs map[int32]func(*testing.T)) (stored, int32) {
 				t.Helper()
 				installEarlierSchemaAgain(t)
 				service, id := newUnreadableAskService(t)
@@ -340,6 +339,7 @@ func TestARepairedSettlementInstallsOvertakeStoresWhatOneRunAfterThemStores(t *t
 					settleCurrentGeneration(t, service, id)
 					checks = counted.Load()
 				} else {
+					installThirdSpellingSchema(t)
 					settleCurrentGeneration(t, service, id)
 				}
 				requireRoomOpen(t, service, id, "after a settlement that wrote repairs")
@@ -361,7 +361,7 @@ func TestARepairedSettlementInstallsOvertakeStoresWhatOneRunAfterThemStores(t *t
 				t.Errorf("the settlement ran its version step %d times, want %d: once and once more after each install", checks, want)
 			}
 			want, _ := settled(nil)
-			if want.versions != 1 || !slices.Contains(want.events, "block.invalid") {
+			if want.versions != 1 || strings.Count(want.version, calloutKindThird) != 2 || !slices.Contains(want.events, "block.invalid") {
 				t.Fatalf("the settlement after the installs stored %+v, want one version and a repair", want)
 			}
 			if got.versions != want.versions || got.updates != want.updates || got.version != want.version || !slices.Equal(got.events, want.events) {

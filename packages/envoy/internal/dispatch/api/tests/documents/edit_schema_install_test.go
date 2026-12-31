@@ -23,7 +23,7 @@ type schemaInstallEdit struct {
 	checks   *int
 }
 
-func newSchemaInstallEdit(t *testing.T, installs ...int) schemaInstallEdit {
+func newSchemaInstallEdit(t *testing.T, installs ...pmdoc.BlockSchema) schemaInstallEdit {
 	t.Helper()
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
@@ -36,8 +36,8 @@ func newSchemaInstallEdit(t *testing.T, installs ...int) schemaInstallEdit {
 	}
 	service.OnWriteSchemaCheckForTest(func() {
 		if checks < len(installs) {
-			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, installs[checks])); err != nil {
-				t.Errorf("install the schema that makes callout's kind creatable from %d: %v", installs[checks], err)
+			if err := pmdoc.Install(installs[checks]); err != nil {
+				t.Errorf("install schema %d during the edit: %v", checks+1, err)
 			}
 		}
 		checks++
@@ -54,7 +54,7 @@ var schemaInstallEditOps = []map[string]any{{"op": "replace", "find": "Last para
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnEditAnInstallOvertakesIsTakenUnderTheInstalledSchema(t *testing.T) {
-	edit := newSchemaInstallEdit(t, 1)
+	edit := newSchemaInstallEdit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
 	if status, code, refusal := testserver.PostEdits(t, edit.handler, edit.id, schemaInstallEditOps); status != http.StatusOK {
 		t.Fatalf("an edit an install overtook answered %d %s %q, want 200", status, code, refusal)
 	}
@@ -71,7 +71,7 @@ func TestAnEditAnInstallOvertakesIsTakenUnderTheInstalledSchema(t *testing.T) {
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnEditTwoInstallsOvertakeIsTakenUnderTheSecondInstalledSchema(t *testing.T) {
-	edit := newSchemaInstallEdit(t, 1, pmdoc.BuiltSchemaVersion()+1)
+	edit := newSchemaInstallEdit(t, pmdoctest.CalloutKindCreatableSince(t, 1), apitest.CalloutKindDefault(t, "warning"))
 	if status, code, refusal := testserver.PostEdits(t, edit.handler, edit.id, schemaInstallEditOps); status != http.StatusOK {
 		t.Fatalf("an edit two installs overtook answered %d %s %q, want 200", status, code, refusal)
 	}
@@ -81,7 +81,7 @@ func TestAnEditTwoInstallsOvertakeIsTakenUnderTheSecondInstalledSchema(t *testin
 	if after := len(apitest.DocumentVersions(t, edit.handler, edit.id)); after != edit.versions+1 {
 		t.Errorf("the edit left %d versions, want %d", after, edit.versions+1)
 	}
-	if markdown := testserver.DocumentMarkdown(t, edit.handler, edit.id); strings.Count(markdown, "edited by an agent") != 1 || strings.Contains(markdown, `kind="note"`) {
+	if markdown := testserver.DocumentMarkdown(t, edit.handler, edit.id); strings.Count(markdown, "edited by an agent") != 1 || !strings.Contains(markdown, `kind="warning"`) {
 		t.Errorf("after the edit the document is %q, want the edit once in the second installed schema's spelling", markdown)
 	}
 }

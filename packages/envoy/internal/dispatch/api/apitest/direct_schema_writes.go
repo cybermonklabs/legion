@@ -46,6 +46,13 @@ func UseServedBlockSchema(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, schema)
 }
 
+func CalloutKindDefault(t *testing.T, kind string) pmdoc.BlockSchema {
+	t.Helper()
+	return SchemaWithAttribute(t, "callout", "kind", func(attribute *pmdoc.BlockAttribute) {
+		attribute.Default, attribute.CreatableSince = kind, 1
+	})
+}
+
 func SchemaWithAttribute(t *testing.T, typ, name string, change func(*pmdoc.BlockAttribute)) pmdoc.BlockSchema {
 	t.Helper()
 	var schema pmdoc.BlockSchema

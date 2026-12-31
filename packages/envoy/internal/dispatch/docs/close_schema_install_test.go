@@ -190,13 +190,11 @@ func TestACloseThatTwoInstallsOvertakeStoresWhatACloseAfterThemStores(t *testing
 		installed, steps := 0, 0
 		install := func() {
 			installed++
-			since := 1
 			if installed == 2 {
-				since = pmdoc.BuiltSchemaVersion() + 1
+				installThirdSpellingSchema(t)
+				return
 			}
-			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
-				t.Errorf("install the schema that makes callout's kind creatable from %d: %v", since, err)
-			}
+			installRespellingSchema(t)
 		}
 		if step == before {
 			install()
