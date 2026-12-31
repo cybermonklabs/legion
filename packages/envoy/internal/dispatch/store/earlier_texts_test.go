@@ -130,11 +130,15 @@ func TestDirectoryRefusesAFileThatDoesNotNameItsListedTextBeforeApplying(t *test
 	}
 }
 
+// The newest baseline can cover every file of the embedded set, so the set of this test holds one
+// more file: a file outside the baseline that the test can edit.
 func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 	t.Parallel()
-	set, err := EmbeddedMigrations()
+	const outside = "29991231000001_earlier_text_probe.up.sql"
+	outsideText := []byte("create table earlier_text_probe (id integer);\n")
+	set, err := extendedMigrations(fstest.MapFS{outside: {Data: outsideText}})
 	if err != nil {
-		t.Fatalf("the embedded set: %v", err)
+		t.Fatalf("the embedded set and one more file: %v", err)
 	}
 	files, err := fs.Sub(Migrations(), "migrations")
 	if err != nil {
@@ -152,6 +156,7 @@ func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 		}
 		directory[entry.Name()] = &fstest.MapFile{Data: data}
 	}
+	directory[outside] = &fstest.MapFile{Data: outsideText}
 
 	plan := pgmigrate.PlanRun(set, nil, func(int) bool { return true })
 	var edited pgmigrate.Migration
@@ -187,6 +192,7 @@ func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			store := openEmptyTestStore(t)
+			store.migrations = set
 			var err error
 			if tc.files == nil {
 				err = store.Migrate(ctx)

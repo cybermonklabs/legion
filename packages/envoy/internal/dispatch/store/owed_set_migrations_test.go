@@ -64,13 +64,17 @@ func buildOwedSet(t *testing.T, store *Store) map[IndexName]SQLState {
 // of its indexes is valid, so no later migration took a table or a column that a build names. A
 // second empty database, migrated with the step building every marked build, ends with the owed set
 // empty, so no later migration dropped a marked build's index without retiring it. The negative
-// controls are TestALaterMigrationThatReliesOnAHeldBuildFails's.
+// controls are TestALaterMigrationThatReliesOnAHeldBuildFails's. The newest baseline can cover every
+// marked build of the embedded set, so the held-back set holds one more: ib_uncovered_k.
 func TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	t.Run("held back", func(t *testing.T) {
 		t.Parallel()
-		store := heldStore(t, nil)
+		store := heldStore(t, fstest.MapFS{
+			"29991231000001_ib_uncovered.up.sql":   {Data: []byte("create table ib_uncovered (k integer)")},
+			"29991231000002_ib_uncovered_k.up.sql": {Data: []byte(markedSQL("ib_uncovered_k", "ib_uncovered (k)"))},
+		})
 		if err := store.Migrate(ctx); err != nil {
 			t.Fatalf("migrate the embedded set from empty with each marked build held back: %v", err)
 		}
