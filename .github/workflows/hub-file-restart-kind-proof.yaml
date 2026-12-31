@@ -1,0 +1,40 @@
+name: Hub file restart kind proof
+
+on:
+  push:
+    branches: [scratch/INFRA-9582-hub-file-kind-partition]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hub-file-kind-partition
+  cancel-in-progress: true
+
+jobs:
+  hub-file-restart-kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 543e1bdbff6c934ce5ddb40ecde8aefd7882baff
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/infra/go.mod
+          go-download-base-url: https://go.dev/dl
+          cache: false
+          token: ''
+      - name: Run the proof
+        env:
+          HUB_FILE_RESTART_EVIDENCE_DIR: ${{ runner.temp }}/evidence
+        run: |
+          test "$(git rev-parse HEAD)" = 543e1bdbff6c934ce5ddb40ecde8aefd7882baff
+          bash scripts/e2e/hub-file-restart-kind.sh
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: hub-file-restart-kind
+          path: ${{ runner.temp }}/evidence
