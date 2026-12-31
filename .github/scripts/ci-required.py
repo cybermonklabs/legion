@@ -336,7 +336,6 @@ def changes_envoy_module(changed):
 def biome_preset_changed(head, paths, changed_paths):
     configs = {path for path in paths if PurePosixPath(path).name in BIOME_CONFIG_NAMES}
     visited = set()
-    # Preserve quoted strings when removing JSONC comments and trailing commas.
     string = r'"(?:\\.|[^"\\])*"'
     comments = re.compile(rf'({string})|//[^\r\n]*|/\*[\s\S]*?\*/')
     trailing_commas = re.compile(rf'({string})|,\s*(?=[}}\]])')
@@ -359,7 +358,7 @@ def biome_preset_changed(head, paths, changed_paths):
             return True
         extends = config.get('extends', [])
         if extends == '//':
-            continue  # The root configuration is already in the starting set.
+            continue
         if not isinstance(extends, list) or not all(isinstance(item, str) for item in extends):
             return True
         configs.update(posixpath.normpath(posixpath.join(posixpath.dirname(path), item)) for item in extends)
