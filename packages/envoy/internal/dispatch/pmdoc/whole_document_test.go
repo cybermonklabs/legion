@@ -67,7 +67,7 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
 	}
-	return readElement(e, readLiveText, 1, false, nil)
+	return readElement(e, readLiveText, 1, false, &inexactNodes{})
 }
 
 func RefuseMisreadDocument(doc *Node) error {
