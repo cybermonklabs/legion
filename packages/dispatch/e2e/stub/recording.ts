@@ -160,8 +160,8 @@ export function capturedReads({
     }
     if (lost.length > 0) throw new Error(`the server never answered: ${lost.join(", ")}`);
   };
-  const capture = (page: Pick<Page, "route">) =>
-    page.route(REPLAYED_ROUTES, async (route) => {
+  const capture = async (page: Pick<Page, "route">) => {
+    await page.route(REPLAYED_ROUTES, async (route) => {
       const request = route.request();
       if (!capturable(request.method(), request.url())) {
         return route.continue().catch(() => undefined);
@@ -198,6 +198,7 @@ export function capturedReads({
         changedAt = performance.now();
       }
     });
+  };
   return { har, capture, settled };
 }
 
