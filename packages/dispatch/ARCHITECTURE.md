@@ -195,6 +195,7 @@ Each concern goes through one module (paths under `web/src/`):
   For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
   Its button is not held meanwhile, unlike a control that cannot act: a press works at once when it lands more than 24 px from the click that sent, or from the click that opened the item when nothing was sent, and from every click at that spot since then.
   For a finger, the same spot is anything within 100 px, since a phone takes two taps that far apart for one double tap.
+  Text the reader puts in without a key ends the run as a typed key does: a paste, a drop, a replacement such as a spelling fix, and WebKit's dictation, whose input event has an empty `inputType`; a held Enter and a click on a radio or checkbox do not.
   An item also refuses a press like the one that brought it: the second of two taps on a list row would land on its Approve.
   An item takes at once a repeat of the action that sent it, so that a Retry works, also on a row that leaves during its send and comes back refused.
   Each send names its action (`PressAction`): an answer, a question back, an approval, a decline and a reply are different actions, so a press on Approve like the one on Reply that asked back waits out the second.

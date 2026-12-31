@@ -11,6 +11,13 @@ import { MODIFIER_KEYS } from "../shell/keymap";
 const SECOND_PRESS_MS = 1_000;
 const SAME_SPOT_PX = 24;
 const SAME_TOUCH_PX = 100;
+const DICTATED_IN_WEBKIT = "";
+const PUT_IN_WITHOUT_A_KEY: ReadonlySet<string> = new Set([
+  DICTATED_IN_WEBKIT,
+  "insertFromDrop",
+  "insertFromPaste",
+  "insertReplacementText",
+]);
 
 type PressAction = "answer" | "approve" | "ask back" | "decline" | "reply" | "retry";
 
@@ -28,7 +35,7 @@ interface Seen {
 }
 
 interface Presses {
-  run?: Run;
+  run?: Run | undefined;
   sent?:
     | {
         readonly action?: PressAction | undefined;
@@ -85,6 +92,16 @@ function pressesIn(queryClient: QueryClient): Presses {
       if (sent === undefined || last === undefined || !("key" in last)) return;
       const now = performance.now();
       if (last.key === key && now - sent.at < SECOND_PRESS_MS) sent.at = now;
+    },
+    true
+  );
+  window.addEventListener(
+    "input",
+    (event) => {
+      if (!event.isTrusted || !(event instanceof InputEvent)) return;
+      if (!PUT_IN_WITHOUT_A_KEY.has(event.inputType)) return;
+      presses.run = undefined;
+      presses.sent = undefined;
     },
     true
   );
