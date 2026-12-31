@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -39,6 +40,8 @@ func RetentionDurableConfig() nats.ConsumerConfig {
 
 const retentionNoGrantBackoff = CopiedBucketNoGrantBackoff
 
+const retentionCreateTry = 3 * time.Second
+
 type retentionHold struct {
 	enabled         atomic.Bool
 	interest        bool
@@ -62,7 +65,11 @@ func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamCo
 			return err
 		}
 	}
-	_, err := r.createConsumer(ctx, Stream, RetentionDurableConfig())
+	_, err := sentAgain(ctx, c.log(), Stream+" CONSUMER.CREATE "+RetentionDurable, func() (*nats.ConsumerInfo, error) {
+		try, cancel := c.ownClock().WithTimeout(ctx, retentionCreateTry)
+		defer cancel()
+		return r.createConsumer(try, Stream, RetentionDurableConfig())
+	})
 	eventline.APIError("Client.ensureRetentionDurable", "CONSUMER.CREATE", err)
 	var api *nats.APIError
 	if errors.As(err, &api) && api.ErrorCode == nats.ErrorCode(jetstream.JSErrCodeConsumerExists) {
