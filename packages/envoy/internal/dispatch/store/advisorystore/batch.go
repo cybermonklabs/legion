@@ -390,7 +390,11 @@ func (p *sentPart) unrun(a *attempt, state *connection, err error) {
 }
 
 func (p *sentPart) unsent(a *attempt, conn *pgx.Conn, state *connection, err error) bool {
-	if p == nil || err == nil {
+	if err == nil {
+		return false
+	}
+	var server *pgconn.PgError
+	if errors.As(err, &server) && !conn.IsClosed() {
 		return false
 	}
 	p.unrun(a, state, err)
