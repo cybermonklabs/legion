@@ -97,10 +97,11 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				}
 			}
 			request, err := readNewestCloseRecord(ctx, tx, key)
-			if request != nil {
-				visible := core.ReaderCloseRecord(*request, sees)
-				answer.Request = &visible
+			if err != nil || request == nil {
+				return err
 			}
+			visible, err := core.ReaderCloseRecord(ctx, tx, *request, sees)
+			answer.Request = &visible
 			return err
 		})
 		if !errors.Is(err, core.ErrStaleCloseChecks) {

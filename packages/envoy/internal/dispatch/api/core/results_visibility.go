@@ -2,8 +2,11 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -61,6 +64,27 @@ func WithholdUnseenSupersession(ctx context.Context, q Queryer, result *displaym
 		result.Supersession = nil
 	}
 	return nil
+}
+
+// ProjectKeptResult is a kept answer that is a check result, less what it says of an earlier result whose issue the
+// request's viewer does not see.
+func ProjectKeptResult(ctx context.Context, q Queryer, body []byte) ([]byte, error) {
+	var result displaymodel.CheckResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("decode a kept result: %w", err)
+	}
+	if result.Supersession == nil {
+		return body, nil
+	}
+	if err := WithholdUnseenSupersession(ctx, q, &result); err != nil || result.Supersession != nil {
+		return body, err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(body, &members); err != nil {
+		return nil, fmt.Errorf("decode a kept result: %w", err)
+	}
+	delete(members, "supersession")
+	return contracts.EncodeInStoredOrder(body, members)
 }
 
 func wholeSubject(stands displaymodel.CheckPassStands) model.PassStandsSubject {

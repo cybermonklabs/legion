@@ -267,6 +267,41 @@ func TestTheAnswerOfARetractionNamesNoHiddenEarlierResult(t *testing.T) {
 	}
 }
 
+func TestTheRepeatOfARetractionNamesNoEarlierResultThatItsCallerLost(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{})
+	hidden := results.record(t, results.child, "both", hiddenResultRun)
+	results.HiddenNoLonger(t)
+	retract := map[string]func() *httptest.ResponseRecorder{}
+	first := map[string]string{}
+	for _, reader := range []string{apitest.SightControl, apitest.SightOutsider} {
+		shown, key := results.record(t, results.parent, "both", shownResultRun), uuid.NewString()
+		apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
+		retract[reader] = func() *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, results.Rig.Handler, http.MethodPut, "/api/v2/results/"+shown.ID+"/state",
+				map[string]any{"state": "retracted", "reason": "It ran on the wrong host."}, reader, key)
+		}
+		answer := retract[reader]()
+		apitest.RequireTaken(t, "retract the shown result as "+reader, answer, http.StatusOK)
+		if first[reader] = answer.Body.String(); !strings.Contains(first[reader], hidden.ID) {
+			t.Fatalf("while HIDDEN is public, the retraction by %s answers %s, want it to name %s", reader, first[reader], hidden.ID)
+		}
+	}
+	apitest.SeedExec(t, results.Rig.Database, "make HIDDEN private again", `update projects set visibility = 'private' where key = $1`, apitest.SightHidden)
+	member, outsider := retract[apitest.SightControl](), retract[apitest.SightOutsider]()
+	if !apitest.Replayed(member) || member.Body.String() != first[apitest.SightControl] {
+		t.Errorf("a member of HIDDEN repeats: %d %s, want the first answer %s", member.Code, member.Body, first[apitest.SightControl])
+	}
+	if !apitest.Replayed(outsider) || outsider.Code != http.StatusOK || !strings.Contains(outsider.Body.String(), `"retracted"`) {
+		t.Errorf("an outsider repeats: %d %s, want the kept retraction", outsider.Code, outsider.Body)
+	}
+	for _, said := range []string{hidden.ID, "The gateway was repaired.", "supersession"} {
+		if strings.Contains(outsider.Body.String(), said) {
+			t.Errorf("the repeat by an outsider names %q: %s", said, outsider.Body)
+		}
+	}
+}
+
 func TestASupersessionAnswersAHiddenEarlierResultAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)

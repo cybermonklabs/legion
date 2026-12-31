@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -103,16 +104,23 @@ func legacyCloseDeliveryReason(reason string) string {
 	return base + "." + CloseJoinWait(hidden) + afterWait
 }
 
-func ReaderCloseRecord(record IssueCloseRecord, sees func(string) bool) IssueCloseRecord {
+func ReaderCloseRecord(ctx context.Context, q Queryer, record IssueCloseRecord, sees func(string) bool) (IssueCloseRecord, error) {
 	if record.Code == nil {
-		return record
+		return record, nil
 	}
 	switch *record.Code {
 	case apicode.CloseChildOpen.Name():
 		record.Reason, _ = CloseChildReason(record.Issue, record.ReasonDetails, sees)
 	case apicode.CloseDefectOpen.Name():
-		if len(record.ReasonDetails) > 0 {
-			record.Reason, _ = closeDefectReason(record.Issue, record.ReasonDetails, sees)
+		defects := record.ReasonDetails
+		if len(defects) == 0 && ViewerHidesRows(ctx) {
+			var err error
+			if defects, err = defectsOfOlderRefusal(ctx, q, record); err != nil {
+				return IssueCloseRecord{}, err
+			}
+		}
+		if len(defects) > 0 {
+			record.Reason, _ = closeDefectReason(record.Issue, defects, sees)
 		}
 	case apicode.CloseDeliveryMissing.Name():
 		if len(record.ReasonDetails) > 0 && record.ReasonDetails[0].Delivery != nil {
@@ -121,7 +129,27 @@ func ReaderCloseRecord(record IssueCloseRecord, sees func(string) bool) IssueClo
 			record.Reason = legacyCloseDeliveryReason(record.Reason)
 		}
 	}
-	return record
+	return record, nil
+}
+
+func defectsOfOlderRefusal(ctx context.Context, q Queryer, record IssueCloseRecord) ([]closeReasonDetail, error) {
+	rows, err := q.Query(ctx, `
+		select listed.id::text, coalesce(result.issue_key, $2)
+		from unnest($1::uuid[]) with ordinality listed(id, place)
+		left join check_results result on result.id = listed.id
+		order by listed.place`, defectID.FindAllString(record.Reason, -1), record.Issue)
+	if err != nil {
+		return nil, fmt.Errorf("read whose defects the refusal of %s lists: %w", record.Issue, err)
+	}
+	return pgx.CollectRows(rows, scanDefect)
+}
+
+var defectID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+func scanDefect(row pgx.CollectableRow) (closeReasonDetail, error) {
+	var id, recordedOn string
+	err := row.Scan(&id, &recordedOn)
+	return closeReasonDetail{Key: id, Project: LegionProjectOf(recordedOn)}, err
 }
 
 func (c *issueCloseRequest) readHeld(ctx context.Context, q Queryer, issue string) (IssueCloseRecord, bool, error) {
@@ -133,7 +161,8 @@ func (c *issueCloseRequest) readHeld(ctx context.Context, q Queryer, issue strin
 	if err != nil {
 		return IssueCloseRecord{}, false, fmt.Errorf("read close request %s of %s: %w", c.requestID, issue, err)
 	}
-	return ReaderCloseRecord(record, c.sees), true, nil
+	record, err = ReaderCloseRecord(ctx, q, record, c.sees)
+	return record, err == nil, err
 }
 
 func (c *issueCloseRequest) refuseChangedRequest(held IssueCloseRecord) error {
@@ -585,11 +614,7 @@ func RetainedCheckDefects(ctx context.Context, q Queryer, issue string, named []
 	if err != nil {
 		return nil, fmt.Errorf("read the retained verified-close check failures of %s: %w", issue, err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (closeReasonDetail, error) {
-		var id, recordedOn string
-		err := row.Scan(&id, &recordedOn)
-		return closeReasonDetail{Key: id, Project: LegionProjectOf(recordedOn)}, err
-	})
+	return pgx.CollectRows(rows, scanDefect)
 }
 
 func closeDefectReason(issue string, defects []closeReasonDetail, sees func(string) bool) (string, []string) {
