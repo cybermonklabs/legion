@@ -693,7 +693,7 @@ func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
 		`+namedLinks(", $6::bigint[]", ", source_seq")+`
 		update block_refs r set source_seq = p.source_seq
 		from p
-		where `+isNamedLink+` and r.source_seq is null
+		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
 }
 
