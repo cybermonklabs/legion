@@ -65,7 +65,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	_, natsURL := testnats.Start(t)
 
 	before := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: older, NATSURL: natsURL, SigningKey: censusSigningKey,
+		Binary: older, EarlierBuild: true, NATSURL: natsURL, SigningKey: censusSigningKey,
 		Env: map[string]string{"ENVOY_URL": censusListener(t)},
 	})
 	before.waitHealthy(t)
