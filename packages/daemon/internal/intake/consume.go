@@ -143,6 +143,7 @@ type consumerNaming interface {
 	open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error)
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
 	again(ctx context.Context, physical string) (jetstream.Consumer, error)
+	connection(physical string) *nats.Conn
 	watch(ctx context.Context) error
 	close()
 }
@@ -1165,27 +1166,56 @@ type ownReading struct {
 
 func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec ConsumerSpec, take func(jetstream.Msg, *jetstream.MsgMetadata)) (*ownReading, error) {
 	info := consumer.CachedInfo()
+	stopped := fmt.Errorf("durable consumer %s stopped unexpectedly", info.Name)
+	conn := names.connection(info.Name)
+	if conn == nil {
+		return nil, stopped
+	}
 	own := natsconn.NewOwnDeliveries(info.Stream, info.Name, spec.Logger, spec.Clock)
 	var pinned atomic.Bool
+	var silent chan struct{}
+	var inHand sync.Mutex
+	running, end := context.WithCancel(context.Background())
 	begin := func(consumer jetstream.Consumer) (jetstream.ConsumeContext, error) {
 		pinned.Store(false)
+		missed := make(chan struct{}, 1)
+		silent = missed
 		return consumer.Consume(func(message jetstream.Msg) {
+			inHand.Lock()
+			defer inHand.Unlock()
+			if running.Err() != nil {
+				return
+			}
 			if message.Headers().Get(pinHeader) != "" {
 				pinned.Store(true)
 			}
 			if metadata, delivered := own.OfJetStream(message); delivered {
 				take(message, metadata)
 			}
-		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.AbortOnMissingResource())
+		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.AbortOnMissingResource(), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+			if errors.Is(err, jetstream.ErrNoHeartbeat) {
+				select {
+				case missed <- struct{}{}:
+				default:
+				}
+			}
+		}))
+	}
+	broke, changed := conn.StatusChanged(nats.RECONNECTING), conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	unwatch := func() {
+		conn.RemoveStatusListener(broke)
+		conn.RemoveStatusListener(changed)
 	}
 	consuming, err := begin(consumer)
 	if err != nil {
+		end()
+		unwatch()
 		return nil, err
 	}
-	running, end := context.WithCancel(context.Background())
-	reading := &ownReading{end: end, closed: make(chan struct{}), err: fmt.Errorf("durable consumer %s stopped unexpectedly", info.Name)}
+	reading := &ownReading{end: end, closed: make(chan struct{}), err: stopped}
 	go func() {
 		defer close(reading.closed)
+		defer unwatch()
 		for {
 			closed := consuming.Closed()
 			select {
@@ -1194,11 +1224,25 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 				<-closed
 				return
 			case <-closed:
+				if !pinned.Load() {
+					return
+				}
+			case <-broke:
+				consuming.Drain()
+			case <-silent:
+				consuming.Drain()
 			}
-			if !pinned.Load() {
-				return
+			var err error
+			for {
+				if !endedAndConnected(running, closed, conn, broke, changed) {
+					inHand.Lock()
+					defer inHand.Unlock()
+					return
+				}
+				if consumer, err = lookUpAgain(running, names, info.Name, spec.Logger); len(broke) == 0 {
+					break
+				}
 			}
-			consumer, err := lookUpAgain(running, names, info.Name, spec.Logger)
 			reading.beginning.Lock()
 			if running.Err() != nil {
 				reading.beginning.Unlock()
@@ -1209,12 +1253,37 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 			}
 			reading.beginning.Unlock()
 			if err != nil {
-				reading.err = fmt.Errorf("read durable consumer %s on after a message with the header %s: %w", info.Name, pinHeader, err)
+				reading.err = fmt.Errorf("%w: %w", stopped, err)
 				return
 			}
 		}
 	}()
 	return reading, nil
+}
+
+func endedAndConnected(ctx context.Context, closed <-chan struct{}, conn *nats.Conn, broke, changed <-chan nats.Status) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-closed:
+	}
+	for forget(broke); !conn.IsConnected(); forget(broke) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+			if conn.IsClosed() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func forget(reports <-chan nats.Status) {
+	for len(reports) > 0 {
+		<-reports
+	}
 }
 
 func (r *ownReading) Stop() {
@@ -1245,11 +1314,10 @@ const (
 func lookUpAgain(ctx context.Context, names consumerNaming, physical string, logger *slog.Logger) (jetstream.Consumer, error) {
 	for wait := lookupWait; ; wait = min(2*wait, lookupWaitMost) {
 		consumer, err := names.again(ctx, physical)
-		var answer jetstream.JetStreamError
-		if err == nil || errors.As(err, &answer) || errors.Is(err, nats.ErrConnectionClosed) {
+		if err == nil || errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) || errors.Is(err, nats.ErrConnectionClosed) {
 			return consumer, err
 		}
-		logger.Warn("intake: the lookup of a durable consumer got no answer and is tried again", "consumer", physical, "wait", wait, "error", err)
+		logger.Warn("intake: the lookup of a durable consumer failed and is tried again", "consumer", physical, "wait", wait, "error", err)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

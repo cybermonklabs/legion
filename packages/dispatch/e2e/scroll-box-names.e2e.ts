@@ -27,7 +27,7 @@ import {
 import { focusInside } from "./issue-page-i";
 import { historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { scannedRoutes, waitForRouteDrawn } from "./review-routes";
+import { issueFileVideoRoute, scannedRoutes, waitForRouteDrawn } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import {
   expectBoxIsNamedStop,
@@ -54,7 +54,10 @@ for (const size of SWEEP_SIZES) {
       browser,
     }) => {
       test.setTimeout(600_000);
-      const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+      const seed = await seedReviewRoutes({
+        boundMs: expectTimeout,
+        includeVideo: routes.includes(issueFileVideoRoute),
+      });
       await withAlice(browser, async (page) => {
         const refusals: string[] = [];
         await page.setViewportSize(size);

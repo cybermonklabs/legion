@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -175,7 +176,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			if unknown && r.retryMarks(t) == 0 {
 				t.Fatalf("the held return at %s left no retry mark for %s", moved, r.f.Issue.Key)
 			}
-			held, err := api.GateReaderReturnUncarriedTaskHeadsForTest((*api.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
+			held, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
 			if err != nil || held != unknown {
 				t.Fatalf("the direct return at %s answered held=%t, %v; want held=%t", moved, held, err, unknown)
 			}
@@ -217,23 +218,23 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 			r := newApprovalCommitRig(t)
 			moved := r.h.Origin.Commit(t, r.worktree, r.reported, "An ordinary commit", map[string]string{"own.txt": "own\n"})
 			r.readHead(t, moved, "main")
-			gate := (*api.CheckStatesSettlerTaskGateForTest(r.settler))
+			gate := (*delivery.CheckStatesSettlerTaskGateForTest(r.settler))
 			snapshot, err := api.ServerReadIssueWorkflowForTest(api.GateReaderSForTest(gate), t.Context(), r.f.Issue.Key)
 			if err != nil {
 				t.Fatal(err)
 			}
-			producer := api.UncarriedTaskProducerForTest(snapshot.TaskWorkflow, mergewindowtest.Repo, apitest.SettlementPull, moved)
+			producer := delivery.UncarriedTaskProducerForTest(snapshot.TaskWorkflow, mergewindowtest.Repo, apitest.SettlementPull, moved)
 			if producer == nil || producer.ID != r.join || producer.Report == nil || producer.Report.ID != r.receipt {
 				t.Fatalf("the producer read before the lock is %+v; want join's attempt %s with receipt %s", producer, r.join, r.receipt)
 			}
-			ordinary, unknown, err := api.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, r.base, "main", producer.Report.Commit, moved)
+			ordinary, unknown, err := delivery.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, r.base, "main", producer.Report.Commit, moved)
 			if err != nil || !ordinary || unknown {
 				t.Fatalf("the reads before the lock answered ordinary=%t unknown=%t, %v; want an ordinary head", ordinary, unknown, err)
 			}
 			if c.change != nil {
 				c.change(t, r, moved)
 			}
-			got, err := api.GateReaderReturnTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, apitest.SettlementPull, moved, r.base, producer)
+			got, err := delivery.GateReaderReturnTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, apitest.SettlementPull, moved, r.base, producer)
 			if err != nil || got != (c.change != nil) {
 				t.Fatalf("the write under the lock answered moved=%t, %v; want moved=%t", got, err, c.change != nil)
 			}
@@ -429,11 +430,12 @@ func (r *approvalCommitRig) sourceCarries(t *testing.T, head string) (int64, int
 // Main then moves to M and the merger merges M into H: the pull request's head moves to G, and F
 // becomes a head that a push replaced. proof holds no result at G either. With
 // DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, the gate fails proof at G and the bot does not waive
-// it, because proof's newest result at the pull request's heads is the fail at F. Controls: with
-// no fail at F, proof's newest result is the pass at H, so the bot waives proof at G (the
-// INFRA-7964 interim); with the setting off, the gate reuses the pass at H for G by itself. Where
-// the merger merges M into F instead, with the setting off, the gate's reuse walks G's chain back
-// to F and takes F's fail: proof fails at G, and the bot does not waive it.
+// it: the setting ends the waiver of a check that CI does not run. Also with no fail at F, where
+// proof's newest result is the pass at H, the bot does not waive proof at G, so no head of a merge
+// of main merges before proof's decider records a result or a carry there. Controls: with the
+// setting off, the gate reuses the pass at H for G by itself. Where the merger merges M into F
+// instead, with the setting off, the gate's reuse walks G's chain back to F and takes F's fail:
+// proof fails at G, and the bot does not waive it.
 func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -442,7 +444,7 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 		failing, waived, botReady     bool
 	}{
 		{name: "a fail at F with the setting on", manualResults: true, failAtF: true, failing: true},
-		{name: "no result at F with the setting on", manualResults: true, failing: true, waived: true, botReady: true},
+		{name: "no result at F with the setting on", manualResults: true, failing: true},
 		{name: "a fail at F with the setting off", failAtF: true, botReady: true},
 		{name: "a fail at F with the setting off, and G merges main into F", failAtF: true, ontoF: true, failing: true},
 	} {
@@ -808,7 +810,7 @@ func (r *approvalCommitRig) botReadinessWith(head string, results mergebot.Issue
 // pass, it has one attempt, it is not ready, and the return answers not held and writes nothing.
 func (r *approvalCommitRig) requireDeliveryKept(t *testing.T, head string) {
 	t.Helper()
-	held, err := api.GateReaderReturnUncarriedTaskHeadsForTest((*api.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
+	held, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
 	if err != nil || held {
 		t.Fatalf("the return at the unchanged head %s answered held=%t, %v; want not held", head, held, err)
 	}
@@ -826,8 +828,8 @@ type approvalCommitRig struct {
 	h                                   *mergewindowtest.Harness
 	worktree, base, reported            string
 	forward, tip                        string
-	gate                                *api.GateReader
-	settler, publisher                  *api.CheckStatesSettlerForTest
+	gate                                *delivery.GateReader
+	settler, publisher                  *delivery.CheckStatesSettlerForTest
 	join, review, test, accept          string
 	receipt, reviewReceipt, testReceipt string
 	reviewBinding                       string
@@ -887,13 +889,13 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 		t.Fatal(err)
 	}
 	transport.ContentsToken = token
-	r.gate = api.NewGateReader(deps, r.h.Evaluator.Worker)
-	r.settler = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
-	if (*api.CheckStatesSettlerTaskGateForTest(r.settler)) == nil {
+	r.gate = delivery.NewGateReader(deps, r.h.Evaluator.Worker)
+	r.settler = delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	if (*delivery.CheckStatesSettlerTaskGateForTest(r.settler)) == nil {
 		t.Fatal("the settler has no task gate")
 	}
-	r.publisher = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
-	(*api.CheckStatesSettlerTaskGateForTest(r.publisher)) = nil
+	r.publisher = delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	(*delivery.CheckStatesSettlerTaskGateForTest(r.publisher)) = nil
 
 	// The tester's check set: the ordinary Verification checks, which the settler publishes from
 	// the results recorded through the results route.
@@ -1001,10 +1003,10 @@ func (r *approvalCommitRig) Publish(t *testing.T) {
 	settleRounds(t, r.publisher, r.f.Issue.Key)
 }
 
-func settleRounds(t *testing.T, settler *api.CheckStatesSettlerForTest, issue string) {
+func settleRounds(t *testing.T, settler *delivery.CheckStatesSettlerForTest, issue string) {
 	t.Helper()
 	for range 8 {
-		more, err := api.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), issue)
+		more, err := delivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), issue)
 		if err != nil {
 			t.Fatal(err)
 		}

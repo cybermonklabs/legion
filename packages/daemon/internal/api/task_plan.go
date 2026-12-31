@@ -39,8 +39,8 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 	}
 	attempt := s.outsidePlanAttempt(*current, grant)
 	if attempt != "" {
-		machine, ok := s.claimHolds(grant)
-		if !ok || machine.Claim().Session != grant.Session {
+		held, ok := s.claimHolds(grant)
+		if !ok || held.Session != grant.Session {
 			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 			return
 		}

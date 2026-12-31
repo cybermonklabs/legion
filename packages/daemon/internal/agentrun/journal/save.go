@@ -46,6 +46,7 @@ type entry struct {
 	ProofTurn string             `json:"proof_turn,omitempty"`
 	Deferred  bool               `json:"deferred,omitempty"`
 	Stopped   bool               `json:"stopped,omitempty"`
+	Own       bool               `json:"own,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
 	Window    Window             `json:"window,omitzero"`
 	At        time.Time          `json:"at"`
