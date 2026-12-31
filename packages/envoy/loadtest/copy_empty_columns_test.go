@@ -234,11 +234,33 @@ func requireRefusedBeforeItWrites(t *testing.T, database *store.Store, says stri
 func TestTheCopyStopsAtAValueThatNoServerWrites(t *testing.T) {
 	t.Parallel()
 	database := openStoredKeysSource(t)
-	if _, err := database.Pool.Exec(t.Context(), `insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test, named_pull_requests)
-		values ('acme/app', '60000000-0000-4000-8000-000000000002', 7, 'abc', 'EMP-1', 'failed', 1, 'unit', '{8}')`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test, target_project_keys)
+		values ('acme/app', '60000000-0000-4000-8000-000000000002', 7, 'abc', 'EMP-1', 'failed', 1, 'unit', '{EMP}')`); err != nil {
 		t.Fatal(err)
 	}
-	requireRefusedBeforeItWrites(t, database, "the source holds values in merge_bot_staging_left.named_pull_requests, columns that")
+	requireRefusedBeforeItWrites(t, database, "the source holds values in merge_bot_staging_left.target_project_keys, columns that")
+}
+
+// TestTheCopyKeepsThePullRequestsThatADepartureNames copies three departures from a staging: one whose
+// other pull requests are not known, one that names none, and one of the private project that names two.
+// Each keeps what it holds through the scrub and the multiply, and no replica gets a departure.
+func TestTheCopyKeepsThePullRequestsThatADepartureNames(t *testing.T) {
+	t.Parallel()
+	database := openStoredKeysSource(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test, named_pull_requests)
+		select 'acme/app', '60000000-0000-4000-8000-000000000002', number, 'abc', issue, 'failed', 1, 'unit', named
+		from (values (7, 'EMP-1', null), (8, 'EMP-1', '{}'), (9, 'PRV-1', '{7,8}'::integer[])) departure (number, issue, named)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyDatabase(t.Context(), newStoreTestCopyTarget(t, database), copyOptions{
+		CopyID: "departures", Multiple: 2, PrivateProjects: []string{"PRV"}, SkipMigrate: true, RecoveryPoint: time.Now().Add(-72 * time.Hour).UTC()}); err != nil {
+		t.Fatalf("copy departures that name pull requests: %v", err)
+	}
+	const want = `7 unknown, 8 {}, 9 {7,8}`
+	if named := storedKeysText(t, database, `select string_agg(number || ' ' || coalesce(named_pull_requests::text, 'unknown'), ', ' order by number)
+		from merge_bot_staging_left`); named != want {
+		t.Errorf("the departures of the copy name %s, want %s", named, want)
+	}
 }
 
 // TestTheCopyStopsAtACommentOfADirectConversation gives the source a comment of the kinds that the schema
