@@ -330,8 +330,9 @@ durable at new messages: stop it, delete that durable, and then run the last lin
 
 The next holder of the machine's delivery lease, or the next listener that runs without one, applies the rest of its consumer policy to the
 recreated durable (its filter, the full wildcard `>`, ack wait, max ack pending, max deliver and
-inactive threshold) and subscribes to its deliver subject. It keeps the durable's start. The
-durable then delivers again each message past its start that the old durable had acknowledged.
+inactive threshold) and subscribes to its deliver subject, or first moves the durable to an
+address of its own where that subject is not one. It keeps the durable's start. The durable then
+delivers again each message past its start that the old durable had acknowledged.
 
 ### Where the new durable starts
 
