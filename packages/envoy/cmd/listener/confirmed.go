@@ -344,11 +344,12 @@ func holdShowsAgent(ctx context.Context, d *listenerDeps, hold *privateHold, id 
 
 func (s *roleSend) shownHandoffError(err error) error {
 	var failed *handoffFailed
-	if !errors.As(err, &failed) || s.shownRecipient(failed.session) != "" {
+	if !errors.As(err, &failed) || shownHandoffRecipient(s.ctx, s.d, s.scope, s.private, failed.handoff) != "" {
 		return err
 	}
-	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, failed.session,
-		strings.ReplaceAll(err.Error(), failed.session, "(hidden)"), err)
+	session := failed.handoff.TargetSession
+	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, session,
+		strings.ReplaceAll(err.Error(), session, "(hidden)"), err)
 }
 
 func (s *roleSend) keepFailed(err error) {

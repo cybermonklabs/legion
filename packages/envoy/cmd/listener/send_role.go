@@ -151,6 +151,9 @@ func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.Response
 			record.refuseBusUnavailable(w, err)
 			return nil
 		}
+		if repeat != nil && repeat.handoff != nil && answerStoredHandoff(ctx, r, w, d, record, item, sender, request.ExpectsReply, repeat) {
+			return nil
+		}
 		if repeat != nil {
 			return repeat
 		}

@@ -309,16 +309,20 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 	if err != nil {
 		return &keyedRepeat{unread: err}, false
 	}
-	if repeat.handoff == nil {
+	if repeat.handoff == nil || !answerStoredHandoff(ctx, r, w, d, record, item, sender, expectsReply, repeat) {
 		return repeat, false
 	}
+	return nil, true
+}
+
+func answerStoredHandoff(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, repeat *keyedRepeat) bool {
 	recipient, answers := storedHandoffRecipient(ctx, r, d, *item, repeat.handoff)
 	if !answers {
-		return repeat, false
+		return false
 	}
 	duplicate := record.answerStored(item, repeat.held, sender)
 	record.accept(w, handoffSendResponse(*item, expectsReply, recipient, duplicate))
-	return nil, true
+	return true
 }
 
 const lookupLaneWarningLimit = 4096

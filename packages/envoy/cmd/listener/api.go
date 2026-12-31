@@ -785,7 +785,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					hold: hold, msgID: keyed, unseen: sought.unseen,
 				})
 				repeat = stored
-				if answered {
+				if answered || repeat != nil && repeat.handoff != nil && answerStoredHandoff(ctx, r, w, d, record, &item, sender, body.ExpectsReply, repeat) {
 					return
 				}
 				if handed != nil {

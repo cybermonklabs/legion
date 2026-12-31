@@ -1055,6 +1055,7 @@ go_test(
         "keyed_handoff_agent_test.go",
         "keyed_handoff_no_entry_test.go",
         "keyed_handoff_reread_test.go",
+        "keyed_handoff_sites_test.go",
         "known_record_one_registration_hooks_test.go",
         "known_record_one_registration_test.go",
         "known_session_handoff_test.go",
