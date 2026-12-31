@@ -203,10 +203,7 @@ func init() {
 			}
 		}
 	}
-	ReadRowDrives["GET /api/v2/projects/{key}/access"] = apitest.RowDrive{
-		Target:    "/api/v2/projects/$project/access",
-		Statement: apitest.StatementOf(`\bfrom\s+project_access\s+listed\b`),
-	}
+	read("/projects/{key}/access", "/projects/$project/access", `\bfrom\s+project_access\s+listed\b`)
 	ReadRowDrives["GET /api/v2/members"] = apitest.RowDrive{
 		Target:     "/api/v2/members",
 		FromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",

@@ -347,33 +347,33 @@ func TestPushChecksItsOriginAndDeviceLabelAndAnswersWithItsConfiguredKey(t *test
 			good := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
 			if publicKey == "" {
 				apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, good), 404, "PUSH_OFF")
-				return
-			}
-			apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", "", good), 403, "ORIGIN_REFUSED")
-			shortPublicKey := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
-			shortPublicKey["keys"].(map[string]string)["p256dh"] = "AA"
-			shortAuth := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
-			shortAuth["keys"].(map[string]string)["auth"] = "AA"
-			malformedAuth := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
-			malformedAuth["keys"].(map[string]string)["auth"] = strings.Repeat("+", 22)
-			missingEndpoint := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
-			delete(missingEndpoint, "endpoint")
-			missingKeys := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
-			delete(missingKeys, "keys")
-			for _, row := range []struct {
-				name string
-				body any
-			}{
-				{"long label", apitest.PushTestBody(apitest.PushTestEndpoint, strings.Repeat("é", 65))},
-				{"short public key", shortPublicKey},
-				{"short auth key", shortAuth},
-				{"malformed auth encoding", malformedAuth},
-				{"missing endpoint", missingEndpoint},
-				{"missing keys", missingKeys},
-			} {
-				t.Run(row.name, func(t *testing.T) {
-					apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, row.body), 400, "INVALID_BODY")
-				})
+			} else {
+				apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", "", good), 403, "ORIGIN_REFUSED")
+				shortPublicKey := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
+				shortPublicKey["keys"].(map[string]string)["p256dh"] = "AA"
+				shortAuth := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
+				shortAuth["keys"].(map[string]string)["auth"] = "AA"
+				malformedAuth := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
+				malformedAuth["keys"].(map[string]string)["auth"] = strings.Repeat("+", 22)
+				missingEndpoint := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
+				delete(missingEndpoint, "endpoint")
+				missingKeys := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
+				delete(missingKeys, "keys")
+				for _, row := range []struct {
+					name string
+					body any
+				}{
+					{"long label", apitest.PushTestBody(apitest.PushTestEndpoint, strings.Repeat("é", 65))},
+					{"short public key", shortPublicKey},
+					{"short auth key", shortAuth},
+					{"malformed auth encoding", malformedAuth},
+					{"missing endpoint", missingEndpoint},
+					{"missing keys", missingKeys},
+				} {
+					t.Run(row.name, func(t *testing.T) {
+						apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, row.body), 400, "INVALID_BODY")
+					})
+				}
 			}
 			if got := pushEndpoints(t, database, "alice"); len(got) != 0 {
 				t.Errorf("refused registration stored endpoints: %v", got)
