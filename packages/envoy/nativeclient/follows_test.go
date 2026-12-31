@@ -32,6 +32,12 @@ type followDisk struct {
 	isGone   bool
 }
 
+type waitingWish struct {
+	topic  string
+	number uint64
+	by     time.Time
+}
+
 type airList struct {
 	number  uint64
 	request native.SessionListRequest
@@ -179,6 +185,7 @@ type followWorld struct {
 
 	changedBeats int
 	parts        []uint64
+	nextTry      waitingWish
 }
 
 func followSearchLimits() followLimits {
@@ -565,6 +572,11 @@ func (w *followWorld) closes() {
 
 func (w *followWorld) sends(r native.SessionListRequest) {
 	w.notes(r)
+	if wish := w.nextTry; wish.number != 0 && !r.Start && r.End == "" {
+		if w.nextTry = (waitingWish{}); w.disk.pending[wish.topic].number == wish.number && !slices.Contains(append(slices.Clone(r.Add), r.Remove...), wish.topic) {
+			w.fails("the next list goes without the change of %s, which has waited for it", wish.topic)
+		}
+	}
 	if r.End != "" && !w.closing {
 		w.closes()
 	}
@@ -993,18 +1005,28 @@ func (w *followWorld) hearsList(c *airList, r *native.SessionListResult) heardLi
 	return l
 }
 
+func (w *followWorld) owesSaved() bool {
+	isTold := func(t string) bool { return w.toldRemovals[t] > 0 }
+	return slices.ContainsFunc(slices.Collect(maps.Keys(w.takenOff)), isTold) || slices.ContainsFunc(w.moved, func(t string) bool { return slices.Contains(w.disk.saved.topics, t) })
+}
+
 func (w *followWorld) agent(topic string, ends bool) {
 	if !w.over {
 		_, waits := w.disk.pending[topic]
 		for _, c := range w.disk.pending {
 			waits = waits || w.overtaken[c.number] > 0 || slices.ContainsFunc(c.before, func(old followChange) bool { return w.overtaken[old.number] > 0 })
 		}
-		isFree, calls := w.isFree() && !waits && !w.core.goes(w.now) && !w.core.isBeingTold(topic), len(w.calls)
+		owesSaved := w.owesSaved()
+		isFree, calls := w.isFree() && !waits && (owesSaved || !w.core.goes(w.now)) && !w.core.isBeingTold(topic), len(w.calls)
 		w.isPumped = false
 		w.agentAlone(topic, ends)
 		w.pump()
-		if isFree && w.isPumped && len(w.calls) == calls {
+		switch {
+		case !isFree || !w.isPumped || len(w.calls) != calls:
+		case !owesSaved:
 			w.fails("the change of %s waits, and nothing else was owed", topic)
+		case !w.alone && len(w.parts) == 0:
+			w.nextTry = waitingWish{topic, w.disk.pending[topic].number, w.now.Add(30*time.Second + 30*time.Second/4)}
 		}
 	}
 }
@@ -1300,6 +1322,9 @@ func (w *followWorld) isOvertakenForAMinute() {
 
 func (w *followWorld) happens(event string) (happened bool) {
 	w.sentNow = 0
+	if event != "time passes" && event != "the host saves" {
+		w.nextTry = waitingWish{}
+	}
 	switch event {
 	case "the agent follows A":
 		w.agent(topicA, false)
@@ -1578,11 +1603,16 @@ func (w *followWorld) happens(event string) (happened bool) {
 		w.pump()
 	case "time passes":
 		at := w.core.wake(w.now)
-		if at.IsZero() {
+		if at.IsZero() && w.nextTry.number == 0 {
 			return false
 		}
-		w.now = at
-		w.pump()
+		if !at.IsZero() {
+			w.now = at
+			w.pump()
+		}
+		if wish := w.nextTry; wish.number != 0 && (at.IsZero() || !w.now.Before(wish.by)) {
+			w.fails("the change of %s has not gone with the next try", wish.topic)
+		}
 	case "the host gives its list", "the host knows no list":
 		if !w.asked {
 			return false
