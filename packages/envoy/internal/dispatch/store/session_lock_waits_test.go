@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -146,6 +147,15 @@ func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 			err := testwait.Receive(t, "the granted session lock's statement to fail on the backend cancel", waited)
 			t.Logf("backend %d held its first lock and waited for its second; pg_cancel_backend sent, client context live", pid)
 			return err
+		}},
+		{name: "a try (duty.CloseSession)", key: 41002, take: func(t *testing.T, ctx context.Context, conn *pgxpool.Conn, key int64) error {
+			t.Helper()
+			var locked bool
+			err := conn.QueryRow(ctx, `select try_lock_then_fail($1::pg_catalog.int8)`, key).Scan(&locked)
+			if err == nil {
+				t.Fatalf("the try answered %t, want its failure after it took the lock", locked)
+			}
+			return duty.CloseSession(conn.Conn(), err)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

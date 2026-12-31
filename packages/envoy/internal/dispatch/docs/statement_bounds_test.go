@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -130,7 +130,7 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	bounds := &lockWaitBounds{lock: `select pg_advisory_xact_lock(hashtext($1))`}
+	bounds := &lockWaitBounds{lock: sentStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))}
 	deps := testServiceDeps(storetest.TracedStore(t, database, bounds))
 	deps.Settle = time.Hour
 	service := newSeamService(t, deps)
@@ -183,7 +183,7 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	bounds := &lockWaitBounds{lock: `select pg_advisory_xact_lock(hashtext($1))`}
+	bounds := &lockWaitBounds{lock: sentStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))}
 	traced := storetest.TracedStore(t, database, bounds)
 	requireSessionTimeouts(t, traced.Pool, "a session of the room lock's pool", store.RoleStatementTimeout)
 	persistence := NewPgVersioned(traced)
@@ -227,7 +227,7 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 // A prune's room lock (PruneAfter, a session lock on a connection of its own) waits for its holder
 // past the role's default statement_timeout. Here a transaction holds the room's lock until the
 // prune's connection queues behind it. The wait records the statement_timeout it runs under, which
-// must be none (recordedLockWaits). Once the lock is let go the prune answers nil and the stored
+// must be none (lockWaitBounds). Once the lock is let go the prune answers nil and the stored
 // history stands at the prune's target.
 func TestAPrunesRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	t.Parallel()
@@ -238,8 +238,8 @@ func TestAPrunesRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	appendUpdates(t, NewPgVersioned(database), artifactID,
 		writer.write("Line 1.\n"),
 		writer.write("Line 1.\n\nLine 2.\n"))
-	bounds := recordLockWaits(t, database)
-	traced := bounds.store(t, nil)
+	bounds := &lockWaitBounds{lock: sentStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Session))}
+	traced := storetest.TracedStore(t, database, bounds)
 	requireSessionTimeouts(t, traced.Pool, "a session of the prune's pool", store.RoleStatementTimeout)
 
 	holder, err := database.Pool.Begin(ctx)
@@ -589,59 +589,32 @@ func blockIndexServiceAtTheGiveUp(t *testing.T, database, traced *store.Store) *
 	return service
 }
 
-type recordedLockWaits struct{ database *store.Store }
-
-func recordLockWaits(t *testing.T, database *store.Store) recordedLockWaits {
-	t.Helper()
-	for _, statement := range []string{
-		`create schema lock_wait_bounds`,
-		`create table lock_wait_bounds.waits (wait bigserial primary key, milliseconds bigint not null)`,
-		`create function lock_wait_bounds.pg_advisory_lock(key bigint) returns void language plpgsql as $$
-		begin
-			insert into lock_wait_bounds.waits (milliseconds)
-			select setting::bigint from pg_catalog.pg_settings where name = 'statement_timeout';
-			perform pg_catalog.pg_advisory_lock(key);
-		end $$`,
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("record the statement_timeout of each lock wait: %v", err)
-		}
-	}
-	return recordedLockWaits{database: database}
+func sentStatement(take advisorystore.Take) string {
+	statement, _ := take.SQL()
+	return statement
 }
 
-func (w recordedLockWaits) store(t *testing.T, tracer pgx.QueryTracer) *store.Store {
-	t.Helper()
-	return storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = tracer
-		config.ConnConfig.RuntimeParams["search_path"] = "lock_wait_bounds, pg_catalog, public"
-	})
+func queuedStatement(take advisorystore.Take) string {
+	sql, args := take.SQL()
+	queued := &pgx.QueuedQuery{SQL: sql, Arguments: args}
+	var locks advisorystore.Batch
+	locks.Track(queued, take)
+	return queued.SQL
 }
 
-func (w recordedLockWaits) requireNone(t *testing.T, what string) {
-	t.Helper()
-	rows, err := w.database.Pool.Query(context.Background(), `select milliseconds from lock_wait_bounds.waits order by wait`)
-	if err != nil {
-		t.Fatalf("read the recorded lock waits: %v", err)
-	}
-	seen, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (time.Duration, error) {
-		var milliseconds int64
-		err := row.Scan(&milliseconds)
-		return time.Duration(milliseconds) * time.Millisecond, err
-	})
-	if err != nil {
-		t.Fatalf("read the recorded lock waits: %v", err)
-	}
-	if !slices.Equal(seen, []time.Duration{0}) {
-		t.Fatalf("%s ran under statement_timeout %v, want one wait, under none", what, seen)
-	}
+func waitingOn(take advisorystore.Take) string {
+	return "%" + sentStatement(take) + "%"
 }
+
+var documentRoomTransactionLockWait = waitingOn(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))
 
 type lockWaitBounds struct {
 	lock string
 	mu   sync.Mutex
 	seen []time.Duration
 }
+
+const lockWaitProbeFiller = `select 'a lock wait bound probe follows'`
 
 func (*lockWaitBounds) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
@@ -650,7 +623,14 @@ func (*lockWaitBounds) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.T
 func (*lockWaitBounds) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (w *lockWaitBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	data.Batch.QueuedQueries = storetest.ProbeAfter(data.Batch, w.lock, func(bound time.Duration) {
+	filled := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, 0, len(data.Batch.QueuedQueries)+1)}
+	for _, queued := range data.Batch.QueuedQueries {
+		filled.QueuedQueries = append(filled.QueuedQueries, queued)
+		if queued.SQL == w.lock {
+			filled.QueuedQueries = append(filled.QueuedQueries, &pgx.QueuedQuery{SQL: lockWaitProbeFiller})
+		}
+	}
+	data.Batch.QueuedQueries = storetest.ProbeAfter(filled, lockWaitProbeFiller, func(bound time.Duration) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.seen = append(w.seen, bound)
