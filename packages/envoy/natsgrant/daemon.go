@@ -25,6 +25,8 @@ var daemonProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // DaemonConsumer is a named consumer and its one authorized filter. NATS validates
 // the subject against the consumer request's filter; a bare create cannot do that.
+// A daemon starts a consumer with FromStart at the beginning of its subject when the consumer is new
+// or lost.
 type DaemonConsumer struct {
 	Name, Filter string
 	Intake       bool
@@ -32,6 +34,7 @@ type DaemonConsumer struct {
 	Probe        bool
 	StartsAfter  string
 	MoveFailures bool
+	FromStart    bool
 }
 
 func DaemonConsumers(project string) ([]DaemonConsumer, error) {
@@ -57,24 +60,31 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	privatePrefix := "private." + project + "."
 	issues := contracts.DispatchIssueTopicPrefix + ">"
 	updated := func(key string) string { return bus.DispatchTopicPrefix + "project." + key + ".project.updated" }
-	wake := name(consumernames.DaemonWake)
 	return []DaemonConsumer{
 		{Name: dispatch, Filter: issues, Intake: true, Dispatch: true, Probe: true},
 		{Name: name(consumernames.DaemonProject), Filter: updated("*"), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
 		{Name: name(consumernames.DaemonProjectAccess), Filter: bus.DispatchTopicPrefix + "project.*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
 		{Name: name(consumernames.DaemonGitHub), Filter: contracts.GithubTopicPrefix + ">", Intake: true, Probe: true},
-		{Name: wake, Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
+		{Name: name(consumernames.DaemonWake), Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
 		{Name: name(consumernames.DaemonKept), Filter: bus.KeptDaemonPrefix + project + ".>", Intake: true},
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
-		{Name: name(consumernames.DaemonPrivateWake), Filter: private, Intake: true, Probe: true, StartsAfter: wake},
-		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Probe: true},
+		{Name: name(consumernames.DaemonPrivateWake), Filter: private, Intake: true, Probe: true, FromStart: true},
+		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Intake: true, Probe: true, FromStart: true},
 		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},
 	}, nil
 }
 
 func DaemonEarlierConsumers(project string) []string {
 	return []string{daemonConsumerPrefix + project + "-dispatch-server"}
+}
+
+// DeletesDaemonEarlierConsumer reports whether the publish entry is the deletion of one project's
+// earlier consumer (DaemonEarlierConsumers) by its full name.
+func DeletesDaemonEarlierConsumer(entry string) bool {
+	name, deletes := strings.CutPrefix(entry, daemonConsumerCall("DELETE", ""))
+	project, _, _ := strings.Cut(strings.TrimPrefix(name, daemonConsumerPrefix), "-")
+	return deletes && daemonProjectKey.MatchString(project) && slices.Contains(DaemonEarlierConsumers(project), name)
 }
 
 func daemonConsumerCall(verb, name string) string {

@@ -13,7 +13,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   It also selects the write-fence and publish-order models and their replay tests for changes to their implementation, model or configuration.
-  A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
+  For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
+  A change that removes or renames either of those two tests fails the check, as a demotion does, unless the comparison base's `DEMOTION_EXCEPTIONS` lists that label.
+  A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
   The required job runs `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
   A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
   Each other changed path still selects its own package.
@@ -35,6 +37,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   GitHub does not promise to deliver two pushes in order.
   If a push's cancel arrives after a later push has restored the head it replaced, it cancels that head's new `ci` run, and the head shows only a cancelled `ci`: rerun all jobs.
   If it arrives before the old run starts, or GitHub sends no push event for it, the old run goes on to its end.
+
+- A draft that is marked ready runs `ci` on the merge that GitHub stored at its last push or reopening, which can stand on an older `main`.
+  If that `main` does not build and no push is due, close the draft and reopen it, read the first parent of `refs/pull/<n>/merge`, and mark it ready once that parent is the `main` you need.
 
 - The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
   It does not block merging.
@@ -60,7 +65,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
-  Dispatch telemetry, the listener and `event-jobs` each run in a job of their own, apart from the server and the other command tests.
+  Dispatch telemetry, the listener, the listener's controls (`control_*`) and `event-jobs` each run in a job of their own, apart from the server and the other command tests.
   Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
   The Dispatch API and store packages share a job apart from the other Dispatch packages.
   The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
@@ -121,6 +126,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Release Packages checks daemon archives, worker images, and distribution images before publication, including commit-tagged test images from manual runs.
   The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
+  A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
   It reports the migration and affected object, earlier query, or unsupported statement.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
