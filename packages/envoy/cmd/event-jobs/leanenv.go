@@ -27,6 +27,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/klauspost/compress/zstd"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
@@ -171,7 +172,11 @@ func (e *leanEnv) resolve(ctx context.Context, read *repoRead, commit string, kn
 			continue
 		}
 		startKey, err := e.commitEnvironmentKey(ctx, read.dir, entry.StartCommit, known)
-		if err != nil || !startKey.equal(key) {
+		if err != nil {
+			slog.WarnContext(ctx, "merge proofs: cannot read the start commit of a Lean registry entry", "repository", read.repo.name, "start_commit", entry.StartCommit, "error", err)
+			continue
+		}
+		if !startKey.equal(key) {
 			continue
 		}
 		if found != nil {
@@ -224,7 +229,7 @@ func (e *leanEnv) commitEnvironmentKey(ctx context.Context, dir, commit string, 
 
 func (e *leanEnv) readCommitEnvironmentKey(ctx context.Context, dir, commit string) (leanEnvKey, error) {
 	var key leanEnvKey
-	if !proofObjectID(commit) {
+	if !commitid.Valid(commit) {
 		return key, fmt.Errorf("invalid commit object ID %q", commit)
 	}
 	out, err := e.git.gitOutput(ctx, dir, "ls-tree", "-z", "--full-tree", commit, "--",
@@ -239,7 +244,7 @@ func (e *leanEnv) readCommitEnvironmentKey(ctx context.Context, dir, commit stri
 		}
 		meta, file, ok := strings.Cut(record, "\t")
 		fields := strings.Fields(meta)
-		if !ok || len(fields) != 3 || fields[1] != "blob" || !strings.HasPrefix(fields[0], "100") || !proofObjectID(fields[2]) {
+		if !ok || len(fields) != 3 || fields[1] != "blob" || !strings.HasPrefix(fields[0], "100") || !commitid.Valid(fields[2]) {
 			return key, fmt.Errorf("environment file %q is not a regular Git blob", file)
 		}
 		objects[file] = fields[2]
@@ -263,7 +268,7 @@ func (e *leanEnv) readCommitEnvironmentKey(ctx context.Context, dir, commit stri
 		return key, err
 	}
 	key.HistoryRoot = strings.TrimSpace(string(root))
-	if !proofObjectID(key.HistoryRoot) {
+	if !commitid.Valid(key.HistoryRoot) {
 		return key, fmt.Errorf("cannot identify the first-parent root of %s", commit)
 	}
 	return key, nil
@@ -304,7 +309,7 @@ func (e *leanEnv) treeAt(ctx context.Context, read *repoRead, c commitRead, reso
 	}
 	got := strings.TrimSpace(string(commitHash))
 	versionHash := resolved.toolchain.Pin[strings.LastIndex(resolved.toolchain.Pin, "-")+1:]
-	if !proofObjectID(got) || !strings.HasPrefix(got, versionHash) {
+	if !commitid.Valid(got) || !strings.HasPrefix(got, versionHash) {
 		return nil, fmt.Errorf("installed Lean githash %q does not match %s", got, resolved.toolchain.Pin)
 	}
 	if err := entry.validatePackages(); err != nil {
@@ -463,7 +468,7 @@ func (e *leanEnv) prepareTree(ctx context.Context, read *repoRead, c commitRead,
 func (entry leanRegistryEntry) validatePackages() error {
 	var dirs []string
 	for _, pkg := range entry.Sources.Packages {
-		if !safeLeanArchivePath(pkg.Dir) || pkg.URL == "" || !proofObjectID(pkg.Commit) {
+		if !safeLeanArchivePath(pkg.Dir) || pkg.URL == "" || !commitid.Valid(pkg.Commit) {
 			return fmt.Errorf("invalid pinned Lake package %q", pkg.Dir)
 		}
 		for _, dir := range dirs {
@@ -514,11 +519,7 @@ func (e *leanEnv) fetchLeanPackage(ctx context.Context, checkout string, pkg lea
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	format := "sha1"
-	if len(pkg.Commit) == 64 {
-		format = "sha256"
-	}
-	if _, err := e.git.gitOutput(ctx, dir, "init", "--bare", "--quiet", "--object-format="+format); err != nil {
+	if _, err := e.git.gitOutput(ctx, dir, "init", "--bare", "--quiet", "--object-format="+commitid.FormatName(pkg.Commit)); err != nil {
 		return err
 	}
 	if _, err := e.git.gitOutput(ctx, dir, "fetch", "--quiet", "--no-tags", "--depth", "1", "--", pkg.URL, pkg.Commit); err != nil {
