@@ -1505,7 +1505,7 @@ func main() {
 		privateProjects:         private,
 		repositoryWarnings:      &repositoryWarningCache{},
 		registrationBudget:      storeRequestWait(),
-		taskReplicas:             cfg.NATSReplicas,
+		taskReplicas:            cfg.NATSReplicas,
 		taskMachine:             cfg.MachineID,
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
