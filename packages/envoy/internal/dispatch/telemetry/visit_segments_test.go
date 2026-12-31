@@ -1,8 +1,10 @@
 package telemetry_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -68,8 +70,15 @@ const visitSegmentsQuery = "SELECT stage, visit, segment, seconds, visit_seconds
 // 600 s more than the visit; the public view keeps the issue out before any snapshot, while the
 // project is private, and when its pull request's repository is private.
 func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
+	started := time.Now()
+	phase := func(name string) {
+		fmt.Printf("TELEMETRY_PHASE %s %s\n", name, time.Since(started))
+		started = time.Now()
+	}
 	store := migratedStore(t)
+	phase("restore store and start reader")
 	holdTimelineRefreshes(t, store)
+	phase("hold scheduled refreshes")
 	f, inserts := visitSegmentsFixture(t)
 	f.send(store)
 	admin := store.Client(telemetrytest.Admin)
@@ -78,9 +87,13 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	phase("send fixture and insert CI rows")
 	refreshTimeline(t, store)
+	phase("refresh timeline")
 	refreshCI(t, store)
+	phase("refresh CI")
 	refreshSegments(t, store)
+	phase("refresh visit segments")
 
 	want := strings.Join([]string{
 		"implementer\t1\tci\t2400\t7200\t['10:10-10:40','11:00-11:10']",
@@ -116,6 +129,7 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	if got, want := timelineRows(t, store, twice), "7800\t7200"; got != want {
 		t.Errorf("control: the queue counted beside CI reads %q, want 7800 against the visit's 7200", got)
 	}
+	phase("read segments and independent totals")
 
 	const public = "SELECT count() FROM events.stage_visit_segments_public WHERE project = 'TL' AND issue_key = 'TL-81'"
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
@@ -143,6 +157,7 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
 		t.Errorf("an issue whose pull request is in a private repository: the reader sees %s rows, want none", got)
 	}
+	phase("read public segments across visibility states")
 }
 
 // gateChange is one designGate change of the state lane at hm on 2026-12-15; step "" is a stepless

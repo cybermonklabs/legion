@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -228,9 +230,18 @@ func apply(ctx context.Context, exec func(ctx context.Context, statement string)
 	if err != nil {
 		return fmt.Errorf("clickhouse migration %s: %w", migration.Name, err)
 	}
+	probe := os.Getenv("TELEMETRY_MIGRATION_PHASE_PROBE") == "1"
+	started := time.Now()
+	var slowest time.Duration
+	var slowestStatement int
 	for index, statement := range statements {
+		startedStatement := time.Now()
 		if err := exec(ctx, statement); err != nil {
 			return fmt.Errorf("clickhouse migration %s, statement %d of %d: %w", migration.Name, index+1, len(statements), err)
+		}
+		if elapsed := time.Since(startedStatement); elapsed > slowest {
+			slowest = elapsed
+			slowestStatement = index + 1
 		}
 	}
 	identity := migration.RecordedIdentity()
@@ -238,8 +249,13 @@ func apply(ctx context.Context, exec func(ctx context.Context, statement string)
 	if err != nil {
 		return err
 	}
+	startedRecord := time.Now()
 	if err := exec(ctx, "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {
 		return fmt.Errorf("record clickhouse migration %s: %w", migration.Name, err)
+	}
+	if probe {
+		fmt.Printf("TELEMETRY_MIGRATION version=%d statements=%d total=%s record=%s slowest_statement=%d slowest=%s\n",
+			migration.Version, len(statements), time.Since(started), time.Since(startedRecord), slowestStatement, slowest)
 	}
 	return nil
 }

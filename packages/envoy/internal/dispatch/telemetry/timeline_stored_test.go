@@ -76,9 +76,17 @@ func runRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 		return failure
 	}
 	requireEnabled()
+	probe := t.Name() == "TestStageVisitSegmentsAddUpToTheVisit"
 	for _, statement := range []string{"SYSTEM REFRESH VIEW events." + view, "SYSTEM WAIT VIEW events." + view} {
+		started := time.Now()
+		if probe {
+			fmt.Printf("TELEMETRY_REFRESH begin %s\n", statement)
+		}
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
+		}
+		if probe {
+			fmt.Printf("TELEMETRY_REFRESH end %s %s\n", statement, time.Since(started))
 		}
 	}
 	if failed := requireEnabled(); failed != "" {

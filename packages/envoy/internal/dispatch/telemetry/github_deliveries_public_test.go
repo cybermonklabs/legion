@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -74,13 +75,17 @@ func pullRequestOf(fullName, id string) contracts.Envelope {
 }
 
 func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
+	t.Setenv("TELEMETRY_MIGRATION_PHASE_PROBE", "1")
+	phase := privacyMigrationPhase(t)
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
+	phase("start store")
 	applied, err := telemetry.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion)
 	if err != nil {
 		t.Fatalf("apply the migrations before %d: %v", namedRepositoryVersion, err)
 	}
 	t.Logf("the store before the fix: migrations %v", applied)
+	phase("apply migrations before named repository")
 	store.GrantReaders(t)
 	if err := store.Client(telemetrytest.Admin).Exec(ctx, mainGithubDeliveriesPublic); err != nil {
 		t.Fatalf("control: make events.github_deliveries_public as main made it: %v", err)
@@ -121,10 +126,12 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 		t.Errorf("control: before the fix legion_reader reads the private repository's pull request: %s", before)
 	}
 	t.Logf("control: before the fix legion_reader reads %s", before)
+	phase("read old public view with fixture")
 
 	if applied := store.Migrate(t); len(applied) == 0 || applied[0] != namedRepositoryVersion {
 		t.Fatalf("the fix's run applied %v, want %d first", applied, namedRepositoryVersion)
 	}
+	phase("apply remaining migrations and start reader")
 	insert(telemetrytest.Connect, ciCopyOf(t, "check_suite", "Acme/Private", "private-copy-after", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker-after", true),
 		ciCopyOf(t, "check_suite", "acme/public", "public-copy-after", false), ciCopyOf(t, "check_run", "acme/public", "public-marker-after", true))
 
@@ -144,6 +151,7 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	if after, want := seen(), "['public-copy','public-copy-after','public-marker','public-marker-after','public-pr']"; after != want {
 		t.Errorf("after the fix legion_reader reads %s, want the public repository's rows alone, %s", after, want)
 	}
+	phase("read final delivered rows")
 }
 
 const secondMigration = 20261219034609
@@ -151,11 +159,15 @@ const secondMigration = 20261219034609
 // The first snapshot row opens the public views, and their first form shows the CI copies of a
 // private repository.
 func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testing.T) {
+	t.Setenv("TELEMETRY_MIGRATION_PHASE_PROBE", "1")
+	phase := privacyMigrationPhase(t)
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
+	phase("start store")
 	if applied, err := telemetry.MigrateBefore(ctx, store.Client(telemetrytest.Schema), secondMigration); err != nil || len(applied) != 1 {
 		t.Fatalf("a new store whose second migration waits applied %v, %v; want the first migration alone", applied, err)
 	}
+	phase("apply first migration")
 	store.GrantReaders(t)
 	if err := store.Client(telemetrytest.Admin).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+githubLaneRows(t,
 		ciCopyOf(t, "check_suite", "Acme/Private", "private-copy", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker", true),
@@ -185,9 +197,21 @@ func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testin
 	if got := seen(); !strings.Contains(got, "'private-copy'") || !strings.Contains(got, "'private-marker'") {
 		t.Errorf("control: with the views open in their first form legion_reader reads %s, without the private repository's CI copies, so the check cannot fail", got)
 	}
+	phase("read public view without and with first snapshot")
 	store.Migrate(t)
+	phase("apply remaining migrations and start reader")
 	pass("on a store that holds a snapshot", false, 0)
 	if got := seen(); got != "['public-pr']" {
 		t.Errorf("after the migrations legion_reader reads %s, want the public repository's row alone", got)
+	}
+	phase("read public view at current schema")
+}
+
+func privacyMigrationPhase(t *testing.T) func(string) {
+	started := time.Now()
+	return func(name string) {
+		t.Helper()
+		t.Logf("TELEMETRY_PHASE %s %s", name, time.Since(started))
+		started = time.Now()
 	}
 }
