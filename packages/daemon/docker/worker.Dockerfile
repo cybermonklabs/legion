@@ -1114,7 +1114,8 @@ RUN install -m 0444 -o root -g root /dev/null /var/run/legion/testpg.log
 RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
     && /usr/bin/git config --system core.packedGitLimit 256m \
     && /usr/bin/git config --system pack.windowMemory 64m \
-    && /usr/bin/git config --system core.deltaBaseCacheLimit 64m
+    && /usr/bin/git config --system core.deltaBaseCacheLimit 64m \
+    && /usr/bin/git config --system core.preloadIndex false
 RUN rm -f /opt/codegraph/node \
     && ln -s /opt/node/bin/node /opt/codegraph/node
 ENV OMP_PROFILE=legion \
@@ -1332,7 +1333,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \
     git="$(command -v git)"; echo "git: $git"; test "$git" = /opt/legion/bin/git; /usr/bin/git --version; \
-    for setting in core.packedGitWindowSize=32m core.packedGitLimit=256m pack.windowMemory=64m core.deltaBaseCacheLimit=64m; do \
+    for setting in core.packedGitWindowSize=32m core.packedGitLimit=256m pack.windowMemory=64m core.deltaBaseCacheLimit=64m core.preloadIndex=false; do \
       key="${setting%%=*}"; value="$(/usr/bin/git config --system --get "$key" || true)"; \
       echo "gitconfig: $key=$value"; test "$key=$value" = "$setting"; \
     done; \

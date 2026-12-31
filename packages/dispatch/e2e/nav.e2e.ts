@@ -1,6 +1,7 @@
 /** @stack real the sidebar's badges are counts the server computes over the issues and asks the row
  *  seeds, and the row asserts the exact set of requests the page makes of that server */
 import { createAsk, createIssue, createProject } from "./api";
+import { apiPath } from "./api-path";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -36,14 +37,10 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
   const issueRequests: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (request.method() === "GET" && url.pathname === "/api/v1/issues") {
-      issueRequests.push(url.search);
-    }
-    if (
-      request.method() === "GET" &&
-      url.pathname.startsWith("/api/v1/issues/") &&
-      !url.pathname.endsWith("/subscribers")
-    ) {
+    const path = apiPath(url.pathname);
+    if (request.method() !== "GET" || path === undefined) return;
+    if (path === "issues") issueRequests.push(url.search);
+    else if (/(^|\/)issues(\/|$)/.test(path) && !path.endsWith("/subscribers")) {
       issueRequests.push(url.pathname);
     }
   });
