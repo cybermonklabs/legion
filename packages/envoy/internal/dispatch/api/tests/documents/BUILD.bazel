@@ -31,6 +31,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/envoybus",
         "//packages/envoy/going",
         "//packages/envoy/internal/cipher/oauthwire",
