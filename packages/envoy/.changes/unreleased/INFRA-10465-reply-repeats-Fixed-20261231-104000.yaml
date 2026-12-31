@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A first error report on a deleted comment or message gets `409 POST_DELETED` also when its text is `ended by the post's delete`. The delete writes that text into the attempts that it ends, so the report was taken for a stored one and got `200`. This holds for the reply routes of `/api/v1` and `/api/v2`. A repeat under the same `Idempotency-Key` of an answer to a definition's side question holds `write_recipients` again, as the first answer does. For such an answer, `POST /api/v2/me/capability-checks` says what the call would do; before, it said `TARGET_NOT_READABLE`.
+  A first error report on a deleted comment or message gets `409 POST_DELETED` also when its text is `ended by the post's delete`. The delete writes that text into the attempts that it ends, so the report was taken for a stored one and got `200`. This holds for the reply routes of `/api/v1` and `/api/v2`. A repeat under the same `Idempotency-Key` of an answer to a definition's side question holds `write_recipients` again, as the first answer does. For such an answer, `POST /api/v2/me/capability-checks` said `TARGET_NOT_READABLE`. Now it answers `at-call` with `REPLY_FORBIDDEN`, as for an answer to a message, because the command finds the attempt only when it runs.
 time: 2026-12-31T10:40:00Z
 custom:
   Issue: INFRA-10465
