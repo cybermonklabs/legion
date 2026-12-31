@@ -185,7 +185,9 @@ func (roles dependencyRoles) requireNoChildOpenAtItsParentsAcceptance() {
 		select coalesce(array_agg(child.key || ' under ' || parent.key), '{}')
 		from issues parent join issues child on child.parent_key = parent.key and child.project_key <> parent.project_key
 		where parent.project_key like $1 || '%' and parent.status = 'retro' and child.status <> 'done'
-		  and not exists (select from events where issue_key = child.key and seq > (select max(seq) from events where issue_key = parent.key))`,
+		  and not exists (select from events opened where opened.issue_key = child.key
+			and (opened.type = 'issue.created' or opened.payload->'changed' ?| array['status', 'parent'])
+			and opened.id > (select max(id) from events where issue_key = parent.key and payload->'changed' ? 'status'))`,
 		roles.project).Scan(&open); err != nil {
 		roles.t.Fatal(err)
 	}

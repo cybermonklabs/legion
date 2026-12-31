@@ -3,9 +3,11 @@
 package apitest
 
 import (
+	"cmp"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -151,4 +153,24 @@ func InstallDependencyWitness(t testing.TB, database *store.Store) {
 	for _, part := range dependencyWitness {
 		SeedExec(t, database, "the dependency witness", part)
 	}
+}
+
+// RingAmong returns a ring of waits that database stores and that one of issues reaches, or nothing.
+func RingAmong(t testing.TB, database *store.Store, issues []string) []workflowstore.DependencyNode {
+	t.Helper()
+	plans, err := workflowstore.NewestPlans(t.Context(), database.Pool, issues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph := workflowstore.NewDependencyGraph(database.Pool, nil)
+	for _, issue := range issues {
+		ring, err := graph.PlanCycle(t.Context(), cmp.Or(plans[issue], &workflowstore.Plan{Issue: issue}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ring) != 0 {
+			return ring
+		}
+	}
+	return nil
 }

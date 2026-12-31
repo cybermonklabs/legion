@@ -117,6 +117,17 @@ func (s *Server) RefuseWriteConflict(ctx context.Context, err error) error {
 	return err
 }
 
+// RefuseMissedTrees counts a write that starts over: under the locks of its issues it found that it
+// changes trees that it does not hold. It refuses the write that found so as often as treelocks.Lock
+// looks for the trees of one.
+func (s *Server) RefuseMissedTrees(ctx context.Context, misses int) error {
+	if misses == treelocks.RoundLimit {
+		return s.writeConflict(ctx, "it changes issue trees that it did not hold, at each attempt", "attempts", misses)
+	}
+	s.Deps.TreeLocks.RoundsRepeated.Inc()
+	return nil
+}
+
 func (s *Server) writeConflict(ctx context.Context, cause string, attributes ...any) *apicode.Refused {
 	s.Deps.TreeLocks.Conflicts.Inc()
 	s.Log().WarnContext(ctx, "dispatch: a dependency write was refused with WRITE_CONFLICT",
