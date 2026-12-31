@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 )
 
 const guardedText, guardedSince = "# A document that a guarded write names\n\nIts one passage.\n", "Its one passage, edited since it was read."
@@ -42,7 +43,7 @@ func mustGuard(t *testing.T, sent string, response *httptest.ResponseRecorder) *
 	return response
 }
 
-func (g *guarding) changes(t *testing.T, change func(sidebyside.Template) sidebyside.Template) {
+func (g *guarding) changes(t *testing.T, change func(generate.Template) generate.Template) {
 	t.Helper()
 	changed := change(sideBySideTemplate(t, g.built.send))
 	g.built.send.header, g.built.send.raw, g.built.send.contentType, g.built.send.body = changed.Header, changed.Body, changed.Type, nil
@@ -63,7 +64,7 @@ func guardedDocument(t *testing.T, g *guarding) {
 func guardedPassage(t *testing.T, g *guarding) {
 	t.Helper()
 	guardedDocument(t, g)
-	g.changes(t, func(valid sidebyside.Template) sidebyside.Template {
+	g.changes(t, func(valid generate.Template) generate.Template {
 		return valid.WithMembers(map[string]any{"ops": []map[string]string{{"op": "insert", "after": "Its one passage", "markdown": "A line beside the passage."}}})
 	})
 }
@@ -78,7 +79,7 @@ func guardedUpload(t *testing.T, g *guarding) {
 	t.Helper()
 	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.caller(t, g.built.send)).Artifact.ID
 	testserver.AwaitSettled(t, g.w.database, g.record)
-	g.changes(t, func(valid sidebyside.Template) sidebyside.Template {
+	g.changes(t, func(valid generate.Template) generate.Template {
 		return valid.WithText("# Design\n\nThe text of the guarded write.\n")
 	})
 }

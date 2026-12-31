@@ -54,6 +54,7 @@ func TestAPageOfAListByIDIsHeldToItsOwnListAndTheListsToEachOther(t *testing.T) 
 		"a list that did not end":         {right, broken, []string{"body /items (the whole list)"}},
 		"a list out of its order":         {right, listed(1, atThree, atOne, atTwo, item("1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "four")), []string{"body /items (their order by id)", "body /items"}},
 		"an item the list does not hold":  {right, listed(1, atThree, atOne, atTwo, item("ea1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "four")), []string{"body /items"}},
+		"an item the list holds twice":    {right, listed(1, atThree, atOne, atTwo, atTwo), []string{"body /items"}},
 		"an item that says another thing": {right, listed(1, item(headFirst, "other"), atOne, atTwo), []string{"body /items/2/title"}},
 	} {
 		t.Run(name, func(t *testing.T) {

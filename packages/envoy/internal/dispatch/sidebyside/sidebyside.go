@@ -1,5 +1,6 @@
 // Package sidebyside holds the files that the side-by-side run (cmd/dispatch-side-by-side) and the
-// list, record and serve modes of package api's test binary exchange, and the change log both read.
+// list, record and serve modes of the test binary of api/tests/routes exchange, and the change log both
+// read.
 //
 // The run builds that test binary at a pull request's base and at its head. The base's binary
 // lists the mounts and the worlds (ListTest). For each world, in processes of the world's own, it
@@ -10,7 +11,8 @@
 // the world's fakes up while the run sends. Each side's binary then serves the world on a clone of
 // the seed (ServeTest). Each mode runs only when its flag names its file.
 //
-// Package comparison compares what two such servers answered, published and stored.
+// Package generate makes the requests the recorder sends out of what a route declares. Package
+// comparison compares what two such servers answered, published and stored.
 package sidebyside
 
 import (
@@ -21,9 +23,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
-	"slices"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,7 +35,7 @@ import (
 // Form is the version of the files. A binary refuses a file of another form.
 const Form = 9
 
-// The flags and tests of package api's test binary.
+// The flags and tests of the test binary of api/tests/routes.
 const (
 	ListFlag   = "side-by-side-list"
 	RecordFlag = "side-by-side-record"
@@ -49,7 +51,7 @@ const (
 // database and written ClonedFile. It writes RequestsFile as it goes, then RecordFile once the
 // world's drives have run and its fakes serve. It appends to ProgressFile a line as each drive
 // starts, so that a run that stops shows where, and its world's server writes ServerLogFile
-// (ServerLog), so that an answer the run did not expect shows its cause.
+// (generate.ServerLog), so that an answer the run did not expect shows its cause.
 const (
 	SelectionFile = "selection.json"
 	WorldFile     = "world.json"
@@ -59,57 +61,6 @@ const (
 	ProgressFile  = "progress.log"
 	ServerLogFile = "server.log"
 )
-
-// ServerLog is the handler of a world's servers' log, the recorder's and each side's: it writes to w, as JSON lines, each line
-// at warning level or above, and each line whose status is a server fault (5xx), such as the
-// access-log line of a request whose handler failed, which follows the handler's own line naming
-// the error.
-func ServerLog(w io.Writer) slog.Handler {
-	return serverLog{next: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})}
-}
-
-type serverLog struct {
-	next  slog.Handler
-	fault bool
-}
-
-func (h serverLog) Enabled(ctx context.Context, level slog.Level) bool {
-	return h.next.Enabled(ctx, level)
-}
-
-func (h serverLog) Handle(ctx context.Context, record slog.Record) error {
-	keep := h.fault || record.Level >= slog.LevelWarn
-	record.Attrs(func(attr slog.Attr) bool {
-		keep = keep || serverFault(attr)
-		return !keep
-	})
-	if !keep {
-		return nil
-	}
-	return h.next.Handle(ctx, record)
-}
-
-func (h serverLog) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return serverLog{next: h.next.WithAttrs(attrs), fault: h.fault || slices.ContainsFunc(attrs, serverFault)}
-}
-
-func (h serverLog) WithGroup(name string) slog.Handler {
-	return serverLog{next: h.next.WithGroup(name), fault: h.fault}
-}
-
-func serverFault(attr slog.Attr) bool {
-	if attr.Key != "status" {
-		return false
-	}
-	switch value := attr.Value.Resolve(); value.Kind() {
-	case slog.KindInt64:
-		return value.Int64() >= http.StatusInternalServerError
-	case slog.KindUint64:
-		return value.Uint64() >= http.StatusInternalServerError
-	default:
-		return false
-	}
-}
 
 // Mount is one route of the route table, or one of the two sockets.
 type Mount struct {
@@ -135,6 +86,19 @@ type Refusal struct {
 // Name is the mount's "METHOD pattern".
 func (m Mount) Name() string { return m.Method + " " + m.Pattern }
 
+var wildcard = regexp.MustCompile(`^\{([a-z_]+)(?:\.\.\.)?\}$`)
+
+// PathNames answers the names of the pattern's wildcards.
+func PathNames(pattern string) []string {
+	var named []string
+	for _, segment := range strings.Split(pattern, "/") {
+		if found := wildcard.FindStringSubmatch(segment); found != nil {
+			named = append(named, found[1])
+		}
+	}
+	return named
+}
+
 // List is the list mode's file.
 type List struct {
 	Form   int      `json:"form"`
@@ -143,8 +107,8 @@ type List struct {
 	Steps  []Step   `json:"steps"`
 }
 
-// Step is a step of the v2 tour: the mount it sends its request to, its name there, and the file of
-// package api that adds it.
+// Step is a step of the v2 tour: the mount it sends its request to, its name there, and the file that
+// adds it.
 type Step struct {
 	Mount string `json:"mount"`
 	Name  string `json:"name"`
@@ -185,6 +149,27 @@ type Request struct {
 	State   *State      `json:"state,omitempty"`
 	Names   []Name      `json:"names,omitempty"`
 	Clock   []ClockTime `json:"clock,omitempty"`
+}
+
+// Pad makes a long body out of a short one: Filler, Count times, at the offset At. The record holds
+// the short body and the pad, since the longest bodies are some tens of megabytes.
+type Pad struct {
+	At     int    `json:"at"`
+	Count  int64  `json:"count"`
+	Filler string `json:"filler"`
+}
+
+// Of answers body with the filler in its place, and body itself where p is nil.
+func (p *Pad) Of(body []byte) []byte {
+	if p == nil {
+		return body
+	}
+	long := make([]byte, 0, int64(len(body))+p.Count*int64(len(p.Filler)))
+	long = append(long, body[:p.At]...)
+	for range p.Count {
+		long = append(long, p.Filler...)
+	}
+	return append(long, body[p.At:]...)
 }
 
 // ClockTime is a time a drive read from the recorder's clock to name in a request: the moment Offset
@@ -259,12 +244,6 @@ func PlainBody(header http.Header, body []byte) ([]byte, error) {
 	return io.ReadAll(packed)
 }
 
-// The sign-in servers of a world.
-const (
-	SignInCookie = "cookie"
-	SignInIAP    = "iap"
-)
-
 // World is one world of the recording: its server's settings, its seed and its fakes.
 type World struct {
 	Name             string            `json:"name"`
@@ -278,7 +257,6 @@ type World struct {
 	Origin           string            `json:"origin"`
 	Armed            []string          `json:"armed,omitempty"`
 	Rooms            []string          `json:"rooms,omitempty"`
-	TagKey           []byte            `json:"tag_key,omitempty"`
 	GitHubTokenKey   []byte            `json:"github_token_key,omitempty"`
 	Unset            []string          `json:"unset,omitempty"`
 }
@@ -296,6 +274,13 @@ type Record struct {
 type UnmadeFor struct {
 	Mount string `json:"mount"`
 	Unmade
+}
+
+// Unmade is a kind, or one request of it, that a route's declaration gives nothing to make from.
+type Unmade struct {
+	Kind   Kind   `json:"kind"`
+	Detail string `json:"detail,omitempty"`
+	Reason string `json:"reason"`
 }
 
 // Unbuilt is a mount the recorder built no request for, on one world, and why. A step that is Sent was

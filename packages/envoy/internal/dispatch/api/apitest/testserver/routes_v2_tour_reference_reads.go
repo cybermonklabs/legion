@@ -18,8 +18,8 @@ import (
 )
 
 func init() {
-	AddTourSteps("reference-reads", referenceReadsTourSteps)
-	AddTourSteps("reference-reads, each read", func() []TourStep { return ReferenceReadSteps(api.ReferenceReadRoutesForTest) })
+	addTourSteps("reference-reads", referenceReadsTourSteps)
+	addTourSteps("reference-reads, each read", func() []TourStep { return ReferenceReadSteps(api.ReferenceReadRoutesForTest) })
 }
 
 func referenceReadsTourSteps() []TourStep {

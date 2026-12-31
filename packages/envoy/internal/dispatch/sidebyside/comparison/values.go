@@ -127,7 +127,7 @@ func (c *Context) member(of fields, pointer, name string, left, right any, held,
 		}
 		c.leave("", place, why)
 	case c.judged("", place, func() bool { return c.sameTokenPart(name, left, right) || c.sameSize(name, left, right) }):
-	case of.prefix == bodyPrefix && computedTimes[pointer] != "" && c.judged("", place, func() bool { return c.sameComputed(left, right) }):
+	case of.prefix == bodyPrefix && computedTimes[pointer] != "" && c.judged("", place, func() bool { return c.sameComputed(left, right, computedTimes[pointer]) }):
 	case of.prefix == bodyPrefix && ages[Pointer(pointer)] != "":
 		if !c.judged("", place, func() bool { return c.sameAge(left, right) }) {
 			of.differ(where, Render(left), Render(right))

@@ -67,23 +67,26 @@ func (c *Context) Lists(left, right Answer, leftList, rightList List) ([]Differe
 	if l, r := orderOf(mine), orderOf(theirs); l != r {
 		differ("body /items (their order by id)", l, r)
 	}
-	others := map[string]int{}
+	others := map[string][]int{}
 	for k, item := range theirs {
-		others[rowName(item, nil)] = k
+		name := rowName(item, nil)
+		others[name] = append(others[name], k)
 	}
 	for k, item := range mine {
 		pointer, name := "/"+listMember+"/"+strconv.Itoa(k), rowName(item, c.ids)
-		other, held := others[name]
-		if !held {
+		if len(others[name]) == 0 {
 			differ(bodyPrefix+pointer, Render(item), Absent)
 			continue
 		}
-		delete(others, name)
+		other := others[name][0]
+		others[name] = others[name][1:]
 		c.values(of, pointer, item, theirs[other])
 		writing(bodyPrefix+pointer, leftList.Items[k], rightList.Items[other], into.named, differ)
 	}
 	for _, name := range slices.Sorted(maps.Keys(others)) {
-		differ("body /"+listMember, Absent, Render(theirs[others[name]]))
+		for _, k := range others[name] {
+			differ("body /"+listMember, Absent, Render(theirs[k]))
+		}
 	}
 	return into.differences, nil
 }

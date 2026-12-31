@@ -36,6 +36,7 @@ func TestTheReportNamesWhatTheRunDidNotCover(t *testing.T) {
 		Differences: []comparison.Difference{
 			{Request: 2, Where: "table asks column words", Row: "id=1", Base: `"a"`, Head: `"b"`},
 		},
+		NotCovered: notCoveredByDesign,
 	}
 	got := newReport(input, []string{"asks", "duty_holds", "events", "issues", "projects"}, run, scope{})
 	wantUnsent := []notCovered{
@@ -68,7 +69,8 @@ func TestTheReportNamesWhatTheRunDidNotCover(t *testing.T) {
 	}
 	summary := got.markdown()
 	for _, named := range []string{"GET /api/v2/hidden", "PUT /api/v2/asks/{id}/hold", "issues", "projects", "table asks column words",
-		"header Date, 3 times: ", "table asks column id, 1 time: POST /api/v2/asks"} {
+		"header Date, 3 times: ", "table asks column id, 1 time: POST /api/v2/asks",
+		"a trailer and the Transfer-Encoding are in none of them", "a lone Pragma: no-cache", "what the servers publish at their boot"} {
 		if !strings.Contains(summary, named) {
 			t.Errorf("the summary names no %q:\n%s", named, summary)
 		}

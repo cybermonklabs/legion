@@ -19,29 +19,40 @@ import (
 
 func lateWriter(t *testing.T, late func(s *stub)) *stub {
 	t.Helper()
-	s := newStub(t, `create table versions (n int)`)
+	s := newStub(t, `create table versions (n int); create table settlements_pending (id int)`)
 	s.mux.HandleFunc("GET /read", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	s.settling = func(context.Context) { late(s) }
 	return s
 }
 
 // The run settles no read, so what the last one started is written after its answer: it is compared as what
-// came after the last request, and in no request's place.
+// came after the last request, and in no request's place. The work it leaves owed is named there too, and a
+// difference names its world, which no request gives it.
 func TestWhatIsWrittenAfterTheLastRequestIsCompared(t *testing.T) {
 	t.Parallel()
 	read := sidebyside.Request{World: "reads", Mount: "GET /read", Method: http.MethodGet, Target: "/read", Answer: &sidebyside.Answer{Status: http.StatusNoContent}}
 	writes := func(n int) *stub {
 		var once sync.Once
-		return lateWriter(t, func(s *stub) { once.Do(func() { s.exec(t, `insert into versions values ($1)`, n) }) })
+		return lateWriter(t, func(s *stub) {
+			once.Do(func() {
+				s.exec(t, `with owed as (insert into settlements_pending values (1)) insert into versions values ($1)`, n)
+			})
+		})
 	}
 	noneFound(t, sendTo(t, writes(1), writes(1), read, read))
 	log := sendTo(t, writes(1), writes(2), read, read)
 	if len(log.Differences) != 1 || log.Differences[0].Request != 2 || !strings.HasPrefix(log.Differences[0].Where, "table versions") {
 		t.Fatalf("differences %+v, want the late row's alone, after the two requests", log.Differences)
 	}
+	if world := log.Differences[0].World; world != "reads" {
+		t.Errorf("the late row's difference names the world %q, want reads", world)
+	}
 	found := newReport(nil, nil, log, scope{})
 	if exit, why := found.verdict(); exit != 1 || found.Differences[0].Route != afterLast {
 		t.Errorf("exit %d (%s) with the difference at %q, want 1 and %q", exit, why, found.Differences[0].Route, afterLast)
+	}
+	if want := []notCovered{{What: afterLast, Why: "leaves work owed in settlements_pending after the settle"}}; !slices.Equal(found.Background, want) {
+		t.Errorf("background work: %+v, want %+v", found.Background, want)
 	}
 }
 
@@ -50,6 +61,11 @@ func TestASideThatNeverSettlesAfterTheLastRequestIsADifference(t *testing.T) {
 	read := sidebyside.Request{World: "reads", Mount: "GET /read", Method: http.MethodGet, Target: "/read", Answer: &sidebyside.Answer{Status: http.StatusNoContent}}
 	log := sendTo(t, lateWriter(t, func(*stub) {}), lateWriter(t, func(s *stub) { s.exec(t, `insert into versions values (1)`) }), read)
 	namedOnly(t, log.Differences, "settle")
+	for _, found := range log.Differences {
+		if found.World != "reads" {
+			t.Errorf("the difference at %q names the world %q, want reads", found.Where, found.World)
+		}
+	}
 	whole := newReport(nil, nil, joinRuns([]worldRun{{name: "reads", log: log}, {name: "hooks", log: newRunLog(nil)}}).log, scope{})
 	if exit, why := whole.verdict(); exit != 1 || !strings.Contains(why, "1 worlds stopped") {
 		t.Errorf("exit %d (%s), want 1 and the world named", exit, why)

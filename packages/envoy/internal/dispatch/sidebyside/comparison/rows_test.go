@@ -294,44 +294,109 @@ func TestASerialNumberMatchesThroughTheMapOnceAnEarlierRowShiftedIt(t *testing.T
 	}
 }
 
-// The settlement clears a save's mark in the save's own transaction or in one of its own.
-func TestASettlementsMarkIsComparedByWhatTheRequestLeavesOfIt(t *testing.T) {
+// The settlement clears a save's mark in the save's own transaction or in a later one. Each write of the mark
+// is the same on both sides, and no mark is cleared before the save it stands for.
+func TestASettlementsMarkIsComparedButForWhichTransactionClearsIt(t *testing.T) {
 	t.Parallel()
-	shapes := map[string]Table{settlementMarks: {Key: []string{"artifact_id"}}, "issues": {Key: []string{"key"}}}
-	marked := func(table, xact, key string) Change {
-		return Change{Table: table, Op: "INSERT", Xact: xact, New: row(shapes[table].Key[0], key)}
+	shapes := map[string]Table{
+		settlementMarks: {Key: []string{"artifact_id"}}, documentUpdates: {Key: []string{"artifact_id", "version"}}, "issues": {Key: []string{"key"}},
 	}
-	cleared := func(table, xact, key string) Change {
-		return Change{Table: table, Op: "DELETE", Xact: xact, Old: row(shapes[table].Key[0], key)}
+	marked := func(table, xact, key, actor string) Change {
+		return Change{Table: table, Op: "INSERT", Xact: xact, New: row(shapes[table].Key[0], key, "last_actor", actor)}
 	}
+	cleared := func(table, xact, key, actor string) Change {
+		return Change{Table: table, Op: "DELETE", Xact: xact, Old: row(shapes[table].Key[0], key, "last_actor", actor)}
+	}
+	again := func(xact, key, before, actor string) Change {
+		return Change{Table: settlementMarks, Op: "UPDATE", Xact: xact, Old: row("artifact_id", key, "last_actor", before), New: row("artifact_id", key, "last_actor", actor)}
+	}
+	saved := func(xact string, version int) Change {
+		return Change{Table: documentUpdates, Op: "INSERT", Xact: xact, New: row("artifact_id", "a", "version", version)}
+	}
+	once := []Change{marked(settlementMarks, "7", "a", "ann"), saved("7", 1), cleared(settlementMarks, "7", "a", "ann")}
+	early := []Change{marked(settlementMarks, "7", "a", "ann"), cleared(settlementMarks, "8", "a", "ann"), saved("9", 1)}
+	const used = "table doc_settlements_pending artifact_id=a"
 	for _, c := range []struct {
 		name       string
 		base, head []Change
 		want       []string
+		noted      []string
 	}{
-		{name: "cleared in one transaction and in two",
-			base: []Change{marked(settlementMarks, "7", "a"), cleared(settlementMarks, "7", "a")},
-			head: []Change{marked(settlementMarks, "8", "a"), cleared(settlementMarks, "9", "a")}},
-		{name: "left on the head",
-			base: []Change{marked(settlementMarks, "7", "a"), cleared(settlementMarks, "7", "a")},
-			head: []Change{marked(settlementMarks, "8", "a")}, want: []string{"(absent) inserted"}},
+		{name: "cleared in one transaction and in two", base: once,
+			head: []Change{marked(settlementMarks, "8", "a", "ann"), saved("8", 1), cleared(settlementMarks, "9", "a", "ann")}, noted: []string{used}},
+		{name: "cleared alike", base: once, head: once},
+		{name: "cleared before its save on the head", base: []Change{marked(settlementMarks, "7", "a", "ann"), saved("8", 1), cleared(settlementMarks, "9", "a", "ann")},
+			head: early, want: []string{"cleared by a later transaction cleared before its save"}},
+		{name: "cleared before its save on both sides", base: early, head: early, want: []string{"cleared before its save cleared before its save"}},
+		{name: "cleared between two saves on the base alone",
+			base: append(slices.Clone(once), marked(settlementMarks, "8", "a", "bob"), saved("8", 2), cleared(settlementMarks, "8", "a", "bob")),
+			head: []Change{marked(settlementMarks, "9", "a", "ann"), saved("9", 1), again("10", "a", "ann", "bob"), saved("10", 2), cleared(settlementMarks, "11", "a", "bob")},
+			want: []string{"(absent) updated", "deleted (absent)", "inserted (absent)"}, noted: []string{used}},
+		{name: "never set on the head", base: once, head: []Change{saved("8", 1)}, want: []string{"deleted (absent)", "inserted (absent)"}},
+		{name: "left on the head", base: once, head: []Change{marked(settlementMarks, "8", "a", "ann"), saved("8", 1)}, want: []string{"deleted (absent)"}},
+		{name: "set by another actor on the head", base: once,
+			head: []Change{marked(settlementMarks, "8", "a", "bob"), saved("8", 1), cleared(settlementMarks, "8", "a", "bob")}, want: []string{`"ann" "bob"`, `"ann" "bob"`}},
+		{name: "set on another document on the head", base: once,
+			head: []Change{marked(settlementMarks, "8", "b", "ann"), saved("8", 1), cleared(settlementMarks, "8", "b", "ann")},
+			want: []string{"(absent) deleted", "(absent) inserted", "deleted (absent)", "inserted (absent)"}},
 		{name: "another table's row that others could read on the head",
-			base: []Change{marked("issues", "7", "TOUR1-1"), cleared("issues", "7", "TOUR1-1")},
-			head: []Change{marked("issues", "8", "TOUR1-1"), cleared("issues", "9", "TOUR1-1")}, want: []string{"(absent) deleted", "(absent) inserted"}},
+			base: []Change{marked("issues", "7", "TOUR1-1", "ann"), cleared("issues", "7", "TOUR1-1", "ann")},
+			head: []Change{marked("issues", "8", "TOUR1-1", "ann"), cleared("issues", "9", "TOUR1-1", "ann")}, want: []string{"(absent) deleted", "(absent) inserted"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			run := onePlainRequest()
-			left, _ := run.Fold(shapes, c.base)
-			right, _ := run.Fold(shapes, c.head)
-			var got []string
-			for _, one := range run.RowDifferences(run.PairRows(shapes, left, right)) {
+			run.SetRequest("", 0)
+			left, leftUndone := run.Fold(shapes, c.base)
+			right, rightUndone := run.Fold(shapes, c.head)
+			pairs := run.PairRows(shapes, left, right)
+			var got, noted []string
+			for _, one := range run.RowDifferences(pairs) {
 				got = append(got, one.Base+" "+one.Head)
 			}
 			slices.Sort(got)
 			if !slices.Equal(got, c.want) {
 				t.Errorf("the differences are %q, want %q", got, c.want)
 			}
+			for _, one := range run.Passed() {
+				if one.Rule == aSettleMark.Name {
+					noted = append(noted, one.Place)
+				}
+			}
+			if !slices.Equal(noted, c.noted) {
+				t.Errorf("the rule is named for %q, want %q", noted, c.noted)
+			}
+			if stepped := run.SteppedOtherwise(pairs, [2]map[string][]int{leftUndone, rightUndone}); len(got) == 0 && len(stepped) > 0 {
+				t.Errorf("the rows written in other steps are %+v, want none", stepped)
+			}
+		})
+	}
+}
+
+// Two transactions of a request that write one row in the other order write the same rows and leave another.
+func TestARowThatARequestLeavesOtherwiseIsNamed(t *testing.T) {
+	t.Parallel()
+	shapes := map[string]Table{"issues": {Name: "issues", Key: []string{"key"}}}
+	set := func(xact, before, status string) Change {
+		return Change{Table: "issues", Op: "UPDATE", Xact: xact, Old: row("key", "ACME-1", "status", before, "title", "x"), New: row("key", "ACME-1", "status", status, "title", "x")}
+	}
+	gone := func(xact, status string) Change {
+		return Change{Table: "issues", Op: "DELETE", Xact: xact, Old: row("key", "ACME-1", "status", status, "title", "x")}
+	}
+	made := func(xact, status string) Change {
+		return Change{Table: "issues", Op: "INSERT", Xact: xact, New: row("key", "ACME-1", "status", status, "title", "x")}
+	}
+	for name, tc := range map[string]struct {
+		base, head []Change
+		want       []string
+	}{
+		"one order":          {[]Change{set("7", "open", "held"), set("8", "held", "done")}, []Change{set("7", "open", "held"), set("8", "held", "done")}, nil},
+		"the other order":    {[]Change{set("7", "open", "held"), set("8", "held", "done")}, []Change{set("7", "open", "done"), set("8", "done", "held")}, []string{"table issues column status at the request's end"}},
+		"deleted at the end": {[]Change{made("7", "open"), gone("8", "open")}, []Change{gone("7", "open"), made("8", "open")}, []string{"table issues at the request's end"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			namedOnly(t, stored(onePlainRequest(), 0, shapes, tc.base, tc.head), tc.want...)
 		})
 	}
 }

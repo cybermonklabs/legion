@@ -1,4 +1,4 @@
-package sidebyside
+package generate
 
 import (
 	"bytes"
@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 type sortValue struct {
@@ -97,9 +99,9 @@ func readTemplate() Template {
 	return Template{Method: http.MethodGet, Target: "/api/v1/projects/TOUR/threads?open=true&project=TOUR"}
 }
 
-func made(t *testing.T, of Declared, valid Template, answered Answer, kind Kind) map[string]Template {
+func made(t *testing.T, of Declared, valid Template, answered sidebyside.Answer, kind sidebyside.Kind) map[string]Template {
 	t.Helper()
-	generated, _ := Generate(of, valid, answered)
+	generated, _ := Variants(of, valid, answered)
 	requests := map[string]Template{}
 	for _, g := range generated {
 		if g.Kind != kind {
@@ -117,7 +119,7 @@ func made(t *testing.T, of Declared, valid Template, answered Answer, kind Kind)
 	return requests
 }
 
-func holdTargets(t *testing.T, kind Kind, got map[string]Template, want map[string]string) {
+func holdTargets(t *testing.T, kind sidebyside.Kind, got map[string]Template, want map[string]string) {
 	t.Helper()
 	for name, target := range want {
 		request, held := got[name]
@@ -156,8 +158,8 @@ func TestEveryListedKindIsMadeOrNamedWithItsReason(t *testing.T) {
 		"a write with no body":         {Declared{Pattern: "/api/v2/marks/{id}", Decoded: true, Keyed: true}, Template{Method: http.MethodDelete, Target: "/api/v2/marks/" + issueWritten}},
 		"a socket":                     {Declared{Pattern: "/ws/live", Socket: true}, Template{Method: http.MethodGet, Target: "/ws/live"}},
 	} {
-		generated, unmade := Generate(route.of, route.valid, Answer{Status: http.StatusOK})
-		seen := map[Kind]bool{}
+		generated, unmade := Variants(route.of, route.valid, sidebyside.Answer{Status: http.StatusOK})
+		seen := map[sidebyside.Kind]bool{}
 		for _, g := range generated {
 			seen[g.Kind] = true
 		}
@@ -167,7 +169,7 @@ func TestEveryListedKindIsMadeOrNamedWithItsReason(t *testing.T) {
 			}
 			seen[missing.Kind] = true
 		}
-		for _, kind := range DeclaredKinds {
+		for _, kind := range sidebyside.DeclaredKinds {
 			if !seen[kind] {
 				t.Errorf("%s: the kind %q is neither made nor named", name, kind)
 			}
@@ -179,12 +181,12 @@ func TestTheQueryIsVariedKeyByKey(t *testing.T) {
 	t.Parallel()
 	of, valid := readRoute(), readTemplate()
 	const at = "/api/v1/projects/TOUR/threads?"
-	answered := Answer{Status: http.StatusOK}
+	answered := sidebyside.Answer{Status: http.StatusOK}
 	const named = at + "open=true&project=TOUR&session=ses_side_by_side_0001"
-	holdTargets(t, KindSession, made(t, of, valid, answered, KindSession), map[string]string{"": named, "another session's as " + CallerSession: named})
-	holdTargets(t, KindUnknownKey, made(t, of, valid, answered, KindUnknownKey), map[string]string{
+	holdTargets(t, sidebyside.KindSession, made(t, of, valid, answered, sidebyside.KindSession), map[string]string{"": named, "another session's as " + sidebyside.CallerSession: named})
+	holdTargets(t, sidebyside.KindUnknownKey, made(t, of, valid, answered, sidebyside.KindUnknownKey), map[string]string{
 		"": at + "open=true&project=TOUR&zz_undeclared=1"})
-	holdTargets(t, KindOptionalKey, made(t, of, valid, answered, KindOptionalKey), map[string]string{
+	holdTargets(t, sidebyside.KindOptionalKey, made(t, of, valid, answered, sidebyside.KindOptionalKey), map[string]string{
 		"limit present":  at + "limit=1&open=true&project=TOUR",
 		"limit empty":    at + "limit=&open=true&project=TOUR",
 		"offset present": at + "offset=1&open=true&project=TOUR",
@@ -206,31 +208,31 @@ func TestTheQueryIsVariedKeyByKey(t *testing.T) {
 		"named empty":    at + "named=&open=true&project=TOUR",
 		"session empty":  at + "open=true&project=TOUR&session=",
 	})
-	holdTargets(t, KindSort, made(t, of, valid, answered, KindSort), map[string]string{
+	holdTargets(t, sidebyside.KindSort, made(t, of, valid, answered, sidebyside.KindSort), map[string]string{
 		"sort=seq":  at + "open=true&project=TOUR&sort=seq",
 		"sort=-seq": at + "open=true&project=TOUR&sort=-seq",
 		"sort=at":   at + "open=true&project=TOUR&sort=at",
 		"sort=-at":  at + "open=true&project=TOUR&sort=-at",
 		"sort=":     at + "open=true&project=TOUR&sort=",
 	})
-	holdTargets(t, KindRepeatedKey, made(t, of, valid, answered, KindRepeatedKey), map[string]string{
+	holdTargets(t, sidebyside.KindRepeatedKey, made(t, of, valid, answered, sidebyside.KindRepeatedKey), map[string]string{
 		"session": at + "open=true&project=TOUR&session=ses_side_by_side_0001&session=ses_side_by_side_0001",
 		"project": at + "open=true&project=TOUR&project=TOUR",
 		"status":  at + "open=true&project=TOUR&status=zz-none&status=zz-none",
 	})
-	holdTargets(t, KindMissingMember, made(t, of, valid, answered, KindMissingMember), map[string]string{"?project": at + "open=true"})
-	holdTargets(t, KindNoItem, made(t, of, valid, answered, KindNoItem), map[string]string{
+	holdTargets(t, sidebyside.KindMissingMember, made(t, of, valid, answered, sidebyside.KindMissingMember), map[string]string{"?project": at + "open=true"})
+	holdTargets(t, sidebyside.KindNoItem, made(t, of, valid, answered, sidebyside.KindNoItem), map[string]string{
 		"author": at + "author=nobody%40example.com&open=true&project=TOUR"})
-	holdTargets(t, KindPastTime, made(t, of, valid, answered, KindPastTime), map[string]string{
+	holdTargets(t, sidebyside.KindPastTime, made(t, of, valid, answered, sidebyside.KindPastTime), map[string]string{
 		"": at + "as_of=2026-12-20T09%3A00%3A00Z&open=true&project=TOUR"})
-	holdTargets(t, KindUnstorable, made(t, of, valid, answered, KindUnstorable), map[string]string{
+	holdTargets(t, sidebyside.KindUnstorable, made(t, of, valid, answered, sidebyside.KindUnstorable), map[string]string{
 		"a NUL character":       at + "open=true&project=TOUR&session=%00",
 		"text that is no UTF-8": at + "open=true&project=TOUR&session=%FF",
 	})
 	malformed := at + "open=true&project=TOUR&zz=%zz"
-	holdTargets(t, KindMalformedQuery, made(t, of, valid, answered, KindMalformedQuery), map[string]string{
+	holdTargets(t, sidebyside.KindMalformedQuery, made(t, of, valid, answered, sidebyside.KindMalformedQuery), map[string]string{
 		"as none":                           malformed,
-		"as " + CallerElsewhere:             malformed,
+		"as " + sidebyside.CallerElsewhere:  malformed,
 		"for a project that does not exist": "/api/v1/projects/NOPE/threads?open=true&project=TOUR&zz=%zz",
 	})
 }
@@ -238,15 +240,15 @@ func TestTheQueryIsVariedKeyByKey(t *testing.T) {
 func TestABodyIsVariedMemberByMember(t *testing.T) {
 	t.Parallel()
 	of, valid := writeRoute(), writeTemplate()
-	answered := Answer{Status: http.StatusCreated}
-	for kind, want := range map[Kind]map[string]string{
-		KindUnknownMember: {
+	answered := sidebyside.Answer{Status: http.StatusCreated}
+	for kind, want := range map[sidebyside.Kind]map[string]string{
+		sidebyside.KindUnknownMember: {
 			"/":        `{"actor":{"id":"ses_1","kind":"session"},"body":"Which way?","edits":[{"op":"insert"}],"zz_undeclared":{"deep":[1]}}`,
 			"/actor":   `{"actor":{"id":"ses_1","kind":"session","zz_undeclared":{"deep":[1]}},"body":"Which way?","edits":[{"op":"insert"}]}`,
 			"/anchor":  `{"actor":{"id":"ses_1","kind":"session"},"anchor":{"zz_undeclared":{"deep":[1]}},"body":"Which way?","edits":[{"op":"insert"}]}`,
 			"/edits/0": `{"actor":{"id":"ses_1","kind":"session"},"body":"Which way?","edits":[{"op":"insert","zz_undeclared":{"deep":[1]}}]}`,
 		},
-		KindMissingMember: {
+		sidebyside.KindMissingMember: {
 			"/body":       `{"actor":{"id":"ses_1","kind":"session"},"edits":[{"op":"insert"}]}`,
 			"/actor/id":   `{"actor":{"kind":"session"},"body":"Which way?","edits":[{"op":"insert"}]}`,
 			"/actor/kind": `{"actor":{"id":"ses_1"},"body":"Which way?","edits":[{"op":"insert"}]}`,
@@ -271,13 +273,13 @@ func TestABodyIsVariedMemberByMember(t *testing.T) {
 func TestEachPathIDIsReplacedByOneNoRowHolds(t *testing.T) {
 	t.Parallel()
 	of, valid := writeRoute(), writeTemplate()
-	holdTargets(t, KindMissingRecord, made(t, of, valid, Answer{Status: http.StatusOK}, KindMissingRecord), map[string]string{
+	holdTargets(t, sidebyside.KindMissingRecord, made(t, of, valid, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindMissingRecord), map[string]string{
 		"{key}": "/api/v2/issues/NOPE-9/comments/" + issueWritten,
 		"{id}":  "/api/v2/issues/TOUR-3/comments/" + MissingID,
 	})
 	of = Declared{Pattern: "/api/v1/repositories/{owner}/{repo}/versions/{number}/{path...}"}
 	valid = Template{Method: http.MethodGet, Target: "/api/v1/repositories/acme/wid%2Fgets/versions/3/a/b?x=1"}
-	holdTargets(t, KindMissingRecord, made(t, of, valid, Answer{Status: http.StatusOK}, KindMissingRecord), map[string]string{
+	holdTargets(t, sidebyside.KindMissingRecord, made(t, of, valid, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindMissingRecord), map[string]string{
 		"{owner}":  "/api/v1/repositories/zz-none/wid%2Fgets/versions/3/a/b?x=1",
 		"{repo}":   "/api/v1/repositories/acme/zz-none/versions/3/a/b?x=1",
 		"{number}": "/api/v1/repositories/acme/wid%2Fgets/versions/999999/a/b?x=1",
@@ -290,7 +292,7 @@ func TestEachPathIDIsReplacedByOneNoRowHolds(t *testing.T) {
 func TestABodyPastItsLimitIsKeptShortAndSentLong(t *testing.T) {
 	t.Parallel()
 	of, valid := writeRoute(), writeTemplate()
-	long := made(t, of, valid, Answer{Status: http.StatusOK}, KindPastLimit)[""]
+	long := made(t, of, valid, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindPastLimit)[""]
 	if len(long.Body) > 200 || long.Pad == nil {
 		t.Fatalf("the request holds %d bytes and the pad %+v, want the valid body and a pad", len(long.Body), long.Pad)
 	}
@@ -300,12 +302,12 @@ func TestABodyPastItsLimitIsKeptShortAndSentLong(t *testing.T) {
 	}
 	of.Body = BodyForm
 	valid = formTemplate(t, map[string]string{"name": "a.txt"}, "a.txt", "the file")
-	long = made(t, of, valid, Answer{Status: http.StatusOK}, KindPastLimit)[""]
+	long = made(t, of, valid, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindPastLimit)[""]
 	fields, file := readForm(t, Template{Type: long.Type, Body: long.Pad.Of(long.Body)})
 	if fields["name"] != "a.txt" || int64(len(file)) <= of.BodyLimit-100 || !strings.HasSuffix(file, "the file") {
 		t.Errorf("the upload is sent with the fields %v and a file of %d bytes, want the same fields and a file past the limit", fields, len(file))
 	}
-	if (*Pad)(nil).Of([]byte("x"))[0] != 'x' {
+	if (*sidebyside.Pad)(nil).Of([]byte("x"))[0] != 'x' {
 		t.Error("no pad changes the body")
 	}
 }
@@ -370,11 +372,11 @@ func TestAnUploadIsVariedFieldByField(t *testing.T) {
 	of := writeRoute()
 	of.Body, of.Members = BodyForm, ObjectOf(reflect.TypeFor[upload]())
 	valid := formTemplate(t, map[string]string{"name": "a.txt", "note": "n"}, "a.txt", "the file")
-	fields, file := readForm(t, made(t, of, valid, Answer{Status: http.StatusOK}, KindUnknownMember)["/"])
+	fields, file := readForm(t, made(t, of, valid, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindUnknownMember)["/"])
 	if fields["zz_undeclared"] != "1" || fields["name"] != "a.txt" || file != "the file" {
 		t.Errorf("with an unknown field the upload holds %v and the file %q, want the valid ones and zz_undeclared", fields, file)
 	}
-	fields, file = readForm(t, made(t, of, valid, Answer{Status: http.StatusOK}, KindMissingMember)["/name"])
+	fields, file = readForm(t, made(t, of, valid, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindMissingMember)["/name"])
 	if _, held := fields["name"]; held || fields["note"] != "n" || file != "the file" {
 		t.Errorf("without its name the upload holds %v and the file %q, want the note and the file alone", fields, file)
 	}
@@ -385,12 +387,12 @@ func TestAnUploadIsVariedFieldByField(t *testing.T) {
 // layer takes is refused.
 func TestAKeyIsSentAgainAndWithAnotherBody(t *testing.T) {
 	t.Parallel()
-	generated, _ := Generate(writeRoute(), writeTemplate(), Answer{Status: http.StatusCreated})
+	generated, _ := Variants(writeRoute(), writeTemplate(), sidebyside.Answer{Status: http.StatusCreated})
 	var keyed []Variant
 	for _, g := range generated {
-		if g.Kind == KindKeyRepeated || g.Kind == KindKeyReused {
+		if g.Kind == sidebyside.KindKeyRepeated || g.Kind == sidebyside.KindKeyReused {
 			keyed = append(keyed, g)
-		} else if g.Follows && g.Kind != KindTwoRefusals {
+		} else if g.Follows && g.Kind != sidebyside.KindTwoRefusals {
 			t.Errorf("%s %q follows the request before it", g.Kind, g.Detail)
 		}
 	}
@@ -398,14 +400,16 @@ func TestAKeyIsSentAgainAndWithAnotherBody(t *testing.T) {
 		t.Fatalf("the key's requests are %+v, want the first, the same again and another body, the last two following", keyed)
 	}
 	first, again, other := keyed[0].Make(writeTemplate()), keyed[1].Make(writeTemplate()), keyed[2].Make(writeTemplate())
-	if refused := made(t, writeRoute(), writeTemplate(), Answer{Status: http.StatusCreated}, KindKeyInvalid)[""]; refused.Header.Get("Idempotency-Key") == "key-1" || len(refused.Header["Idempotency-Key"]) != 2 {
+	if refused := made(t, writeRoute(), writeTemplate(), sidebyside.Answer{Status: http.StatusCreated}, sidebyside.KindKeyInvalid)[""]; refused.Header.Get("Idempotency-Key") == "key-1" || len(refused.Header["Idempotency-Key"]) != 2 {
 		t.Errorf("the refused key is %q, want two keys on one request", refused.Header["Idempotency-Key"])
 	}
 	if string(first.Body) != string(again.Body) || string(other.Body) == string(first.Body) || !json.Valid(other.Body) {
 		t.Errorf("the bodies are %s, %s and %s, want the first twice and then another", first.Body, again.Body, other.Body)
 	}
-	_, unmade := Generate(Declared{Pattern: "/api/v1/asks/{id}"}, Template{Method: http.MethodPost, Target: "/api/v1/asks/1"}, Answer{Status: http.StatusOK})
-	if !slices.ContainsFunc(unmade, func(u Unmade) bool { return u.Kind == KindKeyRepeated && strings.Contains(u.Reason, "Idempotency-Key") }) {
+	_, unmade := Variants(Declared{Pattern: "/api/v1/asks/{id}"}, Template{Method: http.MethodPost, Target: "/api/v1/asks/1"}, sidebyside.Answer{Status: http.StatusOK})
+	if !slices.ContainsFunc(unmade, func(u sidebyside.Unmade) bool {
+		return u.Kind == sidebyside.KindKeyRepeated && strings.Contains(u.Reason, "Idempotency-Key")
+	}) {
 		t.Errorf("a write that takes no key names %+v, want the reason it takes none", unmade)
 	}
 }
@@ -414,9 +418,9 @@ func TestTheHeadersAnAnswerVariesOnAreSent(t *testing.T) {
 	t.Parallel()
 	of, valid := readRoute(), readTemplate()
 	of.Headers = map[string][]string{"Dispatch-Agent-History-Probe": {"true"}}
-	answered := Answer{Status: http.StatusOK, Header: http.Header{"Etag": {`"abc"`}, "Vary": {"Dispatch-Trees, Accept-Encoding", "Dispatch-Asks", "Prefer"}}}
+	answered := sidebyside.Answer{Status: http.StatusOK, Header: http.Header{"Etag": {`"abc"`}, "Vary": {"Dispatch-Trees, Accept-Encoding", "Dispatch-Asks", "Prefer"}}}
 	got := map[string]http.Header{}
-	for name, request := range made(t, of, valid, answered, KindHeader) {
+	for name, request := range made(t, of, valid, answered, sidebyside.KindHeader) {
 		got[name] = request.Header
 	}
 	want := map[string]http.Header{
@@ -431,13 +435,13 @@ func TestTheHeadersAnAnswerVariesOnAreSent(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the headers sent are %v, want %v", got, want)
 	}
-	stream := Answer{Status: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream; charset=utf-8"}}}
-	if got := names(made(t, Declared{Pattern: "/api/v2/runs"}, Template{Method: http.MethodGet, Target: "/api/v2/runs"}, stream, KindHeader)); !slices.Equal(got, []string{"Last-Event-ID: 1"}) {
+	stream := sidebyside.Answer{Status: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream; charset=utf-8"}}}
+	if got := names(made(t, Declared{Pattern: "/api/v2/runs"}, Template{Method: http.MethodGet, Target: "/api/v2/runs"}, stream, sidebyside.KindHeader)); !slices.Equal(got, []string{"Last-Event-ID: 1"}) {
 		t.Errorf("a stream is sent the headers %q, want Last-Event-ID", got)
 	}
 	saved := writeTemplate()
 	saved.Header.Set("If-Match", `"v1"`)
-	matched := made(t, writeRoute(), saved, Answer{Status: http.StatusOK}, KindHeader)
+	matched := made(t, writeRoute(), saved, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindHeader)
 	if got := names(matched); !slices.Equal(got, []string{"If-Match, absent", "If-Match, stale"}) {
 		t.Errorf("a write whose valid request names If-Match is sent %q, want it stale and absent", got)
 	}
@@ -446,8 +450,6 @@ func TestTheHeadersAnAnswerVariesOnAreSent(t *testing.T) {
 	}
 }
 
-// A request that two layers each refuse shows which refuses first; a refused body claims no key, so
-// the valid body under the same key follows it.
 // A write of text names the count of its document's deletes that the text was read at. The seed's
 // documents were never deleted, so one names a later count, as a caller that names no page and as a
 // page whose build knows no such count.
@@ -455,7 +457,7 @@ func TestTextReadBeforeADeleteIsSentAsEachCallerItIsToldApartBy(t *testing.T) {
 	t.Parallel()
 	of := writeRoute()
 	of.Members.Members = append(of.Members.Members, Member{Name: "delete_count"})
-	got := made(t, of, writeTemplate(), Answer{}, KindStale)
+	got := made(t, of, writeTemplate(), sidebyside.Answer{}, sidebyside.KindStale)
 	plain, paged := got["from a caller that names no page"], got["from an earlier page"]
 	for name, request := range map[string]Template{"no page": plain, "an earlier page": paged} {
 		var body struct {
@@ -471,7 +473,7 @@ func TestTextReadBeforeADeleteIsSentAsEachCallerItIsToldApartBy(t *testing.T) {
 	}
 	of.Body, of.Members = BodyForm, &Object{Members: []Member{{Name: "file"}, {Name: "delete_count"}}}
 	form := formTemplate(t, map[string]string{"name": "notes.md"}, "notes.md", "Notes.")
-	fields, _ := readForm(t, made(t, of, form, Answer{}, KindStale)["from an earlier page"])
+	fields, _ := readForm(t, made(t, of, form, sidebyside.Answer{}, sidebyside.KindStale)["from an earlier page"])
 	if fields["delete_count"] != "1" || fields["name"] != "notes.md" {
 		t.Errorf("the form holds %v, want its own fields at one delete", fields)
 	}
@@ -481,17 +483,17 @@ func TestTextReadBeforeADeleteIsSentAsEachCallerItIsToldApartBy(t *testing.T) {
 // a request of every route names another session than its token's.
 func TestARequestNamesAnotherWriterThanItsToken(t *testing.T) {
 	t.Parallel()
-	got := made(t, writeRoute(), writeTemplate(), Answer{}, KindOtherWriter)
+	got := made(t, writeRoute(), writeTemplate(), sidebyside.Answer{}, sidebyside.KindOtherWriter)
 	for name, want := range map[string]string{
-		"another session as " + CallerSession: `{"id":"` + generatedSession + `","kind":"session"}`,
-		"a person as " + CallerSession:        `{"id":"alice","kind":"user"}`,
+		"another session as " + sidebyside.CallerSession: `{"id":"` + generatedSession + `","kind":"session"}`,
+		"a person as " + sidebyside.CallerSession:        `{"id":"alice","kind":"user"}`,
 	} {
 		var body map[string]json.RawMessage
 		if err := json.Unmarshal(got[name].Body, &body); err != nil || string(body["actor"]) != want || string(body["body"]) != `"Which way?"` {
 			t.Errorf("%q sends %s (%v), want the valid body with the actor %s", name, got[name].Body, err, want)
 		}
 	}
-	if named := made(t, readRoute(), readTemplate(), Answer{}, KindSession)["another session's as "+CallerSession]; !strings.Contains(named.Target, "session="+generatedSession) {
+	if named := made(t, readRoute(), readTemplate(), sidebyside.Answer{}, sidebyside.KindSession)["another session's as "+sidebyside.CallerSession]; !strings.Contains(named.Target, "session="+generatedSession) {
 		t.Errorf("a session's read names %q, want another session", named.Target)
 	}
 }
@@ -502,7 +504,7 @@ func TestATextIsSentPastItsCap(t *testing.T) {
 	t.Parallel()
 	valid := writeTemplate()
 	valid.Body = []byte(`{"title":"One","body":"Which way?","actor":{"kind":"session","id":"a-longer-text-than-the-body"}}`)
-	got := made(t, writeRoute(), valid, Answer{}, KindLongText)["/body"]
+	got := made(t, writeRoute(), valid, sidebyside.Answer{}, sidebyside.KindLongText)["/body"]
 	if len(got.Body) > 200 || got.Pad == nil {
 		t.Fatalf("the record holds %d bytes and the pad %v, want the short body and a pad", len(got.Body), got.Pad)
 	}
@@ -534,7 +536,7 @@ func TestEachBodyMemberIsGivenAnOddValue(t *testing.T) {
 	of.OddTexts = map[string]string{"no document": "<details>"}
 	valid := writeTemplate()
 	valid.Body = []byte(`{"title":"One","actor":{"kind":"session","id":"ses_1"},"state":"open"}`)
-	got := made(t, of, valid, Answer{}, KindOddValue)
+	got := made(t, of, valid, sidebyside.Answer{}, sidebyside.KindOddValue)
 	for name, want := range map[string]string{
 		`/title " "`:            `{"actor":{"id":"ses_1","kind":"session"},"state":"open","title":" "}`,
 		`/title "zz none"`:      `{"actor":{"id":"ses_1","kind":"session"},"state":"open","title":"zz none"}`,
@@ -566,7 +568,7 @@ func TestTheLongestTextIsFoundInsideADeclaredObject(t *testing.T) {
 	t.Parallel()
 	valid := writeTemplate()
 	valid.Body = []byte(`{"body":"Short","actor":{"kind":"session","id":"a-very-long-session-id-indeed"},"anchor":{"quote":"two words"}}`)
-	if got := made(t, writeRoute(), valid, Answer{}, KindLongText); got["/anchor/quote"].Pad == nil || len(got) != 1 {
+	if got := made(t, writeRoute(), valid, sidebyside.Answer{}, sidebyside.KindLongText); got["/anchor/quote"].Pad == nil || len(got) != 1 {
 		t.Errorf("the texts made long are %q, want the anchor's quote alone", names(got))
 	}
 }
@@ -578,15 +580,15 @@ func TestAWriteThatTakesNoBodyIsSentOne(t *testing.T) {
 	of := writeRoute()
 	of.Body, of.Members, of.Keyed = BodyNone, nil, false
 	valid := Template{Method: http.MethodDelete, Target: writeTemplate().Target}
-	if got := made(t, of, valid, Answer{}, KindRefusedBody)["a body where it takes none"]; !json.Valid(got.Body) || got.Type != "application/json" {
+	if got := made(t, of, valid, sidebyside.Answer{}, sidebyside.KindRefusedBody)["a body where it takes none"]; !json.Valid(got.Body) || got.Type != "application/json" {
 		t.Errorf("the write is sent %q of the type %q, want a JSON body", got.Body, got.Type)
 	}
-	if got := made(t, of, valid, Answer{}, KindPastLimit)[""]; int64(len(got.Pad.Of(got.Body))) <= of.BodyLimit {
+	if got := made(t, of, valid, sidebyside.Answer{}, sidebyside.KindPastLimit)[""]; int64(len(got.Pad.Of(got.Body))) <= of.BodyLimit {
 		t.Errorf("the write's long body holds %d bytes, want more than its limit", len(got.Pad.Of(got.Body)))
 	}
 	valid.Method = http.MethodGet
-	for _, kind := range []Kind{KindRefusedBody, KindPastLimit} {
-		if got := made(t, of, valid, Answer{}, kind); len(got) != 0 {
+	for _, kind := range []sidebyside.Kind{sidebyside.KindRefusedBody, sidebyside.KindPastLimit} {
+		if got := made(t, of, valid, sidebyside.Answer{}, kind); len(got) != 0 {
 			t.Errorf("a read is sent %q of the kind %q, want none", names(got), kind)
 		}
 	}
@@ -609,10 +611,10 @@ func TestAReadWithNoItemToMissSaysWhetherThatIsAGap(t *testing.T) {
 	} {
 		of := readRoute()
 		of.Query = QueryKeys(query)
-		_, unmade := Generate(of, Template{Method: http.MethodGet, Target: "/api/v1/projects/TOUR/threads"}, Answer{Status: http.StatusOK})
+		_, unmade := Variants(of, Template{Method: http.MethodGet, Target: "/api/v1/projects/TOUR/threads"}, sidebyside.Answer{Status: http.StatusOK})
 		var said []string
 		for _, missing := range unmade {
-			if missing.Kind == KindNoItem {
+			if missing.Kind == sidebyside.KindNoItem {
 				said = append(said, missing.Reason)
 			}
 		}
@@ -622,14 +624,16 @@ func TestAReadWithNoItemToMissSaysWhetherThatIsAGap(t *testing.T) {
 	}
 }
 
+// A request that two layers each refuse shows which refuses first; a refused body claims no key, so
+// the valid body under the same key follows it.
 func TestARequestTwoLayersRefuseIsMadeForEachPair(t *testing.T) {
 	t.Parallel()
 	of, valid := writeRoute(), writeTemplate()
-	generated, _ := Generate(of, valid, Answer{Status: http.StatusCreated})
+	generated, _ := Variants(of, valid, sidebyside.Answer{Status: http.StatusCreated})
 	const at = "/api/v2/issues/TOUR-3/comments/" + issueWritten
 	var got []string
 	for _, g := range generated {
-		if g.Kind == KindTwoRefusals {
+		if g.Kind == sidebyside.KindTwoRefusals {
 			request := g.Make(valid)
 			follows := ""
 			if g.Follows {
@@ -639,15 +643,15 @@ func TestARequestTwoLayersRefuseIsMadeForEachPair(t *testing.T) {
 		}
 	}
 	want := []string{
-		CallerElsewhere + " " + at + "?zz_undeclared=1 " + string(valid.Body),
-		CallerReadOnly + " " + at + "?zz_undeclared=1 " + string(valid.Body),
+		sidebyside.CallerElsewhere + " " + at + "?zz_undeclared=1 " + string(valid.Body),
+		sidebyside.CallerReadOnly + " " + at + "?zz_undeclared=1 " + string(valid.Body),
 		" " + at + ` {"`,
 		" " + at + " " + string(valid.Body) + " follows",
-		CallerElsewhere + " " + at + ` {"`,
+		sidebyside.CallerElsewhere + " " + at + ` {"`,
 		" /api/v2/issues/NOPE-9/comments/" + issueWritten + ` {"`,
 		" /api/v2/issues/TOUR-3/comments/" + MissingID + ` {"`,
-		CallerOtherSession + " " + at + ` {"`,
-		CallerOutsider + " " + at + ` {"`,
+		sidebyside.CallerOtherSession + " " + at + ` {"`,
+		sidebyside.CallerOutsider + " " + at + ` {"`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the pairs are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -659,7 +663,7 @@ func TestARequestTwoLayersRefuseIsMadeForEachPair(t *testing.T) {
 func TestARefusedBodyIsSentPastEachCheckOfARowTheDecoderDoesNotRead(t *testing.T) {
 	t.Parallel()
 	of, valid := writeRoute(), writeTemplate()
-	refused := made(t, of, valid, Answer{Status: http.StatusOK}, KindRefusedBody)
+	refused := made(t, of, valid, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindRefusedBody)
 	if got := names(refused); !slices.Equal(got, []string{"", "a content type that is not JSON"}) {
 		t.Errorf("a row the decoder reads is sent refused bodies %q, want two as the valid caller", got)
 	}
@@ -667,8 +671,8 @@ func TestARefusedBodyIsSentPastEachCheckOfARowTheDecoderDoesNotRead(t *testing.T
 		t.Errorf("the body of another content type is %s %s, want the valid body as text/plain", other.Type, other.Body)
 	}
 	of.Decoded = false
-	got := made(t, of, valid, Answer{Status: http.StatusOK}, KindRefusedBody)
-	if want := []string{"", "a content type that is not JSON", "as none", "as " + CallerElsewhere, "for a project that does not exist"}; !slices.Equal(names(got), want) {
+	got := made(t, of, valid, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindRefusedBody)
+	if want := []string{"", "a content type that is not JSON", "as none", "as " + sidebyside.CallerElsewhere, "for a project that does not exist"}; !slices.Equal(names(got), want) {
 		t.Errorf("a row the decoder does not read is sent refused bodies %q, want %q", names(got), want)
 	}
 	if target := got["for a project that does not exist"].Target; target != "/api/v2/issues/NOPE-9/comments/"+issueWritten {
@@ -676,17 +680,17 @@ func TestARefusedBodyIsSentPastEachCheckOfARowTheDecoderDoesNotRead(t *testing.T
 	}
 	create := Declared{Pattern: "/api/v1/issues", Body: BodyJSON, Members: ObjectOf(reflect.TypeFor[commentBody]()), BodyLimit: 1 << 20}
 	inBody := Template{Method: http.MethodPost, Target: "/api/v1/issues", Type: "application/json", Body: []byte(`{"project":"TOUR"}`)}
-	if want := []string{"", "a content type that is not JSON", "as none", "as " + CallerElsewhere}; !slices.Equal(names(made(t, create, inBody, Answer{Status: http.StatusOK}, KindRefusedBody)), want) {
+	if want := []string{"", "a content type that is not JSON", "as none", "as " + sidebyside.CallerElsewhere}; !slices.Equal(names(made(t, create, inBody, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindRefusedBody)), want) {
 		t.Errorf("a row whose body names the project is sent refused bodies %q, want %q: a refused body names no project",
-			names(made(t, create, inBody, Answer{Status: http.StatusOK}, KindRefusedBody)), want)
+			names(made(t, create, inBody, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindRefusedBody)), want)
 	}
-	_, unmade := Generate(create, inBody, Answer{Status: http.StatusOK})
-	if !slices.ContainsFunc(unmade, func(missing Unmade) bool {
-		return missing.Kind == KindRefusedBody && missing.Detail == "for a project that does not exist" && strings.Contains(missing.Reason, "body")
+	_, unmade := Variants(create, inBody, sidebyside.Answer{Status: http.StatusOK})
+	if !slices.ContainsFunc(unmade, func(missing sidebyside.Unmade) bool {
+		return missing.Kind == sidebyside.KindRefusedBody && missing.Detail == "for a project that does not exist" && strings.Contains(missing.Reason, "body")
 	}) {
 		t.Errorf("a refused body for a project that only the body names is not named with its reason: %+v", unmade)
 	}
-	if query := made(t, create, inBody, Answer{Status: http.StatusOK}, KindMalformedQuery)["for a project that does not exist"]; string(query.Body) != `{"project":"NOPE"}` {
+	if query := made(t, create, inBody, sidebyside.Answer{Status: http.StatusOK}, sidebyside.KindMalformedQuery)["for a project that does not exist"]; string(query.Body) != `{"project":"NOPE"}` {
 		t.Errorf("the malformed query for a project that does not exist carries the body %s, want the body to name that project", query.Body)
 	}
 }

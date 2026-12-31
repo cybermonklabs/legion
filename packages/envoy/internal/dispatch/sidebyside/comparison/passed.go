@@ -31,6 +31,13 @@ type use struct {
 	within string
 }
 
+func (u use) at(place string) string {
+	if u.within == "" {
+		return place
+	}
+	return place + " " + u.within
+}
+
 // Order sorts notes by what they say and then by where.
 func (p Passed) Order(other Passed) int {
 	return cmp.Or(cmp.Compare(p.Rule, other.Rule), cmp.Compare(p.Why, other.Why), cmp.Compare(p.Place, other.Place), cmp.Compare(p.Route, other.Route))
@@ -71,18 +78,17 @@ func (c *Context) take(rule Rule) bool {
 }
 
 func (c *Context) judged(table, place string, same func() bool) bool {
-	c.used, c.within = c.used[:0], ""
+	c.used, c.written, c.within = c.used[:0], c.written[:0], ""
 	passed := same()
 	if passed {
 		for _, used := range c.used {
-			at := place
-			if used.within != "" {
-				at += " " + used.within
-			}
-			c.note(used.rule, table, at)
+			c.note(used.rule, table, used.at(place))
+		}
+		for _, times := range c.written {
+			c.noteTimes(table, times.at(place), times)
 		}
 	}
-	c.used, c.within = c.used[:0], ""
+	c.used, c.written, c.within = c.used[:0], c.written[:0], ""
 	return passed
 }
 
@@ -111,6 +117,9 @@ var (
 	aTag         = Rule{Name: "an ETag", Why: "it is no digest of the body beside it on either side, and is matched as a generated id: the bodies differ by what is matched in them, or the answer has none"}
 	aSealedTag   = Rule{Name: "a question map's ETag", Why: "it is sealed under a random nonce: it is authenticated with the side's key and captured associated data, and what it holds is compared as a body's members are"}
 	aLength      = Rule{Name: "a Content-Length", Why: "the two differ by as many bytes as the two bodies do, or one side states none, since only the other's body fits in the server's write buffer of 2048 bytes"}
-	aSettleMark  = Rule{Name: "a settlement's mark", Why: "a save marks its document and the settlement clears the mark, in one transaction or in two by which of them gets to the document first: what the request's writes together leave of the mark is compared"}
+	aSettleMark  = Rule{Name: "which transaction clears a settlement's mark", Why: "a save marks its document and the settlement clears the mark, in the save's transaction or in a later one, by which of them " +
+		"gets to the document first. Every write of the mark is compared with its values, and a mark cleared before its save is a difference"}
+	aLoneTime = Rule{Name: "a time's fraction, shown by one time", Why: "one side wrote it to thousandths or millionths of a second where the other wrote more digits. A time of the finer form ends in " +
+		"three zeros once in a thousand, so a place where that side wrote one time does not show whether it writes fewer digits: compare it by hand"}
 	aCommitOrder = Rule{Name: "the order of rows that two transactions numbered", Why: "the two sides' transactions took their numbers in another order; rows of one transaction, and events of any, are held to their order"}
 )

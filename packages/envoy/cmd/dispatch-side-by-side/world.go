@@ -90,7 +90,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (ran w
 			failed = errors.Join(failed, fmt.Errorf("the recorder failed, so what it recorded may lack a part: %w", err))
 		}
 	}()
-	if err := b.record(ctx, recorder, opts.dir, recordBounds{world: opts.recordBound, beat: beat}, progress); err != nil {
+	if err := b.record(ctx, recorder, opts.dir, recordBounds{silence: opts.recordBound, beat: beat}, progress); err != nil {
 		return worldRun{}, err
 	}
 	var record sidebyside.Record
@@ -137,7 +137,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (ran w
 		return worldRun{}, err
 	}
 	ran = worldRun{log: log, tables: b.tables, windows: b.cmp.Spans()}
-	log.Passed = b.cmp.Passed()
+	log.Passed, log.TimeForms = b.cmp.Passed(), b.cmp.TimeForms()
 	if log.Stopped != nil {
 		say(progress, "%s: stopped at request %d, after which the %s never settled", opts.name, log.Stopped.Request, strings.Join(log.Stopped.Never, " and the "))
 		return ran, nil
@@ -145,7 +145,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (ran w
 	if err := b.compareLater(ctx, len(log.Requests), log); err != nil {
 		return worldRun{}, err
 	}
-	log.Passed = b.cmp.Passed()
+	log.Passed, log.TimeForms = b.cmp.Passed(), b.cmp.TimeForms()
 	if err := b.stopSides(); err != nil {
 		return worldRun{}, fmt.Errorf("a side failed as it stopped, after the last request: %w", err)
 	}
@@ -185,8 +185,13 @@ func joinRuns(runs []worldRun) joined {
 	whole := joined{log: newRunLog(append(slices.Clone(notCoveredByDesign), unsetParts(runs)...)), windows: map[string]any{}}
 	tables, numbers := map[string]bool{}, numbering(runs)
 	passed := map[comparison.Passed]int{}
+	var forms []comparison.TimeForm
 	for k, run := range runs {
 		number := numbers[k]
+		for _, form := range run.log.TimeForms {
+			form.Request = number(form.Request)
+			forms = append(forms, form)
+		}
 		for _, at := range run.log.Passed {
 			count := at.Count
 			at.Count = 0
@@ -250,6 +255,12 @@ func joinRuns(runs []worldRun) joined {
 		if run.windows != nil {
 			whole.windows[run.name] = run.windows
 		}
+	}
+	finer, alone := comparison.TimeFormDifferences(forms)
+	whole.log.Differences = append(whole.log.Differences, finer...)
+	for _, at := range alone {
+		at.Count = 0
+		passed[at]++
 	}
 	for at, count := range passed {
 		at.Count = count
@@ -315,12 +326,15 @@ func newBoth(ctx context.Context, opts worldOptions) (*both, error) {
 	return b, nil
 }
 
-type recordBounds struct{ world, beat time.Duration }
+type recordBounds struct{ silence, beat time.Duration }
 
 func (b *both) record(ctx context.Context, recorder *process, dir string, bounds recordBounds, progress io.Writer) error {
-	started, cloned := time.Now(), false
-	beaten := started
+	heard, cloned := time.Now(), false
+	beaten, written := heard, int64(0)
 	for {
+		if requests, err := os.Stat(filepath.Join(dir, sidebyside.RequestsFile)); err == nil && requests.Size() != written {
+			heard, written = time.Now(), requests.Size()
+		}
 		if _, err := os.Stat(filepath.Join(dir, sidebyside.WorldFile)); err == nil && !cloned {
 			var world sidebyside.World
 			if err := readJSON(filepath.Join(dir, sidebyside.WorldFile), &world); err != nil {
@@ -333,7 +347,7 @@ func (b *both) record(ctx context.Context, recorder *process, dir string, bounds
 				return err
 			}
 			say(progress, "%s: copied the seed", b.name)
-			started, cloned = time.Now(), true
+			heard, cloned = time.Now(), true
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(dir, sidebyside.RecordFile)); err == nil {
@@ -343,8 +357,8 @@ func (b *both) record(ctx context.Context, recorder *process, dir string, bounds
 			return fmt.Errorf("the recorder ended (%v) before it wrote its record, at %s; its log is %s", recorder.err, recordingPlace(dir), recorder.log)
 		}
 		switch now := time.Now(); {
-		case now.Sub(started) > bounds.world:
-			return fmt.Errorf("the recorder spent more than %s on the world, at %s; its log is %s", bounds.world, recordingPlace(dir), recorder.log)
+		case now.Sub(heard) > bounds.silence:
+			return fmt.Errorf("the recorder recorded no request for %s, at %s; its log is %s", bounds.silence, recordingPlace(dir), recorder.log)
 		case now.Sub(beaten) >= bounds.beat:
 			say(progress, "%s: recording: %s", b.name, recordingPlace(dir))
 			beaten = now

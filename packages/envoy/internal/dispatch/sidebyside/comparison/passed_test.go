@@ -98,4 +98,9 @@ func TestAnUpdateOfAnotherRowIsNamedByTheKeyItHadBefore(t *testing.T) {
 	}
 	namedOnly(t, stored(onePlainRequest(), 0, shapes, renamed("draft"), renamed("draft")))
 	namedOnly(t, stored(onePlainRequest(), 0, shapes, renamed("draft"), renamed("notes")), "table slugs column slug before the update")
+	paired := onePlainRequest()
+	namedOnly(t, stored(paired, 0, shapes, renamed(firstID), renamed(secondID)))
+	if passed := paired.Passed(); len(passed) != 1 || passed[0].Rule != aGeneratedID.Name || passed[0].Place != "table slugs column slug before the update" {
+		t.Errorf("a key of another id is named as %+v, want the generated id of the key before the update", passed)
+	}
 }

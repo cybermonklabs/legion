@@ -16,18 +16,19 @@ type Rewrite struct {
 	Base, Head int
 }
 
-// settlementMarks holds the documents whose settlement is owed. A save marks its document and the
-// settlement clears the mark, in one transaction or in two by which of them gets to the document first.
 const settlementMarks = "doc_settlements_pending"
+
+const documentUpdates = "doc_updates"
 
 // Fold answers the rows as each transaction left them, the writes of one row in one transaction folded to
 // its last state, and how many writes stand behind each row that a transaction left as it was, by table.
-// The rows of settlementMarks are folded over the whole request.
+// Each write of a settlement's mark stays a row of its own, of no transaction.
 func (c *Context) Fold(shapes map[string]Table, changes []Change) ([]Change, map[string][]int) {
 	type rowOf struct{ xact, table, key string }
 	var ended []Change
+	var marks []markRow
 	last := map[rowOf]int{}
-	for _, written := range changes {
+	for at, written := range changes {
 		key := shapes[written.Table].Key
 		if written.Op == "TRUNCATE" {
 			clear(last)
@@ -40,20 +41,19 @@ func (c *Context) Fold(shapes map[string]Table, changes []Change) ([]Change, map
 		if written.Op == "INSERT" {
 			before = written.New
 		}
-		xact := written.Xact
 		if written.Table == settlementMarks {
-			xact = ""
+			ended = append(ended, Change{Table: written.Table, Op: written.Op, Old: written.Old, New: written.New, steps: []Change{written}})
+			marks = append(marks, markRow{row: len(ended) - 1, at: at})
+			continue
 		}
-		from := rowOf{xact, written.Table, identityOf(key, before)}
+		from := rowOf{written.Xact, written.Table, identityOf(key, before)}
 		at, again := last[from]
 		if !again {
 			at = len(ended)
 			ended = append(ended, Change{Table: written.Table, Xact: written.Xact, Old: written.Old})
-		} else if ended[at].Xact != written.Xact {
-			c.note(aSettleMark, written.Table, "table "+written.Table)
 		}
 		delete(last, from)
-		last[rowOf{xact, written.Table, identityOf(key, image(written))}] = at
+		last[rowOf{written.Xact, written.Table, identityOf(key, image(written))}] = at
 		row := &ended[at]
 		row.steps, row.New = append(row.steps, written), written.New
 		switch {
@@ -65,6 +65,7 @@ func (c *Context) Fold(shapes map[string]Table, changes []Change) ([]Change, map
 			row.Op = "UPDATE"
 		}
 	}
+	placeClears(ended, marks, changes)
 	undone := map[string][]int{}
 	return slices.DeleteFunc(ended, func(row Change) bool {
 		left := len(row.steps) > 1 && Render(row.Old) == Render(row.New)
@@ -73,6 +74,59 @@ func (c *Context) Fold(shapes map[string]Table, changes []Change) ([]Change, map
 		}
 		return left
 	}), undone
+}
+
+type clearing int
+
+const (
+	clearedElsewhere clearing = iota
+	clearedWithItsMark
+	clearedBeforeItsSave
+)
+
+func (k clearing) String() string {
+	return [...]string{"cleared by a later transaction", "cleared by the transaction that set it", "cleared before its save"}[k]
+}
+
+type markRow struct{ row, at int }
+
+func placeClears(ended []Change, marks []markRow, changes []Change) {
+	type touch struct{ document, xact string }
+	saved, marked := map[touch]int{}, map[touch]bool{}
+	for at, written := range changes {
+		if written.New == nil {
+			continue
+		}
+		by := touch{Plain(written.New["artifact_id"]), written.Xact}
+		switch written.Table {
+		case documentUpdates:
+			saved[by] = at
+		case settlementMarks:
+			marked[by] = true
+		}
+	}
+	setBy := map[string]string{}
+	for _, mark := range marks {
+		written := changes[mark.at]
+		document := Plain(image(written)["artifact_id"])
+		if written.Op != "DELETE" {
+			setBy[document] = written.Xact
+			continue
+		}
+		setter, here := setBy[document]
+		delete(setBy, document)
+		if here && setter == written.Xact {
+			ended[mark.row].cleared = clearedWithItsMark
+		}
+		if _, together := saved[touch{document, setter}]; together || !here {
+			continue
+		}
+		for save, at := range saved {
+			if save.document == document && save.xact != written.Xact && at > mark.at && !marked[save] {
+				ended[mark.row].cleared = clearedBeforeItsSave
+			}
+		}
+	}
 }
 
 // SteppedOtherwise answers the rows that end alike and were written in other steps.

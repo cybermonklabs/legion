@@ -17,13 +17,16 @@ import (
 
 var _ func(group string, steps func() []testserver.TourStep) = testserver.AddTourSteps
 
-// A file of this package adds a step from outside testserver, as the --steps file of
-// cmd/dispatch-side-by-side does. It fills a registry of its own: the tests beside it read the tour's
-// while this one runs, and a step added there would be sent by each side-by-side run.
+// A file of this package adds steps from outside testserver, as the --steps file of
+// cmd/dispatch-side-by-side does. It fills a copy of the tour's registry: the tests beside it read the
+// tour's while this one runs, and a step added there would be sent by each side-by-side run. The write
+// it adds has a name that sorts before those of its route's own steps, and it is sent for itself alone:
+// each caller's valid request of the route, and the write sent within a run, stay the route's own.
 func TestAFileOfThisPackageAddsAStepThatTheRecorderListsAndRecords(t *testing.T) {
 	t.Parallel()
-	const route, name = "GET /api/v2/issues/{key}", "as a steps file adds it"
-	var registry testserver.TourRegistry
+	const file, route, name = "side_by_side_steps_test.go", "GET /api/v2/issues/{key}", "as a steps file adds it"
+	const written, first, handedOn, reworded = "PATCH /api/v2/asks/{id}", "a case of a steps file", `"asked_of":"alice"`, `{"question":"What does the steps file ask?"}`
+	registry := testserver.CopyTourRegistry()
 	key := ""
 	registry.AddTourSteps("a steps file", func() []testserver.TourStep {
 		return []testserver.TourStep{{
@@ -32,19 +35,33 @@ func TestAFileOfThisPackageAddsAStepThatTheRecorderListsAndRecords(t *testing.T)
 				key = tour.Issue(t).Key
 				return testserver.TourRequest{Path: map[string]string{"key": key}, As: testserver.TourPerson("alice")}
 			},
+		}, {
+			Method: http.MethodPatch, Pattern: "/asks/{id}", Name: first, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *testserver.RouteTour) testserver.TourRequest {
+				return testserver.TourRequest{Path: map[string]string{"id": tour.Ask(t, tour.Issue(t))}, Body: json.RawMessage(reworded), As: testserver.TourPerson("alice")}
+			},
 		}}
 	})
-	want := []sidebyside.Step{{Mount: route, Name: name, File: "side_by_side_steps_test.go"}}
-	if listed := sideBySideStepList(registry.Steps()); !slices.Equal(listed, want) {
-		t.Fatalf("the recorder lists %+v, want %+v", listed, want)
+	steps := withinRuns(registry.Steps())
+	added := slices.DeleteFunc(slices.Clone(steps), func(step testserver.TourStep) bool { return step.File != file })
+	want := []sidebyside.Step{{Mount: route, Name: name, File: file}, {Mount: written, Name: first, File: file}}
+	if listed := sideBySideStepList(added); !slices.Equal(listed, want) {
+		t.Fatalf("the recorder lists %+v of the steps file, want %+v", listed, want)
 	}
-	lines, unbuilt := recordTourSteps(t, registry.Steps())
+	own := slices.DeleteFunc(steps, func(step testserver.TourStep) bool { return step.File == file })
+	if !slices.Equal(sideBySideStepList(own), sideBySideStepList(withinRuns(testserver.WrittenSteps()))) {
+		t.Error("the steps that the recorder sends beside those of the steps file are not the tour's own in their order")
+	}
+	if !slices.Equal(sideBySideStepList(registry.TourSteps()), sideBySideStepList(testserver.TourSteps())) {
+		t.Error("the steps that the callers' requests are made from are not the tour's own")
+	}
+	lines, unbuilt := recordTourSteps(t, added)
 	if len(unbuilt) != 0 {
 		t.Errorf("the recorder names %+v as not sent, want none", unbuilt)
 	}
 	sent := ownStepLines(lines)
-	if len(sent) != 1 || len(sent[name]) != 1 {
-		t.Fatalf("the recorder records the steps' own requests %+v, want one, of the step %q", sent, name)
+	if len(sent) != 2 || len(sent[name]) != 1 || len(sent[first]) != 1 {
+		t.Fatalf("the recorder records the steps' own requests %+v, want one of the step %q and one of the step %q", sent, name, first)
 	}
 	line := sent[name][0]
 	if line.Mount != route || line.Target != "/api/v2/issues/"+key || line.Caller != "the person alice" {
@@ -52,6 +69,26 @@ func TestAFileOfThisPackageAddsAStepThatTheRecorderListsAndRecords(t *testing.T)
 	}
 	if line.Answer.Status != http.StatusOK || !strings.Contains(string(line.Answer.Body), `"`+key+`"`) {
 		t.Errorf("the step is recorded with the answer %d %s, want 200 and the issue %s", line.Answer.Status, line.Answer.Body, key)
+	}
+	if line := sent[first][0]; line.Mount != written || string(line.Body) != reworded {
+		t.Errorf("the write is recorded as %s with the body %s, want %s with %s", line.Mount, line.Body, written, reworded)
+	}
+	w := newCallerWrites(t, callerServer{public: true}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	lines, _ = recordMounts(t, w, []string{written}, func(t *testing.T, rec *sideBySideRecording, mount callerMount, _ callerRequest) {
+		rec.Callers(t, w, mount, callerTourWrite(callerTourWrites(registry.TourSteps())[written], written))
+	})
+	callers := map[string]bool{}
+	for _, line := range lines {
+		if line.Setup > 0 || !line.Sent() {
+			continue
+		}
+		callers[line.Caller] = true
+		if !strings.Contains(string(line.Body), handedOn) {
+			t.Errorf("%s sends the body %s, want that of the route's own first step, with %s", line.Caller, line.Body, handedOn)
+		}
+	}
+	if !callers["cookie"] || !callers["session-own"] {
+		t.Errorf("the callers %v sent their valid request, want each one", callers)
 	}
 }
 

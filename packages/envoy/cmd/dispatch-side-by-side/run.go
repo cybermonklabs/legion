@@ -105,12 +105,7 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 		for which, done := range sides {
 			r.log.Sent[which]++
 			r.cmp.SetWindow(comparison.Side(which), at, comparison.Window{Started: done.start, Finished: done.end})
-			for _, table := range done.owed {
-				if r.log.Owed[request.Mount] == nil {
-					r.log.Owed[request.Mount] = map[string]bool{}
-				}
-				r.log.Owed[request.Mount][table] = true
-			}
+			r.log.owe(request.Mount, done.owed)
 			for _, table := range done.private {
 				marked := r.log.Private[table]
 				marked[which] = true
@@ -171,6 +166,10 @@ func (r *runner) finish(ctx context.Context, requests []sidebyside.Request) erro
 		if done.published, err = s.published(ctx, r.client); err != nil {
 			return fmt.Errorf("the %s after the last request: %w", comparison.Side(which), err)
 		}
+		if done.owed, err = stillOwed(ctx, s.pool, done.changes); err != nil {
+			return fmt.Errorf("the %s after the last request: %w", comparison.Side(which), err)
+		}
+		r.log.owe(afterLast, done.owed)
 	}
 	line := sidebyside.Request{World: r.world, Mount: afterLast}
 	r.cmp.SetRequest(afterLast, end)
@@ -183,7 +182,11 @@ func (r *runner) finish(ctx context.Context, requests []sidebyside.Request) erro
 		published := r.cmp.Published(sides[comparison.Base].published, sides[comparison.Head].published)
 		r.conclude(stored, published)
 	}
-	return r.keep(end, line, sides, r.log.Differences[known:], len(r.log.Rewritten) > rewritten)
+	later := r.log.Differences[known:]
+	for k := range later {
+		later[k].World = r.world
+	}
+	return r.keep(end, line, sides, later, len(r.log.Rewritten) > rewritten)
 }
 
 func (r *runner) moveTimes(request sidebyside.Request) sidebyside.Request {

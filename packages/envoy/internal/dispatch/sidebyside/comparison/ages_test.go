@@ -39,8 +39,8 @@ func TestAnAgeIsComparedByTheMomentItIsCountedTo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			run := onePlainRequest()
-			run.SetWindow(Base, 1, Window{runStart.Add(4*time.Second), runStart.Add(4*time.Second+20*time.Millisecond)})
-			run.SetWindow(Head, 1, Window{runStart.Add(10*time.Second), runStart.Add(10*time.Second+20*time.Millisecond)})
+			run.SetWindow(Base, 1, Window{runStart.Add(4 * time.Second), runStart.Add(4*time.Second + 20*time.Millisecond)})
+			run.SetWindow(Head, 1, Window{runStart.Add(10 * time.Second), runStart.Add(10*time.Second + 20*time.Millisecond)})
 			namedOnly(t, answered(t, run, 1, tc.left, tc.right), tc.want...)
 		})
 	}

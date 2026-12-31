@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 )
 
 var (
@@ -92,12 +92,12 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			return map[string]any{"base_revision": *held.Revision, "blocks": []map[string]any{{"id": held.Blocks[0].ID, "from": 0}}}
 		},
 	}},
-	sidebyside.GuardIfMatch: {{
+	generate.GuardIfMatch: {{
 		at: []string{"PUT /comments/{id}/body"}, ready: guardedComment, later: commentedSince,
 		read: func(t *testing.T, g *guarding) map[string]any {
 			t.Helper()
 			_, tag := testserver.CommentBodyRead(t, g.w.handler, g.record)
-			return map[string]any{sidebyside.GuardIfMatch: tag}
+			return map[string]any{generate.GuardIfMatch: tag}
 		},
 	}},
 	"expected": {{

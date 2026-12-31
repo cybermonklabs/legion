@@ -1,4 +1,4 @@
-package sidebyside_test
+package generate_test
 
 import (
 	"bufio"
@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 )
 
 // The recorder's server log keeps what names the cause of an answer the run did not expect: each
@@ -17,7 +17,7 @@ import (
 func TestTheServerLogKeepsWarningsErrorsAndEachServerFault(t *testing.T) {
 	t.Parallel()
 	var written bytes.Buffer
-	logger := slog.New(sidebyside.ServerLog(&written))
+	logger := slog.New(generate.ServerLog(&written))
 	logger.Debug("dispatch: a detail")
 	logger.Info("dispatch: request", "route", "GET /api/v2/asks", "status", 200)
 	logger.Warn("dispatch: relay reconnects", "error", "conn reset")

@@ -228,7 +228,7 @@ func sendOn(t *testing.T, sides [2]*sideServers, requests []sidebyside.Request) 
 	}
 	log := newRunLog(nil)
 	log.Requests = requests
-	r := &runner{cmp: newComparer(), client: newClient(), sides: sides, shapes: shapes, log: log}
+	r := &runner{cmp: newComparer(), client: newClient(), sides: sides, shapes: shapes, log: log, world: requests[0].World}
 	if err := r.sendAll(ctx, requests); err != nil {
 		t.Fatal(err)
 	}
