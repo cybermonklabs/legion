@@ -32,10 +32,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		})
 	}
 	w.taskReady = make(chan struct{})
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		if err := w.recordEventPriorities(ctx, snapshot, hint); err != nil {
-			return err
-		}
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)
 	})
 	if err != nil {
