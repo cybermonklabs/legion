@@ -1302,13 +1302,6 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["issue"], matchesKey: (key) => key.length === 3 && key[2] === "steps" },
 ];
 
-// An answer read before an access change may hold what the reader can no longer see, so these
-// reads drop their data, and any answer still in flight, rather than show it until the next read.
-export const accessChangeDrops: readonly RefreshTarget[] = accessSensitiveReads.map((target) => ({
-  ...target,
-  discardData: true,
-}));
-
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.type === "project.updated" && rankOrderOnly(event)) {
     return [{ queryKey: projectsKey }];
@@ -1409,11 +1402,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       : [
           { exact: true, queryKey: projectAccessQuery(project).queryKey },
           { queryKey: projectsKey },
-          ...accessChangeDrops,
+          ...accessSensitiveReads,
         ];
   }
   if (event.type === "access_group.changed") {
-    return [{ queryKey: projectsKey }, ...accessChangeDrops];
+    return [{ queryKey: projectsKey }, ...accessSensitiveReads];
   }
   if (event.type === "github_repository.invalidated") {
     return [];

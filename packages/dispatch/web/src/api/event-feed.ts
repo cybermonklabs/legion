@@ -22,6 +22,7 @@ import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
 import {
+  forgetUndrawnReads,
   type RefreshTarget,
   refreshOnFocus,
   refreshQueries,
@@ -110,16 +111,6 @@ function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[
   });
 }
 
-function forgetUndrawnReads(queryClient: QueryClient, targets: readonly RefreshTarget[]): void {
-  for (const { matchesKey, queryKey } of targets) {
-    queryClient.removeQueries({
-      predicate: (query) =>
-        query.getObserversCount() === 0 && matchesKey?.(query.queryKey) !== false,
-      queryKey,
-    });
-  }
-}
-
 function eventPosition(id: string): bigint | null {
   return /^\d+$/.test(id) ? BigInt(id) : null;
 }
@@ -181,15 +172,7 @@ export function useEventFeed({
     };
 
     const queueRefresh = (targets: readonly RefreshTarget[]) => {
-      // A discard does not wait for the batch, so no answer read before an access change stays
-      // on screen for the batch window.
-      const immediate = targets.filter(({ discardData }) => discardData === true);
-      if (immediate.length > 0) {
-        refreshQueries(queryClient, immediate);
-      }
-      if (!pendingAll) {
-        pending.push(...targets.filter(({ discardData }) => discardData !== true));
-      }
+      if (!pendingAll) pending.push(...targets);
       scheduleFlush();
     };
 
@@ -231,6 +214,7 @@ export function useEventFeed({
         }
         if (event.type === "project.access_changed" || event.type === "access_group.changed") {
           accessChanged = true;
+          forgetUndrawnReads(queryClient, accessSensitiveReads);
         }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];

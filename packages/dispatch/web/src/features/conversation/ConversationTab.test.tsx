@@ -66,10 +66,10 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
-import { accessChangeDrops } from "../../api/event-refresh";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, handoffQuery, userStateQuery } from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
+import { forgetUndrawnReads, refreshQueries } from "../../api/query-refresh";
 import type {
   Actor,
   Agent,
@@ -1408,7 +1408,7 @@ function handoffRecord(id: string, version: number, body: string, created_at: st
   };
 }
 
-test("showing a hidden Conversation after losing handoff access reads only the nearby ask thread", async () => {
+test("showing a hidden Conversation again takes out the handoff that its new list lacks, and reads only the nearby ask thread", async () => {
   const viewport = installIntersectionObserver();
   const near = askRow({ id: "near", question: "Nearby question?" });
   const far = askRow({ id: "far", question: "Faraway question?" });
@@ -1429,11 +1429,10 @@ test("showing a hidden Conversation after losing handoff access reads only the n
 
     stub.lists.handoffs = [];
     await act(async () => {
-      refreshQueries(client, accessChangeDrops);
+      refreshQueries(client, accessSensitiveReads);
       refreshQueries(client);
     });
-    expect(client.getQueryData(["handoffs", "CORE-1"])).toBeUndefined();
-    await waitFor(() => expect(screen.queryByText(handoffName)).not.toBeInTheDocument());
+    expect(screen.getByText(handoffName)).toBeInTheDocument();
     expect(screen.getByText(near.question)).toBeInTheDocument();
     expect(screen.getByText(far.question)).toBeInTheDocument();
     expect(getAsk).not.toHaveBeenCalled();
@@ -1462,7 +1461,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
   }
 });
 
-test("a reopened Conversation draws its comments while a discarded handoff list refreshes", async () => {
+test("a reopened Conversation draws its comments while a forgotten handoff list is read", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
     comments: [comment("open-thread", { body: "A comment still readable" })],
@@ -1479,7 +1478,10 @@ test("a reopened Conversation draws its comments while a discarded handoff list 
     await user.click(await screen.findByRole("button", { name: "Retry loading the handoffs" }));
     await screen.findByText("implement handoff, version 1");
     view.unmount();
-    act(() => refreshQueries(client, accessChangeDrops));
+    act(() => {
+      forgetUndrawnReads(client, accessSensitiveReads);
+      refreshQueries(client, accessSensitiveReads);
+    });
     expect(client.getQueryData(handoffsKey)).toBeUndefined();
     expect(client.getQueryState(handoffsKey)?.errorUpdateCount).toBe(0);
 
@@ -1500,7 +1502,7 @@ test("a reopened Conversation draws its comments while a discarded handoff list 
   }
 });
 
-test("a Conversation with only a handoff waits for its new list before saying it is empty", async () => {
+test("a Conversation with only a handoff keeps it until its new list says that there is none", async () => {
   const stub = stubLists({
     handoffs: [handoffRecord("restricted", 1, "{}", "2026-09-10T09:00:00Z")],
   });
@@ -1510,8 +1512,9 @@ test("a Conversation with only a handoff waits for its new list before saying it
     const handoffName = "implement handoff, version 1";
     await screen.findByText(handoffName);
     setPageHidden(true);
-    act(() => refreshQueries(client, accessChangeDrops));
-    await waitFor(() => expect(screen.queryByText(handoffName)).not.toBeInTheDocument());
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await afterFrameAndTasks();
+    expect(screen.getByText(handoffName)).toBeInTheDocument();
     expect(screen.queryByText("No conversations yet.")).not.toBeInTheDocument();
     stub.lists.handoffs = [];
     setPageHidden(false);
@@ -4974,7 +4977,7 @@ test("the read mark writes the issue's head seq as the reader, and retries an un
   }
 });
 
-test("while the handoffs are read again, and after that read failed, an older conversation on screen writes no read mark for the issue", async () => {
+test("while the handoffs are read again, and after that read failed, the newest one drawn, on screen, writes no read mark for the issue", async () => {
   const viewport = installIntersectionObserver();
   const handoff = handoffRecord("handoff-1", 1, '{"summary":"First pass"}', "2026-09-21T09:00:00Z");
   const stub = stubLists({
@@ -4997,20 +5000,24 @@ test("while the handoffs are read again, and after that read failed, an older co
   try {
     await screen.findByText("implement handoff, version 1");
     const again = Promise.withResolvers<Handoff[]>();
+    const before = listHandoffs.mock.calls.length;
     listHandoffs.mockImplementation(() => again.promise);
-    act(() => refreshQueries(client, accessChangeDrops));
-    await waitFor(() => expect(screen.queryByText("implement handoff, version 1")).toBeNull());
-    await dwellOnFakeClock(viewport, card("comment:comment-1"));
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(listHandoffs.mock.calls.length).toBe(before + 1), {
+      timeout: 3_000,
+    });
+    expect(screen.getByText("implement handoff, version 1")).toBeInTheDocument();
+    await dwellOnFakeClock(viewport, card("handoff:handoff-1"));
     expect(putIssueState).not.toHaveBeenCalled();
 
     await act(async () => again.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" })));
-    await screen.findByText(failedLoad("handoffs"));
-    await dwellOn(viewport, card("comment:comment-1"));
+    await screen.findByText(failedRefresh("handoffs"));
+    await dwellOn(viewport, card("handoff:handoff-1"));
     expect(putIssueState).not.toHaveBeenCalled();
 
     listHandoffs.mockResolvedValue([handoff]);
     act(() => screen.getByRole("button", { name: "Retry loading the handoffs" }).click());
-    await screen.findByText("implement handoff, version 1");
+    await waitFor(() => expect(screen.queryByText(failedRefresh("handoffs"))).toBeNull());
     await dwellOn(viewport, card("handoff:handoff-1"));
     expect(putIssueState.mock.calls.map(([key, input]) => [key, input])).toEqual([
       ["CORE-1", { last_read_seq: 7 }],

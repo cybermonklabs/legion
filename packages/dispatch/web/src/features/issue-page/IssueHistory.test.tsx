@@ -3472,7 +3472,23 @@ describe("the history is the issue's one timeline", () => {
     }
   });
 
-  test("an access revocation removes private handoff identities from open History and its event cache", async () => {
+  test.each([
+    {
+      loses: true,
+      name: "a person who lost a project sees its handoff identities leave open History and its event cache with the fresh answers",
+      refused: false,
+    },
+    {
+      loses: true,
+      name: "a person who lost a project sees its handoff identities leave open History and its event cache with a refusal",
+      refused: true,
+    },
+    {
+      loses: false,
+      name: "a change of access keeps open History drawn, while it is read again, for a reader who keeps theirs",
+      refused: false,
+    },
+  ])("$name", async ({ loses, refused }) => {
     await onFakeClock(async () => {
       setSystemTime(NOON);
       const project = "PRIV";
@@ -3499,17 +3515,18 @@ describe("the history is the issue's one timeline", () => {
       const hidden = { id: "dispatch", kind: "system" } as const;
       const freshHandoffs = Promise.withResolvers<HandoffSummary[]>();
       const freshEvents = Promise.withResolvers<DispatchEvent[]>();
-      let revoked = false;
+      let changed = false;
       handoffsRead().mockImplementation(async () =>
-        revoked ? freshHandoffs.promise : [direct, { ...daemon, step_session: step }]
+        changed ? freshHandoffs.promise : [direct, { ...daemon, step_session: step }]
       );
-      stepsRead().mockImplementation(async () => ({
-        ...stepsOf([]),
-        conversation_sessions: revoked ? [] : [step],
-      }));
+      const refusal = new ApiError(404, { code: "ISSUE_NOT_FOUND" });
+      stepsRead().mockImplementation(async () => {
+        if (changed && refused) throw refusal;
+        return { ...stepsOf([]), conversation_sessions: changed && loses ? [] : [step] };
+      });
       const { restore: restoreReads } = stubHistoryReads(async (_key, options) => {
         if (options?.after !== undefined) return [];
-        return revoked ? freshEvents.promise : [recorded, publicEvent];
+        return changed ? freshEvents.promise : [recorded, publicEvent];
       });
       const sockets = installFakeLiveSockets();
       const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
@@ -3529,56 +3546,81 @@ describe("the history is the issue's one timeline", () => {
               .getQueryData<HandoffSummary[]>(handoffsQuery(KEY).queryKey)
               ?.some((row) => row.author.id === author.id || row.step_session === step) === true,
         });
-        await tick(25, 5);
-        expect(identities()).toEqual({
+        const shown = {
           authorIsDrawn: true,
           stepIsDrawn: true,
           authorIsInEventLog: true,
           identityIsInHandoffs: true,
-        });
+        };
+        await tick(25, 5);
+        expect(identities()).toEqual(shown);
         expect(document.querySelector(`[data-handoff-step-session="${step}"] a`)).toHaveAttribute(
           "href",
           "/agents/omp%3Aprivate-handoff-step/live"
         );
 
-        const socket = sockets.latest();
-        act(() => socket.open());
-        const { sub } = socket.subscribed("events");
-        const accessChanged: DispatchEvent = {
-          actor: { id: "alice", kind: "user" },
-          created_at: recorded.created_at,
-          id: 3,
-          issue_key: null,
-          notify: false,
-          payload: { change: "person_removed", project, visibility: "private" },
-          project,
-          seq: 0,
-          type: "project.access_changed",
+        const start = (replay_complete: boolean) => {
+          const socket = sockets.latest();
+          let sub = "";
+          act(() => {
+            socket.open();
+            sub = socket.subscribed("events").sub;
+            socket.receive({ replay_complete, since: "2", sub, type: "events_start" });
+          });
+          return { socket, sub };
         };
-        revoked = true;
-        act(() => {
-          socket.receive({ replay_complete: true, since: "2", sub, type: "events_start" });
-          socket.receive({ event: accessChanged, id: "3", sub, type: "event" });
-        });
-        await tick(1);
-        const duringRefresh = identities();
+        const { socket, sub } = start(true);
+        const asked = handoffsRead().mock.calls.length;
+        changed = true;
+        if (loses) {
+          act(() => socket.restart());
+          await tick(RESTART_RECONNECT_MS);
+          start(false);
+        } else {
+          const accessChanged: DispatchEvent = {
+            actor: { id: "alice", kind: "user" },
+            created_at: recorded.created_at,
+            id: 3,
+            issue_key: null,
+            notify: false,
+            payload: { change: "person_removed", project, visibility: "private" },
+            project,
+            seq: 0,
+            type: "project.access_changed",
+          };
+          act(() => socket.receive({ event: accessChanged, id: "3", sub, type: "event" }));
+        }
+        await tick(MIN_REFETCH_INTERVAL_MS * 2, 100);
+        expect(handoffsRead().mock.calls.length).toBeGreaterThan(asked);
+        expect(identities(), "the history while its fresh reads are out").toEqual(shown);
 
-        await tick(MIN_REFETCH_INTERVAL_MS + 200);
         await act(async () => {
-          freshHandoffs.resolve([{ ...direct, author: hidden }, daemon]);
-          freshEvents.resolve([{ ...recorded, actor: hidden }, publicEvent]);
+          if (refused) {
+            freshHandoffs.reject(refusal);
+            freshEvents.reject(refusal);
+          } else if (loses) {
+            freshHandoffs.resolve([{ ...direct, author: hidden }, daemon]);
+            freshEvents.resolve([{ ...recorded, actor: hidden }, publicEvent]);
+          } else {
+            freshHandoffs.resolve([direct, { ...daemon, step_session: step }]);
+            freshEvents.resolve([recorded, publicEvent]);
+          }
         });
         await tick(1);
-        const concealed = {
-          authorIsDrawn: false,
-          stepIsDrawn: false,
-          authorIsInEventLog: false,
-          identityIsInHandoffs: false,
-        };
-        expect({ duringRefresh, afterRefresh: identities() }).toEqual({
-          duringRefresh: concealed,
-          afterRefresh: concealed,
-        });
+        expect(identities(), "the history once its fresh reads are answered").toEqual(
+          loses
+            ? {
+                authorIsDrawn: false,
+                stepIsDrawn: false,
+                authorIsInEventLog: false,
+                identityIsInHandoffs: false,
+              }
+            : shown
+        );
+        if (refused) {
+          expect(drawnIds()).toEqual([]);
+          return;
+        }
         expect(handoffEntryOf(direct.id)).toHaveTextContent("recorded the implement handoff");
         expect(handoffEntryOf(daemon.id)).toHaveTextContent("recorded the implement handoff");
         expect(
@@ -3586,7 +3628,7 @@ describe("the history is the issue's one timeline", () => {
             .getQueryData<EventPages>(HISTORY_LOG)
             ?.pages.flat()
             .map((event) => event.actor.id)
-        ).toEqual(["dispatch", publicEvent.actor.id]);
+        ).toEqual([loses ? "dispatch" : author.id, publicEvent.actor.id]);
       } finally {
         if (drawn !== undefined) {
           drawn.unmount();

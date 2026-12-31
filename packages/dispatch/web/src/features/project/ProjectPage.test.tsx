@@ -28,7 +28,7 @@ import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
-import { accessChangeDrops } from "../../api/event-refresh";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import {
   membersQuery,
   projectAccessQuery,
@@ -37,7 +37,7 @@ import {
   projectsQuery,
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, queryRetry } from "../../api/query-client";
-import { refreshQueries } from "../../api/query-refresh";
+import { forgetUndrawnReads, refreshQueries } from "../../api/query-refresh";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -413,7 +413,7 @@ test.each([
   }
 );
 
-test("a change of access while the next page of Finished is read takes the last page away", async () => {
+test("after a replay that is not complete, the last page of Finished stays while the next page is read", async () => {
   const { held, page } = finishedPages();
   const answer = Promise.withResolvers<void>();
   try {
@@ -421,10 +421,12 @@ test("a change of access while the next page of Finished is read takes the last 
     held.answer = answer.promise;
     await userEvent.setup().click(screen.getByRole("button", { name: "Next page" }));
     expect(screen.getByRole("link", { name: "CORE-1 Import statements" })).toBeInTheDocument();
-    await act(async () => refreshQueries(page.queryClient, accessChangeDrops));
-    await waitFor(() =>
-      expect(screen.queryByRole("link", { name: /Import statements/u })).not.toBeInTheDocument()
-    );
+    await act(async () => {
+      forgetUndrawnReads(page.queryClient, accessSensitiveReads);
+      refreshQueries(page.queryClient, accessSensitiveReads);
+    });
+    await afterFrameAndTasks();
+    expect(screen.getByRole("link", { name: "CORE-1 Import statements" })).toBeInTheDocument();
   } finally {
     answer.resolve();
     page.restore();

@@ -36,7 +36,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
-import { accessChangeDrops } from "../../api/event-refresh";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import {
   askThreadQuery,
   handoffQuery,
@@ -47,7 +47,7 @@ import {
   userStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
+import { forgetUndrawnReads, refreshQueries } from "../../api/query-refresh";
 import type {
   AskRead,
   CommentRead,
@@ -3247,7 +3247,7 @@ test("under Agents, a refresh of the handoffs that fails keeps every handoff row
   }
 });
 
-test("under Agents, a change of access takes only the handoffs out of the list until they are read again, and the row in focus keeps its place", async () => {
+test("under Agents, the handoffs stay in the list while they are read again, an answer takes out the one it lacks, and the row in focus keeps its place", async () => {
   const message = AGENT_MESSAGES[0];
   if (message === undefined) throw new Error("the recorded page holds no agent thread");
   const again = Promise.withResolvers<HandoffSummary[]>();
@@ -3261,24 +3261,24 @@ test("under Agents, a change of access takes only the handoffs out of the list u
     const row = await rowDrawn(`reply:${message.message.id}`);
     act(() => row.focus());
 
-    act(() => refreshQueries(client, accessChangeDrops));
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
+    await rowDrawn("handoff:handoff-5");
+    expect(screen.queryByText("Loading threads…")).toBeNull();
+    expect(row).toHaveFocus();
+
+    await act(async () => again.resolve([]));
     await waitFor(() =>
       expect(document.querySelector('[data-inbox-row="handoff:handoff-5"]')).toBeNull()
     );
-    expect(screen.queryByText("Loading threads…")).toBeNull();
     expect(await rowDrawn(`reply:${message.message.id}`)).toBe(row);
-    expect(row).toHaveFocus();
-
-    await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
-    await act(async () => again.resolve(handoffs));
-    await rowDrawn("handoff:handoff-5");
     expect(row).toHaveFocus();
   } finally {
     reads.mockRestore();
   }
 });
 
-test("under Agents, an open handoff leaves the list with the others at a change of access, also when they cannot be read again", async () => {
+test("under Agents, an open handoff stays while the handoffs are read again and leaves the list with the others when that read is refused", async () => {
   const again = Promise.withResolvers<HandoffSummary[]>();
   const reads = spyOn(api, "listHandoffs").mockImplementation(() => again.promise);
   try {
@@ -3290,11 +3290,11 @@ test("under Agents, an open handoff leaves the list with the others at a change 
     const records = () => list.current.rows.map(entryRecord);
     expect(records()).toContain("handoff-5");
 
-    act(() => refreshQueries(client, accessChangeDrops));
-    expect(records()).toEqual(AGENT_MESSAGES.map((thread) => thread.message.id));
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
+    expect(records()).toContain("handoff-5");
     expect(list.current.pending).toBe(false);
 
-    await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
     await act(async () => again.reject(absent()));
     await waitFor(() => expect(list.current.partFailed).toBe(true));
     expect(records()).toEqual(AGENT_MESSAGES.map((thread) => thread.message.id));
@@ -3307,28 +3307,22 @@ const NEWEST_HANDOFFS = Array.from({ length: 20 }, (_, index) =>
   handoff(`handoff-${index + 5}`, `2026-11-26T12:${String(59 - index).padStart(2, "0")}:00Z`)
 );
 
-for (const [name, { empty, handoffs, messages = true, search = "" }] of Object.entries<{
+for (const [name, { empty, messages = true, search = "" }] of Object.entries<{
   readonly empty: string;
-  readonly handoffs: readonly HandoffSummary[];
   readonly messages?: boolean;
   readonly search?: string;
 }>({
   "a list of nothing but handoffs": {
     empty: "No thread between agents on this issue.",
-    handoffs: NEWEST_HANDOFFS.slice(0, 1),
     messages: false,
-  },
-  "a list whose newest rows are all handoffs": {
-    empty: "No thread between agents on this issue.",
-    handoffs: NEWEST_HANDOFFS,
   },
   "a search that only a handoff matches": {
     empty: "Nothing matches this text",
-    handoffs: NEWEST_HANDOFFS.slice(0, 1),
     search: "&q=implementer",
   },
 })) {
-  test(`under Agents, ${name} shows that it loads while the handoffs are read again, not that it is empty`, async () => {
+  test(`under Agents, ${name}, forgotten while nothing drew it, shows on reopening that it loads, not that it is empty`, async () => {
+    const handoffs = NEWEST_HANDOFFS.slice(0, 1);
     const again = Promise.withResolvers<HandoffSummary[]>();
     const reads = spyOn(api, "listHandoffs").mockImplementation(() => again.promise);
     try {
@@ -3343,9 +3337,11 @@ for (const [name, { empty, handoffs, messages = true, search = "" }] of Object.e
       drawThreads(client, `&section=agents${search}`);
       await rowDrawn("handoff:handoff-5");
 
-      act(() => refreshQueries(client, accessChangeDrops));
-      await waitFor(() => expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(0));
-      expect(screen.queryByText("Loading threads…")).toBeVisible();
+      cleanup();
+      act(() => forgetUndrawnReads(client, accessSensitiveReads));
+      drawThreads(client, `&section=agents${search}`);
+      await waitFor(() => expect(screen.queryByText("Loading threads…")).toBeVisible());
+      expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(0);
       expect(screen.queryByText(empty)).toBeNull();
 
       await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
@@ -3357,6 +3353,21 @@ for (const [name, { empty, handoffs, messages = true, search = "" }] of Object.e
     }
   });
 }
+
+test("under Agents, a list whose newest rows are all handoffs keeps them while they are read again", () => {
+  const client = seededClient({ handoffs: NEWEST_HANDOFFS });
+  const list = renderHook(() => useIssueThreads(ISSUE, "agents", "alice"), within(client)).result;
+  expect(list.current.rows.map(entryRecord)).toEqual(NEWEST_HANDOFFS.map((row) => row.id));
+
+  const reads = spyOn(api, "listHandoffs").mockReturnValue(new Promise(() => {}));
+  try {
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(list.current.rows.map(entryRecord)).toEqual(NEWEST_HANDOFFS.map((row) => row.id));
+    expect(list.current.pending).toBe(false);
+  } finally {
+    reads.mockRestore();
+  }
+});
 
 test("under Agents, an open handoff whose list is lost at once leaves the list too", () => {
   const client = seededClient({ handoffs: [handoff("handoff-5", "2026-11-26T12:05:00Z")] });

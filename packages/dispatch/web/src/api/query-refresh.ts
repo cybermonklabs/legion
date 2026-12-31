@@ -75,15 +75,13 @@ export const MIN_REFETCH_INTERVAL_MS = 1_000;
  * body, such as a 404 a later event cannot change (`answeredNotFound`). For a query with a fetch
  * out - a first load or a refetch - it runs on the response that lands, not on the data that
  * response replaces, which is then fetched again if `when` accepts it; a body composed after the
- * event is not. With `discardData`, a query it reaches drops its data and any fetch out before it
- * fetches again, so no answer read before the refresh is shown.
+ * event is not.
  */
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
   readonly exact?: boolean;
   readonly matchesKey?: (key: QueryKey) => boolean;
   readonly when?: RefreshCheck;
-  readonly discardData?: true;
 }
 
 /** A test of one query's answer (`RefreshTarget.when`): its data, the query, and the client the
@@ -458,6 +456,29 @@ export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, del
   if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
 }
 
+export function forgetUndrawnReads(
+  queryClient: QueryClient,
+  targets: readonly RefreshTarget[]
+): void {
+  const state = schedulerFor(queryClient);
+  for (const { exact, matchesKey, queryKey } of targets) {
+    for (const query of queryClient.getQueryCache().findAll({ exact, queryKey })) {
+      if (query.getObserversCount() > 0 || matchesKey?.(query.queryKey) === false) continue;
+      state.deferred.delete(query.queryHash);
+      const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
+      void query.cancel({ silent: true });
+      // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
+      query.setState({
+        ...query.resetState,
+        data: undefined,
+        dataUpdateCount,
+        dataUpdatedAt: 0,
+        status: "pending",
+      });
+    }
+  }
+}
+
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
   const cache = queryClient.getQueryCache();
@@ -465,7 +486,6 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   // One entry per query, however many targets reach it: `true` when one reaches it whatever its
   // data, else every predicate that does.
   const reached = new Map<Query, true | RefreshCheck[]>();
-  const discard = new Set<Query>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
       // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
@@ -491,7 +511,6 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
         if (target.matchesKey?.(query.queryKey) === false) {
           continue;
         }
-        if (target.discardData === true) discard.add(query);
         if (current === true) {
           continue;
         }
@@ -530,19 +549,6 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       Number(queryScreenState(queryClient, first.queryHash) === "on")
   );
   for (const query of accepted) {
-    if (discard.has(query)) {
-      state.deferred.delete(query.queryHash);
-      const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
-      void query.cancel({ silent: true });
-      // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
-      query.setState({
-        ...query.resetState,
-        data: undefined,
-        dataUpdateCount,
-        dataUpdatedAt: 0,
-        status: "pending",
-      });
-    }
     owe(state, query, requestedAt);
     drive(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {

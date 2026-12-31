@@ -355,7 +355,7 @@ test.each(["1800000000000", "3", "0"])(
 const advance = (ms: number) => tick(ms, 50);
 
 test.each(["access change", "access change during a restart"])(
-  "%s discards old Finished and Steps answers before refreshing the cache",
+  "%s keeps the drawn Finished and Steps answers until they are read again",
   async (boundary) => {
     jest.useFakeTimers();
     const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
@@ -410,14 +410,16 @@ test.each(["access change", "access change during a restart"])(
         } as DispatchEvent)
       );
       for (const { queryKey, old, duringRestart } of reads) {
-        expect(queryClient.getQueryData(queryKey)).toBeUndefined();
-        old.resolve("obsolete authorized response");
-        duringRestart.resolve("obsolete response from before the revoke frame");
+        expect(queryClient.getQueryData<string>(queryKey)).toBe("previously readable");
+        old.resolve("answer composed before the change");
+        duringRestart.resolve("answer composed before the change");
       }
       await advance(MIN_REFETCH_INTERVAL_MS + 300);
       for (const { queryKey, calls, fresh } of reads) {
         expect(calls()).toBe(boundary === "access change during a restart" ? 3 : 2);
-        expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+        expect(queryClient.getQueryData<string>(queryKey)).toBe(
+          "answer composed before the change"
+        );
         fresh.resolve("fresh restricted response");
       }
       await advance(1);
@@ -429,8 +431,8 @@ test.each(["access change", "access change during a restart"])(
       hook.unmount();
       for (const { stop, old, duringRestart, fresh, pending } of reads) {
         stop();
-        old.resolve("obsolete authorized response");
-        duringRestart.resolve("obsolete response from before the revoke frame");
+        old.resolve("answer composed before the change");
+        duringRestart.resolve("answer composed before the change");
         fresh.resolve("fresh restricted response");
         await pending;
       }
@@ -1224,7 +1226,7 @@ test("a resume whose replay Dispatch says is complete refreshes nothing, and one
   }
 });
 
-test("a gap with a complete replay forgets no read, one that is not complete forgets those that nothing draws, and a change of access all that hold what it may hide", async () => {
+test("a gap with a complete replay forgets no read, and one that is not complete, or a change of access, forgets those that nothing observes", async () => {
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
   const readsOf = (project: string): readonly QueryKey[] => [
@@ -1235,9 +1237,11 @@ test("a gap with a complete replay forgets no read, one that is not complete for
   ];
   const drawn = readsOf("CORE");
   const undrawn = readsOf("OPS");
-  for (const key of [...drawn, ...undrawn]) {
-    queryClient.setQueryData(key, { pageParams: [null], pages: [[]] });
-  }
+  const steps: QueryKey = ["issue", "WEB-1", "steps"];
+  const seed = (keys: readonly QueryKey[]) => {
+    for (const key of keys) queryClient.setQueryData(key, { pageParams: [null], pages: [[]] });
+  };
+  seed([...drawn, ...undrawn, steps]);
   const held = (keys: readonly QueryKey[]) =>
     keys.map((key) => queryClient.getQueryData(key) !== undefined);
   const noAnswer = async () => {
@@ -1246,7 +1250,12 @@ test("a gap with a complete replay forgets no read, one that is not complete for
   const hook = renderHook(
     () => {
       useEventFeed({ wholeCacheRefreshMs: 100 });
-      useQueries({ queries: drawn.map((queryKey) => ({ queryFn: noAnswer, queryKey })) });
+      useQueries({
+        queries: [
+          ...drawn.map((queryKey) => ({ queryFn: noAnswer, queryKey })),
+          { enabled: false, queryFn: noAnswer, queryKey: steps },
+        ],
+      });
     },
     { wrapper: wrapperFor(queryClient) }
   );
@@ -1269,8 +1278,16 @@ test("a gap with a complete replay forgets no read, one that is not complete for
 
     const { socket, sub } = await loseAndReturn(false);
     expect([held(drawn), held(undrawn)]).toEqual([all, none]);
+    expect(held([steps]), "the steps of an open page, which a disabled reader draws").toEqual([
+      true,
+    ]);
+    expect(
+      undrawn.map((queryKey) => queryClient.getQueryCache().find({ queryKey })?.isFetched()),
+      "a forgotten read counts as loaded"
+    ).toEqual(all);
     await advance(MIN_REFETCH_INTERVAL_MS * 2);
     expect(held(drawn)).toEqual(all);
+    seed(undrawn);
 
     receive(
       socket,
@@ -1286,7 +1303,9 @@ test("a gap with a complete replay forgets no read, one that is not complete for
         type: "project.access_changed",
       } as DispatchEvent)
     );
-    expect(held(drawn)).toEqual(none);
+    expect([held(drawn), held(undrawn), held([steps])]).toEqual([all, none, [true]]);
+    await advance(MIN_REFETCH_INTERVAL_MS * 2);
+    expect(held(drawn)).toEqual(all);
   } finally {
     hook.unmount();
     realClock();

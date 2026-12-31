@@ -168,8 +168,8 @@ test("a group's write rereads question maps, navigation, Finished, and Steps", (
   expect(targets.map(shapeOf)).toEqual(
     expect.arrayContaining([...everyMap, { exact: false, queryKey: ["projects"], tested: false }])
   );
-  expect(targets.find(({ queryKey }) => queryKey[0] === "project-plans")?.discardData).toBe(true);
-  const steps = targets.find(({ queryKey, discardData }) => queryKey[0] === "issue" && discardData);
+  expect(targets.map(({ queryKey }) => queryKey)).toContainEqual(["project-plans"]);
+  const steps = targets.find(({ queryKey }) => queryKey[0] === "issue");
   expect(steps?.matchesKey?.(["issue", "CORE-1", "steps"])).toBe(true);
   expect(steps?.matchesKey?.(["issue", "CORE-1"])).toBe(false);
 });
