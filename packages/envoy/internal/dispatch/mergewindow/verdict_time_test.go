@@ -1,11 +1,15 @@
 package mergewindow_test
 
 import (
+	"cmp"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -333,8 +337,11 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	open := len(numbers)
 	beforePush := fmt.Sprintf("%040x", 350)
 	requireDatabaseInCI(t)
-	statements := &windowStatements{}
-	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	order := &reconcileOrder{}
+	statements := &order.windowStatements
+	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), order))
+	conflictAnswers := &recordedConflictAnswers{}
+	r.h.Evaluator.RecordConflictAnswers = conflictAnswers.set
 	view := r.h.Evaluator.Bot.(mergebot.View)
 	view.Takes = new(mergebot.TakeCache)
 	r.h.Evaluator.Bot = view
@@ -372,7 +379,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
 		})
 	}
-	r.h.Reconcile()
+	order.capture(t, r.h.Reconcile, open)
 	if !cold {
 		r.h.Exec("analyze")
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
@@ -438,6 +445,8 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
 	requireVerdictTimeStats(t, r, !cold)
+	recordStoredVerdicts(t, r, "first", open)
+	conflictAnswers.write(t, "first", open)
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
@@ -469,6 +478,8 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "held" || holders != "1" {
 		t.Fatalf("before #1's results failed, #51's decision is %s by %s; want held by #1", verdict, holders)
 	}
+	recordStoredVerdicts(t, r, "push", open)
+	conflictAnswers.write(t, "push", open)
 	since = journalLastID(t, r)
 	statements.startEvent()
 	r.results.fail("ACME-1")
@@ -487,6 +498,8 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if cold {
 		requireVerdictTimeStats(t, r, false)
 	}
+	recordStoredVerdicts(t, r, "failed-result", open)
+	conflictAnswers.write(t, "failed-result", open)
 }
 
 func requireVerdictTimeStats(t *testing.T, r *verdictRig, fresh bool) {
@@ -616,4 +629,175 @@ func decisionOf(t *testing.T, r *verdictRig, number int) (head, verdict, holders
 		words[i] = strconv.Itoa(n)
 	}
 	return head, verdict, strings.Join(words, ",")
+}
+
+type reconcileOrder struct {
+	windowStatements
+	mu      sync.Mutex
+	enabled bool
+	writes  []reconcileWrite
+}
+
+type reconcileWrite struct {
+	Pull int    `json:"pull"`
+	SQL  string `json:"sql"`
+}
+
+func (s *reconcileOrder) record(sql string, args []any) {
+	if len(args) < 2 || args[0] != mergewindowtest.Repo {
+		return
+	}
+	number, ok := args[1].(int)
+	if !ok {
+		return
+	}
+	words := strings.Fields(sql)
+	if len(words) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.enabled {
+		return
+	}
+	switch strings.ToLower(words[0]) {
+	case "delete", "insert", "update", "with":
+		s.writes = append(s.writes, reconcileWrite{Pull: number, SQL: strings.Join(words, " ")})
+	}
+}
+
+func (s *reconcileOrder) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.record(data.SQL, data.Args)
+	return s.windowStatements.TraceQueryStart(ctx, conn, data)
+}
+
+func (s *reconcileOrder) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		s.record(query.SQL, query.Arguments)
+	}
+	return s.windowStatements.TraceBatchStart(ctx, conn, data)
+}
+
+func (s *reconcileOrder) capture(t *testing.T, run func(), open int) {
+	t.Helper()
+	s.mu.Lock()
+	s.enabled = true
+	s.mu.Unlock()
+	run()
+	s.mu.Lock()
+	s.enabled = false
+	writes := slices.Clone(s.writes)
+	s.mu.Unlock()
+	if len(writes) < open {
+		t.Fatalf("record reconcile write order: got %d writes for %d pulls", len(writes), open)
+	}
+	data, err := json.Marshal(writes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := strings.ReplaceAll(t.Name(), "/", "_")
+	if err := os.WriteFile(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "reconcile-order-"+name+".json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func recordStoredVerdicts(t *testing.T, r *verdictRig, phase string, open int) {
+	t.Helper()
+	var decisions, events []json.RawMessage
+	err := r.h.Store.Pool.QueryRow(t.Context(), `select
+		coalesce((select jsonb_agg(to_jsonb(d) || jsonb_build_object(
+			'peer_read_until', d.peer_read_until is not null) order by d.number)
+			from merge_window_decisions d where d.repo = $1), '[]'::jsonb),
+		coalesce((select jsonb_agg(to_jsonb(e) || jsonb_build_object(
+			'event_at', e.event_at is not null,
+			'recorded_at', e.recorded_at is not null,
+			'decided_at', e.decided_at is not null,
+			'peer_read_until', e.peer_read_until is not null) order by e.id)
+			from merge_window_events e where e.repo = $1), '[]'::jsonb)`, mergewindowtest.Repo).Scan(&decisions, &events)
+	if err != nil {
+		t.Fatalf("record stored verdicts at %s: %v", phase, err)
+	}
+	if len(decisions) != open || len(events) < open {
+		t.Fatalf("record stored verdicts at %s: got %d decisions and %d events for %d open pull requests", phase, len(decisions), len(events), open)
+	}
+	record := struct {
+		Case      string            `json:"case"`
+		Phase     string            `json:"phase"`
+		Decisions []json.RawMessage `json:"merge_window_decisions"`
+		Events    []json.RawMessage `json:"merge_window_events"`
+	}{t.Name(), phase, decisions, events}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		t.Fatal("record stored verdicts: TEST_UNDECLARED_OUTPUTS_DIR is empty")
+	}
+	name := strings.ReplaceAll(t.Name(), "/", "_")
+	if err := os.WriteFile(filepath.Join(dir, "stored-verdicts-"+name+"-"+phase+".json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type recordedConflictAnswers struct {
+	mu                 sync.Mutex
+	answers            mergewindow.Answers
+	observed, captured int
+}
+
+func (m *recordedConflictAnswers) set(answers mergewindow.Answers) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.answers = answers
+	m.observed++
+}
+
+func (m *recordedConflictAnswers) write(t *testing.T, stage string, open int) {
+	t.Helper()
+	m.mu.Lock()
+	answers, fresh := m.answers, m.observed > m.captured
+	m.captured = m.observed
+	m.mu.Unlock()
+	if !fresh {
+		t.Fatalf("record %s conflicts: no fresh evaluator answer set since the previous capture", stage)
+	}
+	if len(answers) == 0 || stage == "first" && len(answers) != open*(open-1)/2 {
+		t.Fatalf("record %s conflicts for %d pulls: got %d answers", stage, open, len(answers))
+	}
+	keys := make([]mergewindow.ConflictKey, 0, len(answers))
+	for key := range answers {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b mergewindow.ConflictKey) int {
+		return cmp.Or(strings.Compare(a.Base, b.Base), strings.Compare(a.Below, b.Below),
+			strings.Compare(a.Head, b.Head), strings.Compare(a.Protected, b.Protected))
+	})
+	name := "conflict-answers-" + strings.ReplaceAll(t.Name(), "/", "_") + "-" + stage + ".jsonl.gz"
+	file, err := os.Create(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	compressed, err := gzip.NewWriterLevel(file, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer compressed.Close()
+	out := json.NewEncoder(compressed)
+	for _, key := range keys {
+		record := struct {
+			Key    mergewindow.ConflictKey
+			Answer conflicts.Answer
+		}{key, answers[key]}
+		if err := out.Encode(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := compressed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -59,29 +59,30 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
-	Pool                *store.Pool
-	Load                func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
-	GitHub              *githubapp.Client
-	Worker              *conflicts.Client
-	ContentsTokens      githubapp.RepositoryTokenSource
-	ReadOnly            bool
-	Repos               []string
-	ClaimRepos          []string
-	QueueCaps           QueueCaps
-	Log                 *slog.Logger
-	Clock               clock.Clock
-	Build               string
-	OnEvaluation        func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	WantsJudgement      func(repo string) bool
-	OnPass              func(ctx context.Context, repo string)
-	Bot                 BotView
-	CIGate              []string
-	Labels              LabelWrites
-	LabelBudget         time.Duration
-	FactWait            time.Duration
-	Events              *events.Broker
-	leaseMu             sync.Mutex
-	RunningHolderLimits RunningHolderLimits
+	Pool                  *store.Pool
+	Load                  func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
+	GitHub                *githubapp.Client
+	Worker                *conflicts.Client
+	ContentsTokens        githubapp.RepositoryTokenSource
+	ReadOnly              bool
+	Repos                 []string
+	ClaimRepos            []string
+	QueueCaps             QueueCaps
+	Log                   *slog.Logger
+	Clock                 clock.Clock
+	Build                 string
+	OnEvaluation          func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	WantsJudgement        func(repo string) bool
+	OnPass                func(ctx context.Context, repo string)
+	Bot                   BotView
+	CIGate                []string
+	Labels                LabelWrites
+	LabelBudget           time.Duration
+	FactWait              time.Duration
+	Events                *events.Broker
+	leaseMu               sync.Mutex
+	RunningHolderLimits   RunningHolderLimits
+	RecordConflictAnswers func(Answers)
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -592,6 +593,9 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		w = newWindow(s)
 	}
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
+	if e.RecordConflictAnswers != nil {
+		e.RecordConflictAnswers(answers)
+	}
 	cancel()
 	evaluation := w.evaluate(answers)
 	decisionAt := e.clock().Now()
