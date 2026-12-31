@@ -11,13 +11,12 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,10 +30,12 @@ type MergeBotTeller struct {
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
-// PullRequestComments reads and writes the comments of a pull request on GitHub.
+// PullRequestComments reads and writes the comments of a pull request on GitHub, and names the App
+// that writes them: its numeric id and its slug.
 type PullRequestComments interface {
 	Comments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error)
 	Comment(ctx context.Context, repo string, number int, body string) (githubapp.IssueComment, error)
+	AppIdentity(ctx context.Context) (int64, string, error)
 }
 
 func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
@@ -71,7 +72,14 @@ func (a appPullRequestComments) Comment(ctx context.Context, repo string, number
 	return a.c.CreateIssueComment(ctx, token, owner, name, number, body)
 }
 
+func (a appPullRequestComments) AppIdentity(ctx context.Context) (int64, string, error) {
+	return a.c.AppIdentity(ctx)
+}
+
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	if left.IssueKey == "" && left.Reason != mergebot.LeftFromFork {
+		return t.tellPullRequest(ctx, left)
+	}
 	s := t.s
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -94,9 +102,6 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 		return false, err
 	}
 	if quiet {
-		if err := t.tellPullRequest(ctx, tx, left); err != nil {
-			return false, err
-		}
 		err := tx.Commit(ctx)
 		return err == nil, err
 	}
@@ -135,36 +140,82 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	return true, nil
 }
 
-func (t *MergeBotTeller) tellPullRequest(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) error {
-	if left.IssueKey != "" || left.Reason == mergebot.LeftFromFork {
-		return nil
-	}
+func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	if t.comments == nil {
-		return errors.New("the merge bot has no GitHub writer for the comment on a pull request with no issue")
+		return false, errors.New("the merge bot has no GitHub writer for the comment on a pull request with no issue")
 	}
-	mode, err := mergebotstore.StagingModeTx(ctx, tx, left)
+	mode, err := t.stagingMode(ctx, left)
 	if err != nil {
-		return err
+		return false, err
 	}
 	body, err := mergeBotTellBody(left, mode)
 	if err != nil {
-		return err
+		return false, err
 	}
-	first, _, _ := strings.Cut(body, "\n")
+	appID, slug, err := t.comments.AppIdentity(ctx)
+	if err != nil {
+		return false, err
+	}
 	comments, err := t.comments.Comments(ctx, left.Repo, left.Number)
 	if err != nil {
-		return err
+		return false, err
 	}
-	i := slices.IndexFunc(comments, func(c githubapp.IssueComment) bool { return strings.HasPrefix(c.Body, first+"\n") })
-	var comment githubapp.IssueComment
-	if i >= 0 {
-		comment = comments[i]
-	} else if comment, err = t.comments.Comment(ctx, left.Repo, left.Number, body); err != nil {
-		return err
+	first, _, _ := strings.Cut(body, "\n")
+	if i := slices.IndexFunc(comments, func(c githubapp.IssueComment) bool {
+		own := c.AppID == appID || c.AppID == 0 && c.UserLogin == slug+"[bot]"
+		return own && strings.HasPrefix(c.Body, first+"\n")
+	}); i >= 0 {
+		return t.recordPullRequestComment(ctx, left, comments[i])
 	}
-	_, err = tx.Exec(ctx, `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`,
-		left.Repo, left.Number, left.Head, left.Staging, "github:"+strconv.FormatInt(comment.ID, 10))
-	return err
+	if claimed, err := t.claimPullRequestComment(ctx, left); err != nil || !claimed {
+		return false, err
+	}
+	comment, err := t.comments.Comment(ctx, left.Repo, left.Number, body)
+	if err != nil {
+		return false, err
+	}
+	return t.recordPullRequestComment(ctx, left, comment)
+}
+
+func (t *MergeBotTeller) stagingMode(ctx context.Context, left mergebot.StagingLeft) (string, error) {
+	tx, err := t.s.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return mergebotstore.StagingModeTx(ctx, tx, left)
+}
+
+func (t *MergeBotTeller) claimPullRequestComment(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	tx, err := t.s.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	claimed, retryAt, err := mergebotstore.ClaimTellPostTx(ctx, tx, left, t.s.Clock().Now(), mergewindow.CheckCreateSettledAfter)
+	if err != nil || !claimed {
+		if !retryAt.IsZero() {
+			t.s.Log().InfoContext(ctx, "dispatch: merge bot: waiting for the departure comment of an earlier write to appear on GitHub",
+				"repo", left.Repo, "number", left.Number, "head", left.Head, "staging", left.Staging, "retry_at", retryAt)
+		}
+		return false, err
+	}
+	err = tx.Commit(ctx)
+	return err == nil, err
+}
+
+func (t *MergeBotTeller) recordPullRequestComment(ctx context.Context, left mergebot.StagingLeft, comment githubapp.IssueComment) (bool, error) {
+	tx, err := t.s.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	recorded, err := mergebotstore.RecordTellPostTx(ctx, tx, left, "github:"+strconv.FormatInt(comment.ID, 10))
+	if err != nil || !recorded {
+		return false, err
+	}
+	err = tx.Commit(ctx)
+	return err == nil, err
 }
 
 func mergeBotForkNotice(left mergebot.StagingLeft) bool {
@@ -202,7 +253,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
-	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
+	firstLine := "left merge bot staging"
+	if left.Reason == mergebot.LeftUnknown {
+		firstLine = "stays with the merge bot after staging"
+	}
+	body := fmt.Sprintf("#%d at %.12s %s %s on %s.\nReason: %s.\n", left.Number, left.Head, firstLine, left.Staging, left.Repo, reason)
 	evidence := left.Test
 	switch left.Reason {
 	case mergebot.LeftConflict:
@@ -214,9 +269,6 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		body += "Files:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
-		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
-			body += "This unit is held until a new head.\n"
-		}
 		if left.Reason == mergebot.LeftStalled {
 			body += mergeBotTellRetryLine(left)
 		}
