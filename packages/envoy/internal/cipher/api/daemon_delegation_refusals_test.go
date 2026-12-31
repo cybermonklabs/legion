@@ -472,6 +472,37 @@ func TestDaemonDelegationSubjectHeld(t *testing.T) {
 	requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
 }
 
+// TestDaemonDelegationActorHeld holds the daemon's own person, not the subject's: R2 refuses each
+// use of a credential that names a held person, and the daemon's token names its person
+// (delegationGrant asks the hold about the actor as well as the subject).
+func TestDaemonDelegationActorHeld(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"ACME": {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson},
+	}, nil)
+	clock := &gateClock{}
+	f := ciphertest.NewDelegationRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, clock.now))
+	requireDaemonDelegationToken(t, f.Response)
+	service := f.RegisterSubject(t, "acme-held-daemon-service", ciphertest.DelegationServiceAccount)
+	dispatch.SetHeld(ciphertest.DelegationDaemonPerson, true)
+	clock.pastCache()
+	for _, session := range []string{f.Subject.Session, service.Session} {
+		before := delegationTokenCounts(t, f.Broker)
+		response := f.Trade(t, session)
+		got := decode[daemonDelegationRefusal](t, response.Body)
+		if response.Status != http.StatusBadRequest || got.Error != "membership_held" || response.AccessToken != "" || response.RefreshToken != "" {
+			t.Errorf("held daemon's delegation for %s = %d %s, want 400 membership_held without tokens", session, response.Status, response.Body)
+		}
+		if after := delegationTokenCounts(t, f.Broker); after != before {
+			t.Errorf("held daemon's delegation for %s changed token rows from %v to %v", session, before, after)
+		}
+	}
+	dispatch.SetHeld(ciphertest.DelegationDaemonPerson, false)
+	clock.pastCache()
+	requireDaemonDelegationToken(t, f.Trade(t, f.Subject.Session))
+	requireDaemonDelegationToken(t, f.Trade(t, service.Session))
+}
+
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // logtest.SetDefault captures the subject project's refusal code and identities.

@@ -26,12 +26,11 @@ func (s *Store) AccessCounts(ctx context.Context, names []accesscount.Name) (acc
 	return accesscount.Read(ctx, s.Pool, names...)
 }
 
-// KeepPersonAnswer keeps Dispatch's answer for person, which was asked for when the person's count was
-// count. What the answer allows it keeps only while the count still is that one: a loss can have
-// written person_member_kind since. Where it leaves that part out it answers accesscount.ErrMoved, and
-// has kept the rest.
-func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) error {
-	overtaken := false
+// KeepPersonAnswer keeps the independently dated member kind and hold from a Dispatch answer.
+// It keeps what the answer allows only while the person's count still matches count.
+// Where it leaves a part out, it returns accesscount.ErrMoved after committing the rest.
+func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) (bool, error) {
+	var overtaken, kindWritten bool
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		name := accesscount.Person(person)
 		now, err := accesscount.Share(ctx, tx, []accesscount.Name{name})
@@ -41,8 +40,12 @@ func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string,
 		moved := now[name] != count
 		if moved && memberKind != "restricted" {
 			overtaken = true
-		} else if _, err := tx.Exec(ctx, keepMemberKindSQL, person, memberKind, asOf); err != nil {
-			return err
+		} else {
+			tag, err := tx.Exec(ctx, keepMemberKindSQL, person, memberKind, kindAsOf)
+			if err != nil {
+				return err
+			}
+			kindWritten = tag.RowsAffected() != 0
 		}
 		if held == nil {
 			return nil
@@ -55,9 +58,25 @@ func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string,
 		return err
 	})
 	if err == nil && overtaken {
-		return accesscount.ErrMoved
+		return kindWritten, accesscount.ErrMoved
 	}
-	return err
+	return err == nil && kindWritten, err
+}
+
+// ForgetMemberKind removes an undated answer's predecessor unless a loss moved the person's count.
+func (s *Store) ForgetMemberKind(ctx context.Context, person string, count int64) error {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		name := accesscount.Person(person)
+		now, err := accesscount.Share(ctx, tx, []accesscount.Name{name})
+		if err != nil {
+			return err
+		}
+		if now[name] != count {
+			return accesscount.ErrMoved
+		}
+		_, err = tx.Exec(ctx, `delete from person_member_kind where person = $1`, person)
+		return err
+	})
 }
 
 type MemberKind struct {

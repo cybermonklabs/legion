@@ -164,6 +164,7 @@ type MigrationSet struct {
 var ownMigrations = MigrationSet{Files: migrationFiles, Table: versionTable, Earlier: earlierTexts}
 
 var earlierTexts = pgmigrate.EarlierTexts{Versions: map[int]string{
+	49: "3a3f3fc2c531ac6f13988d8c93f0efe812a5d4c458da073ca4abc81659b860ea",
 	63: "a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201",
 }}
 

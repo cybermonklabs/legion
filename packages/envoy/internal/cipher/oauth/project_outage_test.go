@@ -272,7 +272,7 @@ func TestALaterKeptAnswerEndsTheOutageTradeOfANamedProject(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("KeptMemberKind(%s) = %+v (found %t, %v); want the kept full", person, member, found, err)
 			}
-			if err := d.store.KeepPersonAnswer(t.Context(), person, projectaccess.MemberRestricted, nil, member.AsOf.Add(time.Second), nil, 0); err != nil {
+			if _, err := d.store.KeepPersonAnswer(t.Context(), person, projectaccess.MemberRestricted, member.AsOf.Add(time.Second), nil, time.Time{}, nil, 0); err != nil {
 				t.Fatalf("keep %s restricted as a note does: %v", person, err)
 			}
 		}},

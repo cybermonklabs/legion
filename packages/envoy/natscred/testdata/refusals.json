@@ -84,12 +84,12 @@
       ]
     },
     {
-      "name": "a dropped token is never presented again",
+      "name": "a token dropped at the second refusal is presented until another lands",
       "trades": [{}, { "status": 503 }],
       "dials": [
         { "after": 0, "presents": "tok-1", "hub": "refuses" },
         { "after": 4, "presents": "tok-1", "hub": "refuses" },
-        { "after": 0, "presents": "nothing", "hub": "silent" },
+        { "after": 0, "presents": "tok-1", "hub": "silent" },
         { "after": 31, "presents": "tok-3", "hub": "admits" }
       ]
     }

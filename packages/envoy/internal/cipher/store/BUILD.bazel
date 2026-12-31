@@ -12,6 +12,7 @@ go_library(
         "ordinary_grade_imports.go",
         "ordinary_grade_installs.go",
         "ordinary_grade_observations.go",
+        "person_access.go",
         "person_signin.go",
         "person_signin_approve.go",
         "person_standing.go",

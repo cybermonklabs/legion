@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -93,6 +94,89 @@ func newHoldBroker(t *testing.T, adjust ...func(*api.Deps)) *holdBroker {
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))
 	client.UIToken, client.DPoP = ts.uiToken, cipherclient.NewDPoPTransport
 	return &holdBroker{testServer: ts, access: access, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client}
+}
+
+func TestARelayedDenialCannotUseAnOldHoldAnswerAfterAShortWait(t *testing.T) {
+	under, over := hold.ReadReserve-100*time.Millisecond, hold.ReadReserve+100*time.Millisecond
+	for _, row := range []struct {
+		name   string
+		left   time.Duration
+		asked  int32
+		outage bool
+	}{
+		{"100ms under the read reserve", under, 0, false},
+		{"100ms over the read reserve", over, 1, false},
+		{"witnessed outage 100ms under the read reserve", under, 0, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{heldAda: projectaccess.MemberFull})
+			var slow atomic.Bool
+			var asked atomic.Int32
+			client := projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{Transport: repoRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if slow.Load() {
+					asked.Add(1)
+					answerIn := time.NewTimer(time.Second)
+					defer answerIn.Stop()
+					select {
+					case <-answerIn.C:
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			})})
+			clock := &gateClock{}
+			client.UseClock(clock.now)
+			gate := hold.New(hold.Config{Access: client, Now: clock.now})
+			ts := newTestServerWith(t, func(d *api.Deps) {
+				client.Keep(d.Enroll.Store, nil, nil)
+				d.Hold = gate
+			})
+			const code = "WXYZ-ABCD"
+			id := ts.insertLegacyServiceLogin(t, code, time.Now().Add(15*time.Minute))
+			if got := gate.Decide(t.Context(), heldAda); got.Kind != hold.Served {
+				t.Fatalf("the initial not-held answer: %v", got)
+			}
+			clock.pastCache()
+			dispatch.SetHeld(heldAda, true)
+			if row.outage {
+				dispatch.SetDown(true)
+				if _, err := client.Person(t.Context(), heldAda); err == nil {
+					t.Fatal("the current person read did not see the Dispatch outage")
+				}
+			}
+			slow.Store(true)
+			call := func(ctx context.Context) *httptest.ResponseRecorder {
+				request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/credential-requests/"+id+"/deny",
+					strings.NewReader(`{"approver":"`+heldAda+`","code":"`+code+`"}`))
+				request.Header.Set("Authorization", "Bearer "+ts.uiToken)
+				request.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				ts.handler.ServeHTTP(response, request)
+				return response
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), row.left)
+			defer cancel()
+			response := call(ctx)
+			count := ts.column(t, `select count(*)::text from credential_request_events where record_id=$1`, id)
+			if row.outage {
+				if response.Code != http.StatusOK || len(count) != 1 || count[0] != "1" || asked.Load() != 0 {
+					t.Fatalf("the witnessed outage answered %d %s, wrote %v decisions and asked Dispatch %d times; want 200, one decision and no new ask", response.Code, response.Body.String(), count, asked.Load())
+				}
+				return
+			}
+			if response.Code != http.StatusServiceUnavailable || len(count) != 1 || count[0] != "0" {
+				t.Fatalf("the relay with %s left answered %d %s and wrote %v decisions; want 503 and no decision", row.left, response.Code, response.Body.String(), count)
+			}
+			if !strings.Contains(response.Body.String(), `"code":"HOLD_UNCHECKABLE"`) || !strings.Contains(response.Body.String(), "try again") || asked.Load() != row.asked {
+				t.Fatalf("the relay with %s left answered %s and asked Dispatch %d times; want a retryable hold refusal and %d asks", row.left, response.Body.String(), asked.Load(), row.asked)
+			}
+			slow.Store(false)
+			if retry := call(t.Context()); retry.Code != http.StatusForbidden || !strings.Contains(retry.Body.String(), `"code":"MEMBERSHIP_HELD"`) {
+				t.Fatalf("a retry with enough time answered %d %s; want 403 MEMBERSHIP_HELD", retry.Code, retry.Body.String())
+			}
+		})
+	}
 }
 
 func (b *holdBroker) hold() {
@@ -495,16 +579,16 @@ func TestHeldUpkeepIsServed(t *testing.T) {
 func TestHeldDeviceCodeRedemptionIsRefused(t *testing.T) {
 	t.Parallel()
 	b := newHoldBroker(t)
-	b.hold()
 	adaKey := newSigningKey(t)
 	adaLogin := b.client.DeviceLogin(t, adaKey, heldAda, "ada-box")
 	b.client.ApproveMachineLogin(t, heldAda, adaLogin.UserCode)
-	_, err := b.client.DeviceToken(t, adaKey, adaLogin)
-	expectOAuthRefusal(t, "ada's device code while Dispatch holds her", err, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(heldAda))
-
 	endedKey := newSigningKey(t)
 	endedLogin := b.client.DeviceLogin(t, endedKey, heldAda, "ada-ended-box")
 	ended := b.client.ApproveMachineLogin(t, heldAda, endedLogin.UserCode)
+	b.hold()
+	_, err := b.client.DeviceToken(t, adaKey, adaLogin)
+	expectOAuthRefusal(t, "ada's device code while Dispatch holds her", err, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(heldAda))
+
 	if status, body := b.ui(t, http.MethodPost, "/v1/launcher-credentials/"+ended+"/revoke-by-approver", map[string]any{"approver": heldAda}); status != http.StatusOK {
 		t.Fatalf("revoke ada's second machine login = %d %s", status, body)
 	}
@@ -521,10 +605,10 @@ func TestHeldDeviceCodeRedemptionIsRefused(t *testing.T) {
 		t.Errorf("ada's device code once Dispatch released her answered %v, want her token pair: the refusal ended nothing", err)
 	}
 
-	b.refuseAccount()
 	bobKey := newSigningKey(t)
 	bobLogin := b.client.DeviceLogin(t, bobKey, servedBob, "bob-second-box")
 	b.client.ApproveMachineLogin(t, servedBob, bobLogin.UserCode)
+	b.refuseAccount()
 	_, err = b.client.DeviceToken(t, bobKey, bobLogin)
 	expectOAuthRefusal(t, "bob's device code while Dispatch refuses the broker's account", err, http.StatusInternalServerError, "server_error", "Dispatch refused the broker's own account token")
 }
@@ -560,4 +644,98 @@ func TestHeldIntrospectionReportsHeld(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestAHeldPersonsMachineRegistersNoPaneSession: a box's daemon whose exchange entry names a
+// person Dispatch holds registers no pane session (POST /v1/oauth/exchange/pane-sessions): 403
+// MEMBERSHIP_HELD, and no row. A pane's token acts for that person, and R2 refuses each use of a
+// sign-in of the person on a machine and each session under it. Once Dispatch releases the person,
+// the same registration is served: the refusal ended nothing.
+func TestAHeldPersonsMachineRegistersNoPaneSession(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ciphertest.ExchangePerson: projectaccess.MemberFull})
+	clock := &gateClock{}
+	rig := ciphertest.NewRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, clock.now))
+	machine := rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
+	const session = "held-person-pane-g1"
+	thumbprint := thumbprintOf(t, newSigningKey(t))
+	register := func() (int, []byte) {
+		t.Helper()
+		return rig.Req(t, http.MethodPost, "/v1/oauth/exchange/pane-sessions", map[string]string{
+			"Authorization": "Bearer " + machine, "X-Subject-Token-Type": oauthwire.SubjectTokenTypeKubernetes,
+		}, map[string]any{"session": session, "thumbprint": thumbprint, "generation": 1})
+	}
+
+	dispatch.SetHeld(ciphertest.ExchangePerson, true)
+	clock.pastCache()
+	status, body := register()
+	expectRefused(t, "the pane registration of a held person's machine", ciphertest.ExchangePerson, status, body)
+	if rows := rigColumn(t, rig, `select session from oauth_pane_sessions`); len(rows) != 0 {
+		t.Fatalf("the held person's refused pane registration wrote %v; want no row", rows)
+	}
+
+	dispatch.SetHeld(ciphertest.ExchangePerson, false)
+	clock.pastCache()
+	status, body = register()
+	expectServed(t, "the same pane registration once Dispatch released the person", status, body)
+	if rows := rigColumn(t, rig, `select session from oauth_pane_sessions`); len(rows) != 1 || rows[0] != session {
+		t.Fatalf("the served pane registration left the rows %v; want %s", rows, session)
+	}
+}
+
+// TestAHeldPersonsPodGetsNoNewTokenLogin: a person's pod whose person Dispatch holds gets no new
+// machine login from POST /v1/launcher-credentials/token: 403 MEMBERSHIP_HELD, as a held
+// person's device-code login is refused (TestHeldDeviceCodeRedemptionIsRefused). The login names
+// the person as its operator, and R2 refuses each use of a machine login that does. The refusal
+// changes nothing: the pod's login from before the hold stays as it was, neither moved nor ended,
+// and its upkeep is served (TestHeldUpkeepIsServed). A service's token login, which names no
+// person, is asked nothing; and once Dispatch releases the person, the pod logs in again.
+func TestAHeldPersonsPodGetsNoNewTokenLogin(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{personPodPerson: projectaccess.MemberFull})
+	clock := &gateClock{}
+	rig := ciphertest.NewRig(t, ciphertest.WithPersonPod(personPodAccount, personPodService, personPodPerson),
+		ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, clock.now))
+	podLogins := func() string {
+		t.Helper()
+		return strings.Join(rigColumn(t, rig, `select id::text || ' ' || key_thumbprint || ' ' || expires_at::text || ' ' || coalesce(revoked_at::text, 'live')
+			from launcher_credentials where operator = $1 order by id`, personPodPerson), "; ")
+	}
+	personPodTokenLogin(t, rig, personPodUID)
+	before := podLogins()
+
+	dispatch.SetHeld(personPodPerson, true)
+	clock.pastCache()
+	token := rig.MintAccountPodToken(t, personPodAccount, personPodUID, 20*time.Minute)
+	key := newSigningKey(t)
+	login := func(request string) (int, []byte) {
+		t.Helper()
+		return rig.Req(t, http.MethodPost, "/v1/launcher-credentials/token", nil, map[string]any{
+			"token": token, "request": request,
+		})
+	}
+	calls := dispatch.Calls()
+	status, body := login(signMachineLoginRequest(t, key, rig.URL+"/other-audience", "", "people-ada", personPodService))
+	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "REQUEST_INVALID" {
+		t.Errorf("the held pod's token login with a request signed for another audience answered %d %s, want 400 REQUEST_INVALID", status, body)
+	}
+	if got := dispatch.Calls() - calls; got != 0 {
+		t.Errorf("the invalid request asked Dispatch %d times, want none", got)
+	}
+
+	request := signMachineLoginRequest(t, key, rig.URL, "", "people-ada", personPodService)
+	status, body = login(request)
+	expectRefused(t, "the token login of a held person's pod", personPodPerson, status, body)
+	if got := dispatch.Calls() - calls; got == 0 {
+		t.Error("Dispatch received no hold read for the valid request")
+	}
+	if after := podLogins(); after != before {
+		t.Fatalf("the held person's refused token login changed the pod's logins from %q to %q; want them as they were", before, after)
+	}
+	daemonTokenLogin(t, rig)
+
+	dispatch.SetHeld(personPodPerson, false)
+	clock.pastCache()
+	status, body = login(request)
+	expectServed(t, "the same token login once Dispatch released the person", status, body)
 }

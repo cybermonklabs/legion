@@ -5,10 +5,10 @@
 # must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_full_member_not_held/fresh
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -185,7 +185,7 @@
- 		c.storePerson(ctx, person, answer, c.kept.keeper.KeepPersonAnswer)
- 		return
+@@ -219,7 +219,7 @@
+ 		c.kept.pendingRelease[person] = answer
  	}
+ 	c.mu.Unlock()
 -	go func() {
 +	func() {
  		defer c.kept.unstored.Release(1)
