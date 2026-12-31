@@ -554,6 +554,8 @@ A session registered without a broker token has a known empty scope, so its priv
 Cipher supplies the oldest original Dispatch asking time among all of the token's issued projects, refused ones included; cached answers, heartbeats and role renewals do not advance it.
 The entry keeps the projects the token names and, in `refused_projects`, those among them that Dispatch refused at that check: their messages are dropped while the check counts, and later ones wait for the next check.
 More than 1,024 waiting messages fill that window and hold all later mail until registration supplies a fresh check or the entry expires.
+A message that the relay would drop for its private project (`private_project_not_named`) is given back unacknowledged with the relay's give-back delay instead where it is on a role that the session still holds and whose own project is private and not one whose messages the session receives (`sessionRelays.judgeCheckedFrame`): the session's next registration releases that role (`edgeTopicHold.releaseRefusedRoles`), and the relay then copies the message to the role's kept lane for its next holder (`takeOverCheckedFrame`).
+A private project's message on a role that the session may keep is dropped once, as any other.
 Whether a list, a send or a role check shows a session goes by the projects that session's token named, refused ones included, and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
 An unbound caller cannot refresh a hidden role claimant; a successful claim's answer omits private topics the caller cannot name and topics it cannot judge.
 Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
@@ -571,8 +573,9 @@ Its start refuses broker authentication beside the setting, and its lists, role 
 An edge listener ends a socket when its next token check returns a different effective list.
 During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
 "Registration refusals", below, gives each refusal of a registration, and the [invariants](../ARCHITECTURE.md#invariants) say what a listener does while it cannot read that bucket.
-Where a claim leaves the holder's entry without the project of a private role, only the messages kept for the role wait: until the entry names the project, the relay acknowledges undelivered each message that goes straight to the holder.
-An edge listener's relay does so for a role of any project that the entry does not name.
+Where a claim leaves the holder's entry without the project of a private role, the messages kept for the role wait until the entry names the project.
+The relay gives back each message on that role that goes straight to the holder, until the entry names the project or the holder's next registration releases the role and the message is copied to the role's kept lane.
+An edge listener's relay acknowledges such a message undelivered instead, for a role of any project that the entry does not name.
 Where an edge listener cannot narrow the entry for a registration, it narrows its own admission whatever revision that carries, and the session's frames wait until its next registration or role claim.
 
 ### Refusal codes
@@ -2785,6 +2788,9 @@ write inside the same 3.5 s budget taken from the request's own context, where a
 each for the 10 s JetStream wait: each bucket call waits through `bus.BoundedOn` (`internal/bus/kv.go`), which stops waiting when the context ends, and ends the call at the drop of the connection it went out on, with `bus.ErrRequestLostWithConnection`.
 A call through nats.go's legacy KV handle takes no context, so that wait is all that bounds it; a call sent under the context, as the session delete sends its read and delete (`bus.KeyValue.DeleteAtRead`) and the interest writes and deletes theirs (`UpdateWithin`, `DeleteWithin`), is also not sent once the context has ended.
 `POST /v1/interests/unsubscribe` and `DELETE /v1/sessions/{session_id}` are the exception to "the request's own context": they are a plugin's stop, the hand-back of its role claims and its deregistration, whose caller is most often a process that exits as it sends them, so apiAuth runs each, its broker-token check included, on a context the caller's going does not end (`stopOutlivesItsCaller`, `cmd/listener/apiauth.go`), bounded by its calls' own bounds end to end (`stopRequestBound`), and the claims are freed and the session's record deleted whether or not the caller is still there for the answer (`TestAStopWhoseCallerHungUpIsStillCarriedOut`).
+An unsubscribe that names a topic that is no role's is no such stop, since the session lives on and can follow the topic again: its store work ends 3.5 s after the request arrived, the broker-token check included, or once its caller goes, whichever comes first, and the listener sends no write for it after that (`unsubscribeContext`).
+A check that used up that time leaves the unsubscribe the `503` below, and envoy-client asks again.
+An unsubscribe that names role topics alone, or no topic, keeps the longer bound.
 A call through a bucket's jetstream handle under a context with no deadline waits the owning bus client's request wait, 10 s (`bus.RequestTimeout`, unless the client set `bus.WithRequestWait`; a connection no client owns waits 10 s too), since the bus opens that handle with it as its default timeout (`wrapKeyValue`); the jetstream package's own default would end such a call at 5 s. In production that is the 10 s every store's legacy handle waits.
 Two callers that hold something while they wait have shorter bounds: a broker token's spent-proof create waits up to 3.5 s (`spentProofCreateBound`, `cmd/listener/brokerauth.go`), and each write under Dispatch's `ci-verify` lease waits up to 4 s (`cistore.RecordWait`).
 The CI verify loop starts no new request after its 30-second admission window, which begins after the read-request listing and verify-placement refresh under its lease; each of those batches has one `cistore.RecordWait` bound. An admitted request has a separate 25 s deadline. A request that hits its own deadline backs off; one the pass did not start stays queued without backoff.
@@ -2807,6 +2813,8 @@ after it was sent may still land after the 503: a put rewrites the record the ca
 writes again, and a delete or a claim is conditional on the revision it read
 (`store.Registry.UpsertPlanned`, `Remove`, `SetRoleWithPrevious`, `session.SessionRegistry.PutWithin`
 and `Delete` say why each is safe).
+A removal of topics from an interest record is conditional too, and a registration that finds the record unchanged would leave it at the revision that a late removal names.
+So while such a removal can still land, the session's next registration on this listener takes the full path and writes the record even where nothing changed, and so does a role claim: one of the two writes loses, and a registration that loses plans again (`store.Registry.RemovalUnanswered`).
 Two writes of a registration are outside that budget.
 Its known-session record write has a bound of its own of one second, so it ends within 4.5 s (`knownRecordWriteTimeout`, `answerRegistration`).
 The put of its presence record comes last, with 400 ms of its own that end 4.75 s after the registration began at the latest (`presenceCallTimeout`, `presenceWriteAfterBudget`), so a registration answers within 4.75 s.
