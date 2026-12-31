@@ -130,6 +130,21 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
 	tour := witnessedTour(t)
 	tour.SettleIssuesSynchronously = true
+	fixtureCtx := context.Background()
+	fixtureConn := apitest.ConnectOwn(t, tour.Database)
+	if _, err := fixtureConn.Exec(fixtureCtx, "set statement_timeout = 0"); err != nil {
+		t.Fatalf("set the project fixture writer's statement timeout: %v", err)
+	}
+	writeProjects := func(t *testing.T, database *store.Store, what, query string, args ...any) {
+		t.Helper()
+		if database != tour.Database {
+			apitest.SeedExec(t, database, what, query, args...)
+			return
+		}
+		if _, err := fixtureConn.Exec(fixtureCtx, query, args...); err != nil {
+			t.Fatalf("seed %s: %v", what, err)
+		}
+	}
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
 	for _, step := range testserver.TourSteps() {
@@ -149,13 +164,13 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			settleWrites(t, tour.Served)
 			before, hidden, written := repeatProjectState(t, tour.Database)
 			restore := func() {
-				apitest.SeedExec(t, tour.Database, "every project's owner and visibility", `update projects p
+				writeProjects(t, tour.Database, "every project's owner and visibility", `update projects p
 					set owner = held.value->>0, visibility = held.value->>1
 					from jsonb_each($1::jsonb) held
 					where held.key = p.key
 					and (p.owner, p.visibility) is distinct from (held.value->>0, held.value->>1)`, string(before))
 			}
-			apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
+			writeProjects(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
 			defer restore()
 			again := tour.Send(t, route, request, key)
 			if after := countWritten(t, tour.Database); after != written {
