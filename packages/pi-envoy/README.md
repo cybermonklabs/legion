@@ -63,10 +63,10 @@ starts a NATS server of its own (the `nats` service), and the tmux place target 
 (the `tmux` tool, which sets `LEGION_TEST_TMUX`). The targets are `small` with `--timeout 50000`.
 Every test file that no other target
 names runs in `bun_test`. `bun_test_lifecycle` and `bun_test_registration` name their files, because
-one 60 s target does not hold them all on a busy machine. `extensions/envoy.test.ts` runs in four
+one 60 s target does not hold them all on a busy machine. `extensions/envoy.test.ts` runs in five
 targets, each a part of its rows by name: `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows`,
-`bun_test_envoy_a_rows_rest` and `bun_test_envoy`. `bun_test_envoy_a_rows_rest` sets no `--timeout`,
-so its rows have Bun's 5 s.
+`bun_test_envoy_a_rows_rest`, `bun_test_envoy` and the `medium` `bun_test_stall`.
+`bun_test_envoy_a_rows_rest` sets no `--timeout`, so its rows have Bun's 5 s.
 
 ## Published package
 

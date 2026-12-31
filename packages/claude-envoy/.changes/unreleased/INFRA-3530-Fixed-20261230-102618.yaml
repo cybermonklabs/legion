@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  A session now keeps each Dispatch attempt it handled, and each command it finished, for 72 hours after it handled them, also across a restart.
-  Before, it kept only the newest 1,000, so a copy that Dispatch delivered again inside the 72 hours after 1,000 later attempts was shown to the agent a second time.
-  A count of 250,000 stays only as a backstop. A queued command is kept until it finishes.
+  A session now keeps each Dispatch attempt it handled for 72 hours after it handled it, and each command it started for 72 hours after the command's latest step, also across a restart.
+  Before, it kept only the newest 1,000, so a copy that Envoy or Dispatch delivered again inside the 72 hours after 1,000 later attempts was shown to the agent a second time.
+  A count of 250,000 stays only as a backstop. A queued command is kept until it leaves the queue.
 time: 2026-12-30T10:26:18Z
 custom:
   Issue: INFRA-3530

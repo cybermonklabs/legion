@@ -198,6 +198,8 @@ A picture in your message reaches an Oh My Pi session and a Claude Code session 
 It does not reach a Claude Code session at a terminal, which gets the message's text alone:
 Claude Code gives a plugin no way to put a picture into a terminal session.
 It does not reach a Codex CLI session either, which gets the message's text alone.
+An Oh My Pi session keeps the pictures of the messages it has not yet given its agent in at most 16 MiB.
+A message whose pictures would pass that is not run, and its reply says that Oh My Pi's picture queue was full.
 
 ## Broadcasts
 
@@ -579,15 +581,16 @@ If a different row holds focus, it keeps focus.
   unsent in it, and opening it again builds it from what the session replays.
 - An Oh My Pi session that starts again on the same conversation, such as an agent whose pod
   restarted or a session resumed with `omp --continue`, shows the turns it had before, up to its
-  newest 200 messages. The newer of its last summary and its last `/clear` decides where they
-  start: after a summary, the turns that summary kept and those after it; after a `/clear`, only
-  the turns after it. Where a summary kept only the end of a turn, the live view shows that part;
-  the terminal hides it when another user turn starts before the summary. A session that
-  summarised inside its last 200 messages can show fewer turns than it did before the restart. A
-  tool result the session pruned before the restart, to keep its context small, shows the note
-  that replaced it, such as `[Superseded by a newer read of this file]`, where it showed the
-  output before. A `!` command run before the restart shows as your message and the session's
-  reply.
+  newest 200 messages, and fewer where those messages are long: the session keeps at most 2 MiB of
+  them, and **Load earlier turns** reads the rest. The newer of its last summary and its last
+  `/clear` decides where they start: after a summary, the turns that summary kept and those after
+  it; after a `/clear`, only the turns after it. Where a summary kept only the end of a turn, the
+  live view shows that part; the terminal hides it when another user turn starts before the
+  summary. A session that summarised inside its last 200 messages can show fewer turns than it did
+  before the restart. A tool result the session pruned before the restart, to keep its context
+  small, shows the note that replaced it, such as `[Superseded by a newer read of this file]`,
+  where it showed the output before. A `!` command run before the restart shows as your message
+  and the session's reply.
 
 A session whose plugin does not stream its conversation shows none of it here.
 The live view says so, and still shows your messages and their replies.

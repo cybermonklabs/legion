@@ -77,37 +77,41 @@ This file owns the interface between those two plugins and the rules both follow
   A model request of a long session otherwise walks hundreds of thousands of entries for each such reader, and together they block the loop for most of a second.
 
 - While the history source hands the same array of messages, a page after the first reads only its own rows and the rows the array gained: the agent stream places the transcript's rows once, keeps them in place order and walks only the rows that array gains (`AgentStreamPublisher`'s page index); a source that hands a new array has its rows placed again.
+  The index keeps each row's place, tie and index in the array, and only a weak reference to the array, so it holds no message and grows with the number of rows, not with their size.
 
-- The ring holds, for a message Oh My Pi wrote or one a restore placed, only the fields its frames show (`HeldRow`, `src/agent-stream-held.ts`), rendered from the message once and cut while they are built, and keeps no reference to the message and no string read from it.
+- The ring keeps, for each row, only the frame it shows, rendered from the message once and cut to one frame while it is built (`renderBody` in `src/agent-stream-render.ts`): the frame's fields as UTF-8 bytes, the tool describer's fields beside them, and the description of its pictures (`RenderedBody`).
+  It keeps no reference to the message and no string read from it, except for the one assistant message that the host still streams: the ring renders each snapshot from that object until the message ends.
   After a compaction Oh My Pi keeps an older entry's large fields in a store and reads them back at each access, so a copy of the message, or a value read from it and kept, would hold that body in memory for the session.
-  Each string a held row keeps is a copy, since a slice of a longer string keeps the whole string in memory.
-  The ring charges a held row two bytes per character and 128 bytes per kept item, and evicts its oldest rows past 200 rows or past `AGENT_STREAM_RING_BYTES` charged bytes, so rows of many parts, many pictures or long ids stay within that bound.
+  Each string a row keeps, such as its key or tie, is a copy, since a slice of a longer string keeps the whole string in memory.
+  The ring charges a row the bytes of its arrays, two bytes per character of its strings and a fixed `ROW_FIXED_BYTES` for its objects (`storedAgentStreamRow`), and evicts its oldest rows past 200 rows or past `AGENT_STREAM_RING_BYTES` (2 MiB) charged bytes; the streaming row does not count toward the 200.
+  A row that does not fit even without the describer's fields is not kept: where history is attached and its source can page the row, the ring gives it up with every older row, so history pages serve them from the transcript, and otherwise the stream reports the row (`row-over-budget`).
   A message longer than one frame keeps the parts that fit and the truncation marker, as a history page shows it, and its live frame is cut the same way.
   A text built before a cut, such as a tool call's arguments or a tool result's joined text, stops one character past the longest text `capAgentStreamText` returns unchanged, so its cut is the cut of the whole text.
-  For a message that fits one frame, a held row keeps a tool call's kind, view and the status its describer gave, as copies, and a tool result keeps its status, end and view; a call's start and its running status come from the stream at each frame.
-  A message the stream records live keeps the host's own object until it is written, since Oh My Pi holds that object anyway; each path that commits the row renders it once and drops the object.
-  An event row, an Envoy card, and a tool result that records pictures in its own facts are held as soon as the stream records them.
+  A frame carries the describer's fields only while the frame with them fits; a call's start and its running status come from the stream at each frame.
 
 - No frame carries the bytes of a picture in the conversation (`src/agent-stream-images.ts`).
   A message or a tool result lists each picture's type, size and a cursor, which the attached history's secret signs as it signs a history cursor.
   The cursor names the row by its history tie, which has a fixed length however long the tool call's id is, and the picture by its content part and a digest of its bytes.
   The history request finds the row in the ring or the transcript and answers with the bytes of the part that match the digest, in pieces within the page budget; each piece names the cursor of the next.
-  A row the ring holds as its frames show keeps the type, byte count, digest and place of at most the pictures its frames list, a count of the others, and never their bytes.
-  It keeps only a weak reference to the host's own row, which answers a read that comes before the transcript holds the row; once the host lets that row go, the transcript answers the read, as it answers the read of an older row.
+  A row keeps the type, byte count, digest and place of each picture its frame lists, and a count of the others, never their bytes.
+  The bytes of a picture whose row the transcript does not hold yet come from the picture hold (`PictureHold`), which keeps its own copy of at most 32 pictures and 6 MiB decoded (`PICTURE_HOLD_COUNT`, `PICTURE_HOLD_BYTES`), each owned by the row versions that list it: a new picture evicts the oldest, and a batch or a restore takes only the room that is free.
+  A held picture is released once a read through the attached history returns bytes with its digest; from then on the transcript answers the read, as it answers the read of an older row.
   A row whose parts moved still answers with the same picture, and a row that no longer holds it answers nothing, never another picture.
-  A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a missing or empty type, a type longer than the wire carries, data that is not base64, or no attached history.
+  A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a missing or empty type, a type longer than the wire carries, data that is not base64, no attached history, or bytes that neither the hold keeps nor the attached history has shown that it can serve.
   Base64 without padding or with line breaks is listed and sent padded.
   A picture part with no data lists nothing and counts nothing, so it keeps its `[image]` text: Claude Code passes a picture in a message that way.
   Claude Code passes a picture in a tool result as the text `[image]`, and Codex passes the text `[image]` only for a generated image.
   An event row lists its pictures as a message does: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
   A tool result also lists the pictures it records in its own facts rather than its content, as `generate_image` does in `details.images` and a device dispatch in `details.xdev.inner.images`.
-  The facts are read once for the description, and again when a viewer asks for a picture's bytes.
-  A picture in the content of a person's or an agent's message, or of a tool result, stays with its row while the stream holds that row live.
+  The facts are read once at the render, for the description and the hold's copy, and again when the transcript answers a read of a picture's bytes.
+  The pictures of the message that the host still streams are read from that message.
   A row lists the first 16 pictures it can send and counts every other picture part, so a part that holds no bytes hides none.
 
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
+  A replay asked meanwhile waits for it at most `AGENT_STREAM_REPLAY_WAIT_MS`, and one answered empty at that limit is owed a `replay-needed` notice, which the stream sends once it arms with history attached.
   Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.
+  A restore stores a row as committed, so that a later record of it is ignored, only where the host keeps journal order: without it, as on Claude Code and Codex, a live report of a row that the restore already read is drawn again.
 
 - The agent stream's publisher asks its host from which sessions the transcript comes at each state frame, replay and history answer it sends, never once for all: a branch or a late read changes the answer under a live publisher.
   The host is required to give one, so a new host cannot leave it out; one that cannot tell gives `UNKNOWN_TRANSCRIPT_SOURCES`.

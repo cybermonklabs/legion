@@ -1186,8 +1186,8 @@ notification topic.
   An agent can act twice on a message that shows again, for example send a mail twice.
 - **A person's message once:** a Claude Code session records each attempt it has handled in
   `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json`, written before it asks Dispatch to accept the
-  attempt and kept across a restart, so a frame that names a recorded attempt arrives as a card
-  and no restart spends an attempt twice.
+  attempt and kept for 72 hours, across a restart, so a frame that names a recorded attempt
+  arrives as a card and no restart spends an attempt twice.
   The same file maps each delivered row of the conversation to the Dispatch message it is, which
   is what shows a person's own message once in the live view.
 

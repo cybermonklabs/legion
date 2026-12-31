@@ -77,8 +77,7 @@ claude-envoy is the same design for Claude Code.
 
 - Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks.
   The plugin marks its own command receipts with `host_records`, since takeover would otherwise take them for an older plugin's.
-  The lookup of older receipts holds only receipts without that mark, so it does not grow with the commands this plugin ran.
-  The notes the process keeps beside the journal (a taken line, a task subagent's ended mail, a settled answer for a closed relay, and the subagent inbox's handled list) last 72 hours from when the process handled the message, since Envoy keeps no copy of a message longer (`src/duplicate-window.ts`).
+  The lookup of older receipts holds only receipts without that mark, each for `DELIVERY_DUPLICATE_WINDOW_MS` after it was written and, for a pending command, without its words, so it does not grow with the commands this plugin ran.
   An older plugin notes an attempt before Dispatch gives it, and its line names the message alone, so a line, a card or a take counts for the oldest attempt that has no end yet, and a Stop for each of them, with all words written before it (`legacyAttempts`).
   A Retry that was only noted then shows, or its sender is told why it does not.
   An imported row keeps the time it was written, since a Retry counts its 72 hours from when the message was shown.
@@ -153,10 +152,14 @@ claude-envoy is the same design for Claude Code.
   Oh My Pi copies the whole list of entries for each call, so the records ask for it only once the journal's leaf has moved, and they find a card by the keys in its `details`, which loads no old card's text.
   Oh My Pi parses an older message's whole stored record to give its tag, so only a search for a message reads the tags.
 
-- The session remembers each Dispatch attempt it handled, and the receipt of each command it finished, for `DELIVERY_DUPLICATE_WINDOW_MS` after it handled the attempt or wrote the receipt, and then forgets them.
-  No copy of an attempt can arrive later: Dispatch sends an attempt only inside that window after the attempt opened, and the stream keeps a message no longer than that window.
-  A pending command's receipt holds the command and stays until the command is answered.
+- The process keeps its notes about a message beside the journal only for `DELIVERY_DUPLICATE_WINDOW_MS` after it handled the message (`src/duplicate-window.ts`): the attempt that took a typed line, a task subagent's mail once it ended, a subagent's take of a message that came after the parent's relay closed, a settled command answer for a closed relay, and the subagent inbox's handled list.
+  No copy of a message can reach the session after that: Envoy's stream keeps a message no longer than that window, and Dispatch sends an attempt only within that window after the attempt opened.
+  A command answer that is still being sent stays until it settles, and a subagent's mail until it ends.
+  The journal's records do not expire, so they still find a repeat after a restart.
   If the stream keeps messages longer, or Dispatch sends an attempt later, this window must grow with them.
+
+- A typed message's pictures stay in memory only until Oh My Pi takes the input, the input is withdrawn or refused, its relay closes or the session changes, and all the pictures that wait share 16 MiB, counted as their base64 text with the words (`PENDING_PICTURE_BYTES`, `src/typed-pictures.ts`).
+  A message that would pass that bound does not run: its person is told that Oh My Pi's picture queue was full, and the agent gets a notice that the message was refused.
 
 - Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names.
   The plugin registers no session reducer, so Oh My Pi reads the whole session before the plugin's hooks run, and the plugin's readers never take the record's copies.
@@ -216,13 +219,14 @@ claude-envoy is the same design for Claude Code.
   Private record frames use the shared client's validated canonical interest matching for both the parent conversation and task subagents.
 
 - Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): a typed turn's tag and a card's details are read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
-  A branch projection reads an entry's stored data only when a reader asks for its content, and keeps no copy of it: a context-notes revision and a runtime note read their text at each read, and their only read-once fact is the runtime note's kind and the message it goes after.
-  Such an event says it shows only with text (`requiresText`), so the live view hides a revision whose current text is empty and shows it again once it has text, without a second read: a commit renders its frame once from that read, and the ring keeps only the bounded text its frame shows.
+  A branch projection reads an entry's stored data only when a reader asks for its content, and keeps no copy of it: a context-notes revision and a runtime note read their text at each read, and their only read-once fact is whether a runtime note shows and the message it goes after, which the plugin seeds as it writes the note (`seedRuntimeNote`).
+  Such an event shows only with text (`hiddenWhenEmpty`), so the live view does not show a revision whose text is empty, and a runtime note whose fact says it does not show is hidden without a read (`knownHidden`): a commit renders the row once from one read, and the ring keeps only that rendered frame, within its byte bound (`packages/pi-shared/ARCHITECTURE.md`).
   A model request's card ages and failed replies, and a history page's handled deliveries and history start, are walked only over the entries the session gained since the last walk (pi-shared's grown fold).
   Before a main-loop request reads its branch, the walk of its cards' ages is advanced over what the branch gained in slices that yield the event loop, one request after another so each still decides in the order it came (`readCardTimesAhead`): the first request after a resume would otherwise read every entry of a long session in one block.
   A request whose host moved to another session while it waited on that walk writes nothing into the session the host moved to.
 
-- The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
+- The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs.
+  A branch move, a cut, or a runtime note that goes after a message it names makes the source project the branch again, and so does each read while the branch holds such a note; it then grows the array it handed last where that array is the start of the new projection, and hands a new array otherwise (`keptBranchProjection`).
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
 
 - What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions` (`src/transcript-sources.ts`).
