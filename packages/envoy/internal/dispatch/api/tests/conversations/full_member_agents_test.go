@@ -34,8 +34,10 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		unrecorded = "ses_d_unrecorded"
 		usedLater  = "ses_e_used_private_later"
 		wroteBoth  = "ses_f_wrote_in_both"
+		readPast   = "ses_g_read_the_past"
+		readDirect = "ses_h_read_its_conversation"
 	)
-	agents := []string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}
+	agents := []string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth, readPast, readDirect}
 	var ended atomic.Bool
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sessions := []map[string]any{}
@@ -82,6 +84,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	for _, work := range []struct{ agent, person, project string }{
 		{outsiders, outsider, publicProject}, {publicOnly, member, publicProject}, {usedLater, member, publicProject},
 		{wroteBoth, member, publicProject}, {wroteBoth, member, privateProject},
+		{readPast, member, publicProject}, {readDirect, member, publicProject},
 	} {
 		apitest.WantStatus(t, work.agent+" writes in "+work.project, comment(work.agent, work.person, work.project), http.StatusCreated)
 		apitest.SeedExec(t, rig.Database, "record where "+work.agent+" wrote", `insert into session_projects (session_id, project_key) values ($1, $2)`, work.agent, work.project)
@@ -92,8 +95,14 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": "A question.", "delivery": "btw"}, member)
 		conversations[agent] = apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "ask "+agent, sent, http.StatusCreated)).ID
 	}
-	personal := apitest.MintPersonalToken(t, rig.Handler, member, "a token for the public project", []string{model.ScopePerson}).Token
-	apitest.SeedExec(t, rig.Database, "hold the token to the public project", `update agent_tokens set projects = array[$1::text] where owner = $2`, publicProject, member)
+	mint := func(name string, scopes []string, projects ...string) string {
+		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+			map[string]any{"name": name, "scopes": scopes, "projects": projects}, member)
+		return apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint "+name, minted, http.StatusCreated)).Token
+	}
+	personal := mint("a token for the public project", []string{model.ScopePerson}, publicProject)
+	personForBoth := mint("a person's token for both projects", []string{model.ScopePerson}, publicProject, privateProject)
+	agentForBoth := mint("an agent's token for both projects", []string{}, publicProject, privateProject)
 	held := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
 	held.Session, held.Person, held.Projects = publicOnly, member, []string{publicProject}
 	const heldToPublic = "token-of-the-members-agent"
@@ -155,16 +164,28 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 
 	t.Run("before an agent of the public project uses the private one", func(t *testing.T) {
-		check(t, "the member", []string{outsiders, publicOnly, usedLater}, []string{outsiders, publicOnly, usedLater, wroteBoth})
+		check(t, "the member", []string{outsiders, publicOnly, usedLater, readPast, readDirect}, []string{outsiders, publicOnly, usedLater, wroteBoth, readPast, readDirect})
 	})
 	testserver.PresentWhoami(t, rig.BrokerTokenRig, rig.Caller, tokenOf(usedLater, member, privateProject))
 	if use := testserver.ReadSessionUse(t, rig.Database, usedLater); core.Deref(use.Project) != publicProject {
 		t.Fatalf("%s belongs to %q, want %s still", usedLater, core.Deref(use.Project), publicProject)
 	}
-	ofPublic, ofPrivate := []string{outsiders, publicOnly}, []string{outsiders, publicOnly, usedLater, wroteBoth}
+	ofPublic, ofPrivate := []string{outsiders, publicOnly, readPast, readDirect}, []string{outsiders, publicOnly, usedLater, wroteBoth, readPast, readDirect}
 	t.Run("once its credential named the private project", func(t *testing.T) {
 		check(t, "the member", ofPublic, ofPrivate)
 	})
+	cut := apitest.DatabaseCut(t, rig.Database)
+	testserver.SafeHorizon(t, rig.Served)
+	for _, read := range []struct{ name, agent, path, token string }{
+		{"a read of the past", readPast, testserver.WithAsOf(t, "/api/v1/inbox?project="+privateProject+"&session="+readPast, cut), personForBoth},
+		{"a read of its direct conversation", readDirect, "/api/v1/messages/" + conversations[readDirect] + "?session=" + readDirect, agentForBoth},
+	} {
+		apitest.WantStatus(t, read.name, apitest.AgentRequest(t, rig.Handler, http.MethodGet, read.path, nil, read.token), http.StatusOK)
+		ofPublic = slices.DeleteFunc(ofPublic, func(agent string) bool { return agent == read.agent })
+		t.Run("after "+read.name+" under a token for the private project", func(t *testing.T) {
+			check(t, "the member", ofPublic, ofPrivate)
+		})
+	}
 	apitest.SeedExec(t, rig.Database, "refuse each write of a session's use", `alter table agent_sessions add constraint test_use_refused check (false) not valid`)
 	apitest.WantStatus(t, unrecorded+"'s first use", comment(unrecorded, member, privateProject), http.StatusInternalServerError)
 	apitest.SeedExec(t, rig.Database, "take the writes of a session's use again", `alter table agent_sessions drop constraint test_use_refused`)
