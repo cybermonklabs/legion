@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -176,7 +176,7 @@
+     }
+     else {
+       val m = w.mail.get(a.of)
+-      val present = m.copy and m.stored == a.number
++      val present = m.copy
+       val written =
+         if (write == COPY) { ...m, copy: true, stored: a.number, fate: "waits" }
+         else if (write == STORED) { ...m, outcome: if (m.outcome == "none") "stored" else m.outcome }
