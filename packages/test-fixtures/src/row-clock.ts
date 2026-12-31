@@ -1,6 +1,6 @@
 import { afterEach, beforeEach } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { useRowGuard } from "./deadline";
+import { bazelBudgetLeft, useRowGuard } from "./deadline";
 
 export interface Wait {
   readonly part: string;
@@ -17,15 +17,21 @@ interface Clock {
 
 type ClockScope = {
   readonly parent: ClockScope | undefined;
+  readonly hook: boolean;
   ended: boolean;
 } & ((Clock & { readonly bounded: true }) | { readonly bounded: false });
 
 const callbackClocks = new AsyncLocalStorage<ClockScope>();
 let fileClock: Clock | undefined;
 
-function currentClock(): Clock | undefined {
+function currentScope(): ClockScope | undefined {
   let scope = callbackClocks.getStore();
   while (scope?.ended) scope = scope.parent;
+  return scope;
+}
+
+function currentClock(): Clock | undefined {
+  const scope = currentScope();
   if (scope === undefined) return fileClock;
   return scope.bounded ? scope : undefined;
 }
@@ -52,6 +58,7 @@ export async function onRowClock<T>(limitMs: number, run: () => T | Promise<T>):
     limitMs,
     of: `its row's limit of ${limitMs} ms`,
     parent: callbackClocks.getStore(),
+    hook: false,
     ended: false,
   };
   try {
@@ -66,13 +73,14 @@ export async function onHookClock<T>(run: () => Promise<T>): Promise<T> {
   const limitMs = stated.get(Bun.main);
   const scope: ClockScope =
     limitMs === undefined
-      ? { bounded: false, parent, ended: false }
+      ? { bounded: false, parent, hook: true, ended: false }
       : {
           bounded: true,
           started: performance.now(),
           limitMs,
           of: `the file's limit of ${limitMs} ms`,
           parent,
+          hook: true,
           ended: false,
         };
   try {
@@ -93,15 +101,17 @@ export function spawnWithin(
   } = {}
 ) {
   const running = currentClock();
-  const timeout = timeoutOf(wait, running);
+  const bound = timeoutOf(wait, running);
   const result = Bun.spawnSync(command, {
     ...options,
     stdout: "pipe",
     stderr: "pipe",
-    ...(Number.isFinite(timeout) ? { timeout, killSignal: "SIGKILL" as const } : {}),
+    ...(Number.isFinite(bound.timeout)
+      ? { timeout: bound.timeout, killSignal: "SIGKILL" as const }
+      : {}),
   });
   if (!result.exitedDueToTimeout) return result;
-  throw timedOut(wait, running, timeout, result.stderr);
+  throw timedOut(wait, bound, result.stderr);
 }
 
 export async function spawnWithinAsync(
@@ -113,60 +123,94 @@ export async function spawnWithinAsync(
   } = {}
 ): Promise<{ exitCode: number | null; stderr: string }> {
   const running = currentClock();
-  const timeout = timeoutOf(wait, running);
+  const bound = timeoutOf(wait, running);
   const child = Bun.spawn(command, {
     ...options,
     stdin: "ignore",
     stdout: "ignore",
     stderr: "pipe",
   });
+  const reader = child.stderr.getReader();
+  const chunks: Uint8Array[] = [];
+  const read = (async () => {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      chunks.push(value);
+    }
+  })();
+  const due = Promise.withResolvers<"killed">();
   let killed = false;
-  const timer = Number.isFinite(timeout)
+  const timer = Number.isFinite(bound.timeout)
     ? setTimeout(() => {
         killed = true;
         child.kill("SIGKILL");
-      }, timeout)
+        due.resolve("killed");
+      }, bound.timeout)
     : undefined;
   let exitCode: number | null;
-  let stderr: Uint8Array;
   try {
-    let buffer: ArrayBuffer;
-    [exitCode, buffer] = await Promise.all([
-      child.exited,
-      new Response(child.stderr).arrayBuffer(),
+    const ended = await Promise.race([
+      Promise.all([child.exited, read]).then(() => "ended" as const),
+      due.promise,
     ]);
-    stderr = new Uint8Array(buffer);
+    exitCode = await child.exited;
+    if (ended === "killed") await reader.cancel();
   } finally {
     clearTimeout(timer);
   }
+  const stderr = Buffer.concat(chunks);
   if (!killed) return { exitCode, stderr: new TextDecoder().decode(stderr) };
-  throw timedOut(wait, running, timeout, stderr);
+  throw timedOut(wait, bound, stderr);
 }
 
-function timeoutOf(wait: Wait, running: Clock | undefined): number {
-  const left =
-    running === undefined
-      ? Number.POSITIVE_INFINITY
-      : Math.floor(running.limitMs - (performance.now() - running.started) - ROW_MARGIN_MS);
-  return Math.max(1, Math.min(wait.boundMs, left));
+interface Bound {
+  readonly timeout: number;
+  readonly of: string | undefined;
+  readonly budget: string | undefined;
 }
 
-function timedOut(
-  wait: Wait,
-  running: Clock | undefined,
-  timeout: number,
-  stderr: Uint8Array
-): Error {
+function timeoutOf(wait: Wait, running: Clock | undefined): Bound {
+  const now = performance.now();
+  let timeout = wait.boundMs;
+  let of: string | undefined;
+  let budget: string | undefined;
+  if (running !== undefined) {
+    const left = Math.floor(running.limitMs - (now - running.started) - ROW_MARGIN_MS);
+    if (left < timeout) {
+      timeout = left;
+      of = running.of;
+    }
+  }
+  const end = currentScope()?.hook ? undefined : bazelBudgetLeft(now, `the child of ${wait.part}`);
+  if (end !== undefined) {
+    const left = Math.floor(end.leftMs);
+    if (left < timeout) {
+      timeout = left;
+      of = undefined;
+      budget = end.source;
+    }
+  }
+  return { timeout: Math.max(1, timeout), of, budget };
+}
+
+function timedOut(wait: Wait, bound: Bound, stderr: Uint8Array): Error {
   const tail = stderrTail(stderr);
   const written = tail === "" ? "" : `; its standard error before the kill:\n${tail}`;
-  if (running === undefined || timeout === wait.boundMs) {
+  if (bound.budget !== undefined) {
+    return new Error(
+      `${wait.part} did not end within the ${bound.timeout} ms left before the end of ` +
+        `${bound.budget}${written}`
+    );
+  }
+  if (bound.of === undefined) {
     return new Error(`${wait.part} did not end within its bound of ${wait.boundMs} ms${written}`);
   }
   const why = Number.isFinite(wait.boundMs)
     ? ": the limit counts less than the parts the row waits for"
     : "";
   return new Error(
-    `${wait.part} did not end within the ${timeout} ms ${running.of} left it${why}${written}`
+    `${wait.part} did not end within the ${bound.timeout} ms ${bound.of} left it${why}${written}`
   );
 }
 

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func SeedUnsubscribeEvent(t *testing.T, database *store.Store, own core.OwnerForTest, eventType string, actor model.Actor, payload map[string]any, createdAt time.Time) model.Event {
+func SeedUnsubscribeEvent(t *testing.T, database *store.Store, own core.OwnerForTest, eventType string, actor model.Actor, payload any, createdAt time.Time) model.Event {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
