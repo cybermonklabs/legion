@@ -183,26 +183,76 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 
 type taskIssueEventRead = func(context.Context, string, int64) (json.RawMessage, bool, error)
 
-func (q *taskIssueQueue) reconcileEventReader() taskIssueEventRead {
-	type eventKey struct {
-		issue string
-		id    int64
-	}
-	events := make(map[eventKey]json.RawMessage)
-	return func(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
-		key := eventKey{issue: issue, id: id}
-		if raw, ok := events[key]; ok {
-			return raw, true, nil
-		}
-		raw, found, err := q.work.dispatch.IssueEvent(ctx, issue, id)
-		if found && err == nil {
-			events[key] = raw
-		}
-		return raw, found, err
-	}
+type reconcileEventKey struct {
+	issue string
+	id    int64
 }
 
+// reconcileEvents reads each stored Dispatch event at most once in one reconcile, and keeps whether
+// Dispatch's last answer for an event was that it stores none.
+type reconcileEvents struct {
+	q          *taskIssueQueue
+	stored     map[reconcileEventKey]json.RawMessage
+	absentKeys map[reconcileEventKey]bool
+}
+
+func (q *taskIssueQueue) reconcileEventReader() *reconcileEvents {
+	return &reconcileEvents{q: q, stored: make(map[reconcileEventKey]json.RawMessage), absentKeys: make(map[reconcileEventKey]bool)}
+}
+
+func (e *reconcileEvents) read(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+	key := reconcileEventKey{issue: issue, id: id}
+	if raw, ok := e.stored[key]; ok {
+		return raw, true, nil
+	}
+	raw, found, err := e.q.work.dispatch.IssueEvent(ctx, issue, id)
+	if err == nil {
+		if found {
+			e.stored[key] = raw
+		}
+		e.absentKeys[key] = !found
+	}
+	return raw, found, err
+}
+
+// absent reports whether Dispatch answered a read of the event in this reconcile that it stores none.
+func (e *reconcileEvents) absent(issue string, id int64) bool {
+	return e.absentKeys[reconcileEventKey{issue: issue, id: id}]
+}
+
+type workflowBehindError struct {
+	issue       string
+	shown, need int64
+}
+
+func (e workflowBehindError) Error() string {
+	return fmt.Sprintf("workflow of %s is at revision %d, need at least %d", e.issue, e.shown, e.need)
+}
+
+// reconcile reads hint's issue and applies what Dispatch shows. For a notification of the project's
+// own issue that cannot settle, it tells the intake whether Dispatch stores the event the
+// notification names, without a read of its own: where the reconcile already read that event by id
+// and Dispatch stores none, reconcile answers intake.DispatchEventNotStoredError; where the
+// workflow read is behind the notification, it answers intake.DispatchEventUnconfirmedError, and the
+// intake asks Dispatch by id only once the notification is old. The intake drops a notification whose
+// event Dispatch does not store once instead of giving it back each time: it is forged or
+// misaddressed, and it applies nothing.
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
+	events := q.reconcileEventReader()
+	err := q.reconcileWith(ctx, hint, events)
+	if err == nil || ctx.Err() != nil || hint.Event <= 0 || hint.Revision <= 0 || !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
+		return err
+	}
+	if behind := (workflowBehindError{}); errors.As(err, &behind) {
+		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: err}
+	}
+	if !events.absent(hint.Issue, hint.Event) {
+		return err
+	}
+	return &intake.DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
+}
+
+func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) error {
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -219,12 +269,17 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		return fmt.Errorf("received workflow %s from project %s for %s", snapshot.Issue, snapshot.Project, hint.Issue)
 	}
 	if snapshot.Revision < hint.Revision {
-		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
+		return workflowBehindError{issue: hint.Issue, shown: snapshot.Revision, need: hint.Revision}
 	}
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
 	}
+	return q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot, events))
+}
+
+func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.IssueHint, snapshot dispatch.WorkflowSnapshot, events *reconcileEvents) error {
+	var err error
 	var foldErr error
 	if snapshot.Project == q.work.dispatchProject && snapshot.Status == record.DoneStatus && q.work.records != nil {
 		recorded, err := q.work.recordOf(ctx, snapshot.Issue)
@@ -235,7 +290,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 	}
 	var resumed bool
-	readEvent := q.reconcileEventReader()
+	readEvent := events.read
 	if snapshot.Project == q.work.dispatchProject {
 		before := snapshot.Revision
 		if hint.Revision > 0 && hint.Revision <= snapshot.Revision {
@@ -369,7 +424,7 @@ type provenHold struct {
 // existingHoldOf reads, where key's record names no event that holds it (StopSeq 0), that event
 // from key's own Dispatch event log: a hold from before stop_seq existed, or a walk mark whose own
 // notice applied as a duplicate before the notice recorded its sequence. It is key's newest own stop
-// event (a move into a parked status from a status outside them, or the removal of the Legion label)
+// event (a move into a parked status from a status outside them, an explicit backlog, or the removal of the Legion label)
 // where key holds itself, else key's newest issue.stopped notice of the stop of the issue that holds
 // it, or one that names no source where that issue is of another project. A move between two parked
 // statuses is no stop event (Dispatch's stopCauseOf), so it never stands in for the park before it.
@@ -412,7 +467,7 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 				return provenHold{}, err
 			}
 			into := !intake.TaskIssueParked(prior)
-			holds = change.Parked && into || change.RemovedLabel
+			holds = change.Parked && (into || moved.ExplicitStop) || change.RemovedLabel
 			if into && moved.StatusChanged && (dispatch.Parked(moved.Status) || moved.Status == "triage") {
 				ownPark = max(ownPark, head.Seq)
 			}
@@ -1124,6 +1179,7 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 type missedStopScan struct {
 	through int64
 	took    bool
+	stopped bool
 }
 
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
@@ -1169,23 +1225,16 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		life := *event.Lifecycle
 		switch {
 		case life.Change.Resumed || life.Change.OwnTodo:
-			// A root that its own earlier stop holds resumes only on its own todo after that stop, which
-			// only the custody write decides (R36). Where the worker missed that todo's event, this read
-			// is the one that shows it, so it hands the todo to the custody write as on its delivery: a
-			// later edit applied first would leave the todo older than the record, and the stop for ever. A
-			// hold with no recorded sequence (StopSeq 0, as a stop applied before stop_seq) is proven from the
-			// root's own log by the custody write (existingHoldOf), which leaves a todo before it. Only a
-			// person's own todo is handed over so: a todo the daemon wrote for a person (OwnTodo) stays
-			// with the read that took the stop, as its attribution settles only in the custody write.
-			ownHold := held && life.Change.Resumed && local.StoppedBy == local.Key && claim.IsTreeRoot(local.Key, local.Tree) &&
-				(local.StopSeq == 0 || local.TodoClearsHold(life.Hint.Revision))
-			if !took && !ownHold {
+			if !took && local.StoppedBy != snapshot.Issue {
 				continue
 			}
-			q.work.log.Info("issue worker: a move to todo the worker missed is applied at its own event", "issue", snapshot.Issue,
-				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision,
-				"stop_this_read_took", took)
-			if _, err := q.applyLifecycleEvent(ctx, snapshot, life.Hint, life.Change, life.Issue); err != nil {
+			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took or the issue's own stop", "issue", snapshot.Issue,
+				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
+			resumed := snapshot
+			if life.Issue.Parent != "" && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage") {
+				resumed = missedEventSnapshot(snapshot, life.Issue)
+			}
+			if _, err := q.applyLifecycleEventShown(ctx, resumed, snapshot, life.Hint, life.Change, life.Issue); err != nil {
 				return err
 			}
 			if err := settle(); err != nil {
@@ -1201,6 +1250,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			if err := settle(); err != nil {
 				return err
 			}
+			scan.stopped = true
 		}
 	}
 	return nil
@@ -1328,7 +1378,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		if err != nil {
 			return false, err
 		}
-		if current != nil && !workflow.ClosedHere(*current) {
+		if current != nil && !workflow.ClosedHere(*current) && !fact.ExplicitStop {
 			var parkEvent int64
 			if stopAt, parkEvent, err = q.parkProof(ctx, *current, &change, &fact); err != nil {
 				return false, err
@@ -1337,11 +1387,12 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				move = parkEvent
 			}
 		}
-		stop = current == nil || !workflow.ClosedHere(*current) && !workflow.ParkCarried(*current, fact)
+		stop = current == nil || !workflow.ClosedHere(*current) && (fact.ExplicitStop || !workflow.ParkCarried(*current, fact))
 	}
 	if stop {
-		targets, walked, joined, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, move)
-		if err != nil {
+		if fact.ExplicitStop {
+			targets = []string{hint.Issue}
+		} else if targets, walked, joined, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, move); err != nil {
 			return false, err
 		}
 		stoppedSources = make(map[string][]string, len(targets))
@@ -1610,14 +1661,21 @@ func (q *taskIssueQueue) recordedForStop(ctx context.Context, key string) (*reco
 
 // recoverTaskStop stops an issue whose stop Dispatch's current facts show and no delivered event
 // applied: a backlog, icebox or triage, or a removed legion label, on an issue the record still has
-// at work (R36, R53). It applies the issue fact read with the stop, as applyLifecycle applies the
-// event's. The stop keeps the actor the workflow names for the current status (stopActorOfRead).
+// at work (R36, R53). Each stored event the record missed is first taken at its own event
+// (recoverMissedTaskStop). Where that took a park or a label removal, the read's fact then applies
+// once, without a stop (applyReadAfterMissedStops). Otherwise it applies the issue fact read with
+// the stop, as applyLifecycle applies the event's, and the stop keeps the actor the workflow names
+// for the current status (stopActorOfRead).
 func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (bool, error) {
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
-	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}); err != nil {
+	var scan missedStopScan
+	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &scan); err != nil {
 		return false, err
+	}
+	if scan.stopped {
+		return true, q.applyReadAfterMissedStops(ctx, snapshot, fact)
 	}
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
 	if err != nil || local == nil || !local.Behind(fact.Seq) {
@@ -1651,6 +1709,26 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 		return false, err
 	}
 	return true, nil
+}
+
+func (q *taskIssueQueue) applyReadAfterMissedStops(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) error {
+	local, err := q.readTaskIssue(ctx, "read the issue after taking the stops a read found", snapshot.Issue)
+	if err != nil || local == nil || !local.Behind(fact.Seq) || local.StoppedBy == "" && !record.OutOfWorkflow(local.Status) {
+		return err
+	}
+	fact.Observed, fact.Delivered = false, nil
+	if snapshot.Parent == nil {
+		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, fact.Seq)
+		if err != nil {
+			return err
+		}
+		fact.TaskRootHistory = history
+	}
+	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
+		return err
+	}
+	_, err = intake.ApplyFact(ctx, q.work.pool, taskStopReadSource, fmt.Sprintf("read:%s:%d", fact.Key, fact.Seq), fact, q.lifecycleHandlers...)
+	return err
 }
 
 // stopActorOfRead names who made a stop taken from a read. The workflow names who set the current
@@ -1739,6 +1817,15 @@ func (w *workflowRuntime) clearedOutsideTakes(ctx context.Context, client dispat
 	return cleared, nil
 }
 
+var errStopReleasePending = errors.New("waits for its task custody to be released")
+
+func (q *taskIssueQueue) releaseBeforeResume(ctx context.Context, snapshot dispatch.WorkflowSnapshot, err error) error {
+	if errors.Is(err, errStopReleasePending) {
+		return errors.Join(err, q.apply(ctx, snapshot))
+	}
+	return err
+}
+
 func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, event string) ([]string, error) {
 	team, err := store.ReadOnly(ctx, q.work.pool, "read local custody affected by the stop", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		var team string
@@ -1792,7 +1879,7 @@ func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispat
 		}
 	}
 	if waiting != "" {
-		return nil, fmt.Errorf("resume of %s waits for its task custody to be released: %s", snapshot.Issue, waiting)
+		return nil, fmt.Errorf("resume of %s %w: %s", snapshot.Issue, errStopReleasePending, waiting)
 	}
 	if pending {
 		return nil, fmt.Errorf("resume of %s waits for its task custody to be released", snapshot.Issue)
@@ -2937,7 +3024,8 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot 
 
 // Each reconcile of a settled issue asks for its close again, so the architect is told of a
 // cause once: the issue stays open until someone removes what Dispatch names. The outbox picks the
-// reader as for close_root's refusal, so a tree with no architect left tells the controller.
+// reader as for close_root's refusal: in a tree with no architect left, the notice goes to the
+// issue's own architect and never to the controller.
 func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue string, refusal *dispatch.Error) error {
 	cause := storetext.FarSideError(refusal.Error())
 	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: fmt.Sprintf(

@@ -2084,7 +2084,7 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	}
 	scene.waitDelivered(t)
 
-	stopped := publisher.signal(t, syscall.SIGSTOP)
+	stopped, unfinished := scene.stopInsideAWrite(t, publisher, scene.issues[0])
 	stop := scene.writeAtRate(t, 4, standby)
 	defer stop()
 	scene.requireTakeOver(t, standby, stopped, "the publisher was stopped")
@@ -2094,6 +2094,9 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	resumed := publisher.signal(t, syscall.SIGCONT)
 	lost := publisher.waitForOutboxLine(t, lostHold, resumed)
 	t.Logf("the resumed process logged that it lost the hold %v after it resumed", lost.at.Sub(resumed).Round(time.Millisecond))
+	if write := testwait.Receive(t, "the write that was open when the process stopped to answer", unfinished); write.err == nil {
+		t.Errorf("the write that was open when the process stopped stored comment %s after the resume, though the take-over ended its session", write.commentID)
+	}
 	testwait.Until(t, "the resumed process to try for the publisher hold again", func() (int, bool) {
 		made := tries(lost.instance)
 		return made, made > 0
@@ -2105,6 +2108,12 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 			t.Errorf("process %s's /healthz reads %v (%v), want outbox_publisher %v", pair.name(process), report, err, want)
 		}
 	}
+	// The resumed process still writes, on database sessions of its own that it opened after the take-over.
+	last := migrateRead[int64](t, pair.database, `select max(id) from events`)
+	if err := scene.write(publisher, scene.issues[0], "After the resume."); err != nil {
+		t.Fatalf("write a comment through the resumed process: %v", err)
+	}
+	scene.waitDelivered(t)
 	publisher.Terminate(t)
 	publisher.WaitExit(t, "its SIGTERM")
 	testwait.UntilPolling(t, 100*time.Millisecond, "NATS to finish the resumed process's outbox connection, which leaves one open, the standby's", func() (int, bool) {
@@ -2122,6 +2131,9 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 
 	for session, frames := range scene.framesSince(resumed) {
 		for _, frame := range frames {
+			if frame.eventRow(t) > last {
+				continue
+			}
 			t.Errorf("session %s received %s's event %s (%s) %v after the stopped publisher resumed, with nothing left to send but what the resumed process sent",
 				session.id, frame.owner, frame.event, frame.kind, frame.at.Sub(resumed).Round(time.Millisecond))
 		}
@@ -2135,6 +2147,47 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 		}
 	}
 	scene.requireOnceAndInOrder(t)
+}
+
+func (s *outboxScene) stopInsideAWrite(t *testing.T, p *dispatchProcess, issue string) (stopped time.Time, unfinished <-chan commentWrite) {
+	t.Helper()
+	ctx, database, process := context.Background(), s.pair.database, roleProcessID(t, p)
+	row, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the issue's row: %v", err)
+	}
+	defer func() { _ = row.Rollback(ctx) }()
+	if _, err := row.Exec(ctx, `select from issues where key = $1 for update`, issue); err != nil {
+		t.Fatalf("hold the row of %s: %v", issue, err)
+	}
+	answered := make(chan commentWrite, 1)
+	go func() { answered <- s.rig.postComment(p, issue, "Open when the process stops.") }()
+
+	awaitWriter := func(what, state string, arg int32) int32 {
+		t.Helper()
+		return testwait.Until(t, what, func() (int32, bool) {
+			var pid int32
+			if err := database.Pool.QueryRow(ctx, `
+				select coalesce(min(a.pid), 0) from pg_stat_activity a join pg_locks l on l.pid = a.pid
+				where a.datname = current_database() and right(a.application_name, 36) = $1
+				  and l.locktype = 'advisory' and l.granted and l.mode = 'ExclusiveLock'
+				  and l.classid::bigint = $2 and l.objid = (hashtext($3)::bigint & 4294967295)::oid
+				  and `+state, process, store.OwnerLockNamespace, store.IssueOwner(issue).LockKey(), arg).Scan(&pid); err != nil {
+				t.Fatalf("read the process's session that holds the lock of %s: %v", issue, err)
+			}
+			return pid, pid != 0
+		})
+	}
+	writer := awaitWriter("the process's write to hold the issue's lock and wait for its row",
+		`$4::integer = any(pg_blocking_pids(a.pid))`, int32(row.Conn().PgConn().PID()))
+	stopped = p.signal(t, syscall.SIGSTOP)
+	waitFrozen(t, p, 10*time.Second)
+	if err := row.Rollback(ctx); err != nil {
+		t.Fatalf("let the row of %s go: %v", issue, err)
+	}
+	awaitWriter("the stopped process's transaction to sit open with the issue's lock",
+		`a.pid = $4::integer and a.state = 'idle in transaction'`, writer)
+	return stopped, answered
 }
 
 func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T) {
@@ -7301,6 +7354,17 @@ func (p *dispatchProcess) liveRoutesPage(t *testing.T, project string, limit, of
 	return keys, page.Total
 }
 
+func (p *dispatchPair) awaitStoredRoster(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the listener's answer to be stored", func() bool {
+		var stored bool
+		if err := p.database.Pool.QueryRow(t.Context(), `select exists (select from route_roster where answered)`).Scan(&stored); err != nil {
+			t.Fatalf("read the stored listener answer: %v", err)
+		}
+		return stored
+	})
+}
+
 func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -7317,6 +7381,7 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 		if got := pair.a.issueReach(t, key); got != "live sre-holder" {
 			t.Fatalf("A reads %s while the listener lists the holder, want live sre-holder", got)
 		}
+		pair.awaitStoredRoster(t)
 		listener.setSessions()
 		for _, reader := range []*dispatchProcess{pair.b, pair.a} {
 			if got := reader.issueReach(t, key); got != "live sre-holder" {
@@ -7341,6 +7406,7 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 		}
 
 		first, firstTotal := pair.a.liveRoutesPage(t, project, 3, 0)
+		pair.awaitStoredRoster(t)
 		listener.setSessions(reviewer)
 		second, secondTotal := pair.b.liveRoutesPage(t, project, 3, 3)
 		if firstTotal != 6 || secondTotal != 6 {
@@ -7355,6 +7421,60 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 				first, second, routedToSRE)
 		}
 	})
+}
+
+func TestTheForgetHookReadsAgainOnBothProcessesAndKeepsTheirConnections(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := &dispatchPair{database: storetest.Open(t)}
+	options := dispatchOptions{SigningKey: multiprocessSigningKey}
+	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), options)
+	pair.b = startDispatchProcessWith(t, pair.databaseURL(t), options)
+	pair.a.waitHealthy(t)
+	pair.b.waitHealthy(t)
+	ctx := context.Background()
+	project := uniqueProjectKey(t, "FGT")
+	pair.a.createProject(t, project, "Forget")
+	key, _ := pair.a.createIssueIn(t, project, "Kept feed", "before")
+	feed := "/api/v1/issues/" + key + "/events"
+	kept := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK))
+	if again := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK)); again != kept {
+		t.Fatalf("B's feed of %s changed between two reads before any rewrite, so the kept answer cannot be told apart:\n%s\n%s", key, kept, again)
+	}
+	const rewritten = "2001-02-03T04:05:06"
+	if moved, err := pair.database.Pool.Exec(ctx, `update events set created_at = $2::timestamptz where issue_key = $1`, key, rewritten+"Z"); err != nil || moved.RowsAffected() == 0 {
+		t.Fatalf("rewrite the times of %s's events: %v (%d rows)", key, err, moved.RowsAffected())
+	}
+	if control := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK)); control != kept {
+		t.Fatalf("before the hook, B answered %s from the database, not from the bytes it kept, so the hook's effect cannot show:\n%s", feed, control)
+	}
+	reader, err := pair.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Release()
+	backends := func(when string) string {
+		t.Helper()
+		var listed string
+		if err := reader.QueryRow(ctx, `select coalesce(string_agg(pid::text || '@' || backend_start::text, ',' order by pid), '')
+			from pg_stat_activity where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()`).Scan(&listed); err != nil {
+			t.Fatalf("list the backends %s: %v", when, err)
+		}
+		if listed == "" {
+			t.Fatalf("no backend of either process is on the database %s, so a count of them shows nothing", when)
+		}
+		return listed
+	}
+	pair.a.call(t, http.MethodPost, "/api/v1/database/_test/forget", "", http.StatusOK)
+	kept = string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK))
+	if !strings.Contains(kept, rewritten) {
+		t.Fatalf("after the forget hook was called on A, B still answered %s without the rewritten times %s:\n%s", feed, rewritten, kept)
+	}
+	before := backends("before the hook")
+	pair.a.call(t, http.MethodPost, "/api/v1/database/_test/forget", "", http.StatusOK)
+	if after := backends("after the hook"); after != before {
+		t.Fatalf("the forget hook changed the processes' connections:\nbefore %s\nafter  %s", before, after)
+	}
 }
 
 type dashboardBuild struct {

@@ -205,17 +205,12 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	}
 	version := pmdoc.DisplayTreeVersionNow()
 	if err := store.InsertTextTrees(ctx, t.pool, version, func(ctx context.Context) error {
-		return t.storeTrees(ctx, version, sums, modes, encoded)
+		_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
+		return err
 	}); err != nil {
 		return fmt.Errorf("store %d display trees: %w", len(sums), err)
 	}
 	return nil
-}
-
-// storeTrees runs storeTreesQuery on t's pool: the one statement StoreModeTrees stores trees with.
-func (t Table) storeTrees(ctx context.Context, version int, sums [][]byte, modes []int16, encoded [][]byte) error {
-	_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
-	return err
 }
 
 // storeTreesQuery inserts the trees $2, $3 and $4 hold at version $1, in the order of their keys,
