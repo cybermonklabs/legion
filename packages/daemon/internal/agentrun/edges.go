@@ -135,9 +135,10 @@ type State struct {
 // A report or a wait that came while no turn ran counts for the next turn, and when that turn fails, it
 // gets no new try.
 //
-// SendReport passes a saved report on, as its file has it. It returns the final answer, of Dispatch or
-// of the daemon itself, and an error while there is none. The runner passes the report on again until
-// there is one, and asks for no task before that.
+// SendReport passes a saved report on, as its file has it, or a shimwire.UnreadableReport when the file
+// cannot be read. It returns the final answer, of Dispatch or of the daemon itself, and an error while
+// there is none. The runner passes the report on again until there is one, and asks for no task before
+// that. A shimwire.RefusedReport tells the daemon of an answer that only the dispatch command got.
 //
 // DeclareWait passes a saved wait on. It returns Dispatch's final answer, and an error while there
 // is none. The error is ErrWaitNotTaken when this daemon takes no waits. The wait then stays saved,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -169,5 +170,24 @@ func TestAResultThatWentIntoATurnIsSavedAndFromLegionAfterARestart(t *testing.T)
 		r.dies()
 		wantLines(t, r.view("watch").messages(),
 			message("m-1", "Do it.", "", asked), message("job:call_1", result, legionacp.ActorLegion, ended))
+	})
+}
+
+func TestARefusedReportIsToldInTheNameOfLegion(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.savesIn("Do it.", nil)
+		r.daemon.refusal = replaced
+		r.launch()
+		v := r.view("watch")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Hour)
+		live := v.messages()
+		if len(live) != 2 || !strings.Contains(live[1], "the task was replaced") || !strings.Contains(live[1], fmt.Sprintf(" by %q at ", legionacp.ActorLegion)) {
+			t.Fatalf("the client has the messages %q, want the one of the daemon and then the refusal by %q", live, legionacp.ActorLegion)
+		}
+		r.dies()
+		wantLines(t, r.view("watch").messages(), live...)
 	})
 }
