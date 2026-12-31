@@ -356,8 +356,13 @@ func (world *outsiderViewWorld) dropFromVault(t *testing.T, person string) {
 
 func (world *outsiderViewWorld) linkFromVault(t *testing.T, title string, pull int) {
 	t.Helper()
-	world.file(t, "VAULT", title, map[string]any{"external_links": []map[string]string{{"url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", pull)}}})
-	world.hub.WaitForEventCursor(t, apitest.EventHead(t, world.rig.Database), "the issue of VAULT's that links "+fmt.Sprint(pull))
+	issue, address := world.file(t, "VAULT", title, nil), fmt.Sprintf("https://github.com/acme/widgets/pull/%d", pull)
+	if response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+		"external_links": []map[string]string{{"url": address, "kind": "github_pr"}},
+	}, listedMember); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), address) {
+		t.Fatalf("link %s from %s: %d %s", address, issue, response.Code, response.Body)
+	}
+	world.hub.WaitForEventCursor(t, apitest.EventHead(t, world.rig.Database), title+"'s link to "+address)
 	world.hub.SettlePastQuiet(t)
 }
 
@@ -970,7 +975,7 @@ func TestPeopleWhoSeeTheSameShareADeliveryView(t *testing.T) {
 // names a second member beside the first. The outsider's views show a pull request that no issue names,
 // and its run. An issue of VAULT's then links that pull request, which has nobody's view of HUB read
 // again, and a newcomer who sees what the outsider sees opens the three views: they hold neither the
-// pull request nor its run. Another issue of VAULT's links a pull request that HUB links too, and the
+// pull request nor its run. Another issue of VAULT's links a pull request of HUB's, and the
 // second member is taken off the list: no frame that their page is sent from then on, each of the three
 // views among them, holds anything of VAULT or of the two pull requests. The listed member still finds
 // both.
@@ -983,7 +988,7 @@ func TestAPersonWhoJoinsADeliveryViewFindsNothingHiddenSinceItsLastRead(t *testi
 	_, outsiders := world.openAll(t)
 	leaving := world.open(t, "the member who leaves VAULT", apitest.AsUser(secondOutside))
 	leaving.takeFirstVerdicts(t)
-	requireAllOf(t, "the outsider's timeline before VAULT links the pull requests", outsiders[0].bodies["timeline"], []string{"kiwi bump", "#9077", "loquat link", "#9089"})
+	requireAllOf(t, "the outsider's timeline before VAULT links the pull requests", outsiders[0].bodies["timeline"], []string{"kiwi bump", "#9077", "rowan jelly", "#9090"})
 	requireAllOf(t, "the outsider's pipeline before VAULT links the pull requests", outsiders[0].bodies["pipeline"], []string{"kiwi suite", "runs/7201"})
 	requireAllOf(t, "the timeline of the member who leaves VAULT", leaving.bodies["timeline"], world.shownToListed)
 
@@ -993,16 +998,17 @@ func TestAPersonWhoJoinsADeliveryViewFindsNothingHiddenSinceItsLastRead(t *testi
 	for view, body := range joined.bodies {
 		requireNothingOfVault(t, "the newcomer's "+view, body, hidden)
 	}
+	requireAllOf(t, "the newcomer's timeline", joined.bodies["timeline"], []string{"plum jam", "rowan jelly"})
 
-	world.linkFromVault(t, "Lapwing ledger", 9089)
+	world.linkFromVault(t, "Lapwing ledger", 9090)
 	leaving.takeWhatWasSent(t)
 	world.dropFromVault(t, secondOutside)
 	for _, frame := range leaving.takeUntil(t, "views without VAULT", func(page *outsiderPage) bool {
 		return page.frames["timeline"] > 0 && page.frames["measures"] > 0 && page.frames["pipeline"] > 0
 	}) {
-		requireNothingOfVault(t, "a frame to the member who left VAULT", frame.sent, append([]string{"Lapwing", "loquat", "#9089"}, hidden...))
+		requireNothingOfVault(t, "a frame to the member who left VAULT", frame.sent, append([]string{"Lapwing", "rowan", "#9090"}, hidden...))
 	}
-	requireAllOf(t, "the listed member's timeline", world.openListed(t).bodies["timeline"], []string{"kiwi bump", "loquat link"})
+	requireAllOf(t, "the listed member's timeline", world.openListed(t).bodies["timeline"], []string{"kiwi bump", "rowan jelly"})
 }
 
 // TestASessionFindsItselfInItsOwnDeliveryViewsAndNoOtherReaderDoes: VAULT is private, and one of its
