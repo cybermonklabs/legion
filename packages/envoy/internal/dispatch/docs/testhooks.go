@@ -334,8 +334,8 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 }
 
 // SettlementApplicationName is the application_name a settlement's transaction shows in
-// pg_stat_activity while it runs, where the test hooks are on (Deps.TestHooks); the connection's own
-// name comes back when the transaction ends.
+// pg_stat_activity while it runs, before the process's identity (store.SessionName), where the test
+// hooks are on (Deps.TestHooks); the connection's own name comes back when the transaction ends.
 const SettlementApplicationName = "dispatch-settlement"
 
 // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
@@ -1042,11 +1042,11 @@ func (seams *issueSeams) beforeSocketRecord(room string) {
 	}
 }
 
-func (h *testHooks) nameSettlement(ctx context.Context, tx pgx.Tx) error {
+func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx) error {
 	if h == nil {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName)
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName))
 	return err
 }
 
