@@ -15,8 +15,9 @@ import { INBOX_PATH } from "./app-route-paths";
 import { buildInboxPath } from "./features/inbox/inbox-route";
 import { InboxPage } from "./features/inbox/inbox-surface";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
+import { preloadRoute, routeAt } from "./route-loaders";
 import { RouteRedirect } from "./route-redirect";
-import { preloadRoute, ROUTE_COMPONENTS, routeAt } from "./route-table";
+import { ROUTE_COMPONENTS } from "./route-table";
 
 const entries: readonly (RouteEntry & { readonly id: RouteId })[] = ROUTES;
 

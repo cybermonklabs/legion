@@ -1,3 +1,5 @@
+import "./first-route";
+
 import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -19,7 +21,7 @@ import { observeBrowserTimings } from "./lib/browser-timings";
 import { observeFirstLoadPresses } from "./lib/first-load";
 import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
-import { preloadRoute, routeAt } from "./route-table";
+import { routeAt } from "./route-loaders";
 import "./styles.css";
 
 const notifications = oneTaskNotifications();
@@ -38,9 +40,7 @@ if (root === null) {
 
 installChunkFailureRecovery();
 
-const firstRoute = routeAt(window.location.pathname);
-void preloadRoute(firstRoute);
-if (firstRoute?.markdown) void warmMarkdownRenderer().catch(() => undefined);
+if (routeAt(window.location.pathname)?.markdown) void warmMarkdownRenderer().catch(() => undefined);
 
 observeFirstLoadPresses();
 observeResourceReads();
