@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -19,10 +20,23 @@ import (
 
 func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	t.Parallel()
+	phase, phaseStart := "fixture", time.Now()
+	mark := func(next string) {
+		now := time.Now()
+		t.Logf("issue resolved phase %s elapsed=%s", phase, now.Sub(phaseStart))
+		phase, phaseStart = next, now
+	}
+	t.Cleanup(func() { mark("done") })
+	defer func() { mark("cleanup") }()
+
 	builds := newTwoBuilds(t)
+	mark("process-slots")
 	dispatchSlots.reserve(t, 2)
+	mark("start-previous")
 	previous := builds.startPrevious(t, nil)
+	mark("start-current")
 	current := builds.startCurrent(t, nil)
+	mark("project")
 
 	project := uniqueProjectKey(t, "RSLV")
 	previous.createProject(t, project, "Two builds' resolved values")
@@ -31,6 +45,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 
 	write := func(w sourceWrite) []byte {
 		t.Helper()
+		mark("source-write")
 		answer, err := w.send(previous)
 		if err != nil {
 			t.Fatalf("through the %s: %v", builds.previousName(), err)
@@ -43,8 +58,11 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	}
 	check := func(after string) {
 		t.Helper()
+		mark("census")
 		requireIssueResolvedEqualTheWalk(t, builds, after)
+		mark("listings")
 		requireTheListingsAnswerAsTheWalk(t, builds, current, listings, after)
+		mark("previous-listing")
 		requirePreviousListingAnswers(t, builds, previous, current, "/api/v1/issues?project="+project, after)
 	}
 
@@ -55,6 +73,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	issue("The child of the root that moves", d)
 	check("the previous build's creates")
 
+	mark("prove-listing-source")
 	requireTheListingReadsIssueResolved(t, builds, current, listing, c, a)
 
 	write(patchIssue(a, map[string]any{"repo": "acme/" + strings.ToLower(project), "priority": 2}))
@@ -76,11 +95,15 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	write(moveUnder(d, ""))
 	check("the previous build moves " + d + " up to the root")
 
+	mark("concurrent-creates")
 	makeIssuesAtOnce(t, builds, previous, project, [2]string{c, d})
 	check(fmt.Sprintf("the previous build makes %d issues at once under %s and %s", issuesMadeAtOnce, c, d))
 
+	mark("stop-current")
 	stop(t, current)
+	mark("stop-previous")
 	stop(t, previous)
+	mark("restart-previous")
 	previous = builds.startPrevious(t, nil)
 	rolledBack := []struct {
 		what  string
@@ -94,13 +117,19 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	}
 	for _, w := range rolledBack {
 		write(w.write)
+		mark("rollback-census")
 		requireIssueResolvedEqualTheWalk(t, builds, "the previous build alone "+w.what)
 	}
 
+	mark("restart-current")
 	rolled := builds.startCurrent(t, nil)
+	mark("roll-forward-listing-source")
 	requireTheListingReadsIssueResolved(t, builds, rolled, listing, n, a)
+	mark("roll-forward-census")
 	requireIssueResolvedEqualTheWalk(t, builds, "the roll forward")
+	mark("roll-forward-listings")
 	requireTheListingsAnswerAsTheWalk(t, builds, rolled, listings, "the roll forward")
+	mark("roll-forward-previous-listing")
 	requirePreviousListingAnswers(t, builds, previous, rolled, "/api/v1/issues?project="+project, "the roll forward")
 	t.Logf("c-resolved-rollback: the previous build (%s) restarted alone and made %d writes with no process of the %s running, after each of which issue_resolved was the walk; a new process of the %s then answered the project's listing and its page over issue_resolved as the walk at a cut answers them",
 		shortCommit(builds.build.commit), len(rolledBack), builds.currentName(), builds.currentName())
@@ -186,8 +215,17 @@ func requireTheListingsAnswerAsTheWalk(t *testing.T, builds *twoBuilds, current 
 
 func listingDifference(t *testing.T, builds *twoBuilds, current *dispatchProcess, path, after string) string {
 	t.Helper()
+	start := time.Now()
+	var historical time.Duration
+	attempts := 0
+	defer func() {
+		t.Logf("issue resolved listing path=%q after=%q attempts=%d historical=%s elapsed=%s",
+			path, after, attempts, historical, time.Since(start))
+	}()
 	walk := func() httpAnswer {
 		t.Helper()
+		started := time.Now()
+		defer func() { historical += time.Since(started) }()
 		cut := databaseCutNow(t, builds.database)
 		answer := current.send(t, http.MethodGet, path+"&as_of="+url.QueryEscape(cut.String()), "", asUser(dispatchTestLogin))
 		if answer.status != http.StatusOK {
@@ -200,6 +238,7 @@ func listingDifference(t *testing.T, builds *twoBuilds, current *dispatchProcess
 		present []byte
 	}
 	read := testwait.Until(t, "two equal reads of "+path+" at a cut around one at the present, after "+after, func() (reading, bool) {
+		attempts++
 		read := reading{walked: walk(), present: getJSON(t, current, path, nil)}
 		return read, bytes.Equal(read.walked.body, walk().body)
 	})
