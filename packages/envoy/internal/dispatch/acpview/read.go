@@ -113,7 +113,7 @@ func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fol
 			return nil, cut{}, err
 		}
 		for _, l := range c.state {
-			if want.live && l.number >= r.start {
+			if l.number >= r.start {
 				f.setState(l)
 			}
 		}
