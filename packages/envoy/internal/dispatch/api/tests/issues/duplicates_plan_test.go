@@ -108,7 +108,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 		settings []string
 		runs     int
 	}{
-		{"a connection as the server's pool keeps it", nil, 7},
+		{"a connection as the server's pool keeps it", []string{"set enable_bitmapscan = off"}, 7},
 		{"a connection whose cached plans are generic", []string{"set plan_cache_mode = force_generic_plan"}, 2},
 	} {
 		t.Run(held.name, func(t *testing.T) {
