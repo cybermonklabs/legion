@@ -79,7 +79,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 		t.Helper()
 		dispatchCallAs(t, board.base, method, path, body, answer, asPerson)
 	}
-	person(http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Publication proof"}, nil)
+	person(http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Publication proof"}, nil)
 	var parent, child scratchIssue
 	person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Maintain the release manifest"}, &parent)
 	person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": "Verify the installer checksum", "parent": parent.Key}, &child)

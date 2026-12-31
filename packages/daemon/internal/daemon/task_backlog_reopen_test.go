@@ -41,7 +41,7 @@ func newBacklogReopenRigOf(t *testing.T, child bool) *backlogReopenRig {
 	const project = "LEGION"
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": "Backlog reopen proof"}, nil, asPerson)
 	created := map[string]any{"project": project, "title": "Started task", "labels": []string{"legion"}}
 	var parent scratchIssue
