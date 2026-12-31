@@ -346,12 +346,13 @@ Finish each of them with the same `-copy-id` and its own `-multiple N` (1 or mor
 That second run refuses a database on which a server has started since the scrub, and keeps a ranking of the scrubbed copy that it finds in *copy.json*.
 Before it multiplies, each copy ends the server's fill of `meaning_vectors` and builds the indexes that migrations leave to a server, since a server would do that work on the rows of every replica.
 Its times count from the start of that second run; *copy.json* keeps the scrub's start as `scrub_started_at`.
-Until that run ends, the database still holds production's session titles, session group names and token names, the directory, host, machine, tmux session and pane of each origin, and the titles in delivery errors and delivery events.
-The disk also holds old row versions, index pages and log from before the scrub, which a superuser can read after that run too.
+The scrub's last step masks what is left of production's sessions: their titles, the names of their groups and tokens, the directory, host, machine, tmux session and pane of each origin, and the titles in delivery errors and delivery events.
+So a `pg_dump` of the scrubbed database can be restored for each copy instead of a copy of its disk: the second run there scrubs, masks and checks nothing again.
+The disk still holds old row versions, index pages and log from before the scrub, which a superuser can read after the second run too; a dump carries none of them.
 A copy of the disk also takes every other database of the server, above all the ranking copy `dispatch_rank`, a file copy of the unscrubbed source.
 While the server holds one, `-scrub-only` records its scrub and ends with an error that names it: drop it (`loadgen copy -drop-rank-copy`), run the same command again, and copy the disk after that.
-Keep the database and each copy of its disk as closed as the dump.
-Each part ends by emptying PostgreSQL's statistics of every table and analyzing it, since they hold values that the scrub and the shift replaced; `-check-complete` requires that step.
+Keep the database's disk and each copy of it as closed as the source's dump.
+Each part ends by emptying PostgreSQL's statistics of every table and analyzing it, since they hold values that the scrub replaced; `-check-complete` requires that step.
 *copy.json* and the copy's census name the commits that built `loadgen` for each part (`builds`), and the copy prints a line where they differ: the digests below leave out what the multiply replaces (*copy_multiply.go*).
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
@@ -487,7 +488,8 @@ No write of the replay or of the open-documents drive goes to either project, so
 See `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h`.
 
 **The title check.**
-Before the time shift, `loadgen copy` samples session titles and origin folders of 24 characters or more; after it, and before any replica, it counts the rows of every column that still hold one.
+At the end of the scrub, `loadgen copy` samples session titles and origin folders of 24 characters or more, masks them, and counts the rows of every column that still hold one.
+That is before a dump or a replica of the copy, so a run with `-scrub-only` needs the list below too.
 A column that holds one stops the copy, unless `--title-check-accept LIST` of `cluster.sh copy`, `prepare` or `tenfold`, or the campaign's `-title-check-accept`, names it as `table.column`, a column whose text people or agents wrote themselves.
 A copy of the replay's seed needs the list too, since that seed holds real rows; only `dispatch-seed`'s data has an empty sample, and its check is recorded as skipped.
 The log and *copy.json*'s `title_check` name columns and counts, never a value.

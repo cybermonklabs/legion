@@ -19,6 +19,18 @@ _COPY_ORIGIN_CASES = [
     "TestACopyHoldsNoActorOriginOfAPublicProject",
 ]
 
+_COPY_MASK_PARTS = {
+    "loadtest_copy_mask_scrub_again_test": "TestTheScrubAloneMasksACopyThatWasScrubbedWithoutTheMasking",
+    "loadtest_copy_mask_multiply_test": "TestTheMultiplyMasksACopyThatWasScrubbedWithoutTheMasking",
+    "loadtest_copy_mask_begun_test": "TestAMultiplyThatBeganWithoutTheMaskingEndsMasked",
+    "loadtest_copy_mask_stop_test": "TestAScrubStoppedAfterItsMaskingCountsTheSameSample",
+}
+
+_COPY_MASK_DUMP_PARTS = {
+    "loadtest_copy_mask_dump_test": "TestTheMultiplyOfARestoredDumpScrubsNothingAgain",
+    "loadtest_copy_mask_straight_test": "TestACopyOfARestoredDumpEqualsTheStraightCopy",
+}
+
 _COPY_TITLE_CHECK_CASES = [
     "TestTheTitleCheckSamplesTheSourcesTitlesAndFindsNoneAfterTheScrub",
     "TestTheTitleCheckStopsACopyThatKeepsASessionTitleUntilItsColumnIsAccepted",
@@ -368,6 +380,7 @@ go_library(
         "copy_guard.go",
         "copy_indexes.go",
         "copy_largest.go",
+        "copy_mask.go",
         "copy_multiple.go",
         "copy_multiply.go",
         "copy_owed_marks.go",
@@ -2045,6 +2058,7 @@ go_test(
     name = "loadtest_copy_scrub_only_test",
     size = "medium",
     srcs = [
+        "copy_rows_fixture_test.go",
         "copy_scrub_only_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
@@ -2068,6 +2082,74 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+
+# gazelle:exclude copy_mask_test.go
+# gazelle:exclude copy_rows_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_copy_mask_test",
+    size = "small",
+    srcs = [
+        "copy_mask_test.go",
+        "copy_rows_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_COPY_MASK_PARTS.values() + _COPY_MASK_DUMP_PARTS.values()),
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shared_inner = True,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_mask_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _COPY_MASK_PARTS.items()
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "loadtest_copy_mask_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+        tools = ["postgresql"],
+    )
+    for name, case in _COPY_MASK_DUMP_PARTS.items()
+]
 
 # gazelle:exclude copy_coverage_test.go
 # gazelle:exclude copy_many_issues_test.go
@@ -3005,6 +3087,7 @@ go_test(
         "copy_marked_seed_test.go",
         "copy_protocol_test.go",
         "copy_reserved_kinds_test.go",
+        "copy_rows_fixture_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_title_check_test.go",

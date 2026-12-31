@@ -451,8 +451,16 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		}
 		logger.Printf("wrote census markdown: %s", censusPath)
 	}
+	meta, err := loadCopyTableMeta(ctx, database.Pool)
+	if err != nil {
+		return nil, err
+	}
+	masking := &copyMultiplier{db: database, progress: progress, rec: rec, meta: meta, writeWorkers: cmp.Or(opts.WriteWorkers, copyWriteWorkers)}
+	if err := masking.maskSessions(ctx, logger, opts.TitleCheckAccept); err != nil {
+		return nil, err
+	}
 	if opts.ScrubOnly {
-		if err := (&copyMultiplier{db: database, progress: progress}).renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {
+		if err := masking.renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {
 			return nil, err
 		}
 		logCopyBuilds(logger, rec)
@@ -462,7 +470,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		if err := refuseDatabasesBeside(ctx, probe, targetInfo.DatabaseName); err != nil {
 			return nil, err
 		}
-		logger.Printf("copy %s ended after its scrub; %s. Go on with it, on this database or on a copy of its disk, with -copy-id %s and -multiple N; no server runs on it before that multiply ends",
+		logger.Printf("copy %s ended after its scrub; %s. Go on with it, on this database, on a copy of its disk or on a restore of its dump, with -copy-id %s and -multiple N; no server runs on it before that multiply ends",
 			rec.CopyID, copyScrubOnlyPrivacy, rec.CopyID)
 		return rec, nil
 	}
@@ -945,9 +953,10 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    replace text in -private-projects. Print the source's snapshot time, the
                    start of the copy's build, each kind's count in the source and the copy
                    beside its floor, and the multiple. Write copy.json and a
-                   census-<recovery point>.md under -out. Before the time shift, sample the
-                   source's session titles and origin directories; after it, count them in every
-                   column, and stop before the first replica at a column holding one, unless
+                   census-<recovery point>.md under -out. At the end of the scrub, sample the
+                   source's session titles and origin directories, mask the sessions' titles and
+                   places and the names of groups and tokens in every project's rows, count the
+                   sample in every column, and stop at a column holding one, unless
                    -title-check-accept names it. Then fill the keys of row security in the
                    source's rows, unless -stored-keys is empty. The HNSW indexes of embeddings and, at a
                    multiple above 1, those of the partitions of meaning_vectors and the secondary
@@ -963,12 +972,14 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    table; -index-allowance covers these too. A copy run again under its -copy-id
                    repeats no replica table and no index build that ended.
   -scrub-only      Do the default's work up to the end of the scrub and its checks, and stop before a
-                   multiple is chosen. Then each copy of the database's disk can take its own: run
-                   the copy again there with the same -copy-id and -multiple N, 1 or more, once. That
-                   run counts the time shift from its own start. Finish every copy of the disk this
-                   way before a server runs on it. Until its multiply ends, the database still holds
-                   production's session titles, session group names and origin directories, so keep it
-                   and each copy of its disk as closed as the dump.
+                   multiple is chosen. Then each copy of the database's disk, and each restore of
+                   its dump, can take its own: run the copy again there with the same -copy-id and
+                   -multiple N, 1 or more, once. That run counts the time shift from its own start.
+                   Finish every copy this way before a server runs on it. The scrub's last step masks
+                   the sessions' words and runs the title check, so give -title-check-accept to this
+                   run. The disk still holds old row versions, index pages and log from before the
+                   scrub, so keep it and each copy of it as closed as the source's dump. A dump of the
+                   scrubbed database carries none of them.
   -probe-projects  Create the probe projects, public, through Dispatch and record expected counts in
                    copy.json.
   -probe-visibility private|public

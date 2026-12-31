@@ -13,12 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// copyScrubOnlyPrivacy says what a database holds between its scrub and its multiply. The shift of the
-// multiply replaces these values, and the title check then looks for them in every column.
-const copyScrubOnlyPrivacy = "until its multiply ends, the database still holds production's session titles, session group names, token names, " +
-	"the directory, host, machine, tmux session and pane of each origin, and the titles in delivery errors and delivery events. " +
-	"The disk also holds old row versions, index pages and log from before the scrub, which a superuser can read after the multiply too. " +
-	"So keep the database and each copy of its disk as closed as the dump"
+// copyScrubOnlyPrivacy says what a database holds after its scrub, whose last step masks the sessions'
+// words (maskSessions).
+const copyScrubOnlyPrivacy = "once its scrub has ended, its rows hold the titles and places of production's sessions and the names of session groups and tokens " +
+	"only where somebody wrote one into a text of their own. " +
+	"The disk still holds old row versions, index pages and log from before the scrub, which a superuser can read after the multiply too. " +
+	"So keep the disk and each copy of it as closed as the dump of the source. A dump of the scrubbed database carries none of them"
 
 // copyServerDatabases are the databases that a server has from its start.
 var copyServerDatabases = []string{"postgres", "template0", "template1", "cloudsqladmin"}
