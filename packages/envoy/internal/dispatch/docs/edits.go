@@ -1721,12 +1721,20 @@ func replacementTargetsCode(tree *batchTree, op model.EditOp) bool {
 
 func readFootnoteLabels(doc *pmdoc.SparseDocument) []string {
 	var labels []string
-	for index := range doc.Blocks() {
-		if block, read := doc.Block(index); read {
-			labels = appendFootnoteLabels(labels, pmdoc.FootnoteDefinitionLabels(block))
-		}
+	for _, block := range readBlocksOf(doc).Children {
+		labels = appendFootnoteLabels(labels, pmdoc.FootnoteDefinitionLabels(block))
 	}
 	return labels
+}
+
+func readBlocksOf(doc *pmdoc.SparseDocument) *pmdoc.Node {
+	read := &pmdoc.Node{Type: "doc"}
+	for index := range doc.Blocks() {
+		if block, held := doc.Block(index); held {
+			read.Children = append(read.Children, block)
+		}
+	}
+	return read
 }
 
 func appendFootnoteLabels(labels, more []string) []string {
@@ -2105,7 +2113,7 @@ func settleBatchTree(batch editBatch) (editBatch, error) {
 		if err != nil {
 			return editBatch{}, err
 		}
-		pmdoc.EnsureBlockIDs(whole)
+		batch.tree = pmdoc.WholeDocument(pmdoc.WithBlockIDs(whole))
 	}
 	if err := validateEditedAskBlocksSparse(batch.beforeTree, batch.tree); err != nil {
 		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
@@ -2591,7 +2599,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 				return nil, invalidSchemaOp("markdown", err)
 			}
 			if backs != nil {
-				if err := tree.refuseMisreadWrite("markdown", out, nil, kept); err != nil {
+				if err := tree.refuseMisreadWrite("markdown", out, readBlocksOf(out), kept); err != nil {
 					return nil, err
 				}
 			}

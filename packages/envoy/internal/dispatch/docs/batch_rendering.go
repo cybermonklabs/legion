@@ -67,6 +67,17 @@ func heldBatchLayout(write *liveWrite) (*pmdoc.Layout, string) {
 	return layout, held.markdown
 }
 
+func (p *renderPathCounts) countBatchStart(write *liveWrite, held *pmdoc.Layout) {
+	switch {
+	case held == nil:
+		p.beforeRendered.Add(1)
+	case write.tree != nil || write.document != nil:
+		p.beforeFromWrite.Add(1)
+	default:
+		p.beforeFromRoom.Add(1)
+	}
+}
+
 func measureOwedIndexTotals(batch *sparseBatch, write *liveWrite) error {
 	layout := batch.layout
 	if layout == nil || layout.BlocksMeasured() || layout.HoldsDocumentTotals() || batch.census.StrictReaderRefuses() {

@@ -13,7 +13,7 @@ var spliceWriterFields = map[string][]string{
 	"blockquote": {BlockIDAttr}, "bullet_list": {"spread", BlockIDAttr},
 	"ordered_list": {"order", "spread", BlockIDAttr}, "list_item": {"spread", "checked", "label", "listType", BlockIDAttr},
 	"code_block": {"language", BlockIDAttr}, "hr": {BlockIDAttr}, "hardbreak": {"isInline"},
-	"image": {"src", "alt", "title"}, "html": {"value", BlockIDAttr}, "text": nil,
+	"image": {"src", "alt", "title", "link", "linkTitle"}, "html": {"value", BlockIDAttr}, "text": nil,
 	"table": {BlockIDAttr}, "table_header_row": {BlockIDAttr}, "table_row": {BlockIDAttr},
 	"table_cell":          {"alignment", "colspan", "colwidth", "rowspan", BlockIDAttr},
 	"table_header":        {"alignment", "colspan", "colwidth", "rowspan", BlockIDAttr},
@@ -86,7 +86,7 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 					continue
 				}
 				flag := owner == "frontmatter" && attribute == "" || owner == "html" && attribute == "value" ||
-					(owner == "code_block" && attribute == "language" || (owner == "image" || owner == "link") && attribute == "title") &&
+					owner == "code_block" && attribute == "language" &&
 						(strings.Contains(value, "\n") || strings.HasPrefix(value, "~") || strings.HasPrefix(value, "`")) ||
 					owner == "inlineCode" && attribute == "" && strings.Contains(value, "\n")
 				if flag && VerbatimTextCause(block, false) == "" {
@@ -152,6 +152,9 @@ func spliceWriterProbe(owner, attribute, value string) (*Node, bool) {
 		block = node
 	case "image":
 		node = &Node{Type: owner, Attrs: Attrs{Core: ImageAttrs{Src: Some("https://example.com/i.png"), Alt: Some("alt"), Title: Null[string]()}}}
+		if attribute == "linkTitle" {
+			node.Attrs.Core = ImageAttrs{Src: Some("https://example.com/i.png"), Alt: Some("alt"), Link: Some("https://example.com")}
+		}
 		block = inline(node)
 	case "html":
 		node = spliceHTML("<span>")

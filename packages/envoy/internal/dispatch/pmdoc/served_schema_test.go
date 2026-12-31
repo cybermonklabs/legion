@@ -176,6 +176,10 @@ func TestDocumentSinceCountsTheDefaultThatTheWriterWrites(t *testing.T) {
 			if got := DocumentSince(bare); (got == version) != test.counts {
 				t.Errorf("DocumentSince(a callout without a kind) = %d; the kind is of version %d and counts: %t", got, version, test.counts)
 			}
+			_, _, layout := measuredReadbackLayout(t, bare)
+			if got, err := layout.Since(WholeDocument(bare)); err != nil || got != DocumentSince(bare) {
+				t.Errorf("the measured rendering of a callout without a kind declares version %d (%v), want its document's %d", got, err, DocumentSince(bare))
+			}
 			if got := LiveDocumentSince(bare); got == version {
 				t.Errorf("LiveDocumentSince(a callout without a kind) = %d, but the live document holds no kind", got)
 			}

@@ -378,12 +378,15 @@ func TestDocumentTotalsRejectIncompleteExceptionalMeasure(t *testing.T) {
 
 func TestCarriedTotalsKeepTheUnreadDocumentsSchemaVersion(t *testing.T) {
 	t.Parallel()
-	tree, err := Parse("Lead.\n\n:::plan_task{#held steps=\"tester\"}\nWork.\n:::\n\nTail.\n")
+	tree, err := Parse("Lead.\n\n:::plan_task{#held steps=\"tester\"}\nWork.\n:::\n\n[![x](i.png)](https://u.com)\n\nTail.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	markdown, _, layout := measuredReadbackLayout(t, tree)
 	want := DocumentSince(tree)
+	if live := LiveDocumentSince(tree); live <= want {
+		t.Fatalf("the linked image asks its reader for version %d, want more than the %d the text declares", live, want)
+	}
 	carried, err := layout.Schema().MeasureOwnedTotals(layout, markdown, func(index int) (*Node, error) {
 		return tree.Children[index], nil
 	})

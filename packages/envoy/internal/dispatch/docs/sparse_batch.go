@@ -42,7 +42,7 @@ func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragme
 	write.blockWork().streamedPass("BlockIDCensus")
 	if strictRepair && census.StrictReaderRefuses() && len(census.RepairBlocks()) > 0 {
 		if _, err := treeOfTransaction(txn, fragment); err != nil {
-			return nil, err
+			return nil, producedSchemaError(err)
 		}
 	}
 	bounds, err := finder.BlockBounds(make([]pmdoc.Range, 0, census.Blocks()))
