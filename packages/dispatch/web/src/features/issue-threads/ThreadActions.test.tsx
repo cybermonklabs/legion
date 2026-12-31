@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -757,7 +757,7 @@ test.each([
   { answer: "the thread is gone", status: 404 },
   { answer: "the thread is not theirs any more", status: 403 },
 ])(
-  "a read that answers that $answer takes the thread's words, its actions and its reply box away, and keeps the reply being written",
+  "a read that answers that $answer leaves the words of the thread's row and a Retry, takes its actions and its reply box away, and keeps the reply being written",
   async ({ status }) => {
     const user = userEvent.setup();
     const client = seeded(ROOT, { closed_at: null });
@@ -771,6 +771,10 @@ test.each([
     for (const name of ["Resolve", "Pin", RETRY_READ]) {
       expect(screen.queryByRole("button", { name }), name).toBeNull();
     }
+    expect(document.querySelector("[data-inbox-thread-turn]")).toHaveTextContent(
+      PANE_THREAD.subject
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
 
     read.mockRejectedValue(new ApiError(503, { error: "down" }));
     await readAgain(client);
@@ -782,6 +786,75 @@ test.each([
     read.mockResolvedValue(READ);
     await readAgain(client);
     expect(await screen.findByRole("textbox", { name: "Reply" })).toHaveValue("Keep this draft");
+  }
+);
+
+const NOT_LOADED = [
+  { status: 403, why: "is not theirs any more" },
+  { status: 503, why: "was never read" },
+] as const;
+
+async function drawNotLoaded(status: number) {
+  const client = seeded(ROOT, { closed_at: null });
+  if (status === 503) client.removeQueries({ queryKey: commentQuery(ROOT.id).queryKey });
+  const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(status, { error: "no" }));
+  drawPane(client);
+  if (status === 403) await readAgain(client);
+  await screen.findByText("Could not load this thread.");
+  const retry = screen.getByRole("button", { name: "Retry" });
+  act(() => retry.focus());
+  read.mockClear();
+  read.mockResolvedValue(READ);
+  return { client, read, retry };
+}
+
+test.each(NOT_LOADED)(
+  "when a read brings a thread that $why, a focus on its Retry that nobody pressed goes to the turn",
+  async ({ status }) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      const { client, retry } = await drawNotLoaded(status);
+      const turn = document.querySelector<HTMLElement>("[data-inbox-thread-turn]");
+      await readAgain(client);
+      expect(await screen.findByRole("textbox", { name: "Reply" })).toBeVisible();
+      await act(afterFrameAndTasks);
+      expect(retry.isConnected).toBe(false);
+      expect(turn).toHaveFocus();
+    } finally {
+      stopFocusFixup();
+    }
+  }
+);
+
+test.each(
+  NOT_LOADED.flatMap((row) => [
+    { ...row, connection: "with a connection", online: true },
+    { ...row, connection: "before the connection is back", online: false },
+  ])
+)(
+  "Enter $connection on the Retry of a thread that $why puts the focus on the first control after it once the thread is there",
+  async ({ online, status }) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      const { read, retry } = await drawNotLoaded(status);
+      act(() => onlineManager.setOnline(online));
+      await user.keyboard("{Enter}");
+      if (!online) {
+        await act(afterFrameAndTasks);
+        await act(afterFrameAndTasks);
+        expect(read).not.toHaveBeenCalled();
+        expect(retry).toHaveFocus();
+        await act(async () => onlineManager.setOnline(true));
+      }
+      expect(await screen.findByRole("textbox", { name: "Reply" })).toBeVisible();
+      await act(afterFrameAndTasks);
+      expect(retry.isConnected).toBe(false);
+      expect(paneFocus()).toEqual({ control: "Planner (threads)", inPane: true });
+    } finally {
+      onlineManager.setOnline(true);
+      stopFocusFixup();
+    }
   }
 );
 

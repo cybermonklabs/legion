@@ -486,7 +486,7 @@ function ThreadTurns({
   const [order, setOrder] = useThreadOrder();
   const mark = usePaintMark();
   const turns = useRef<HTMLDivElement>(null);
-  const staleNoteLeft = useFocusHandOff((left) =>
+  const readNoteLeft = useFocusHandOff((left) =>
     stopUnlessPressed(left, turns.current?.querySelector<HTMLElement>("[data-inbox-thread-turn]"))
   );
   const firstUnread = useRef<HTMLDivElement>(null);
@@ -544,7 +544,7 @@ function ThreadTurns({
         </div>
       ) : null}
       {stale === undefined ? null : (
-        <div ref={staleNoteLeft}>
+        <div ref={readNoteLeft}>
           <ReadNote>
             <QueryError
               message="Could not refresh this thread. Showing what was last loaded."
@@ -557,7 +557,12 @@ function ThreadTurns({
       )}
       {turnView(root)}
       {opening === undefined ? null : (
-        <FirstReadNote noun={thread.kind === "agent" ? "conversation" : "thread"} read={opening} />
+        <div ref={readNoteLeft}>
+          <FirstReadNote
+            noun={thread.kind === "agent" ? "conversation" : "thread"}
+            read={opening}
+          />
+        </div>
       )}
       {composerFirst ? inFlow : fold}
       {shown.length === 0 ? null : (
@@ -720,7 +725,7 @@ function CommentThreadBody({
   const refetch = () => comments.refetch();
   const opening =
     failed?.gone === true
-      ? { failed: true, retry: () => void refetch(), retrying: comments.isFetching }
+      ? { failed: true, retry: refetch, retrying: comments.isFetching }
       : owner === undefined
         ? firstRead(comments, document)
         : firstRead(comments);
