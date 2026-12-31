@@ -739,6 +739,22 @@ type legacyImportStep struct {
 	Type       string `json:"type"`
 }
 
+// ForImport is the source as the task workflow import reads it, with each of its rules in their fixed
+// order: the runs the earlier release left running uncounted (WithUncountedRuns), the steps it
+// finished with no counted start (WithFinishedUncountedSteps), the heads its phase rows handed off
+// (WithFinishedStepCommits), and the commits its open runs started at (WithLeftRunStarts). The import
+// and each continuation of it read the source the same way.
+func (s LegacyTaskSource) ForImport(issue string, generation int64, tasks json.RawMessage) (LegacyTaskSource, error) {
+	opened, err := s.WithUncountedRuns(issue, generation, tasks)
+	if err != nil {
+		return s, err
+	}
+	if opened, err = opened.WithFinishedUncountedSteps(issue, generation, tasks); err != nil {
+		return s, err
+	}
+	return opened.WithFinishedStepCommits(generation).WithLeftRunStarts(), nil
+}
+
 // WithUncountedRuns adds the run of each step that the earlier release left running with no counted
 // start. Before the task workflow, the boot opened that run (workflow's OpenUncountedRuns): at the
 // count after the place's latest row when that row is uncounted, or at 0 where the place has no row,

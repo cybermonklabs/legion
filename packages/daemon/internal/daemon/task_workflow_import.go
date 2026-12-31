@@ -124,14 +124,11 @@ func decodeTaskImportSource(issue string, stage store.TaskWorkflowImportStage) (
 	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
 		return legacyTaskWorkflow{}, fmt.Errorf("decode task import source of %s: %w", issue, err)
 	}
-	opened, err := source.LegacyTaskSource.WithUncountedRuns(issue, stage.Generation, stage.Tasks)
+	imported, err := source.LegacyTaskSource.ForImport(issue, stage.Generation, stage.Tasks)
 	if err != nil {
 		return legacyTaskWorkflow{}, err
 	}
-	if opened, err = opened.WithFinishedUncountedSteps(issue, stage.Generation, stage.Tasks); err != nil {
-		return legacyTaskWorkflow{}, err
-	}
-	source.LegacyTaskSource = opened.WithFinishedStepCommits(stage.Generation).WithLeftRunStarts()
+	source.LegacyTaskSource = imported
 	return source, nil
 }
 
@@ -957,7 +954,10 @@ func (w *workflowRuntime) continueImportedRun(ctx context.Context, issue string,
 
 func (s legacyTaskWorkflow) continuation(issue, team string, stage store.TaskWorkflowImportStage, original dispatch.TaskWorkflowImport, bindings []store.LegacyTaskBinding) (dispatch.TaskImportContinuation, error) {
 	var next dispatch.TaskImportContinuation
-	normalized, err := s.LegacyTaskSource.WithEndedReports(issue)
+	normalized, err := s.LegacyTaskSource.ForImport(issue, stage.Generation, stage.Tasks)
+	if err == nil {
+		normalized, err = normalized.WithEndedReports(issue)
+	}
 	if err != nil {
 		return next, err
 	}
