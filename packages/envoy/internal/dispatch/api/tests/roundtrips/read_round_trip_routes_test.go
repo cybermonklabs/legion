@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -109,7 +110,7 @@ func routeIssue(t *testing.T, handler http.Handler, key string) {
 
 func replaceOneListedAskWithARoutedOne(t *testing.T, handler http.Handler) {
 	t.Helper()
-	listed := apitest.RoundTripSeedRead[[]core.InboxAskForTest](t, handler, "/api/v1/inbox?"+projectInboxForm)
+	listed := apitest.RoundTripSeedRead[[]inbox.InboxAskForTest](t, handler, "/api/v1/inbox?"+projectInboxForm)
 	resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+listed[len(listed)-1].ID+"/resolve", map[string]any{
 		"kind": "resolved", "reason": "Makes room for a routed ask.", "actor": apitest.SessionActor(),
 	})

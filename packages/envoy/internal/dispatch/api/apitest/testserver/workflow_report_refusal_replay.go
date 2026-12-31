@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -36,7 +37,7 @@ func NewReportProviderReplayFixture(t *testing.T, number, providerStatus int) *r
 	t.Helper()
 	rig := NewTaskWorkflowRig(t)
 	route := rig.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports")
-	if !core.KeyedMethodForTest(route) || !route.RequiresRequestKey || !route.AnswerHoldsSecret || route.AuthorizeRequestKey == nil {
+	if !usecases.KeyedMethodForTest(route) || !route.RequiresRequestKey || !route.AnswerHoldsSecret || route.AuthorizeRequestKey == nil {
 		t.Fatal("the mounted report PUT must require a key, authorize its submitter, and keep its answer out of the ordinary key cache")
 	}
 	rig.ServeRepositoryRead(apitest.SettlementRepo)

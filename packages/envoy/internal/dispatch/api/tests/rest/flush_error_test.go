@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
@@ -61,21 +63,21 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 		{
 			name: "api.drainingWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
-				w := api.NewDrainingWriterForTest(api.DrainingWriterFieldsForTest{ResponseWriter: inner, Body: api.NewDrainedBodyForTest(api.DrainedBodyFieldsForTest{Ended: true})})
+				w := requestkit.NewDrainingWriterForTest(requestkit.DrainingWriterFieldsForTest{ResponseWriter: inner, Body: requestkit.NewDrainedBodyForTest(requestkit.DrainedBodyFieldsForTest{Ended: true})})
 				return http.NewResponseController(w).Flush()
 			},
 		},
 		{
 			name: "api.typedWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
-				w := &api.TypedWriterForTest{ResponseWriter: inner}
+				w := &requestkit.TypedWriterForTest{ResponseWriter: inner}
 				return http.NewResponseController(w).Flush()
 			},
 		},
 		{
 			name: "api.compressingWriter (uncompressed)",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
-				w := &api.CompressingWriterForTest{ResponseWriter: inner}
+				w := &requestkit.CompressingWriterForTest{ResponseWriter: inner}
 				return http.NewResponseController(w).Flush()
 			},
 		},
@@ -83,7 +85,7 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			name: "api.compressingWriter (gzipped)",
 			flush: func(t *testing.T, inner *failingFlushWriter) error {
 				t.Helper()
-				w := &api.CompressingWriterForTest{ResponseWriter: inner}
+				w := &requestkit.CompressingWriterForTest{ResponseWriter: inner}
 				w.Header().Set("Content-Type", "application/json")
 				payload := make([]byte, core.CompressibleMinimumForTest+64)
 				for i := range payload {
@@ -98,21 +100,21 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 		{
 			name: "api.callerWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
-				w := &api.CallerWriterForTest{ResponseWriter: inner}
+				w := &usecases.CallerWriterForTest{ResponseWriter: inner}
 				return http.NewResponseController(w).Flush()
 			},
 		},
 		{
 			name: "api.successorWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
-				w := api.NewSuccessorWriterForTest(api.SuccessorWriterFieldsForTest{ResponseWriter: inner, Linked: true})
+				w := requestkit.NewSuccessorWriterForTest(requestkit.SuccessorWriterFieldsForTest{ResponseWriter: inner, Linked: true})
 				return http.NewResponseController(w).Flush()
 			},
 		},
 		{
 			name: "api.taggingWriter (passing its answer through)",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
-				w := &api.TaggingWriterForTest{ResponseWriter: inner}
+				w := &requestkit.TaggingWriterForTest{ResponseWriter: inner}
 				w.Header().Set("Content-Type", "text/event-stream")
 				return http.NewResponseController(w).Flush()
 			},
@@ -120,7 +122,7 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 		{
 			name: "api.invocationRefusalWriter (passing its answer through)",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
-				w := &api.InvocationRefusalWriterForTest{ResponseWriter: inner}
+				w := &requestkit.InvocationRefusalWriterForTest{ResponseWriter: inner}
 				return http.NewResponseController(w).Flush()
 			},
 		},
@@ -128,13 +130,13 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			name: "api.invocationRefusalWriter (holding a refusal)",
 			flush: func(t *testing.T, inner *failingFlushWriter) error {
 				t.Helper()
-				w := &api.InvocationRefusalWriterForTest{ResponseWriter: inner}
+				w := &requestkit.InvocationRefusalWriterForTest{ResponseWriter: inner}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusConflict)
 				if _, err := w.Write([]byte(`{"code":"KEY_REUSED"}`)); err != nil {
 					t.Fatalf("write the refusal: %v", err)
 				}
-				if !api.InvocationRefusalWriterHoldingForTest(w) {
+				if !requestkit.InvocationRefusalWriterHoldingForTest(w) {
 					t.Fatal("the refusal is not held before the flush")
 				}
 				return http.NewResponseController(w).Flush()

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -440,7 +441,7 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		request.Header.Set(contracts.GoingRunHeader, run)
 		if refused {
-			request = request.WithContext(context.WithValue(request.Context(), api.GoingRunRefusedKeyForTest{}, *api.NewGoingRunRefusedForTest(api.GoingRunRefusedFieldsForTest{Login: "alice", Key: key})))
+			request = request.WithContext(context.WithValue(request.Context(), requestkit.GoingRunRefusedKeyForTest{}, *requestkit.NewGoingRunRefusedForTest(requestkit.GoingRunRefusedFieldsForTest{Login: "alice", Key: key})))
 		}
 		response := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(response, request)

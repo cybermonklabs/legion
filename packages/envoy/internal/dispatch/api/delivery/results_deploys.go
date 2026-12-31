@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -233,7 +234,7 @@ func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployIn
 		return model.Deploy{}, false, core.Errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
 	if created {
-		core.PartialWriteRecipients(ctx)
+		conversationkit.PartialWriteRecipients(ctx)
 	}
 	return deploy, created, err
 }

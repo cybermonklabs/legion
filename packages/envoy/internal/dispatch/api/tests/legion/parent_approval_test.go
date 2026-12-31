@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -65,7 +67,7 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 	}
 	document := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+draft.Artifact.ID, nil, "alice")
 	apitest.RequireTaken(t, "read the drafted document", document, http.StatusOK)
-	approval := apitest.DecodeBody[core.ArtifactRead](t, document).Approval
+	approval := apitest.DecodeBody[documentkit.ArtifactRead](t, document).Approval
 	if approval == nil || approval.State != "stale" || approval.LatestVersion != 3 || approval.Version == nil || *approval.Version != 2 {
 		t.Fatalf("approval after the draft = %+v, want approved v2 beneath draft v3", approval)
 	}
@@ -74,7 +76,7 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/results", nil, "alice")
 	apitest.RequireTaken(t, "read the child's checks", read, http.StatusOK)
-	checks := apitest.DecodeBody[core.IssueCheckResultsForTest](t, read).Checks
+	checks := apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, read).Checks
 	if len(checks) != 1 || checks[0].BlockID != "carried" || checks[0].Version != 2 || checks[0].Text != apitest.ParentApprovalReadCheck {
 		t.Fatalf("checks after the draft = %+v, want only the approved v2 check", checks)
 	}
@@ -98,7 +100,7 @@ func TestTheFormerParentApprovalDoesNotAuthorizeTheChild(t *testing.T) {
 	apitest.RequireTaken(t, "move the approved child under a different parent", changed, http.StatusOK)
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/results", nil, "alice")
 	apitest.RequireTaken(t, "read checks after changing the parent", read, http.StatusOK)
-	checks := apitest.DecodeBody[core.IssueCheckResultsForTest](t, read).Checks
+	checks := apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, read).Checks
 	if len(checks) != 1 || checks[0].Version != 2 || checks[0].Text != parentApprovalDraftCheck {
 		t.Fatalf("checks after changing the parent = %+v, want latest v2, not the former parent's v1", checks)
 	}

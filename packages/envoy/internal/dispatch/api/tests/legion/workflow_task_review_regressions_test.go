@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -230,7 +233,7 @@ func TestPublicTaskSnapshotConcealsPrivateTaker(t *testing.T) {
 	}{{"unrelated daemon", outsiderDaemon, false}, {"source daemon", source.Daemon, true}, {"taking daemon", taker.Daemon, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := apitest.WantStatus(t, "read the public source's workflow", source.Call(t, http.MethodGet, "/workflow", tc.caller, nil), http.StatusOK)
-			view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
+			view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, response)
 			if view.Issue != source.Issue.Key || len(view.Attempts) != 1 || view.Attempts[0].ID != grant.Attempt ||
 				apitest.TaskSlotIn(t, *view.TaskWorkflow, "work").Attempt != grant.Attempt {
 				t.Fatalf("workflow lost the original held attempt: %+v", view)
@@ -266,10 +269,10 @@ func TestSelectedWorkflowConcealsAFormerlyVisibleQualifiedNeed(t *testing.T) {
 	hiddenRef := "dispatch://" + private.Issue.Key + "/tasks/default/" + privateTask
 	shownRef := "dispatch://" + other.Issue.Key + "/tasks/default/visible-input"
 	waiter.SetPlan(t, apitest.GraphTask("local"), apitest.GraphTask("waiting", "local", hiddenRef, shownRef))
-	read := func(caller testserver.TourCaller) (core.IssueWorkflowSnapshotForTest, string) {
+	read := func(caller testserver.TourCaller) (legionkit.IssueWorkflowSnapshotForTest, string) {
 		t.Helper()
 		response := apitest.WantStatus(t, "read the waiter workflow", waiter.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
-		workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
+		workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, response)
 		if workflow.Issue != waiter.Issue.Key || workflow.Plan == nil || len(workflow.Plan.Tasks) != 2 {
 			t.Fatalf("read lost the visible issue or selected plan: %s", response.Body)
 		}
@@ -353,7 +356,7 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			response := apitest.WantStatus(t, "read the original source and standing result", source.Call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK)
-			view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
+			view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, response)
 			slot := apitest.TaskSlotIn(t, *view.TaskWorkflow, "work")
 			if view.Issue != source.Issue.Key || slot.Key != "default/work" || slot.Attempt != grant.Attempt || slot.Ready || len(view.Attempts) != 1 {
 				t.Fatalf("public source, task key or held attempt changed: %s", response.Body)
@@ -681,7 +684,7 @@ func TestWorkflowSnapshotConcealsOnlyThePrivateChildBinding(t *testing.T) {
 	check := func(caller testserver.TourCaller, authorized bool) {
 		t.Helper()
 		response := apitest.WantStatus(t, "read the visible parent workflow", parent.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
-		view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
+		view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, response)
 		if view.Issue != parent.Issue.Key || view.Plan == nil || len(view.Plan.Tasks) != 3 {
 			t.Fatalf("parent or selected plan disappeared: %s", response.Body)
 		}
@@ -954,7 +957,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 		response := source.Serve(writer.Broker.Presenting(t, http.MethodPost, path, writer.Token, map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}}, "summary": text,
 		}))
-		written := apitest.DecodeBody[core.EditArtifactResponseForTest](t, apitest.WantStatus(t, "write a named plan version", response, http.StatusOK))
+		written := apitest.DecodeBody[documents.EditArtifactResponseForTest](t, apitest.WantStatus(t, "write a named plan version", response, http.StatusOK))
 		if !written.Changed || written.Version == nil || !written.Version.Named {
 			t.Fatalf("the edit did not produce a named version: %s", response.Body)
 		}
@@ -985,9 +988,9 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 	v1Issue := "/api/v1/issues/" + source.Issue.Key
 	upload := source.Serve(foreignWriter.Broker.Presenting(t, http.MethodPost, v1Issue+"/artifacts", foreignWriter.Token,
 		map[string]string{"name": noteName, "content": noteText}))
-	note := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "the private architect creates a document on the public source", upload, http.StatusCreated)).Artifact
+	note := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "the private architect creates a document on the public source", upload, http.StatusCreated)).Artifact
 	if note.ID == "" || note.ID == document.ID || note.Name != noteName || note.Kind != "doc" ||
-		note.Project != sourceProject || core.DerefForTest(note.IssueKey) != source.Issue.Key {
+		note.Project != sourceProject || documentkit.DerefForTest(note.IssueKey) != source.Issue.Key {
 		t.Fatalf("the architect's upload did not create a separate document on %s: %+v", source.Issue.Key, note)
 	}
 	for _, repeat := range []bool{false, true} {
@@ -995,7 +998,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 			map[string]string{"name": noteName, "content": noteText + "\n\nA new source-project version."})
 		request.Header.Set("Idempotency-Key", "append-public-architect-note")
 		response := apitest.WantStatus(t, "upload or replay the source-project version", source.Serve(request), http.StatusCreated)
-		got := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, response)
+		got := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, response)
 		if apitest.Replayed(response) != repeat || got.Artifact.ID != note.ID || got.Version.Number <= 1 ||
 			!slices.ContainsFunc(got.Version.Authors, func(a model.Actor) bool { return a.ID == localWriter.Token }) {
 			t.Fatalf("upload replay=%t did not return the same readable document and the source-project author's version: %+v", repeat, got)
@@ -1156,13 +1159,13 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 			}
 			checkCreator := func(t *testing.T, got model.Artifact, id string, creator model.Actor) {
 				t.Helper()
-				if got.ID != id || got.Project != sourceProject || core.DerefForTest(got.IssueKey) != source.Issue.Key {
+				if got.ID != id || got.Project != sourceProject || documentkit.DerefForTest(got.IssueKey) != source.Issue.Key {
 					t.Fatalf("got artifact %s on %s/%s, want %s on %s/%s",
-						got.ID, got.Project, core.DerefForTest(got.IssueKey), id, sourceProject, source.Issue.Key)
+						got.ID, got.Project, documentkit.DerefForTest(got.IssueKey), id, sourceProject, source.Issue.Key)
 				}
 				if !reflect.DeepEqual(got.CreatedBy, creator) {
 					t.Errorf("artifact %s created_by = %+v (project %q), want %+v (project %q)",
-						id, got.CreatedBy, core.DerefForTest(got.CreatedBy.Project), creator, core.DerefForTest(creator.Project))
+						id, got.CreatedBy, documentkit.DerefForTest(got.CreatedBy.Project), creator, documentkit.DerefForTest(creator.Project))
 				}
 			}
 			checkPlanAuthors := func(t *testing.T, path string, versions []model.Version) {
@@ -1208,7 +1211,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 					}
 					got := apitest.DecodeBody[artifactAttributionRead](t, read(t, path))
 					checkCreator(t, got.Artifact, note.ID, wantNoteCreator)
-					if version == "v2" && !strings.Contains(core.DerefForTest(got.Markdown), noteText) {
+					if version == "v2" && !strings.Contains(documentkit.DerefForTest(got.Markdown), noteText) {
 						t.Errorf("%s lost the public document text %q", path, noteText)
 					}
 					path = prefix + "/artifacts/" + document.ID
@@ -1250,7 +1253,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 			} {
 				for _, artifactPath := range []string{v1, v2} {
 					path := fmt.Sprintf("%s/versions/%d", artifactPath, version.written.Number)
-					detail := apitest.DecodeBody[core.ArtifactVersionTextForTest](t, read(t, path))
+					detail := apitest.DecodeBody[documents.ArtifactVersionTextForTest](t, read(t, path))
 					if !strings.Contains(detail.Markdown, sourceText) || !strings.Contains(detail.Markdown, version.text) {
 						t.Errorf("%s lost readable text %q or %q: %q", path, sourceText, version.text, detail.Markdown)
 					}
@@ -1356,7 +1359,7 @@ func TestOutsideTaskGrantRecoveryRequiresSourceApproval(t *testing.T) {
 	}), http.StatusOK)
 	version := apitest.ApproveAdviceDocument(t, source.Handler, source.Issue.Document)
 	held := testserver.TakeOutsideTaskForRecovery(t, source, "work")
-	requireApproval := func(view core.IssueWorkflowSnapshotForTest, want bool) {
+	requireApproval := func(view legionkit.IssueWorkflowSnapshotForTest, want bool) {
 		t.Helper()
 		basis := view.Approval
 		if !basis.Required || basis.Approved != want || len(basis.Cited) != 1 ||

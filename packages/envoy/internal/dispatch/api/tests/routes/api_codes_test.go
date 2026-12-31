@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 var v1CodeExceptions = map[string]string{
@@ -266,7 +267,7 @@ func writeUnder(t *testing.T, version core.ApiVersionForTest, write http.Handler
 	t.Helper()
 	handler := write
 	if version != 0 {
-		handler = api.WithAPIVersionForTest(version, write)
+		handler = requestkit.WithAPIVersionForTest(version, write)
 	}
 	response := httptest.NewRecorder()
 	handler(response, httptest.NewRequest(http.MethodPost, "/api/scratch", nil))

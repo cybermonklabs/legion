@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,7 +34,7 @@ func listedDefaultRepository(t *testing.T, handler http.Handler, project string)
 		t.Fatalf("project %s is not in the list: %s", project, response.Body.String())
 	}
 	_, present := apitest.DecodeBody[[]map[string]json.RawMessage](t, response)[at]["default_repo"]
-	return core.DerefForTest(projects[at].DefaultRepo), present
+	return documentkit.DerefForTest(projects[at].DefaultRepo), present
 }
 
 // A project's default repository is set, read back off the project list, written again with the

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -74,8 +75,8 @@ func TestAMessageKeepsNoProjectWhenItsSessionGetsOneLater(t *testing.T) {
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select project_key, owner from messages where body = $1`, body).Scan(&stored, &owner); err != nil {
 			t.Fatalf("read the message %q: %v", body, err)
 		}
-		if core.Deref(stored) != project || project == "" && owner == nil {
-			t.Errorf("the message %q has the project %q and the owner %q, want the project %q and an owner where it has none", body, core.Deref(stored), core.Deref(owner), project)
+		if documentkit.Deref(stored) != project || project == "" && owner == nil {
+			t.Errorf("the message %q has the project %q and the owner %q, want the project %q and an owner where it has none", body, documentkit.Deref(stored), documentkit.Deref(owner), project)
 		}
 	}
 

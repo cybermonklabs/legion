@@ -7,9 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -31,15 +33,15 @@ func RegisterSearchDegraded(registry *metrics.Registry) *metrics.Counter {
 	}
 	counter := registry.NewCounter(searchDegradedMetric, "Search answers marked degraded, by the reason the answer names and its cause")
 	for _, mark := range [][2]string{
-		{contracts.SearchDegradedEmbedderUnavailable, core.SearchCauseSlotsBusy},
-		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackEmbedFailed},
-		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackEmbedTimeout},
-		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackEmbedCancelled},
-		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackNoEmbedder},
+		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchCauseSlotsBusy},
+		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchFallbackEmbedFailed},
+		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchFallbackEmbedTimeout},
+		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchFallbackEmbedCancelled},
+		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchFallbackNoEmbedder},
 		{contracts.SearchDegradedMeaningTimeout, ""},
 		{contracts.SearchDegradedIndexesBuilding, ""},
 	} {
-		counter.Declare(core.SearchDegradedLabels(mark[0], mark[1])...)
+		counter.Declare(searchkit.SearchDegradedLabels(mark[0], mark[1])...)
 	}
 	return counter
 }
@@ -48,15 +50,15 @@ const searchRecordWriteNote = "Writes nothing itself. Each search the route serv
 
 type searchRouteRecord struct {
 	server  *core.Server
-	trace   *core.SearchTrace
+	trace   *searchkit.SearchTrace
 	writer  searchStatusWriter
 	request *http.Request
 }
 
 func (s *Server) startSearchRecord(w http.ResponseWriter, r *http.Request) *searchRouteRecord {
-	trace := core.NewSearchTrace()
+	trace := searchkit.NewSearchTrace()
 	return &searchRouteRecord{server: s.Server, trace: trace, writer: searchStatusWriter{ResponseWriter: w},
-		request: r.WithContext(core.WithSearchTrace(r.Context(), trace))}
+		request: r.WithContext(searchkit.WithSearchTrace(r.Context(), trace))}
 }
 
 func (rec *searchRouteRecord) finish() {
@@ -70,7 +72,7 @@ func (rec *searchRouteRecord) finish() {
 		status = accesslog.StatusClientClosed
 	}
 	trace.HttpStatus = &status
-	rec.server.StoreSearchRecord(rec.request.Context(), trace)
+	searchkit.Of(rec.server).StoreSearchRecord(rec.request.Context(), trace)
 }
 
 type searchStatusWriter struct {
@@ -92,4 +94,15 @@ func searchRouteOf(r *http.Request) searchorigin.Route {
 		return searchorigin.V1SearchResults
 	}
 	return searchorigin.V1Search
+}
+
+var SearchRecordStatuses = []string{searchkit.SearchOutcomeOK, searchkit.SearchOutcomeFailed, searchkit.SearchOutcomeTimedOut, searchkit.SearchOutcomeCanceled}
+
+var SearchRecordFallbackReasons = []string{
+	searchkit.SearchFallbackNoEmbedder, searchkit.SearchFallbackEmbedTimeout, searchkit.SearchFallbackEmbedCancelled, searchkit.SearchFallbackEmbedFailed, searchkit.SearchFallbackMeaningTimeout,
+}
+
+var SearchRecordDegradedCauses = []string{
+	requestkit.SearchCauseGraphMissing, requestkit.SearchCauseGraphCold, requestkit.SearchCauseReachFailed, requestkit.SearchCauseGraphHeld, requestkit.SearchCauseFilterBudget,
+	searchkit.SearchCauseSlotsBusy, searchkit.SearchFallbackEmbedTimeout, searchkit.SearchFallbackEmbedCancelled, searchkit.SearchFallbackEmbedFailed, searchkit.SearchFallbackNoEmbedder,
 }

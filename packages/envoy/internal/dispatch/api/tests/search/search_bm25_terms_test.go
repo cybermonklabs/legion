@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,7 +59,7 @@ type termsScore struct{ counts, text *float64 }
 func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe string) map[string]termsScore {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `with `+probe+`
-		select c.id, `+core.SearchBM25TermsScoreForTest("c.kind", "c.id")+`, `+core.SearchBM25TextScoreForTest(core.SearchBM25IndexForTest)+`
+		select c.id, `+searchkit.SearchBM25TermsScoreForTest("c.kind", "c.id")+`, `+searchkit.SearchBM25TextScoreForTest(searchkit.SearchBM25IndexForTest)+`
 		  from (select s.kind, s.id, s.ctid as item from search_items s where s.kind = 'comment') c`, termsQuery)
 	if err != nil {
 		t.Fatalf("score the comments: %v", err)
@@ -117,7 +118,7 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 		t.Fatalf("write a comment of %d bytes: %v", len(chunked), err)
 	}
 	long := append(slices.Clone(w.long), "chunked")
-	probe := core.SearchBM25ProbeForTest()
+	probe := searchkit.SearchBM25ProbeForTest()
 	scores := termsScores(t, ctx, w.database, probe)
 	requireTermsScoresAsText(t, "the probe of the query's tokens", scores, long)
 	for _, id := range []string{w.stale, w.missing, w.short} {
@@ -180,7 +181,7 @@ func TestNoCandidateIsScoredFromTermsWhileTheIndexHoldsAnotherConfiguration(t *t
 			}
 		}
 	}
-	probe := core.SearchBM25ProbeForTest()
+	probe := searchkit.SearchBM25ProbeForTest()
 	requireTextOnly(t, "the probe", termsScores(t, ctx, w.database, probe))
 	check := "case when (select probe_index.config from probe_indexed probe_index) = probe_config.config then search_items_bm25_fingerprint(probe_config.config) end"
 	unchecked := strings.Replace(probe, check, "search_items_bm25_fingerprint(probe_config.config)", 1)
@@ -204,37 +205,37 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	w := newTermsWorld(t, "TERMREAD")
 	ctx := context.Background()
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "releases embedding", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "releases embedding", Kinds: comments, Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	narrow := testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest)
-	loops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, core.SearchBM25NarrowForTest, parameters))
-	withTerms := map[core.SearchBM25PathForTest][]string{}
-	for _, path := range []core.SearchBM25PathForTest{core.SearchBM25NarrowForTest, core.SearchBM25WideForTest} {
+	narrow := testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest)
+	loops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, searchkit.SearchBM25NarrowForTest, parameters))
+	withTerms := map[searchkit.SearchBM25PathForTest][]string{}
+	for _, path := range []searchkit.SearchBM25PathForTest{searchkit.SearchBM25NarrowForTest, searchkit.SearchBM25WideForTest} {
 		withTerms[path] = bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, path), path, parameters))
 	}
-	if len(withTerms[core.SearchBM25NarrowForTest]) != 7 || loops != 3 {
-		t.Fatalf("the narrow read answers %v and reads %v texts, want the seven comments and three texts", withTerms[core.SearchBM25NarrowForTest], loops)
+	if len(withTerms[searchkit.SearchBM25NarrowForTest]) != 7 || loops != 3 {
+		t.Fatalf("the narrow read answers %v and reads %v texts, want the seven comments and three texts", withTerms[searchkit.SearchBM25NarrowForTest], loops)
 	}
-	noFallback := strings.Replace(narrow, ", "+core.SearchBM25TextScoreForTest(core.SearchBM25IndexForTest)+")", ")", 1)
+	noFallback := strings.Replace(narrow, ", "+searchkit.SearchBM25TextScoreForTest(searchkit.SearchBM25IndexForTest)+")", ")", 1)
 	if noFallback == narrow {
 		t.Fatal("the narrow read names no text fallback after its counts score, so the control plants nothing")
 	}
-	broken := bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, noFallback, core.SearchBM25NarrowForTest, parameters))
+	broken := bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, noFallback, searchkit.SearchBM25NarrowForTest, parameters))
 
 	if _, err := w.database.Pool.Exec(ctx, `delete from search_items_bm25_terms`); err != nil {
 		t.Fatal(err)
 	}
-	textLoops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, core.SearchBM25NarrowForTest, parameters))
+	textLoops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, searchkit.SearchBM25NarrowForTest, parameters))
 	if textLoops != 7 {
 		t.Fatalf("control: with the counts deleted the narrow read reads %v texts, want all seven", textLoops)
 	}
-	for _, path := range []core.SearchBM25PathForTest{core.SearchBM25NarrowForTest, core.SearchBM25WideForTest} {
+	for _, path := range []searchkit.SearchBM25PathForTest{searchkit.SearchBM25NarrowForTest, searchkit.SearchBM25WideForTest} {
 		fromText := bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, path), path, parameters))
 		if !slices.Equal(withTerms[path], fromText) {
 			t.Errorf("path %d answers %v with the counts and %v from every text, want the same", path, withTerms[path], fromText)
 		}
 	}
-	if slices.Equal(broken, withTerms[core.SearchBM25NarrowForTest]) {
+	if slices.Equal(broken, withTerms[searchkit.SearchBM25NarrowForTest]) {
 		t.Errorf("control: the read without its text fallback answers %v, the same order, so the order check cannot see a missing score", broken)
 	}
 }

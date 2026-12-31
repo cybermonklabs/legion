@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,7 +19,7 @@ func (s *Server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.
 		if comment.ReplyTo == nil {
 			return nil
 		}
-		root, err := s.LoadComment(ctx, tx, *comment.ReplyTo)
+		root, err := conversationkit.Of(s.Server).LoadComment(ctx, tx, *comment.ReplyTo)
 		if err != nil {
 			return err
 		}
@@ -27,15 +28,15 @@ func (s *Server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.
 		}
 		marked = root
 	} else {
-		s.RegisterCommentAnchor(ledger, comment, actor)
+		conversationkit.Of(s.Server).RegisterCommentAnchor(ledger, comment, actor)
 	}
-	replies, err := s.LoadReplyChain(ctx, tx, core.EveryReader, "reply_to", marked.ID)
+	replies, err := conversationkit.Of(s.Server).LoadReplyChain(ctx, tx, core.EveryReader, "reply_to", marked.ID)
 	if err != nil {
 		return err
 	}
 	replies = withWrittenReply(replies, comment)
 	projectionKind := ""
-	kind, kindErr := s.CommentProjectionKind(ctx, marked)
+	kind, kindErr := conversationkit.Of(s.Server).CommentProjectionKind(ctx, marked)
 	if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
 		return kindErr
 	}
@@ -43,7 +44,7 @@ func (s *Server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.
 		projectionKind = kind
 	}
 	return s.Deps.Docs.ProjectMark(ctx, marked.Anchor.ArtifactID, marked.Anchor.MarkID,
-		core.CommentMarkRecord(marked, replies, projectionKind), actor)
+		conversationkit.CommentMarkRecord(marked, replies, projectionKind), actor)
 }
 
 func withWrittenReply(replies []model.Comment, written model.Comment) []model.Comment {
@@ -57,16 +58,16 @@ func withWrittenReply(replies []model.Comment, written model.Comment) []model.Co
 }
 
 func (s *Server) commentCorrectionPayload(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, artifactName string, changes model.ReferenceChanges) (model.CommentEventPayload, *events.Logins, error) {
-	var thread core.CommentEventThread
+	var thread conversationkit.CommentEventThread
 	if comment.ReplyTo != nil {
 		thread.ThreadRootID = *comment.ReplyTo
 	}
-	payload, err := s.CommentEventPayload(ctx, tx, ledger, comment, artifactName, thread, changes)
+	payload, err := conversationkit.Of(s.Server).CommentEventPayload(ctx, tx, ledger, comment, artifactName, thread, changes)
 	if err != nil {
 		return model.CommentEventPayload{}, nil, err
 	}
 	if comment.DeletedAt != nil {
-		payload.ReplyBlock = core.DeleteEventReplyBlock(payload.ReplyBlock)
+		payload.ReplyBlock = conversationkit.DeleteEventReplyBlock(payload.ReplyBlock)
 	}
 	return payload, events.ThreadLoginsOf(core.CommentThread(*comment)), nil
 }

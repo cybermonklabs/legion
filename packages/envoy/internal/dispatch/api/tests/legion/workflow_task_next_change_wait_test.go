@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -285,7 +286,7 @@ func selectRemedyCustodyPlan(t *testing.T, f testserver.TaskSettlementFixture, d
 
 func readRemedyCustodyWorkflow(t *testing.T, f testserver.TaskSettlementFixture, caller testserver.TourCaller, plan string, defect report.TaskDefect) workflowstore.TaskWorkflow {
 	t.Helper()
-	view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original issue's workflow",
+	view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original issue's workflow",
 		f.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK))
 	if view.TaskWorkflow == nil || view.TaskWorkflow.Issue != f.Issue.Key || view.Plan == nil || view.Plan.ID != plan ||
 		!slices.ContainsFunc(view.Plan.Tasks, func(task report.PlanTask) bool { return task.ID == "x" && task.FixesDefect == defect.Receipt }) ||

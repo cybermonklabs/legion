@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "A session's conversations, which need the person scope, the one that moved last first: a root " +
 			"message targeted at the session or one of whose attempts was delivered to it, issue messages, role messages " +
 			"it held and broadcast copies among them. Issue messages are listed only when the caller may read the issue's " +
-			"project. " + core.MessageThreadText + " unread is whether the thread holds a reply the caller has not read, " +
+			"project. " + MessageThreadText + " unread is whether the thread holds a reply the caller has not read, " +
 			"and unread=true keeps only those. limit 1 to 200 (default 50) and offset. " +
 			"A session with no readable conversation answers an empty page.",
 		Handler:  (&Server{Server: s}).listAgentMessagesV2,

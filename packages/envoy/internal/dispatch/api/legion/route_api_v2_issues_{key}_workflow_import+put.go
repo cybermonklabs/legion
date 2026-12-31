@@ -14,7 +14,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -29,14 +33,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		NoCommand: "program-only:workflow-import",
-		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
-			core.RunReportConflictRefusal, core.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
+		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
+			legionkit.RunReportConflictRefusal, issues.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
 	}
 })
 
 func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[workflowstore.TaskWorkflowImport](r)
-	var dependencies core.PlanDependencies
+	var dependencies issuekit.PlanDependencies
 	var lock func(context.Context, pgx.Tx, core.IssueWriter, string) error
 	if len(input.Plan.Tasks) != 0 {
 		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project string) error {
@@ -47,7 +51,7 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 			if err != nil || imported {
 				return err
 			}
-			dependencies, err = s.LockPlanDependencies(ctx, tx, core.PlanLock{
+			dependencies, err = issuekit.Of(s.Server).LockPlanDependencies(ctx, tx, issuekit.PlanLock{
 				Caller: writer.CallerProject, Plan: workflowstore.ImportedPlan(r.PathValue("key"), input.Plan),
 			})
 			return err
@@ -55,7 +59,7 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mutateTaskGraph(w, r, false, lock, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.ProvesProjectDaemon(workflow.Project) {
-			return nil, false, core.ErrReportDaemon
+			return nil, false, legionkit.ErrReportDaemon
 		}
 		var err error
 		if input.ID, err = core.RunReportUUID("import_id", input.ID); err != nil {
@@ -99,7 +103,7 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller string, workflow *workflowstore.TaskWorkflow, dependencies core.PlanDependencies) error {
+func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller string, workflow *workflowstore.TaskWorkflow, dependencies issuekit.PlanDependencies) error {
 	written, err := workflowstore.NewestPlan(ctx, tx, workflow.Issue)
 	if err != nil || written == nil {
 		return err
@@ -112,7 +116,7 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 	for i := range candidate.Tasks {
 		candidate.Tasks[i].QualifiedNeeds = nil
 	}
-	if err := core.PreparePlanDependencies(ctx, tx, caller, workflow.Plan, &candidate); err != nil {
+	if err := issuekit.PreparePlanDependencies(ctx, tx, caller, workflow.Plan, &candidate); err != nil {
 		return err
 	}
 	var issues []string
@@ -136,7 +140,7 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 			return core.Errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
 		}
 	}
-	return core.AssertPlanDependencyGraph(ctx, tx, dependencies.Trees, &candidate)
+	return issuekit.AssertPlanDependencyGraph(ctx, tx, dependencies.Trees, &candidate)
 }
 
 func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {
@@ -226,7 +230,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 			}
 			facts.ReturnTo = nil
 		}
-		decision, serial, failed, err := apiMoveCore.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
+		decision, serial, failed, err := legionkit.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
 		if err != nil {
 			return err
 		}
@@ -313,7 +317,7 @@ func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	if !hasSource || !workflow.MatchesCurrentInputs(attempt) || !workflow.InputsCurrent(attempt) {
 		return nil
 	}
-	decision, serial, failed, err := core.TaskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
+	decision, serial, failed, err := legionkit.TaskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
 	if err != nil || decision != "pass" {
 		return err
 	}

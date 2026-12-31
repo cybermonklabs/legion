@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -223,7 +224,7 @@ func TestCreateExternalIssueIsIdempotentDuringConcurrentCreation(t *testing.T) {
 	}
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from issue_external_links where url = $1
-	`, core.ExternalURLForTest("owner/repo", "777")).Scan(&linkRows); err != nil {
+	`, issuekit.ExternalURLForTest("owner/repo", "777")).Scan(&linkRows); err != nil {
 		t.Fatalf("count external links: %v", err)
 	}
 	if issueRows != 1 || linkRows != 1 {

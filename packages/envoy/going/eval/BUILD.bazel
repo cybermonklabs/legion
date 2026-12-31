@@ -20,7 +20,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/going/chips",
-        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/asks",
         "//packages/envoy/internal/dispatch/api/documents",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/asks/rows",

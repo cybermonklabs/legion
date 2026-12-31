@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1158,7 +1159,7 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	options.Settle, options.BrowserPeers = time.Hour, true
 	rig := testserver.NewLegionStatusRigOn(t, options)
 	documents := rig.Deps.Docs.(*docs.Service)
-	parent := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+	parent := rig.Issue(t, []string{issuekit.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
 	sibling := rig.Issue(t, nil, parent, "todo")
 	child := rig.Issue(t, nil, parent, "todo")
 	grandchild := rig.Issue(t, nil, child, "todo")

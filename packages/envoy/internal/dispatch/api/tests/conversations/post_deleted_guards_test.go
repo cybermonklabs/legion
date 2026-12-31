@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -338,7 +339,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("read the deleted comment: status=%d body=%s", read.Code, read.Body.String())
 		}
-		if thread := apitest.DecodeBody[core.CommentReadForTest](t, read); len(thread.Replies) != 0 {
+		if thread := apitest.DecodeBody[conversationkit.CommentReadForTest](t, read); len(thread.Replies) != 0 {
 			t.Fatalf("the deleted comment holds %#v, want no reply: each reply was refused", thread.Replies)
 		}
 	}

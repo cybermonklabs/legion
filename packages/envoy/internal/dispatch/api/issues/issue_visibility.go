@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSummary) {
@@ -27,4 +29,8 @@ func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSumma
 			issue.PriorityFrom = nil
 		}
 	}
+}
+
+func projectIssueKeyFields(ctx context.Context, q store.Queryer, fields ...**string) {
+	issuekit.ProjectIssueKeys(ctx, q, nil, fields...)
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -558,7 +559,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	drainDeadline := start.Add(api.BodyDrainLimitForTest)
+	drainDeadline := start.Add(requestkit.BodyDrainLimitForTest)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), BodyDrainClock: clocktest.New(start)})
 	server := httptest.NewUnstartedServer(handler)
 	listener := &deadlineListener{Listener: server.Listener}

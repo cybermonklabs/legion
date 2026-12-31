@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
@@ -154,11 +155,11 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				entry := testserver.DeclaredClass(route)
 				recorder := &apitest.CutRecorder{}
 				route.Handler = recorder.Handler
-				callerRow := name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest
-				memberReadsRow := name == api.AsOfMemberReadsRowForTest || name == api.AsOfMemberReadsV2RowForTest
+				callerRow := name == access.AsOfCallerRowForTest || name == requestkit.AsOfCallerV2RowForTest
+				memberReadsRow := name == requestkit.AsOfMemberReadsRowForTest || name == requestkit.AsOfMemberReadsV2RowForTest
 				if callerRow {
 					own := api.ServerWhoamiFuncForTest(rig.Served)
-					if name == api.AsOfCallerV2RowForTest {
+					if name == requestkit.AsOfCallerV2RowForTest {
 						own = api.ServerGetMeV2FuncForTest(rig.Served)
 					}
 					route.Handler = func(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +176,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				api.ServerRouteHandlerForTest(rig.Served, route).ServeHTTP(response, request)
 
 				missingScope := ""
-				for _, scope := range api.CallerRuleScopesForTest(route.Caller) {
+				for _, scope := range requestkit.CallerRuleScopesForTest(route.Caller) {
 					if missingScope == "" && !credential.Holds(scope) {
 						missingScope = scope
 					}
@@ -204,7 +205,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
 					}
 					answered++
-				case (route.CallerIntrospection || name == api.AsOfCallerV2RowForTest || memberReadsRow) && pass.asOf != "":
+				case (route.CallerIntrospection || name == requestkit.AsOfCallerV2RowForTest || memberReadsRow) && pass.asOf != "":
 					unknownKey := apicode.QueryKeyUnknown.Name()
 					if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 						t.Errorf("%s declares no as_of, and answered %d %s with %d handler runs, want 400 %s and none",

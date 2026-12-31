@@ -19,12 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 
-func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive) {
+func drivenRows(t *testing.T, class requestkit.ReadWritesForTest) ([]string, map[string]apitest.RowDrive) {
 	t.Helper()
 	only := map[string]bool{}
 	if class == core.ReadWritesNothingForTest {

@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -252,7 +252,7 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 				}
 			}
 			if app != nil && app.PEM != "" && strings.TrimSpace(env.get(gitHubReadProfileSetting)) != "" {
-				problems.add(gitHubReadProfileSetting, "conflict", api.ErrMixedGitHubCredentials)
+				problems.add(gitHubReadProfileSetting, "conflict", github.ErrMixedGitHubCredentials)
 			}
 			return
 		}

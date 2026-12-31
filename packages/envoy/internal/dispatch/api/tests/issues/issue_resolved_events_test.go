@@ -16,10 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -527,10 +528,10 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 		read := apitest.ReadResolved(t, handler, want.Key)
 		names.RequireResolvedAs(t, "GET /api/v1/issues/{key} after both writes", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
 		event := newest[want.Key]
-		if apitest.PriorityName(event.Payload.ResolvedPriority) != apitest.PriorityName(read.ResolvedPriority) || core.DerefForTest(event.Payload.PriorityFrom) != core.DerefForTest(read.PriorityFrom) {
+		if apitest.PriorityName(event.Payload.ResolvedPriority) != apitest.PriorityName(read.ResolvedPriority) || documentkit.DerefForTest(event.Payload.PriorityFrom) != documentkit.DerefForTest(read.PriorityFrom) {
 			t.Errorf("%s's newest event, its %s, says resolved_priority %s from %s, and its read answers %s from %s: a reader that follows its events holds a priority the tree no longer gives it",
-				names.Name(want.Key), event.Kind, apitest.PriorityName(event.Payload.ResolvedPriority), names.KeyName(core.DerefForTest(event.Payload.PriorityFrom)),
-				apitest.PriorityName(read.ResolvedPriority), names.KeyName(core.DerefForTest(read.PriorityFrom)))
+				names.Name(want.Key), event.Kind, apitest.PriorityName(event.Payload.ResolvedPriority), names.KeyName(documentkit.DerefForTest(event.Payload.PriorityFrom)),
+				apitest.PriorityName(read.ResolvedPriority), names.KeyName(documentkit.DerefForTest(read.PriorityFrom)))
 		}
 	}
 }

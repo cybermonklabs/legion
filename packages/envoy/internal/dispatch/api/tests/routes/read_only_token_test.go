@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -92,14 +93,14 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 		switch {
 		case read.Writes != core.ReadWritesNothingForTest:
 			return contracts.DispatchReadOnlyToken
-		case token.Cut != "" && read.AsOf != core.AsOfAnswersForTest && name != access.AsOfCallerRowForTest && name != api.AsOfCallerV2RowForTest &&
-			name != api.AsOfMemberReadsRowForTest && name != api.AsOfMemberReadsV2RowForTest:
+		case token.Cut != "" && read.AsOf != core.AsOfAnswersForTest && name != access.AsOfCallerRowForTest && name != requestkit.AsOfCallerV2RowForTest &&
+			name != requestkit.AsOfMemberReadsRowForTest && name != requestkit.AsOfMemberReadsV2RowForTest:
 			return contracts.DispatchAsOfTokenNotServed
 		case read.RefuseReadOnly:
 			return contracts.DispatchReadOnlyToken
 		}
 	}
-	for _, scope := range api.CallerRuleScopesForTest(route.Caller) {
+	for _, scope := range requestkit.CallerRuleScopesForTest(route.Caller) {
 		if !token.Credential.Holds(scope) {
 			return apitest.ReadWalkScopeCode
 		}
@@ -130,7 +131,7 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 	}
 	probe := &core.V2RequestForTest{}
 	for _, rule := range route.Authorities {
-		if !api.HoldsForForTest(rule, probe) {
+		if !requestkit.HoldsForForTest(rule, probe) {
 			continue
 		}
 		for _, scope := range rule.Scopes {
@@ -321,7 +322,7 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 		routeChange
 	}{
 		{"a GET route stating no class", routeChange{unclassed, func(route *core.RouteDeclForTest) { route.Read = core.ReadEntryForTest{} }}},
-		{"a class that is no class", routeChange{unknown, func(route *core.RouteDeclForTest) { route.Read.Writes = api.ReadWritesForTest(99) }}},
+		{"a class that is no class", routeChange{unknown, func(route *core.RouteDeclForTest) { route.Read.Writes = requestkit.ReadWritesForTest(99) }}},
 		{"a GET that writes with no WriteNote", routeChange{unnoted, func(route *core.RouteDeclForTest) {
 			route.Read = core.ReadEntryForTest{Writes: core.ReadWritesStateForTest, AsOf: core.AsOfNoHistoryForTest}
 		}}},

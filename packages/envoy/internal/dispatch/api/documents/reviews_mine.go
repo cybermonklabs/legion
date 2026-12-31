@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -39,10 +40,10 @@ func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, response)
 }
 
-func (s *Server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (core.MyReviewsRead, error) {
+func (s *Server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (MyReviewsRead, error) {
 	filters, err := ownhistory.Parse(r)
 	if err != nil {
-		return core.MyReviewsRead{}, err
+		return MyReviewsRead{}, err
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	where := filters.Where(&args, ownhistory.Columns{
@@ -90,16 +91,16 @@ func (s *Server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
  order by review.created_at desc, e.id desc nulls last, review.id desc
  limit $2 offset $3 - (select count(*) from mine where created_at > (select newest from page))`, args...)
 	if err != nil {
-		return core.MyReviewsRead{}, err
+		return MyReviewsRead{}, err
 	}
 	return collectMyReviews(rows, limit, offset)
 }
 
-func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, error) {
+func collectMyReviews(rows pgx.Rows, limit, offset int) (MyReviewsRead, error) {
 	defer rows.Close()
-	response := core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}
+	response := MyReviewsRead{Rows: []MyReviewRead{}, Limit: limit, Offset: offset}
 	for rows.Next() {
-		var row core.MyReviewRead
+		var row MyReviewRead
 		var actor []byte
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,
@@ -124,4 +125,19 @@ func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, err
 		response.Rows = append(response.Rows, row)
 	}
 	return response, rows.Err()
+}
+
+type MyReviewRead struct {
+	documentkit.ArtifactReviewRead `dispatch:"private"`
+	Document                       model.MyReviewDocument `json:"document"`
+	Ref                            string                 `json:"ref"`
+	Project                        string                 `json:"project,omitempty"`
+	Root                           string                 `json:"root,omitempty"`
+}
+
+type MyReviewsRead struct {
+	Rows   []MyReviewRead `json:"rows"`
+	Total  int            `json:"total"`
+	Limit  int            `json:"limit"`
+	Offset int            `json:"offset"`
 }

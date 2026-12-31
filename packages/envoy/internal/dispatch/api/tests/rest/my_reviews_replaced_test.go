@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func replacedMyReviews(t *testing.T, served *api.ServerForTest, login, query string) core.MyReviewsRead {
+func replacedMyReviews(t *testing.T, served *api.ServerForTest, login, query string) documents.MyReviewsRead {
 	t.Helper()
 	r := testserver.WithAdmittedCaller(t, served, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/me/reviews"+query, nil, login))
 	caller, ok := served.ActingPerson(httptest.NewRecorder(), r)

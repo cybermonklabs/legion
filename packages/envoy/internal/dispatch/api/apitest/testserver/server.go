@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -90,7 +91,7 @@ func RunTests(m *testing.M) int {
 		return 1
 	}
 	(*api.RoutePolicyReportForTest) = apitest.RecordRoutePolicyViolation
-	(*api.HeldV2AnswersForTest) = holdV2Answers
+	(*requestkit.HeldV2AnswersForTest) = holdV2Answers
 	filled, from, err := apitest.EagerIssueListCorpora()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)

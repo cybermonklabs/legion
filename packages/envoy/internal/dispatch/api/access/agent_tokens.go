@@ -299,7 +299,7 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, core.CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
+	core.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
 }
 
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
@@ -635,4 +635,9 @@ func scanAgentToken(row rowScanner) (model.AgentToken, error) {
 		return model.AgentToken{}, fmt.Errorf("scan agent token: %w", err)
 	}
 	return token, nil
+}
+
+type CreateAgentTokenResponse struct {
+	model.AgentToken
+	Token string `json:"token"`
 }

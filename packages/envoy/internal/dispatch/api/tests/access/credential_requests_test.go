@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -227,7 +228,7 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "alice")
 			var answered map[string]any
 			_ = json.Unmarshal(response.Body.Bytes(), &answered)
-			want := map[string]any{"code": apicode.IssuerUnavailable.Name(), "error": core.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]}
+			want := map[string]any{"code": apicode.IssuerUnavailable.Name(), "error": access.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]}
 			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || !maps.Equal(answered, want) {
 				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and %v",
 					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, want)

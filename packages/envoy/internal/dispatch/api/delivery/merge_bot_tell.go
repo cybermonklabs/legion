@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,7 +37,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if left.IssueKey != "" {
-		if err := core.LockPatchOwners(ctx, tx, left.IssueKey); err != nil {
+		if err := issuekit.LockPatchOwners(ctx, tx, left.IssueKey); err != nil {
 			return false, err
 		}
 	}
@@ -64,7 +66,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 		return false, err
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
-	created, stored, err := s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
+	created, stored, err := conversationkit.Of(s).QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
 	if err != nil {
 		return false, err
 	}
@@ -84,7 +86,7 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 		return false, err
 	}
 	s.Publish(ctx, core.AppendedEvents(created)...)
-	s.StoreBodyDisplayTrees(ctx, commentID, stored)
+	conversationkit.Of(s).StoreBodyDisplayTrees(ctx, commentID, stored)
 	return true, nil
 }
 

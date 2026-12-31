@@ -470,7 +470,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 	for i, frame := range frames {
 		ids[i] = frame.Position
 	}
-	rows, err := d.server.ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
+	rows, err := Of(d.server).ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		  and e.id = any($4)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -204,7 +205,7 @@ func TestPersonalTokenAPIsMintIssueCreateOnlyWhenNamed(t *testing.T) {
 				if response.Code != http.StatusCreated {
 					t.Fatalf("%s mint %q: status %d, want %d", prefix, scopes, response.Code, http.StatusCreated)
 				}
-				minted := apitest.DecodeTokenAnswer[core.CreateAgentTokenResponseForTest](t, response)
+				minted := apitest.DecodeTokenAnswer[access.CreateAgentTokenResponseForTest](t, response)
 				if minted.Token == "" || !slices.Equal(minted.Scopes, want) {
 					t.Fatalf("mint answered token present=%t scopes=%q, want %q", minted.Token != "", minted.Scopes, want)
 				}
@@ -234,7 +235,7 @@ func TestPersonalTokenAPIsRemoveAndRestoreIssueCreate(t *testing.T) {
 			if response.Code != http.StatusCreated {
 				t.Fatalf("mint creator: status %d, want %d", response.Code, http.StatusCreated)
 			}
-			minted := apitest.DecodeTokenAnswer[core.CreateAgentTokenResponseForTest](t, response)
+			minted := apitest.DecodeTokenAnswer[access.CreateAgentTokenResponseForTest](t, response)
 			for step, scopes := range [][]string{
 				{model.ScopeIssueCreate}, {}, {model.ScopeIssueCreate},
 			} {
@@ -313,7 +314,7 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint reader: status %d, want %d", minted.Code, http.StatusCreated)
 	}
-	reader := apitest.DecodeTokenAnswer[core.CreateAgentTokenResponseForTest](t, minted).ID
+	reader := apitest.DecodeTokenAnswer[access.CreateAgentTokenResponseForTest](t, minted).ID
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		path := prefix + "/me/agent-tokens"
 		for _, attempt := range []struct {
@@ -369,8 +370,8 @@ func TestPersonalIssueCreateTokensKeepAuthorityBoundaries(t *testing.T) {
 			t.Fatalf("mint boundary tokens: creator status %d; reader status %d; want both %d",
 				creatorResponse.Code, readerResponse.Code, http.StatusCreated)
 		}
-		creator := apitest.DecodeTokenAnswer[core.CreateAgentTokenResponseForTest](t, creatorResponse).Token
-		reader := apitest.DecodeTokenAnswer[core.CreateAgentTokenResponseForTest](t, readerResponse).Token
+		creator := apitest.DecodeTokenAnswer[access.CreateAgentTokenResponseForTest](t, creatorResponse).Token
+		reader := apitest.DecodeTokenAnswer[access.CreateAgentTokenResponseForTest](t, readerResponse).Token
 		body := map[string]any{
 			"project": apitest.BrokerTestProject, "title": "Scope boundaries " + prefix, "priority": 0,
 			"actor": apitest.SessionActor(),

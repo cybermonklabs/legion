@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -182,7 +184,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	f.ReportReview(t, owed, binding, reviewer, "fail")
 	var finding string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select dedupe_id from delivery_intents where starts_with(dedupe_id, $1)`,
-		core.TaskFixFindingIntentPrefix).Scan(&finding); err != nil {
+		legionkit.TaskFixFindingIntentPrefix).Scan(&finding); err != nil {
 		t.Fatalf("read the finding that the failed review owes the active fix: %v", err)
 	}
 
@@ -212,7 +214,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 			}
 			requireRelayed(t, relay, post.ID)
 			if intent := testserver.IntentOfPost(t, f.Database, post.ID); intent.State != row.state {
-				t.Errorf("the finding for %s ended %s (%s), want %s", row.target, intent.State, core.DerefForTest(intent.LastError), row.state)
+				t.Errorf("the finding for %s ended %s (%s), want %s", row.target, intent.State, documentkit.DerefForTest(intent.LastError), row.state)
 			}
 			if asked, sends := roles.requests(), len(listened.sendsOf("For the role."))-before; len(asked) != 0 || sends != row.sends {
 				t.Errorf("the role service was asked %+v and the listener took %d sends, want no ask and %d sends",
@@ -342,7 +344,7 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 						t.Errorf("the relay made %d sends, want %d", sends, len(row.answers))
 					}
 					intent := testserver.IntentOfPost(t, rig.database, post.ID)
-					if last := core.DerefForTest(intent.LastError); last != want.failure+row.waits || (intent.State == model.IntentPending) != (want.state == model.DeliveryStatePending) {
+					if last := documentkit.DerefForTest(intent.LastError); last != want.failure+row.waits || (intent.State == model.IntentPending) != (want.state == model.DeliveryStatePending) {
 						t.Errorf("the intent is %s with the error %q, want the error %q beside an attempt that is %s", intent.State, last, want.failure+row.waits, want.state)
 					}
 				})

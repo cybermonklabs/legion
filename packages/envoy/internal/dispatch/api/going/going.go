@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,8 +42,8 @@ type GoingRequest struct {
 	EndsAt    time.Time                `json:"ends_at"`
 }
 
-func (request *GoingRequest) texts(visit core.TextVisit) {
-	core.VisitTreeText(visit, &request.WordsTree, request.Words)
+func (request *GoingRequest) texts(visit graphkit.TextVisit) {
+	graphkit.VisitTreeText(visit, &request.WordsTree, request.Words)
 }
 
 func (request *GoingRequest) shape(reader *texttrees.Reader) {
@@ -327,7 +329,7 @@ func (s *Server) RecordGoingSources(ctx context.Context, requestID string, hits 
 	for _, key := range counted {
 		kinds, ids = append(kinds, "issue"), append(ids, key)
 	}
-	return s.ExecRecord(ctx, `
+	return searchkit.Of(s.Server).ExecRecord(ctx, `
 		with sources as (
 			insert into going_request_sources (request_id, kind, item_id)
 			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)

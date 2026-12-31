@@ -13,10 +13,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 type logAnswer struct {
@@ -218,10 +218,10 @@ func TestV2LogPositions(t *testing.T) {
 			t.Fatalf("GET /api/v2: %d %s", response.Code, response.Body.String())
 		}
 		entries := map[string]core.RouteIndexV2EntryForTest{}
-		for _, entry := range apitest.DecodeBody[api.RouteIndexV2ForTest](t, response).Items {
+		for _, entry := range apitest.DecodeBody[requestkit.RouteIndexV2ForTest](t, response).Items {
 			entries[entry.Method+" "+entry.Path] = entry
 		}
-		for route, want := range map[string]api.RouteIndexPositionForTest{
+		for route, want := range map[string]requestkit.RouteIndexPositionForTest{
 			"GET /api/v2/issues/{key}/events":       {Field: "seq", Type: "integer"},
 			"GET /api/v2/artifacts/{id}/events":     {Field: "seq", Type: "integer"},
 			"GET /api/v2/events":                    {Field: "id", Type: "integer"},

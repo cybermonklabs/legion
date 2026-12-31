@@ -23,11 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -160,9 +163,9 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			return callerSend{method: http.MethodGet, target: core.LiveSocketPatternForTest + "?" + contracts.LiveSocketWebBuildParam + "=dev"}
 		})
 	})
-	add(http.MethodGet+" "+api.DocumentSocketPathForTest.Pattern(), func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+	add(http.MethodGet+" "+requestkit.DocumentSocketPathForTest.Pattern(), func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(m, func(*testing.T) callerSend {
-			return callerSend{method: http.MethodGet, target: strings.Replace(api.DocumentSocketPathForTest.Pattern(), "{room}", w.drive.Values["notes"], 1) +
+			return callerSend{method: http.MethodGet, target: strings.Replace(requestkit.DocumentSocketPathForTest.Pattern(), "{room}", w.drive.Values["notes"], 1) +
 				"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())}
 		})
 	})
@@ -185,7 +188,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		}
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		name := http.MethodPut + " " + version + core.ProjectPrivacyAckPatternForTest
+		name := http.MethodPut + " " + version + apiaccess.ProjectPrivacyAckPatternForTest
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 				made := build(t, w, m)
@@ -439,7 +442,7 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 	return func(t *testing.T) callerBuilt {
 		t.Helper()
 		send := make(t)
-		if core.KeyedMethodForTest(mount.route) && send.header.Get(contracts.IdempotencyKeyHeader) == "" {
+		if usecases.KeyedMethodForTest(mount.route) && send.header.Get(contracts.IdempotencyKeyHeader) == "" {
 			send.header = send.header.Clone()
 			if send.header == nil {
 				send.header = http.Header{}

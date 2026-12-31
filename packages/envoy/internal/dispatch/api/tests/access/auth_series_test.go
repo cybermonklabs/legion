@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -317,7 +318,7 @@ func TestAnAuthSpanInsideAnotherAddsNothingOfItsOwn(t *testing.T) {
 func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	timed := core.NewAuthTimeForTest(core.AuthTimeFieldsForTest{Seconds: api.RegisterAuthSecondsForTest(registry)})
+	timed := core.NewAuthTimeForTest(core.AuthTimeFieldsForTest{Seconds: requestkit.RegisterAuthSecondsForTest(registry)})
 	signedIn := httptest.NewRequest(http.MethodGet, apitest.WhoamiTarget, nil)
 	signedIn.AddCookie(sessionCookie(t, apitest.DocumentSocketPerson))
 	before := testserver.AuthCounts(t, registry)
@@ -424,7 +425,7 @@ func TestARequestsObservationWaitsForItsAccessWorkAndNoDetachedWork(t *testing.T
 	t.Parallel()
 	registry := metrics.New()
 	served := testserver.DirectServer(core.Deps{})
-	(*api.ServerAuthSecondsForTest(served)) = api.RegisterAuthSecondsForTest(registry)
+	(*api.ServerAuthSecondsForTest(served)) = requestkit.RegisterAuthSecondsForTest(registry)
 	testwait.Bubble(t, func(t testing.TB) {
 		var timed *core.AuthTimeForTest
 		var workers sync.WaitGroup

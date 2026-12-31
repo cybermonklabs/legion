@@ -24,16 +24,6 @@ func ApiRouteStoresNothingForTest(v *ApiRoute) bool { return v.StoresNothing }
 
 var ApiRouteTagsItsAnswersForTest = ApiRoute.TagsItsAnswers
 
-func ArtifactUploadInputContentForTest(v *artifactUploadInput) []byte { return v.content }
-
-func ArtifactUploadPreparationErrForTest(v *ArtifactUploadPreparation) error { return v.Err }
-
-type ArtifactUploadPreparationForTest = ArtifactUploadPreparation
-
-func ArtifactUploadPreparationInputForTest(v *ArtifactUploadPreparation) *artifactUploadInput {
-	return &v.Input
-}
-
 const AsOfCallerForTest = AsOfCallerForAPI
 
 const AsOfMemberReadsForTest = AsOfMemberReadsForAPI
@@ -114,11 +104,6 @@ const CallerUndeclaredForTest = CallerUndeclaredForAPI
 
 const CanonicalWriteValueHeaderForTest = canonicalWriteValueHeader
 
-type CiSupersedingRunFieldsForTest struct {
-	Id      int64
-	Outcome ciSupersession
-}
-
 func CloseCheckReadRefusalForTest(v *CloseCheckRead) error { return v.Refusal }
 
 var DeclaredSocketForTest = DeclaredSocket
@@ -166,20 +151,12 @@ const KindLogForTest = KindLogForAPI
 
 const KindStreamForTest = KindStreamForAPI
 
-var MarkCISupersessionForTest = markCISupersession
-
 const MaxEventIDsForTest = MaxEventIDs
 
 const ModuleAPIForTest = ModuleAPI
 
-const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
-
 func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
 	return &CallerKindFacts{Auth: f.Auth, code: f.Code, LateGate: f.LateGate, LateRefuses: f.LateRefuses, LateRefusesUnlisted: f.LateRefusesUnlisted, Message: f.Message, Name: f.Name, OwnSession: f.OwnSession, Refuses: f.Refuses, RefusesUnlisted: f.RefusesUnlisted, Services: f.Services}
-}
-
-func NewCiSupersedingRunForTest(f CiSupersedingRunFieldsForTest) *ciSupersedingRun {
-	return &ciSupersedingRun{Id: f.Id, outcome: f.Outcome}
 }
 
 func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptions {
@@ -194,19 +171,9 @@ func NewRouteRefForTest(f RouteRefFieldsForTest) *RouteRef {
 	return &RouteRef{Module: f.Module, Row: f.Row}
 }
 
-const NotCIResultRoleForTest = notCIResultRole
-
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
-var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
-
-var PreparedArtifactUploadForTest = preparedArtifactUpload
-
-const PriorityLevelsForTest = priorityLevels
-
 type PrioritySideForTest = PrioritySide
-
-const ProjectRepositoriesPatternForTest = projectRepositoriesPattern
 
 type ReceivingBodiesForTest = ReceivingBodies
 
@@ -221,8 +188,6 @@ func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
 func ResolvedCallerHumanForTest(v *ResolvedCaller) bool { return v.Human }
 
 var ResolvesForTest = Resolves
-
-const ReviewerHasTesterForTest = reviewerHasTester
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
 
@@ -245,9 +210,9 @@ func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { retu
 
 type RunReportRecoveryForTest = RunReportRecovery
 
-type CommentRecoveryForTest = commentRecovery
+type CommentRecoveryForTest = CommentRecovery
 
-type UploadRecoveryForTest = uploadRecovery
+type UploadRecoveryForTest = UploadRecovery
 
 type SeenDocumentKeyForTest = seenDocumentKey
 
@@ -269,21 +234,17 @@ const SuccessorRelForTest = SuccessorRel
 
 var V2AsOfForTest = v2AsOf
 
-var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
-
-var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
-
 var WholeDurationUnitsForTest = WholeDurationUnits
 
 var WriteErrorAtForTest = writeErrorAt
 
-var WriteEventCaptureFinishForTest = (*writeEventCapture).finish
+var WriteEventCaptureFinishForTest = (*WriteEventCapture).finish
 
-type WriteEventCaptureForTest = writeEventCapture
+type WriteEventCaptureForTest = WriteEventCapture
 
-func WriteEventCaptureIdsForTest(v *writeEventCapture) []int64 { return v.ids }
+func WriteEventCaptureIdsForTest(v *WriteEventCapture) []int64 { return v.ids }
 
-func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { return v.observe }
+func WriteEventCaptureObserveFuncForTest(v *WriteEventCapture) func(id int64) { return v.observe }
 
 type ActorInputForTest = ActorInput
 

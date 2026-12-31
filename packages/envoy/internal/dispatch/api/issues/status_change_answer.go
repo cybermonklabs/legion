@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -56,7 +57,7 @@ func (s *Server) projectStatusChange(ctx context.Context, named string, issue *m
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: omit unverified issues from a status change's reply", "route", core.RouteName(ctx), "error", err)
 	}
-	core.ProjectIssueKeys(ctx, s.Deps.Store.Pool, lists, fields...)
+	issuekit.ProjectIssueKeys(ctx, s.Deps.Store.Pool, lists, fields...)
 	seen := make([]core.StatusChangeEntry, 0, len(changed))
 	for i, entry := range changed {
 		if keys[i] != nil && (entry.Key == named || err == nil && !below[entry.Key]) {

@@ -175,7 +175,7 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
+	return AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
 }
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -221,25 +221,21 @@ func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 		after, through, limit, afterAt)
 }
 
-func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, plainEventRows, query, arguments...)
-}
-
 // ReadEventLog is ReadEventRows for a statement that selects EventLogSelect. The access that chose
 // the page's recorded plans also decides what their reader sees of them.
 func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, eventLogRows, query, arguments...)
+	return s.ReadEventPage(ctx, who, eventLogRows, query, arguments...)
 }
 
 type eventRows int
 
 const (
-	plainEventRows eventRows = iota
+	PlainEventRows eventRows = iota
 	scopedEventRows
 	eventLogRows
 )
 
-func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
+func (s *Server) ReadEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err

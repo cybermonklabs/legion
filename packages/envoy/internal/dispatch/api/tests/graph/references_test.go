@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -892,15 +893,15 @@ func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T)
 	target := "/api/v1/issues/" + issueKey + "/references"
 	response := apitest.TreesRequest(t, handler, target, true)
 	var answer struct {
-		Links      []core.ReferenceLinkReadForTest `json:"links"`
-		LinkedFrom []core.ReferenceLinkReadForTest `json:"linked_from"`
+		Links      []issues.ReferenceLinkReadForTest `json:"links"`
+		LinkedFrom []issues.ReferenceLinkReadForTest `json:"linked_from"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode GET %s with the header: %v", target, err)
 	}
 	for _, list := range []struct {
 		name string
-		rows []core.ReferenceLinkReadForTest
+		rows []issues.ReferenceLinkReadForTest
 		want model.ReferenceLink
 	}{{"links", answer.Links, want.link}, {"linked_from", answer.LinkedFrom, want.linkedFrom}} {
 		if len(list.rows) != 1 {
@@ -1471,18 +1472,18 @@ func TestReferencesExcerptsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	testserver.CreateProjectDocument(t, handler, "OPS", "Design notes", "# Design\n\nThe *plan* lives in dispatch://"+parent.Key+" and nowhere else.\n")
 
 	target := "/api/v1/references?" + url.Values{"to": {"dispatch://" + parent.Key}}.Encode()
-	excerpts := func(trees bool) map[string]core.GraphExcerptReadForTest {
+	excerpts := func(trees bool) map[string]graphkit.GraphExcerptReadForTest {
 		t.Helper()
 		var answer struct {
 			Edges []struct {
-				Kind    string                        `json:"kind"`
-				Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
+				Kind    string                            `json:"kind"`
+				Excerpt *graphkit.GraphExcerptReadForTest `json:"excerpt"`
 			} `json:"edges"`
 		}
 		if err := json.Unmarshal(apitest.TreesRequest(t, handler, target, trees).Body.Bytes(), &answer); err != nil {
 			t.Fatalf("decode GET %s (trees=%v): %v", target, trees, err)
 		}
-		byKind := make(map[string]core.GraphExcerptReadForTest, len(answer.Edges))
+		byKind := make(map[string]graphkit.GraphExcerptReadForTest, len(answer.Edges))
 		for _, edge := range answer.Edges {
 			if edge.Excerpt == nil {
 				t.Fatalf("GET %s (trees=%v): the %s edge carries no excerpt", target, trees, edge.Kind)

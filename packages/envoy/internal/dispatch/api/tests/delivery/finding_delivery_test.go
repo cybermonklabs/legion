@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -65,7 +67,7 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 				}
 			}))
 			t.Cleanup(listener.Close)
-			publisher := api.NewAgentPublishRecorder()
+			publisher := conversations.NewAgentPublishRecorder()
 			(*api.ServerDepsForTest(f.Served)).Envoy = dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
 			(*api.ServerDepsForTest(f.Served)).AgentPublisher = publisher
 			bound := model.IntentSendWindow
@@ -91,11 +93,11 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 			if published := publisher.Published(); len(published) != row.published {
 				t.Errorf("the queue took %+v, want %d", published, row.published)
 			}
-			delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, f.Intent.PostID, 1)
-			if err != nil || delivery.State != row.state || !strings.HasPrefix(core.DerefForTest(delivery.Error), row.failure) ||
+			delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, f.Intent.PostID, 1)
+			if err != nil || delivery.State != row.state || !strings.HasPrefix(documentkit.DerefForTest(delivery.Error), row.failure) ||
 				(row.failure == "") != (delivery.Error == nil) {
 				t.Errorf("the finding's attempt reads %s with the reason %q (%v), want %s with %q",
-					delivery.State, core.DerefForTest(delivery.Error), err, row.state, row.failure)
+					delivery.State, documentkit.DerefForTest(delivery.Error), err, row.state, row.failure)
 			}
 		})
 	}

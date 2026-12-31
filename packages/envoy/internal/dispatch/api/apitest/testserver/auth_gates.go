@@ -22,6 +22,7 @@ import (
 	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -266,7 +267,7 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			if err != nil {
 				return err
 			}
-			_, err = core.PlanBackendAskForTest(reader, r.Context(), ask)
+			_, err = going.PlanBackendAskForTest(reader, r.Context(), ask)
 			return err
 		})},
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -308,7 +309,7 @@ func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 			request.Header.Set("If-None-Match", ifNoneMatch)
 		}
 		response := httptest.NewRecorder()
-		api.WithAPIVersionForTest(core.ApiV2ForTest, func(w http.ResponseWriter, r *http.Request) {
+		requestkit.WithAPIVersionForTest(core.ApiV2ForTest, func(w http.ResponseWriter, r *http.Request) {
 			api.ServerWriteMeInboxForTest((&api.ServerForTest{Server: &core.Server{}}), w, r, body)
 		})(response, request)
 		return response

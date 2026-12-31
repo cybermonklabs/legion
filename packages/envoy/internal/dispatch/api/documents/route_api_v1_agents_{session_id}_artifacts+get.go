@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -24,5 +25,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/agents/{session_id}/artifacts"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: []core.ArtifactRead{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: []documentkit.ArtifactRead{}},
 })

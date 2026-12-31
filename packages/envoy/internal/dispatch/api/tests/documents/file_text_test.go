@@ -17,12 +17,14 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -69,7 +71,7 @@ func requireFileTextState(t *testing.T, database *store.Store, what, artifactID 
 	case row.number != number || row.state != state:
 		t.Fatalf("%s's file_text row is version %d in state %s, want version %d in state %s", what, row.number, row.state, number, state)
 	case state == "text" && (row.text == nil || *row.text != text):
-		t.Fatalf("%s's file_text row holds %d bytes of text, want the %d bytes of its file text", what, len(core.DerefForTest(row.text)), len(text))
+		t.Fatalf("%s's file_text row holds %d bytes of text, want the %d bytes of its file text", what, len(documentkit.DerefForTest(row.text)), len(text))
 	case state != "text" && row.text != nil:
 		t.Fatalf("%s's file_text row in state %s holds %d bytes of text, want none", what, state, len(*row.text))
 	}
@@ -650,12 +652,12 @@ func TestTheBacklogLaneRepairsSearchAfterEachRoll(t *testing.T) {
 	run.Release(t)
 	fake.Advance(documents.FileTextRollRetryForTest)
 	failed := run.Next(t, "the lane's wait after a failed owing")
-	if !failed.OK || failed.At.Sub(fake.Now()) != core.SearchItemsWorkerRetryForTest {
-		t.Fatalf("after a failed owing the lane waits %+v, want a retry in %v", failed, core.SearchItemsWorkerRetryForTest)
+	if !failed.OK || failed.At.Sub(fake.Now()) != searchkit.SearchItemsWorkerRetryForTest {
+		t.Fatalf("after a failed owing the lane waits %+v, want a retry in %v", failed, searchkit.SearchItemsWorkerRetryForTest)
 	}
 	execFileText(t, database, "mend the owing", `alter table file_text_search_owed_gone rename to file_text_search_owed`)
 	run.Release(t)
-	fake.Advance(core.SearchItemsWorkerRetryForTest)
+	fake.Advance(searchkit.SearchItemsWorkerRetryForTest)
 	run.Next(t, "the lane's wait after the owing was tried again")
 	if !queued(taken) {
 		t.Fatal("once the roll ended and the owing was tried again, the taken upload's item is not queued")

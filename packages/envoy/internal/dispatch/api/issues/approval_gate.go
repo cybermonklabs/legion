@@ -3,7 +3,7 @@ package issues
 import (
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -28,14 +28,14 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 	line := func(id string) displaymodel.ApprovalGateLine {
 		for index := range artifacts {
 			if artifacts[index].ID == id {
-				return displaymodel.ApprovalGateLine{ArtifactID: &artifacts[index].ID, Approval: core.ArtifactApprovalWithTree(artifacts[index].Approval)}
+				return displaymodel.ApprovalGateLine{ArtifactID: &artifacts[index].ID, Approval: documentkit.ArtifactApprovalWithTree(artifacts[index].Approval)}
 			}
 		}
 		return displaymodel.ApprovalGateLine{}
 	}
-	documents := core.ApprovalGateDocuments{Primary: line(issue.PrimaryArtifactID)}
+	documents := documentkit.ApprovalGateDocuments{Primary: line(issue.PrimaryArtifactID)}
 	if len(steps) != 0 {
 		documents.Verification = line(issue.VerificationArtifactID)
 	}
-	return core.ApprovalGate(steps, documents)
+	return documentkit.ApprovalGate(steps, documents)
 }

@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -26,7 +27,7 @@ type documentSearchStatement struct {
 	Oracle          string
 	Arguments       []any
 	oracleArguments []any
-	Present         *core.SearchParametersForTest
+	Present         *searchkit.SearchParametersForTest
 	Holds           []string
 }
 
@@ -38,13 +39,13 @@ func (s documentSearchStatement) OracleArgs() []any {
 }
 
 func DocumentSearchSeen() []any {
-	return core.AppendSearchOriginsForTest(context.Background(),
+	return searchkit.AppendSearchOriginsForTest(context.Background(),
 		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(apitest.EveryProjectViewer)}, false)
 }
 
-func RelatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked core.RelatedTermsForTest) core.RelatedMatchesForTest {
+func RelatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked searchkit.RelatedTermsForTest) searchkit.RelatedMatchesForTest {
 	t.Helper()
-	matches, err := core.RelatedMatchKeywordsForTest(context.Background(), database.Pool, project, viewer, picked)
+	matches, err := searchkit.RelatedMatchKeywordsForTest(context.Background(), database.Pool, project, viewer, picked)
 	if err != nil {
 		t.Fatalf("match %s in %q: %v", picked.TSQuery, project, err)
 	}
@@ -142,20 +143,20 @@ func SeedDocumentSearchFixture(t *testing.T, sheetMarkdown string) DocumentSearc
 func (f DocumentSearchFixture) Statements(t *testing.T) []documentSearchStatement {
 	t.Helper()
 	word := apitest.DocumentSearchWord
-	mainSearchArguments := []any{word, f.Project, core.SearchDefaultLimitForTest, apiMoveSearch.FirstTermForTest(word), core.HeadlineOptionsForTest,
-		0, contracts.SearchKindDepth, core.SearchFusionKForTest}
-	subject := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: word, Project: f.Project, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	mainSearchArguments := []any{word, f.Project, searchkit.SearchDefaultLimitForTest, apiMoveSearch.FirstTermForTest(word), searchkit.HeadlineOptionsForTest,
+		0, contracts.SearchKindDepth, searchkit.SearchFusionKForTest}
+	subject := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: word, Project: f.Project, Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 	ctx := context.Background()
-	present := core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))
+	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0))
 	searchArguments := PresentKeywordArguments(t, ctx, f.Database, subject)
-	meaningArguments := core.SearchMeaningQueryArgumentsForTest(ctx, subject, apitest.QueryVector(), f.Embedder.Identity())
+	meaningArguments := searchkit.SearchMeaningQueryArgumentsForTest(ctx, subject, apitest.QueryVector(), f.Embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments(t)
 	mainRelatedKeyword, mainRelatedMeaning := f.relatedLexemeArgumentsFor(f.Project)
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
 		{
 			Name:            "search, keywords only",
-			Statement:       core.SearchStatementsKeywordForTest(present),
+			Statement:       searchkit.SearchStatementsKeywordForTest(present),
 			Oracle:          apitest.MainSearchQuery,
 			Arguments:       searchArguments,
 			oracleArguments: mainSearchArguments,
@@ -164,7 +165,7 @@ func (f DocumentSearchFixture) Statements(t *testing.T) []documentSearchStatemen
 		},
 		{
 			Name:            "search, meaning and keywords",
-			Statement:       core.SearchStatementsMeaningScopedForTest(present),
+			Statement:       searchkit.SearchStatementsMeaningScopedForTest(present),
 			Oracle:          apitest.MainAt4975SearchQueryMeaningScoped,
 			Arguments:       PresentSearchArguments(t, ctx, f.Database, subject, meaningArguments),
 			oracleArguments: apitest.MainAt4975Arguments(meaningArguments, true),
@@ -173,7 +174,7 @@ func (f DocumentSearchFixture) Statements(t *testing.T) []documentSearchStatemen
 		},
 		{
 			Name:            "the related-item check's keyword stage",
-			Statement:       core.RelatedKeywordQueryForTest,
+			Statement:       searchkit.RelatedKeywordQueryForTest,
 			Oracle:          apitest.MainRelatedKeywordQuery,
 			Arguments:       slices.Concat(relatedKeyword, DocumentSearchSeen()),
 			oracleArguments: mainRelatedKeyword,
@@ -181,7 +182,7 @@ func (f DocumentSearchFixture) Statements(t *testing.T) []documentSearchStatemen
 		},
 		{
 			Name:            "the related-item check's meaning stage",
-			Statement:       core.RelatedMeaningScopedQueryForTest,
+			Statement:       searchkit.RelatedMeaningScopedQueryForTest,
 			Oracle:          apitest.MainAt4975RelatedMeaningScopedQuery,
 			Arguments:       slices.Concat(relatedMeaning, DocumentSearchSeen()),
 			oracleArguments: apitest.WithoutViewer(apitest.SearchArgumentsWithoutOrigins(slices.Concat(mainRelatedMeaning, DocumentSearchSeen()))),
@@ -191,30 +192,30 @@ func (f DocumentSearchFixture) Statements(t *testing.T) []documentSearchStatemen
 }
 
 func (f DocumentSearchFixture) meaningArguments() []any {
-	return []any{embed.Literal(apitest.QueryVector()), core.SearchMeaningFloorForTest, f.Embedder.Identity()}
+	return []any{embed.Literal(apitest.QueryVector()), searchkit.SearchMeaningFloorForTest, f.Embedder.Identity()}
 }
 
 func (f DocumentSearchFixture) relatedArguments(t testing.TB) (keyword, meaning []any) {
 	return f.RelatedArgumentsFor(t, f.Project)
 }
 
-func relatedFixtureTerms() core.RelatedTermsForTest {
-	return core.RelatedTermsForTest{
-		Terms:   []core.RelatedTermForTest{{Lexeme: apitest.DocumentSearchWord, IDF: 2.5}},
+func relatedFixtureTerms() searchkit.RelatedTermsForTest {
+	return searchkit.RelatedTermsForTest{
+		Terms:   []searchkit.RelatedTermForTest{{Lexeme: apitest.DocumentSearchWord, IDF: 2.5}},
 		TSQuery: "'" + apitest.DocumentSearchWord + "'",
 	}
 }
 
 func relatedSearchArgumentsFor(project string) []any {
 	word := apitest.DocumentSearchWord
-	return []any{relatedFixtureTerms().TSQuery, project, core.SuggestionSearchDepthForTest, word, core.HeadlineOptionsForTest,
-		0, contracts.SearchKindDepth, core.SearchFusionKForTest}
+	return []any{relatedFixtureTerms().TSQuery, project, searchkit.SuggestionSearchDepthForTest, word, searchkit.HeadlineOptionsForTest,
+		0, contracts.SearchKindDepth, searchkit.SearchFusionKForTest}
 }
 
 func (f DocumentSearchFixture) RelatedArgumentsFor(t testing.TB, project string) (keyword, meaning []any) {
 	t.Helper()
 	search := relatedSearchArgumentsFor(project)
-	matches := core.RelatedMatchesArgumentsForTest(RelatedMatchesOver(t, f.Database, project, apitest.EveryProjectViewer, relatedFixtureTerms()))
+	matches := searchkit.RelatedMatchesArgumentsForTest(RelatedMatchesOver(t, f.Database, project, apitest.EveryProjectViewer, relatedFixtureTerms()))
 	return slices.Concat(search, matches), slices.Concat(search, f.meaningArguments(), matches)
 }
 

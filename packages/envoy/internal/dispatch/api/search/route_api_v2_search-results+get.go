@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -23,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"(newSearchTrace, searchResultsV2), and its took_ms is the time that read's search took " +
 				"(runKeywordSearch, runMeaningSearch).",
 		},
-		List: core.ListBoundsForAPI{Default: core.SearchDefaultLimit, Max: searchMaxLimit},
+		List: core.ListBoundsForAPI{Default: searchkit.SearchDefaultLimit, Max: searchMaxLimit},
 		Refusals: core.ListRefusals(core.QueryProjectMalformedRefusal, numberProjectMalformedRefusal, core.IssueStatusInvalidRefusal,
 			searchAuthorInvalidRefusal, core.ValuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal,
 			apicode.Refusal{Condition: apicode.SearchResultsQueryInvalid, Code: apicode.InvalidQuery}),

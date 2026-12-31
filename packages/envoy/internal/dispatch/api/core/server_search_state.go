@@ -20,7 +20,7 @@ type ServerSearchState struct {
 	HedgeFailing           atomic.Bool                       `json:"-" dispatch:"private"`
 	BeforeSearchAskStates  func(ctx context.Context) error   `json:"-" dispatch:"private"`
 	SearchScanned          func(displaymodel.SearchResponse) `json:"-" dispatch:"private"`
-	MeaningSlots           meaningSlots                      `json:"-" dispatch:"private"`
+	MeaningSlots           MeaningSlots                      `json:"-" dispatch:"private"`
 	MeaningSlotsOnce       sync.Once                         `json:"-" dispatch:"private"`
 	SuggestionTimeout      time.Duration                     `json:"-" dispatch:"private"`
 	BeforeCrossProjectRead func(ctx context.Context) error   `json:"-" dispatch:"private"`

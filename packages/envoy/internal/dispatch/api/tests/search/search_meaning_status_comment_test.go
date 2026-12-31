@@ -10,7 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -53,7 +54,7 @@ func TestATotalCountsOnlyTheCommentsItsReaderCanPageTo(t *testing.T) {
 	testserver.WindowOwedOwners(t, rig.Deps)
 	apitest.ProcessAllPending(t, rig.Database, embedder)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
-	read, err := core.ServerSearchReadForTest(rig.Served.Server, t.Context(), rig.Database.Pool)
+	read, err := searchkit.ServerSearchReadForTest(rig.Served.Server, t.Context(), rig.Database.Pool)
 	if err != nil {
 		t.Fatalf("read how the server searches: %v", err)
 	}

@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiMoveGraph "github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,7 +84,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 						contract.Hold(t, route, response)
 						frames = apitest.DecodeBody[apiMoveGraph.ReferencesV2ForTest](t, response).Node.Frames
 					} else {
-						frames = apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node.Frames
+						frames = apitest.DecodeBody[apiMoveGraph.GraphReferencesReadForTest](t, response).Node.Frames
 					}
 					if last := len(frames) - 1; trees && last >= 0 {
 						ending := frames[last]

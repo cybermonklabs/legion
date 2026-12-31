@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -35,12 +35,12 @@ func TestARequestReadsTheCIReconcileHistoryFromTablesClosedToIt(t *testing.T) {
 	if err := requests.QueryRow(ctx, `select (select count(*) from ci_reconcile_passes) + (select count(*) from server_processes)`).Scan(&visible); err != nil || visible != 0 {
 		t.Fatalf("a request reads %d passes and processes itself: %v, want none", visible, err)
 	}
-	want := []core.PassRecord{{ID: running, State: "running"}, {ID: abandoned, State: "ended_without_completing"}, {ID: ended, State: "complete"}}
-	for name, read := range map[string]func(context.Context) ([]core.PassRecord, error){
-		"the last day": func(ctx context.Context) ([]core.PassRecord, error) {
+	want := []delivery.PassRecord{{ID: running, State: "running"}, {ID: abandoned, State: "ended_without_completing"}, {ID: ended, State: "complete"}}
+	for name, read := range map[string]func(context.Context) ([]delivery.PassRecord, error){
+		"the last day": func(ctx context.Context) ([]delivery.PassRecord, error) {
 			return delivery.RecentCIPassesForTest(ctx, requests, time.Hour)
 		},
-		"a given window": func(ctx context.Context) ([]core.PassRecord, error) {
+		"a given window": func(ctx context.Context) ([]delivery.PassRecord, error) {
 			return delivery.CiPassesWithinForTest(ctx, requests, time.Hour, nil, nil)
 		},
 	} {

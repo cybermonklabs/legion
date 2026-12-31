@@ -3,7 +3,9 @@
 package documents
 
 import (
+	"context"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -56,3 +58,26 @@ type WritePauseStateForTest = writePauseState
 var WrittenIDsInForTest = writtenIDsIn
 
 var WrittenIDsNamesForTest = (*writtenIDs).names
+
+// What the tests of documents alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const AgentOwnsFilesOnlyForTest = agentOwnsFilesOnly
+
+type OutsideSchemaTextForTest = OutsideSchemaText
+
+func PremortemFirstSliceForTest(v *Premortem) string { return v.FirstSlice }
+
+func PremortemRiskNumberForTest(v *PremortemRiskForAPI) int { return v.Number }
+
+func PremortemVerdictForTest(v *Premortem) string { return v.Verdict }
+
+func PremortemWorldClassForTest(v *Premortem) string { return v.WorldClass }
+
+var ServerNextArtifactSlugForTest = func(s *core.Server, ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string) (string, error) {
+	return Of(s).nextArtifactSlug(ctx, q, target, name)
+}
+
+const UnguardedFileReplacementMessageForTest = unguardedFileReplacementMessage
+
+var VersionAnswerTypeForTest = versionAnswerType

@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -87,7 +88,7 @@ func (r SettleRig) Risk(t *testing.T, name string, as apitest.Sender, lens strin
 
 func StoredNodeOf(t *testing.T, database *store.Store, address string) graphstore.Node {
 	t.Helper()
-	kind, id, ok := core.DecodeNodeAddressForTest(address)
+	kind, id, ok := graphkit.DecodeNodeAddressForTest(address)
 	if !ok {
 		t.Fatalf("decode the node address %s", address)
 	}

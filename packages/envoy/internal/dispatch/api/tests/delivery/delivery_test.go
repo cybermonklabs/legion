@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -409,8 +410,8 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 		if !reflect.DeepEqual(got.IssueTitle, want.title) || !reflect.DeepEqual(got.Priority, want.priority) ||
 			!reflect.DeepEqual(got.PriorityFrom, want.from) || !reflect.DeepEqual(got.Components, want.components) {
 			t.Errorf("%s: issue_title=%v priority=%v priority_from=%v components=%v, want %v %v %v %v", id,
-				core.DerefForTest(got.IssueTitle), core.DerefForTest(got.Priority), core.DerefForTest(got.PriorityFrom), got.Components,
-				core.DerefForTest(want.title), core.DerefForTest(want.priority), core.DerefForTest(want.from), want.components)
+				documentkit.DerefForTest(got.IssueTitle), documentkit.DerefForTest(got.Priority), documentkit.DerefForTest(got.PriorityFrom), got.Components,
+				documentkit.DerefForTest(want.title), documentkit.DerefForTest(want.priority), documentkit.DerefForTest(want.from), want.components)
 		}
 	}
 	wantComponents := map[string]delivery.DeliveryComponentView{

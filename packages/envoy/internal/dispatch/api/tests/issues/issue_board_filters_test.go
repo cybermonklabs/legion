@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
@@ -28,7 +29,7 @@ func TestIssueListQAcceptsBoardFilters(t *testing.T) {
 					continue
 				}
 				request := httptest.NewRequest(http.MethodGet, "/api/v2/issues?q=queue&open_asks=true&unread=true&claim=takeable&roots=true&limit=50", nil)
-				if _, err := api.DecodeV2RequestForTest(request, route); err != nil {
+				if _, err := usecases.DecodeV2RequestForTest(request, route); err != nil {
 					t.Fatalf("decode Board's filtered page: %v", err)
 				}
 				return

@@ -33,10 +33,10 @@ func (d *Decider) Reachable(ctx context.Context) bool {
 }
 
 func (d *Decider) Decide(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage) (agentloop.DecideResult, error) {
-	return d.decide(ctx, questions, state, nil)
+	return d.DecideForAPI(ctx, questions, state, nil)
 }
 
-func (d *Decider) decide(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage, authorize func(context.Context) error) (agentloop.DecideResult, error) {
+func (d *Decider) DecideForAPI(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage, authorize func(context.Context) error) (agentloop.DecideResult, error) {
 	model := d.ModelForAPI
 	read := model.Endpoint.Token
 	var unread, unauthorized error

@@ -24,29 +24,6 @@ import (
 
 const keptRefusalText = "this request was refused when it was first sent: send it under a new Idempotency-Key to read why"
 
-func ProjectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) ([]byte, error) {
-	if !ViewerHidesRows(ctx) {
-		return reply, nil
-	}
-	links := func(reply []byte, hides func(string) bool) ([]byte, error) {
-		sight := keptIssueSight{hides: hides}
-		reply, err := replaceMember(reply, "blocked_by", sight.keys)
-		if err != nil {
-			return nil, err
-		}
-		return replaceMember(reply, "needs", sight.keys)
-	}
-	var keys []string
-	if _, err := links(reply, func(key string) bool { keys = append(keys, key); return false }); err != nil {
-		return nil, err
-	}
-	hidden, err := HiddenIssueKeys(ctx, q, keys)
-	if err != nil || len(hidden) == 0 {
-		return reply, err
-	}
-	return links(reply, func(key string) bool { return hidden[key] })
-}
-
 func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
 	body, err := withoutKeptIssueEligibility(ctx, body)
 	if err != nil {
@@ -64,10 +41,10 @@ func withoutKeptIssueEligibility(ctx context.Context, body []byte) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	if kept, err = replaceMember(kept, "issue", withoutIssueEligibility); err != nil {
+	if kept, err = ReplaceMember(kept, "issue", withoutIssueEligibility); err != nil {
 		return nil, err
 	}
-	return replaceMember(kept, "changed", withoutChangedIssuesEligibility)
+	return ReplaceMember(kept, "changed", withoutChangedIssuesEligibility)
 }
 
 func withoutChangedIssuesEligibility(changed []byte) ([]byte, error) {
@@ -77,7 +54,7 @@ func withoutChangedIssuesEligibility(changed []byte) ([]byte, error) {
 	}
 	modified := false
 	for index, entry := range entries {
-		kept, err := replaceMember(entry, "issue", withoutIssueEligibility)
+		kept, err := ReplaceMember(entry, "issue", withoutIssueEligibility)
 		if err != nil {
 			return nil, err
 		}
@@ -125,7 +102,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 	var keys []string
 	records := func(key string) bool { keys = append(keys, key); return false }
 	looksBelow := refused
-	if _, err := (keptIssueSight{hides: records, leavesOut: func(key string) bool {
+	if _, err := (KeptIssueSight{Hides: records, leavesOut: func(key string) bool {
 		looksBelow = true
 		return records(key)
 	}, kept: kept}).project(body, refused); err != nil {
@@ -145,13 +122,13 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 		return body, nil
 	}
 	hides := func(key string) bool { return err != nil || hidden[key] || refused && below[key] }
-	return keptIssueSight{hides: hides, leavesOut: func(key string) bool {
+	return KeptIssueSight{Hides: hides, leavesOut: func(key string) bool {
 		return key != named && (hides(key) || below[key])
 	}, kept: kept}.project(body, refused)
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
-	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+blockedByMember+"|"+needsMember+")", ".*") + ")$")
+	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+BlockedByMember+"|"+needsMember+")", ".*") + ")$")
 
 func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte, kept apirefusal.Form) ([]byte, error) {
 	details, err := readKeptRefusalDetails(body, kept)
@@ -190,57 +167,57 @@ func refusesOverIssues(shape RouteShape, status int) bool {
 	return slices.ContainsFunc(shape.Refusals, listsIssues) || slices.ContainsFunc(shape.Also, listsIssues)
 }
 
-type keptIssueSight struct {
-	hides, leavesOut func(key string) bool
+type KeptIssueSight struct {
+	Hides, leavesOut func(key string) bool `json:"-" dispatch:"private"`
 	kept             apirefusal.Form
 }
 
-func (sight keptIssueSight) project(body []byte, refused bool) ([]byte, error) {
+func (sight KeptIssueSight) project(body []byte, refused bool) ([]byte, error) {
 	var err error
 	if refused {
 		body, err = sight.refusal(body)
 	} else if body, err = sight.issue(body); err == nil {
-		body, err = replaceMember(body, "issue", sight.issue)
+		body, err = ReplaceMember(body, "issue", sight.issue)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return replaceMember(body, "changed", sight.changes)
+	return ReplaceMember(body, "changed", sight.changes)
 }
 
-func (sight keptIssueSight) issue(issue []byte) ([]byte, error) {
-	issue, err := replaceMember(issue, "parent", sight.key)
+func (sight KeptIssueSight) issue(issue []byte) ([]byte, error) {
+	issue, err := ReplaceMember(issue, "parent", sight.key)
 	if err != nil {
 		return nil, err
 	}
-	if issue, err = replaceMember(issue, "priority_from", sight.key); err != nil {
+	if issue, err = ReplaceMember(issue, "priority_from", sight.key); err != nil {
 		return nil, err
 	}
-	return replaceMember(issue, "unmet_blockers", sight.keys)
+	return ReplaceMember(issue, "unmet_blockers", sight.Keys)
 }
 
-func (sight keptIssueSight) key(value []byte) ([]byte, error) {
+func (sight KeptIssueSight) key(value []byte) ([]byte, error) {
 	var key string
-	if json.Unmarshal(value, &key) != nil || key == "" || !sight.hides(key) {
+	if json.Unmarshal(value, &key) != nil || key == "" || !sight.Hides(key) {
 		return value, nil
 	}
 	return []byte("null"), nil
 }
 
-func (sight keptIssueSight) keys(value []byte) ([]byte, error) {
+func (sight KeptIssueSight) Keys(value []byte) ([]byte, error) {
 	var keys []string
 	if json.Unmarshal(value, &keys) != nil {
 		return value, nil
 	}
 	held := len(keys)
-	keys = slices.DeleteFunc(keys, sight.hides)
+	keys = slices.DeleteFunc(keys, sight.Hides)
 	if len(keys) == held {
 		return value, nil
 	}
 	return json.Marshal(keys)
 }
 
-func (sight keptIssueSight) changes(value []byte) ([]byte, error) {
+func (sight KeptIssueSight) changes(value []byte) ([]byte, error) {
 	var entries []json.RawMessage
 	if json.Unmarshal(value, &entries) != nil || entries == nil {
 		return value, nil
@@ -254,11 +231,11 @@ func (sight keptIssueSight) changes(value []byte) ([]byte, error) {
 		if sight.leavesOut(change.Key) {
 			continue
 		}
-		projected, err := replaceMember(entry, "parent", sight.key)
+		projected, err := ReplaceMember(entry, "parent", sight.key)
 		if err != nil {
 			return nil, err
 		}
-		if projected, err = replaceMember(projected, "issue", sight.issue); err != nil {
+		if projected, err = ReplaceMember(projected, "issue", sight.issue); err != nil {
 			return nil, err
 		}
 		seen = append(seen, projected)
@@ -266,34 +243,34 @@ func (sight keptIssueSight) changes(value []byte) ([]byte, error) {
 	return slices.Concat([]byte("["), bytes.Join(seen, []byte(",")), []byte("]")), nil
 }
 
-func (sight keptIssueSight) refusal(body []byte) ([]byte, error) {
+func (sight KeptIssueSight) refusal(body []byte) ([]byte, error) {
 	details, err := readKeptRefusalDetails(body, sight.kept)
 	if err != nil {
 		return nil, err
 	}
 	if details.code == apicode.PossibleDuplicate.Name() || details.saysOneNamedIssueIsNotFound() ||
-		!slices.ContainsFunc(details.named, sight.hides) {
+		!slices.ContainsFunc(details.named, sight.Hides) {
 		return body, nil
 	}
 	if !details.listsIssues() {
 		return withoutReason(body, sight.kept)
 	}
-	issues, reason, err := details.project(sight.hides)
+	issues, reason, err := details.project(sight.Hides)
 	if err != nil {
 		return nil, err
 	}
 	if issues != nil {
-		if body, err = replaceMember(body, "issues", func([]byte) ([]byte, error) { return issues, nil }); err != nil {
+		if body, err = ReplaceMember(body, "issues", func([]byte) ([]byte, error) { return issues, nil }); err != nil {
 			return nil, err
 		}
 	}
-	if body, err = replaceMember(body, "error", func([]byte) ([]byte, error) { return reason, nil }); err != nil {
+	if body, err = ReplaceMember(body, "error", func([]byte) ([]byte, error) { return reason, nil }); err != nil {
 		return nil, err
 	}
 	return apirefusal.RestatedProblem(body)
 }
 
-func replaceMember(object []byte, name string, rewrite func(member []byte) ([]byte, error)) ([]byte, error) {
+func ReplaceMember(object []byte, name string, rewrite func(member []byte) ([]byte, error)) ([]byte, error) {
 	start, end, found := TopLevelMember(object, name)
 	if !found {
 		return object, nil
@@ -347,7 +324,7 @@ type keptRefusalDetails struct {
 
 func (details keptRefusalDetails) saysOneNamedIssueIsNotFound() bool {
 	return len(details.named) == 1 && slices.ContainsFunc(
-		[]string{parentNotFoundText, foldTargetNotFoundText, advancesIssueNotFoundText},
+		[]string{ParentNotFoundText, foldTargetNotFoundText, AdvancesIssueNotFoundText},
 		func(text string) bool { return details.reason == fmt.Sprintf(text, details.named[0]) })
 }
 
@@ -380,7 +357,7 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 	return details, nil
 }
 
-var issueKeyInText = regexp.MustCompile(text.IssueKeyShape)
+var IssueKeyInText = regexp.MustCompile(text.IssueKeyShape)
 
 func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 	var keys []string
@@ -398,7 +375,7 @@ func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 		}
 		depth := decoder.StackDepth()
 		if within, read := decoder.StackIndex(depth); within != '{' || read%2 == 0 {
-			keys = append(keys, issueKeyInText.FindAllString(token.String(), -1)...)
+			keys = append(keys, IssueKeyInText.FindAllString(token.String(), -1)...)
 		} else if depth == 1 && slices.Contains(leftOut, token.String()) {
 			if err := decoder.SkipValue(); err != nil {
 				return nil, err

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -224,7 +225,7 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 			}
 			if update := apitest.LatestProjectUpdate(t, database, project); update.DefaultRepo == nil || *update.DefaultRepo != "acme/widgets" {
 				t.Errorf("%s's project.updated event carries default_repo %q, want acme/widgets, which the row held when it committed",
-					write.name, core.DerefForTest(update.DefaultRepo))
+					write.name, documentkit.DerefForTest(update.DefaultRepo))
 			}
 		})
 	}

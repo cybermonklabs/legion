@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -21,18 +20,18 @@ const recentCIPassesStatement = `
 	where p.started_at > now() - make_interval(secs => $2)
 	order by p.started_at desc, p.id desc`
 
-func recentCIPasses(ctx context.Context, pool *store.Pool, liveWindow time.Duration) ([]core.PassRecord, error) {
-	held, err := duty.LeaseHeld(ctx, pool, core.CiReconcileLease)
+func recentCIPasses(ctx context.Context, pool *store.Pool, liveWindow time.Duration) ([]PassRecord, error) {
+	held, err := duty.LeaseHeld(ctx, pool, CiReconcileLease)
 	if err != nil {
 		return nil, err
 	}
 	newest := true
-	return readCIPasses(ctx, pool, func(rows pgx.Rows) (core.PassRecord, error) {
-		pass, live, err := core.ScanCIPass(rows)
-		pass.State = core.CiPassStateOf(pass, live && held && newest)
+	return readCIPasses(ctx, pool, func(rows pgx.Rows) (PassRecord, error) {
+		pass, live, err := ScanCIPass(rows)
+		pass.State = CiPassStateOf(pass, live && held && newest)
 		newest = false
 		return pass, err
-	}, recentCIPassesStatement, liveWindow.Seconds(), core.CiPassWindow.Seconds())
+	}, recentCIPassesStatement, liveWindow.Seconds(), CiPassWindow.Seconds())
 }
 
 const ciPassesWithinStatement = `
@@ -46,21 +45,21 @@ const ciPassesWithinStatement = `
 	  and ($3::timestamptz is null or p.started_at < $3)
 	order by p.started_at desc, p.id desc`
 
-func ciPassesWithin(ctx context.Context, pool *store.Pool, liveWindow time.Duration, from, to *time.Time) ([]core.PassRecord, error) {
-	held, err := duty.LeaseHeld(ctx, pool, core.CiReconcileLease)
+func ciPassesWithin(ctx context.Context, pool *store.Pool, liveWindow time.Duration, from, to *time.Time) ([]PassRecord, error) {
+	held, err := duty.LeaseHeld(ctx, pool, CiReconcileLease)
 	if err != nil {
 		return nil, err
 	}
-	return readCIPasses(ctx, pool, func(rows pgx.Rows) (core.PassRecord, error) {
+	return readCIPasses(ctx, pool, func(rows pgx.Rows) (PassRecord, error) {
 		var newest bool
-		pass, live, err := core.ScanCIPass(rows, &newest)
-		pass.State = core.CiPassStateOf(pass, live && held && newest)
+		pass, live, err := ScanCIPass(rows, &newest)
+		pass.State = CiPassStateOf(pass, live && held && newest)
 		return pass, err
-	}, ciPassesWithinStatement, liveWindow.Seconds(), from, to, core.CiPassWindow.Seconds())
+	}, ciPassesWithinStatement, liveWindow.Seconds(), from, to, CiPassWindow.Seconds())
 }
 
-func readCIPasses(ctx context.Context, pool *store.Pool, scan func(pgx.Rows) (core.PassRecord, error), statement string, arguments ...any) ([]core.PassRecord, error) {
-	passes := []core.PassRecord{}
+func readCIPasses(ctx context.Context, pool *store.Pool, scan func(pgx.Rows) (PassRecord, error), statement string, arguments ...any) ([]PassRecord, error) {
+	passes := []PassRecord{}
 	err := store.AsOwnerIn(ctx, pool, store.OwnerReadsCIReconcilePasses, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, statement, arguments...)
 		if err != nil {
@@ -83,4 +82,58 @@ func readCIPasses(ctx context.Context, pool *store.Pool, scan func(pgx.Rows) (co
 		return nil, err
 	}
 	return passes, nil
+}
+
+const (
+	CiPassWindow     = 24 * time.Hour
+	CiReconcileLease = "ci-reconcile"
+)
+
+type ciPassState string
+
+const (
+	ciPassRunning   ciPassState = "running"
+	ciPassAbandoned ciPassState = "ended_without_completing"
+)
+
+type PassRecord struct {
+	ID        int64       `json:"id"`
+	Instance  string      `json:"instance"`
+	StartedAt time.Time   `json:"started_at"`
+	EndedAt   *time.Time  `json:"ended_at"`
+	State     ciPassState `json:"state"`
+	Counts    *passCounts `json:"counts"`
+}
+
+type passCounts struct {
+	RESTRequests int `json:"rest_requests"`
+	Records      int `json:"records"`
+	Heads        int `json:"heads"`
+	HeadsKnown   int `json:"heads_known"`
+}
+
+func CiPassStateOf(pass PassRecord, running bool) ciPassState {
+	switch {
+	case pass.EndedAt != nil:
+		return pass.State
+	case running:
+		return ciPassRunning
+	default:
+		return ciPassAbandoned
+	}
+}
+
+func ScanCIPass(row pgx.Row, more ...any) (pass PassRecord, live bool, err error) {
+	var outcome *string
+	var counts passCounts
+	columns := append([]any{&pass.ID, &pass.Instance, &pass.StartedAt, &pass.EndedAt, &outcome,
+		&counts.RESTRequests, &counts.Records, &counts.Heads, &counts.HeadsKnown, &live}, more...)
+	if err := row.Scan(columns...); err != nil {
+		return PassRecord{}, false, fmt.Errorf("read the CI reconcile passes: %w", err)
+	}
+	if outcome != nil {
+		pass.State = ciPassState(*outcome)
+		pass.Counts = &counts
+	}
+	return pass, live, nil
 }

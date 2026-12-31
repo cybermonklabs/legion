@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -82,7 +83,7 @@ func TestPlanDocumentSocketRechecksCustodyBeforeStoring(t *testing.T) {
 	notes := testserver.UploadIssueDocument(t, rig.Handler, rig.Issue.Key, "notes.md", "Separate notes.")
 	sockets := &apitest.ServedSockets{Finished: make(map[string]chan struct{})}
 	mux := http.NewServeMux()
-	api.DocumentSocketPathForTest.Handle(mux, sockets.Serve(api.ServerDocumentSocketHandlerForTest(rig.Served, testserver.RoutedDocuments(t, rig.Served)).ServeHTTP))
+	requestkit.DocumentSocketPathForTest.Handle(mux, sockets.Serve(api.ServerDocumentSocketHandlerForTest(rig.Served, testserver.RoutedDocuments(t, rig.Served)).ServeHTTP))
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)
 	open := func(t *testing.T, room string) *apitest.SyncedPeer {

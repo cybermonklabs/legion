@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -56,7 +57,7 @@ func TestTheLiveSocketsMountSignalsItsUpgradesResolution(t *testing.T) {
 		}
 		return open[0], true
 	})
-	resolved, carried := core.LiveSocketCtxForTest(socket).Value(api.LiveUpgradeResolvedKeyForTest{}).(chan struct{})
+	resolved, carried := core.LiveSocketCtxForTest(socket).Value(requestkit.LiveUpgradeResolvedKeyForTest{}).(chan struct{})
 	if !carried || !apitest.Ended(resolved) {
 		t.Fatalf("the live socket mounted at %q opened with its upgrade's resolution never signalled (signal carried: %t): its checks never start", mounts[0], carried)
 	}

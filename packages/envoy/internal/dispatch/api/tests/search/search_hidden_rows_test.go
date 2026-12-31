@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -224,7 +226,7 @@ func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Sto
 	apitest.CreateIssueMessage(t, handler, relay, map[string]any{"body": hiddenRowsRelayMessage}, "alice")
 	apitest.CreateInteractionIssue(t, handler, "PRIV", hiddenRowsPrivateTitle, "")
 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
-	apitest.NewDuplicateVocabulary(t, handler, "LIKE", (core.DuplicateNudgeScoreForTest+core.DuplicateRefuseScoreForTest)/2)
+	apitest.NewDuplicateVocabulary(t, handler, "LIKE", (graphkit.DuplicateNudgeScoreForTest+graphkit.DuplicateRefuseScoreForTest)/2)
 
 	testserver.SeedMember(t, database, deps, hiddenRowsReader, "full", "")
 	testserver.SeedMember(t, database, deps, hiddenRowsScopedReader, "full", "PRIV")
@@ -628,7 +630,7 @@ func (w *hiddenTwinWorld) viewer(t *testing.T, login string) model.Viewer {
 
 func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, who model.Actor, drop bool) hiddenTwinAnswer {
 	t.Helper()
-	picked, err := api.ServerPickRelatedTermsForTest(w.served, t.Context(), w.database.Pool, "HOME", text, title, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}), who, w.viewer(t, login), drop)
+	picked, err := api.ServerPickRelatedTermsForTest(w.served, t.Context(), w.database.Pool, "HOME", text, title, *searchkit.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}), who, w.viewer(t, login), drop)
 	if err != nil {
 		t.Fatalf("%s: pick the terms of %q as %s: %v", w.side, title, login, err)
 	}
@@ -642,7 +644,7 @@ func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, w
 
 func (w *hiddenTwinWorld) gateAnswer(t *testing.T, login, title, spec string) hiddenTwinAnswer {
 	t.Helper()
-	gate := core.ServerDuplicateGateForTest(w.served.Server, core.WithHeldViewerForTest(t.Context(), w.viewer(t, login)), model.Actor{Kind: "user", ID: login}, "HOME", title, spec, nil)
+	gate := graphkit.ServerDuplicateGateForTest(w.served.Server, core.WithHeldViewerForTest(t.Context(), w.viewer(t, login)), model.Actor{Kind: "user", ID: login}, "HOME", title, spec, nil)
 	var answer hiddenTwinAnswer
 	candidates := make([]string, len(gate.Candidates))
 	for index, candidate := range gate.Candidates {
@@ -650,11 +652,11 @@ func (w *hiddenTwinWorld) gateAnswer(t *testing.T, login, title, spec string) hi
 		candidates[index] = fmt.Sprintf("%s %.9f", candidate.Key, candidate.Score)
 	}
 	var refused []string
-	for _, refusal := range core.DuplicateGateResultRefusalsForTest(gate) {
+	for _, refusal := range graphkit.DuplicateGateResultRefusalsForTest(gate) {
 		refused = append(refused, refusal.Key)
 	}
 	nudged := ""
-	if nudge := core.DuplicateGateResultNudgeForTest(gate); nudge != nil {
+	if nudge := graphkit.DuplicateGateResultNudgeForTest(gate); nudge != nil {
 		nudged = nudge.Key
 	}
 	answer.exact = fmt.Sprintf("not_made=%q refused=%v nudged=%q candidates=%v", gate.NotMade, refused, nudged, candidates)
@@ -700,7 +702,7 @@ func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hi
 	for _, hit := range found.Hits {
 		answer.named = append(answer.named, hit.Kind+" "+hit.ID)
 	}
-	if len(found.Hits) < core.SearchDefaultLimitForTest {
+	if len(found.Hits) < searchkit.SearchDefaultLimitForTest {
 		answer.set = slices.Sorted(slices.Values(answer.named))
 	}
 	return answer
@@ -798,11 +800,11 @@ func hiddenRowsTermsAndGateReads(login string) []hiddenRowsRead {
 	return []hiddenRowsRead{
 		{name: login + "'s related-item check's terms", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
-				return w.termsAnswer(t, login, hiddenRowsCheckTitle, hiddenRowsCheckTitle+"\n"+hiddenRowsCheckText, model.Actor{}, core.DropUnheldTermsForTest)
+				return w.termsAnswer(t, login, hiddenRowsCheckTitle, hiddenRowsCheckTitle+"\n"+hiddenRowsCheckText, model.Actor{}, searchkit.DropUnheldTermsForTest)
 			}},
 		{name: login + "'s near-copy gate's terms", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
-				return w.termsAnswer(t, login, hiddenRowsLetInTitle, core.DuplicateGateTextForTest(hiddenRowsLetInTitle, hiddenRowsLetInSpec), creator, core.PriceUnheldTermsForTest)
+				return w.termsAnswer(t, login, hiddenRowsLetInTitle, graphkit.DuplicateGateTextForTest(hiddenRowsLetInTitle, hiddenRowsLetInSpec), creator, searchkit.PriceUnheldTermsForTest)
 			}},
 		{name: login + "'s near-copy gate, the create no readable row copies", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
@@ -1250,7 +1252,7 @@ func searchReadPath(t *testing.T, database *store.Store, served *api.ServerForTe
 	}
 	path, reads := hiddenRowsNoRead, 0
 	for _, step := range steps {
-		if step.Name == core.SearchStepBM25ReadForTest {
+		if step.Name == searchkit.SearchStepBM25ReadForTest {
 			path, reads = step.Path, reads+1
 		}
 	}

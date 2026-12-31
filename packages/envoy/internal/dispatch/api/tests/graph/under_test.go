@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -271,7 +273,7 @@ func TestACommentUnderACommentOrAnAskIsTheReplyItWouldBeToday(t *testing.T) {
 			}
 			if !samePointer(was.ReplyTo, is.ReplyTo) || !samePointer(was.Answers, is.Answers) || !samePointer(was.AskID, is.AskID) {
 				t.Errorf("under %s made reply_to %v answers %v ask_id %v, want the reply's %v %v %v",
-					target.name, core.Deref(is.ReplyTo), core.Deref(is.Answers), core.Deref(is.AskID), core.Deref(was.ReplyTo), core.Deref(was.Answers), core.Deref(was.AskID))
+					target.name, documentkit.Deref(is.ReplyTo), documentkit.Deref(is.Answers), documentkit.Deref(is.AskID), documentkit.Deref(was.ReplyTo), documentkit.Deref(was.Answers), documentkit.Deref(was.AskID))
 			}
 			if placed := currentPartOf(t, f.database, "comment", is.ID); len(placed) != 0 {
 				t.Errorf("a reply stands by its reply fields, yet holds part_of %v", placed)
@@ -663,7 +665,7 @@ func TestUnderTakesANodeOfAListedKindThatNamesItsIssue(t *testing.T) {
 	f := newUnderFixture(t)
 	ctx := context.Background()
 	const kind = "testnode"
-	kinds := append(slices.Clone(core.UnderNodeKindsForTest), kind)
+	kinds := append(slices.Clone(conversationkit.UnderNodeKindsForTest), kind)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seed := func(project, visibility, state string, parties []string, ofIssue ...bool) string {
 		t.Helper()
@@ -679,11 +681,11 @@ func TestUnderTakesANodeOfAListedKindThatNamesItsIssue(t *testing.T) {
 		{"kept for its parties", seed("CORE", "project", "live", []string{"person:alice"}, true)},
 		{"of another project", seed("VAULT", "project", "live", nil, true)},
 	} {
-		if place, err := core.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+refused.id, kinds); err != nil || place != nil {
+		if place, err := conversationkit.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+refused.id, kinds); err != nil || place != nil {
 			t.Errorf("a %s node %s resolves to %+v (%v), want nothing", kind, refused.name, place, err)
 		}
 	}
-	place, err := core.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, kinds)
+	place, err := conversationkit.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, kinds)
 	if err != nil || place == nil || place.FieldsForTest() != [3]string{kind, held, "dispatch://" + kind + "/" + held} {
 		t.Fatalf("a live %s node of the issue resolves to %+v (%v), want it", kind, place, err)
 	}
@@ -691,7 +693,7 @@ func TestUnderTakesANodeOfAListedKindThatNamesItsIssue(t *testing.T) {
 		tuples[0].Kind != graphstore.TuplePartOf || tuples[0].ToKind != kind || tuples[0].ToID != held || !tuples[0].Asserted {
 		t.Errorf("the place states %+v, want one asserted part_of to the %s node", tuples, kind)
 	}
-	if place, err := core.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, core.UnderNodeKindsForTest); err != nil || place != nil {
+	if place, err := conversationkit.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, conversationkit.UnderNodeKindsForTest); err != nil || place != nil {
 		t.Errorf("the kinds the routes pass take a %s node, which they do not list: %+v (%v)", kind, place, err)
 	}
 }
@@ -749,7 +751,7 @@ func TestAnAskAndACommentUnderARejectedRequirementOrCheckKeepTheirPlaceThroughIt
 			}
 			written := apitest.DecodeBody[writtenUnder](t, response)
 			if written.Under == nil || *written.Under != node.Address {
-				t.Errorf("%s answers under %v, want %s", name, core.Deref(written.Under), node.Address)
+				t.Errorf("%s answers under %v, want %s", name, documentkit.Deref(written.Under), node.Address)
 			}
 			reasons = append(reasons, reason{name: name, kind: write.kind, id: written.ID, under: node.Address})
 		}
@@ -863,7 +865,7 @@ func TestAnAskAndACommentStandUnderARequirementOrCheckThatIsAcceptedProposedOrRe
 			}
 			written := apitest.DecodeBody[writtenUnder](t, response)
 			if written.Under == nil || *written.Under != node.node.Address {
-				t.Errorf("a %s under %s answers under %v, want %s", kind, node.name, core.Deref(written.Under), node.node.Address)
+				t.Errorf("a %s under %s answers under %v, want %s", kind, node.name, documentkit.Deref(written.Under), node.node.Address)
 			}
 			if placed := currentPartOf(t, rig.database, kind, written.ID); !slices.Equal(placed, []placedUnder{addressedNode(node.node.Address)}) {
 				t.Errorf("a %s under %s stands by part_of under %v, want %s", kind, node.name, placed, node.node.Address)

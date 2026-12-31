@@ -22,7 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -386,10 +390,10 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		})},
 		{What: "a person's pointer to a check from a node no issue holds", Gate: "issues.findWrittenNode", Status: http.StatusNotFound,
 			Send: asPerson(http.MethodPost, issue+apitest.NodePath("comment/"+uuid.NewString(), "pointers"), map[string]any{
-				"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": refs.BlockRef("dispatch://"+own.Issue+"/artifact/verification-md", "k1"),
+				"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": refs.BlockRef("dispatch://"+own.Issue+"/artifact/verification-md", "k1"),
 			})},
 		{What: "a definition of an ask's words", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
-			_, err := api.ServerDefineSubjectForTest(rig.Served, ctx, core.DefineInputForTest{AskID: own.Ask}, person, []string{"way"})
+			_, err := api.ServerDefineSubjectForTest(rig.Served, ctx, graphkit.DefineInputForTest{AskID: own.Ask}, person, []string{"way"})
 			return err
 		})},
 		{What: "a spec form's finding in another document", Gate: "core.specFormHeldFrom", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
@@ -437,7 +441,7 @@ func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.
 	issue := "/api/v1/issues/" + f.Issue
 	created := f.Send(t, http.MethodPost, issue+"/artifacts", map[string]string{"name": "draft.md", "content": "# Draft"}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create a readable draft", created, http.StatusCreated)
-	document := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, created).Artifact.ID
+	document := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID
 	send := func(method, path string, body any) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder { return f.Send(t, method, path, body, apitest.AccessRestricted) }
 	}
@@ -447,7 +451,7 @@ func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.
 		}
 	}
 	timed := api.NewServerForTest(core.ServerFieldsForTest{Deps: f.Deps})
-	(*api.ServerAuthSecondsForTest(timed)) = api.RegisterAuthSecondsForTest(metrics.New())
+	(*api.ServerAuthSecondsForTest(timed)) = requestkit.RegisterAuthSecondsForTest(metrics.New())
 	limited := model.Viewer{Person: apitest.AccessRestricted, Restricted: true, Sees: []string{apitest.NamedPersonProject}}
 	asked := httptest.NewRequest(http.MethodPost, "/", nil)
 	asked = asked.WithContext(core.WithHeldViewerForTest(asked.Context(), limited))

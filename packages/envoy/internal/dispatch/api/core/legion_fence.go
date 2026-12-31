@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -29,24 +28,19 @@ func DaemonSessionProject(actor model.Actor) (string, bool) {
 	return strings.CutPrefix(actor.ID, LegionDaemonSessionPrefix)
 }
 
-type fencedWriteKey struct{}
+type FencedWriteKey struct{}
 
-type fencedWrite struct {
-	project string
-	epoch   int64
-}
-
-// WithFencedWrite marks ctx as a write that the fence of project let through at epoch.
-func WithFencedWrite(ctx context.Context, project string, epoch int64) context.Context {
-	return context.WithValue(ctx, fencedWriteKey{}, fencedWrite{project: project, epoch: epoch})
+type FencedWrite struct {
+	Project string `json:"-" dispatch:"private"`
+	Epoch   int64  `json:"-" dispatch:"private"`
 }
 
 func staleAtOwnEpoch(r *http.Request, stale *legion.StaleEpochError) bool {
 	if r == nil {
 		return false
 	}
-	own, ok := r.Context().Value(fencedWriteKey{}).(fencedWrite)
-	return ok && own.project == stale.Project && own.epoch == stale.Epoch
+	own, ok := r.Context().Value(FencedWriteKey{}).(FencedWrite)
+	return ok && own.Project == stale.Project && own.Epoch == stale.Epoch
 }
 
 func refusesFenceRaiser(_ *Server, r *http.Request, actor model.Actor, _ bool) bool {

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -20,5 +21,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:   core.SuccessorIs(http.MethodDelete, "/artifacts/{id}/subscribers/{session_id}"),
 	WriteClass:  core.ScopeProjectForAPI,
 	ID:          &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Shape:       core.RouteShape{Status: http.StatusAccepted, Response: core.UnsubscribeAnswer{}, Request: core.ActorInput{}, OptionalRequest: true},
+	Shape:       core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.UnsubscribeAnswer{}, Request: core.ActorInput{}, OptionalRequest: true},
 })

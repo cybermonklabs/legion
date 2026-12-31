@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -23,7 +25,7 @@ import (
 )
 
 func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor); !ok {
+	if _, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor); !ok {
 		return
 	}
 	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
@@ -133,13 +135,13 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	var goneNode graphstore.Uncaused
 	if fits {
 		if !held {
-			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, core.Deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
+			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, documentkit.Deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
 			if err := graphstore.Write(ctx, tx, []graphstore.Node{made}, nil); err != nil {
 				s.WriteHandlerError(w, r, fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err))
 				return
 			}
 		}
-		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, core.Deref(artifact.SessionID), actor, removedAt)
+		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, documentkit.Deref(artifact.SessionID), actor, removedAt)
 		gone.State = graphstore.StateGone
 		retractions := make([]graphstore.Tuple, len(marks))
 		for index, mark := range marks {

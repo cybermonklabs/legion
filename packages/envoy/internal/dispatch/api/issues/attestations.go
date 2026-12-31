@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -55,7 +56,7 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 		Issue: r.PathValue("key"), Generation: generation, Task: r.PathValue("task"), Attester: r.PathValue("attester"),
 		TaskBlockID: input.TaskBlockID, AttesterBlockID: input.AttesterBlockID,
 		Place: place, Step: *input.Step, Entry: *input.Entry, Attempt: *input.Attempt,
-		SourceHead: *input.SourceHead, ReadHead: *input.ReadHead, Verdict: *input.Verdict, Report: core.Deref(input.Report),
+		SourceHead: *input.SourceHead, ReadHead: *input.ReadHead, Verdict: *input.Verdict, Report: documentkit.Deref(input.Report),
 	}, nil
 }
 

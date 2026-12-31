@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -117,7 +118,7 @@ func (n IssueNames) RequireResolvedEvents(t *testing.T, handler http.Handler, da
 	for _, key := range slices.Sorted(maps.Keys(gained)) {
 		for _, event := range gained[key] {
 			t.Errorf("%s gained an issue.updated naming only %v (resolved_priority %s from %s), want none: the write moved neither field of it",
-				n.Name(key), event.Payload.Changed, apitest.PriorityName(event.Payload.ResolvedPriority), n.KeyName(core.DerefForTest(event.Payload.PriorityFrom)))
+				n.Name(key), event.Payload.Changed, apitest.PriorityName(event.Payload.ResolvedPriority), n.KeyName(documentkit.DerefForTest(event.Payload.PriorityFrom)))
 		}
 	}
 	for _, want := range written {

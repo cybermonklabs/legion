@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -396,7 +397,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	t.Run("two sessions of one role, one working its step and one not, are both current", func(t *testing.T) {
 		t.Parallel()
 		key := apitest.CreateInteractionIssue(t, handler, "ACME", "Two sessions of one role", "spec").Key
-		stored := testserver.PublishRoleHolderSessionSet(t, handler, key, []core.IssueRoleHolderSetEntryForTest{
+		stored := testserver.PublishRoleHolderSessionSet(t, handler, key, []legionkit.IssueRoleHolderSetEntryForTest{
 			{Role: "implementer", Session: "ses-implementer", Claim: testserver.ClaimTokenOf(key, "implementer"), WorksStep: true},
 			{Role: "implementer", Session: "ses-implementer-2", Claim: testserver.ClaimTokenOf(key, "implementer-2")},
 		})

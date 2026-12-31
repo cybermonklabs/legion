@@ -11,7 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -64,8 +66,8 @@ func TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 	for _, target := range []string{"/api/v1/people/alice/nodes", "/api/v2/nodes?person=alice"} {
 		var page struct {
-			Rows  []core.PersonNodeForTest `json:"rows"`
-			Items []core.PersonNodeForTest `json:"items"`
+			Rows  []graph.PersonNodeForTest `json:"rows"`
+			Items []graph.PersonNodeForTest `json:"items"`
 		}
 		if err := json.Unmarshal(apitest.TreesRequest(t, rig.Handler, target, true).Body.Bytes(), &page); err != nil {
 			t.Fatalf("decode GET %s: %v", target, err)
@@ -172,7 +174,7 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 				&apitest.FootnotedReference{Label: "k1", Follows: "A proposed paragraph reads the note"}, "A proposed paragraph reads the note", " too.")
 			continue
 		}
-		apitest.RequireTreeOf(t, what, json.RawMessage(held.Excerpt.TextTree), held.Excerpt.Text, core.GraphTextModeForTest(held.Node))
+		apitest.RequireTreeOf(t, what, json.RawMessage(held.Excerpt.TextTree), held.Excerpt.Text, graphkit.GraphTextModeForTest(held.Node))
 	}
 	if slices.Sort(answered); !slices.Equal(answered, slices.Sorted(slices.Values(proposed))) {
 		t.Errorf("GET %s answers the proposed nodes %v, want %v", target, answered, proposed)

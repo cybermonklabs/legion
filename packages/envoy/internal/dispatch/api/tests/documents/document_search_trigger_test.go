@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -198,11 +199,11 @@ func TestTheRowsTheTriggersKeepAnswerWhatMainsStatementDoes(t *testing.T) {
 		t.Fatalf("analyze the database: %v", err)
 	}
 
-	weighted := core.SearchQOpenerForTest(9, false) + core.SearchQueryBodyForTest(testserver.SearchKeywordLegsSQL, core.SearchFusedSQLForTest, "", core.SearchSeenParamForTest)
+	weighted := searchkit.SearchQOpenerForTest(9, false) + searchkit.SearchQueryBodyForTest(testserver.SearchKeywordLegsSQL, searchkit.SearchFusedSQLForTest, "", searchkit.SearchSeenParamForTest)
 	for _, word := range []string{"zebra", "plateau", "quagga"} {
 		t.Run(word, func(t *testing.T) {
-			subject := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: word, Project: "KEEP", Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-			arguments := core.SearchQueryArgumentsForTest(ctx, subject)
+			subject := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: word, Project: "KEEP", Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+			arguments := searchkit.SearchQueryArgumentsForTest(ctx, subject)
 			want := apitest.ReadStatementAnswer(t, ctx, database, apitest.MainSearchQuery, arguments[:8], nil).Rows
 			got := apitest.ReadStatementAnswer(t, ctx, database, weighted, arguments, nil).Uncapped
 			if !slices.Equal(got, want) {

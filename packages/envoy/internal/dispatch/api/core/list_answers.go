@@ -21,16 +21,12 @@ import (
 
 const listAnswerEntryBytes = 256
 
-const (
-	commentListRoute = http.MethodGet + " /api/v1/issues/{key}/comments"
-)
-
 type ListAnswerKey struct {
 	route string
 	owner string
 	Etag  string `json:"-" dispatch:"private"`
 	Sight string `json:"-" dispatch:"private"`
-	gzip  bool
+	Gzip  bool   `json:"-" dispatch:"private"`
 }
 
 type ListAnswerBytes []byte
@@ -48,7 +44,7 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 	if !held {
 		return false
 	}
-	writeListAnswerBytes(w, key.gzip, kept)
+	writeListAnswerBytes(w, key.Gzip, kept)
 	c.writes.Add(1)
 	return true
 }
@@ -85,7 +81,7 @@ func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBy
 
 func (s *Server) WriteListAnswer(w http.ResponseWriter, key ListAnswerKey, encoded ListAnswerBytes, ownerHeld bool) {
 	body, gzipped := encoded, false
-	if key.gzip && len(encoded) >= CompressibleMinimum {
+	if key.Gzip && len(encoded) >= CompressibleMinimum {
 		compressed, err := gzipListAnswer(encoded)
 		if err != nil {
 			slog.Warn("dispatch: compress list answer failed", "route", key.route, "error", err)
@@ -93,11 +89,11 @@ func (s *Server) WriteListAnswer(w http.ResponseWriter, key ListAnswerKey, encod
 			body, gzipped = compressed, true
 		}
 	}
-	s.writeKeptListAnswer(w, key, body, gzipped, ownerHeld)
+	s.WriteKeptListAnswer(w, key, body, gzipped, ownerHeld)
 }
 
-func (s *Server) writeKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, body ListAnswerBytes, gzipped, ownerHeld bool) {
-	if ownerHeld && gzipped == key.gzip {
+func (s *Server) WriteKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, body ListAnswerBytes, gzipped, ownerHeld bool) {
+	if ownerHeld && gzipped == key.Gzip {
 		s.ListAnswers.keep(key, body)
 	}
 	writeListAnswerBytes(w, gzipped, body)
@@ -140,12 +136,12 @@ func ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey 
 		route: route,
 		owner: owner,
 		Etag:  etag,
-		Sight: listAnswerSight(r.Context()),
-		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
+		Sight: ListAnswerSight(r.Context()),
+		Gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
 }
 
-func listAnswerSight(ctx context.Context) string {
+func ListAnswerSight(ctx context.Context) string {
 	viewer, held := ViewerFrom(ctx)
 	switch {
 	case !held:

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -64,7 +65,7 @@ func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target s
 
 func sweepSuggestionOutcomes(t *testing.T, srv *api.ServerForTest) error {
 	t.Helper()
-	_, err := api.SweepSuggestionOutcomePagesForTest(t.Context(), api.ServerDepsForTest(srv).Store.Pool, testserver.SafeHorizon(t, srv), api.SuggestionOutcomePageForTest, 0)
+	_, err := apiasks.SweepSuggestionOutcomePagesForTest(t.Context(), api.ServerDepsForTest(srv).Store.Pool, testserver.SafeHorizon(t, srv), apiasks.SuggestionOutcomePageForTest, 0)
 	return err
 }
 
@@ -117,7 +118,7 @@ func (s *sweepStatements) readThrough() int64 {
 
 func (s idleSweep) runWokenPass(t *testing.T, what string) apitest.SweepWait {
 	t.Helper()
-	return apitest.MoveToArmedPass(t, what, s.waits, s.clock, api.SuggestionScheduleMinGapForTest(&api.SuggestionOutcomeScheduleForTest), int(s.counter.pages.Load()))
+	return apitest.MoveToArmedPass(t, what, s.waits, s.clock, apiasks.SuggestionScheduleMinGapForTest(&apiasks.SuggestionOutcomeScheduleForTest), int(s.counter.pages.Load()))
 }
 
 func startIdleSweep(t *testing.T, project string, settle time.Duration) idleSweep {
@@ -143,15 +144,15 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	srv := testserver.DirectServer(deps)
 	counter := &sweepStatements{}
 	counted := storetest.Traced(t, database.Pool, counter, nil)
-	schedule := api.SuggestionOutcomeScheduleForTest
-	(*api.SuggestionScheduleClockForTest(&schedule)), (*api.SuggestionScheduleSettleForTest(&schedule)) = api.ServerClockForTest(srv), settle
+	schedule := apiasks.SuggestionOutcomeScheduleForTest
+	(*apiasks.SuggestionScheduleClockForTest(&schedule)), (*apiasks.SuggestionScheduleSettleForTest(&schedule)) = api.ServerClockForTest(srv), settle
 	waits := testserver.RecordSweepWaits(&schedule, func() int { return int(counter.pages.Load()) })
 	sweep := idleSweep{
 		handler: handler, database: database, server: srv, target: target, source: source,
 		counter: counter, clock: fake, waits: waits,
 	}
 	apitest.RunSweep(t, func(ctx context.Context) {
-		api.RunSuggestionOutcomeSweepForTest(ctx, counted, api.ServerHorizonForTest(srv), wake, schedule)
+		apiasks.RunSuggestionOutcomeSweepForTest(ctx, counted, api.ServerHorizonForTest(srv), wake, schedule)
 	})
 	apitest.SweepWaitAfterPage(t, "the boot pass", waits, 1).RequireRest(t, fake)
 	if outcomeCursor(t, database) == nil {
@@ -178,7 +179,7 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 
 func TestAnEventByTheActorOnTheSuggestedIssueWakesTheSweepAndMarksActedOn(t *testing.T) {
 	t.Parallel()
-	settle := (*api.SuggestionScheduleSettleForTest(&api.SuggestionOutcomeScheduleForTest))
+	settle := (*apiasks.SuggestionScheduleSettleForTest(&apiasks.SuggestionOutcomeScheduleForTest))
 	sweep := startIdleSweep(t, "OWAKE", settle)
 	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
 
@@ -204,7 +205,7 @@ func TestWritesMomentsApartAreJudgedTogetherAsActedOn(t *testing.T) {
 	if through := sweep.counter.readThrough(); through < comment {
 		t.Fatalf("the sweep committed a page through %d; want at least %d, the source comment's id", through, comment)
 	}
-	if earliest := sweep.clock.Now().Add(api.SuggestionScheduleMinGapForTest(&api.SuggestionOutcomeScheduleForTest)); !wait.Armed || !wait.At.After(earliest) || wait.At.After(sweep.clock.Now().Add(settle)) {
+	if earliest := sweep.clock.Now().Add(apiasks.SuggestionScheduleMinGapForTest(&apiasks.SuggestionOutcomeScheduleForTest)); !wait.Armed || !wait.At.After(earliest) || wait.At.After(sweep.clock.Now().Add(settle)) {
 		t.Fatalf("the young pass next waits at %+v; want a settle timer after %v and within %v of the fake's moment", wait, earliest, settle)
 	}
 	if row := readSuggestionOutcome(t, sweep.server, sweep.source, sweep.target); row.Outcome != "ignored" {
@@ -271,7 +272,7 @@ func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 	postOutcomeMessage(t, handler, source, "alice", "Looking into this here first.")
 
 	safe := testserver.SafeHorizon(t, srv)
-	if _, _, err := asks.JudgeSuggestions(ctx, pass, safe, api.SuggestionOutcomePageForTest, settle); err != nil {
+	if _, _, err := asks.JudgeSuggestions(ctx, pass, safe, apiasks.SuggestionOutcomePageForTest, settle); err != nil {
 		t.Fatalf("judge a page while the suggestion is young: %v", err)
 	}
 	if err := pass.Commit(ctx); err != nil {
@@ -289,7 +290,7 @@ func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
 	ageSuggestionLog(t, database, settle)
-	if _, err := api.SweepSuggestionOutcomePagesForTest(ctx, database.Pool, testserver.SafeHorizon(t, srv), api.SuggestionOutcomePageForTest, settle); err != nil {
+	if _, err := apiasks.SweepSuggestionOutcomePagesForTest(ctx, database.Pool, testserver.SafeHorizon(t, srv), apiasks.SuggestionOutcomePageForTest, settle); err != nil {
 		t.Fatalf("sweep once the suggestion is settle old: %v", err)
 	}
 	if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != "acted_on" {
@@ -377,7 +378,7 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 
 	const page = 2
 	safe := testserver.SafeHorizon(t, srv)
-	full, _, err := api.JudgeSuggestionPageInTransactionForTest(ctx, database.Pool, safe, page, 0)
+	full, _, err := apiasks.JudgeSuggestionPageInTransactionForTest(ctx, database.Pool, safe, page, 0)
 	if err != nil {
 		t.Fatalf("one page: %v", err)
 	}
@@ -387,7 +388,7 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != "ignored" {
 		t.Fatalf("outcome = %+v after the first page; want ignored, its event two pages on", row)
 	}
-	if _, err := api.SweepSuggestionOutcomePagesForTest(ctx, database.Pool, safe, page, 0); err != nil {
+	if _, err := apiasks.SweepSuggestionOutcomePagesForTest(ctx, database.Pool, safe, page, 0); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != "acted_on" {
@@ -496,7 +497,7 @@ func measureTouchedPass(t *testing.T, pool *store.Pool, safe int64, source, targ
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	before := counter.Count()
-	if _, _, err := asks.JudgeSuggestions(ctx, tx, safe, api.SuggestionOutcomePageForTest, 0); err != nil {
+	if _, _, err := asks.JudgeSuggestions(ctx, tx, safe, apiasks.SuggestionOutcomePageForTest, 0); err != nil {
 		t.Fatalf("judge the page: %v", err)
 	}
 	cost := touchedPassCost{statements: counter.Count() - before}
@@ -588,9 +589,9 @@ func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 
 	fake := clocktest.New(apitest.FakeClockEpoch)
 	schedule := testserver.SweepRunnerSchedule
-	(*api.SuggestionScheduleClockForTest(&schedule)) = fake
+	(*apiasks.SuggestionScheduleClockForTest(&schedule)) = fake
 	low, _, commitLow := apitest.AppendOutOfOrder(t, database, deps.Events, target, other)
-	next, err := api.SuggestionOutcomePassForTest(ctx, database.Pool, api.ServerHorizonForTest(srv), schedule)
+	next, err := apiasks.SuggestionOutcomePassForTest(ctx, database.Pool, api.ServerHorizonForTest(srv), schedule)
 	if err != nil {
 		t.Fatalf("the pass run while the lower id is still open: %v", err)
 	}
@@ -603,7 +604,7 @@ func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 	if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != "ignored" {
 		t.Fatalf("outcome = %+v while the event that resolves the suggestion could still commit; want ignored", row)
 	}
-	if want := fake.Now().Add(api.SuggestionScheduleMinGapForTest(&schedule)); !next.Equal(want) {
+	if want := fake.Now().Add(apiasks.SuggestionScheduleMinGapForTest(&schedule)); !next.Equal(want) {
 		t.Fatalf("the pass held above the horizon asked to run again at %v; want %v, one gap after the fake's moment", next, want)
 	}
 
@@ -611,7 +612,7 @@ func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 	if safe := testserver.SafeHorizon(t, srv); safe < low {
 		t.Fatalf("the safe horizon is %d once event %d has committed; want it at or above that id", safe, low)
 	}
-	if _, err := api.SuggestionOutcomePassForTest(ctx, database.Pool, api.ServerHorizonForTest(srv), schedule); err != nil {
+	if _, err := apiasks.SuggestionOutcomePassForTest(ctx, database.Pool, api.ServerHorizonForTest(srv), schedule); err != nil {
 		t.Fatalf("the pass run once the lower id has committed: %v", err)
 	}
 	if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != "acted_on" || row.Detail != "the suggested issue was updated directly" {
@@ -624,7 +625,7 @@ func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 		t.Fatalf("cursor = %d after the pass that read event %d; want it at or above that id", *cursor, low)
 	}
 	judged := suggestionOutcomeAt(t, srv, source, target)
-	if _, err := api.SuggestionOutcomePassForTest(ctx, database.Pool, api.ServerHorizonForTest(srv), schedule); err != nil {
+	if _, err := apiasks.SuggestionOutcomePassForTest(ctx, database.Pool, api.ServerHorizonForTest(srv), schedule); err != nil {
 		t.Fatalf("the pass after the suggestion was judged: %v", err)
 	}
 	if again := suggestionOutcomeAt(t, srv, source, target); judged == nil || again == nil || !again.Equal(*judged) {
@@ -644,8 +645,8 @@ func TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent(t *testing.T) {
 	}
 
 	newest := apitest.LastEventID(t, database)
-	schedule := api.SuggestionOutcomeScheduleForTest
-	if _, err := api.SuggestionOutcomePassForTest(t.Context(), database.Pool, api.ServerHorizonForTest(srv), schedule); err != nil {
+	schedule := apiasks.SuggestionOutcomeScheduleForTest
+	if _, err := apiasks.SuggestionOutcomePassForTest(t.Context(), database.Pool, api.ServerHorizonForTest(srv), schedule); err != nil {
 		t.Fatalf("the first pass of a just-started process: %v", err)
 	}
 	switch cursor := outcomeCursor(t, database); {

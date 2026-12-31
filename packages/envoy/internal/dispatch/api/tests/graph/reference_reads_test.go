@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -160,7 +162,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 		apitest.DecodeBody[core.ErrorBodyForTest](t, none).Code != "INVALID_QUERY" {
 		t.Errorf("a read of no record answered status=%d body=%s, want 400 INVALID_QUERY", none.Code, none.Body.String())
 	}
-	past := make([]string, core.ReferenceTargetsMaxForTest+1)
+	past := make([]string, graphkit.ReferenceTargetsMaxForTest+1)
 	for index := range past {
 		past[index] = summary
 	}
@@ -226,10 +228,10 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: graphkit.ReferenceTargetsMaxForTest, Max: graphkit.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
-		decoded, err := api.DecodeV2RequestForTest(r, route)
+		decoded, err := usecases.DecodeV2RequestForTest(r, route)
 		if err != nil {
 			t.Errorf("decode the read of several records: %v", err)
 			return
@@ -366,10 +368,10 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		})
 		(*api.ServerReferenceReadsForTest(s)) = mux
 		row := testserver.MadeUpRow()
-		row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+		row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: graphkit.ReferenceTargetsMaxForTest, Max: graphkit.ReferenceTargetsMaxForTest}
 		route := testserver.MadeUpV2Route(row)
 		handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
-			decoded, err := api.DecodeV2RequestForTest(r, route)
+			decoded, err := usecases.DecodeV2RequestForTest(r, route)
 			if err != nil {
 				t.Errorf("decode the read of several records: %v", err)
 				return
@@ -463,11 +465,11 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: graphkit.ReferenceTargetsMaxForTest, Max: graphkit.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-of-the-reads")
-		decoded, err := api.DecodeV2RequestForTest(r, route)
+		decoded, err := usecases.DecodeV2RequestForTest(r, route)
 		if err != nil {
 			t.Errorf("decode the read of several records: %v", err)
 			return

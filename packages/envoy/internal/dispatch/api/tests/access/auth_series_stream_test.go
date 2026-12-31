@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -207,7 +208,7 @@ func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
 	}
-	definition := apitest.DecodeBody[core.DefinitionReadForTest](t, created)
+	definition := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, created)
 	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/definitions/"+definition.ID+"/stream", nil, "alice")
 	apitest.WaitUntil(t, "the definition's run to reach the model, past its own read of the definition", func() bool { return len(rig.Stand.Requests()) == 1 })
 	before, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthHeaderForTest)

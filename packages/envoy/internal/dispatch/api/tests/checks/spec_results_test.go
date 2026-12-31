@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
@@ -702,7 +703,7 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 		request.SetPathValue("key", apitest.SpecResultsProject)
 		request = request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, caller))
 		response := httptest.NewRecorder()
-		api.WithAPIVersionForTest(core.ApiV1ForTest, api.ServerRecordSpecCheckResultFuncForTest(rig.Served))(response, request)
+		requestkit.WithAPIVersionForTest(core.ApiV1ForTest, api.ServerRecordSpecCheckResultFuncForTest(rig.Served))(response, request)
 		rig.RefusedWith(t, response, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
 		t.Logf("the handler refused %s: %d %s", name, response.Code, strings.TrimSpace(response.Body.String()))
 	}

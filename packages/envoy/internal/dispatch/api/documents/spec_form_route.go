@@ -5,6 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -16,7 +18,7 @@ type specFormQuery struct {
 
 func (s *Server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 	pool := s.Deps.Store.Pool
-	artifact, err := s.LoadArtifactForRequest(r.Context(), pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -31,7 +33,7 @@ func (s *Server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !present {
-		if version, err = core.SettledVersionNumber(r.Context(), pool, artifact.ID); err != nil {
+		if version, err = documentkit.SettledVersionNumber(r.Context(), pool, artifact.ID); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -40,7 +42,7 @@ func (s *Server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := s.Deps.SpecForm.SpecFormOf(r.Context(), pool, core.TermsUnheld(), []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
+	result, err := s.Deps.SpecForm.SpecFormOf(r.Context(), pool, conversationkit.TermsUnheld(), []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

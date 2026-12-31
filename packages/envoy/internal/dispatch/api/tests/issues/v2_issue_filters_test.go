@@ -31,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -497,8 +499,8 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		if item.ResolvedPriority != nil {
 			got = strconv.Itoa(*item.ResolvedPriority)
 		}
-		if !found || got != level || core.DerefForTest(item.PriorityFrom) != from {
-			t.Errorf("%s: %s found %v with resolved_priority %s from %q, want %s from %q", label, key, found, got, core.DerefForTest(item.PriorityFrom), level, from)
+		if !found || got != level || documentkit.DerefForTest(item.PriorityFrom) != from {
+			t.Errorf("%s: %s found %v with resolved_priority %s from %q, want %s from %q", label, key, found, got, documentkit.DerefForTest(item.PriorityFrom), level, from)
 		}
 	}
 	requireAdvancesFilters := func(t *testing.T, login, key string, ownOnly bool, filters []string, texts []priorityText) {
@@ -764,7 +766,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 			if member {
 				wantParent = corpus.HiddenLink
 			}
-			if gotParent := core.DerefForTest(e5.Parent); gotParent != wantParent {
+			if gotParent := documentkit.DerefForTest(e5.Parent); gotParent != wantParent {
 				t.Errorf("%s key=%s as %s: found %v with parent %q, want parent %q",
 					route.name, corpus.BelowHiddenLink, reader.name, found, gotParent, wantParent)
 			}
@@ -2015,15 +2017,15 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		board := strings.Contains(row.name, "_index_board_")
 		for _, o := range []struct {
-			order   core.V2OrderForTest
+			order   apiissues.V2OrderForTest
 			query   string
 			compare func(a, b apitest.StoredIssueMeta) int
 		}{
-			{core.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-			{core.V2OrderRankForTest, "sort=rank", oracleCompareRank},
-			{core.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+			{apiissues.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+			{apiissues.V2OrderRankForTest, "sort=rank", oracleCompareRank},
+			{apiissues.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
-			if board && core.V2OrderRankForTest2(o.order) {
+			if board && apiissues.V2OrderRankForTest2(o.order) {
 				continue
 			}
 			target := apitest.WithQuery(row.target, o.query)
@@ -2033,14 +2035,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 				return ordered
 			}
 			scope, plainRoutes := strings.CutSuffix(row.name, "_routed_routes")
-			names := []string{row.name + core.V2OrderNameForTest(o.order)}
+			names := []string{row.name + apiissues.V2OrderNameForTest(o.order)}
 			if plainRoutes {
-				inventory = append(inventory, textRow{name: scope + "_routes" + core.V2OrderNameForTest(o.order), target: target, refused: true, expected: row.expected})
-				if core.V2OrderRankForTest2(o.order) {
-					names = []string{scope + "_routed_keys" + core.V2OrderNameForTest(o.order), scope + "_routed_count"}
+				inventory = append(inventory, textRow{name: scope + "_routes" + apiissues.V2OrderNameForTest(o.order), target: target, refused: true, expected: row.expected})
+				if apiissues.V2OrderRankForTest2(o.order) {
+					names = []string{scope + "_routed_keys" + apiissues.V2OrderNameForTest(o.order), scope + "_routed_count"}
 				}
 			}
-			everyProject := core.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
+			everyProject := apiissues.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
 				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, ordered: true, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
@@ -2200,16 +2202,16 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			continue
 		}
 		for _, o := range []struct {
-			order   core.V2OrderForTest
+			order   apiissues.V2OrderForTest
 			query   string
 			compare func(a, b apitest.StoredIssueMeta) int
 		}{
-			{core.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-			{core.V2OrderRankForTest, "sort=rank", oracleCompareRank},
-			{core.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+			{apiissues.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+			{apiissues.V2OrderRankForTest, "sort=rank", oracleCompareRank},
+			{apiissues.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
 			inventory = append(inventory, textRow{
-				name: row.name + core.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true, stored: row.stored, drops: row.drops,
+				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true, stored: row.stored, drops: row.drops,
 				expected: func(c accessCred) []apitest.StoredIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)
@@ -2252,14 +2254,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 				requireKeyStatementReads(t, row.name, readKeyStatementPlan(t, database, wantSQL))
 			}
 			if row.stored {
-				(*api.ServerPrioritySideForTest(rig.Served)) = core.PrioritySideKeepForTest
+				(*api.ServerPrioritySideForTest(rig.Served)) = apiissues.PrioritySideKeepForTest
 				if row.drops {
-					(*api.ServerPrioritySideForTest(rig.Served)) = core.PrioritySideDropForTest
+					(*api.ServerPrioritySideForTest(rig.Served)) = apiissues.PrioritySideDropForTest
 				}
 			}
 			roster.Down.Store(row.refused)
 			defer func() {
-				(*api.ServerPrioritySideForTest(rig.Served)) = core.PrioritySideOfStatisticsForTest
+				(*api.ServerPrioritySideForTest(rig.Served)) = apiissues.PrioritySideOfStatisticsForTest
 				roster.Down.Store(false)
 				if wantSQL != "" && !slices.ContainsFunc(sent.Statements()[answers.since:], func(st storetest.SentStatement) bool { return st.SQL == wantSQL }) {
 					t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
@@ -2336,7 +2338,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					if row.refused {
 						resp := cred.send(row.target)
 						if len(row.expected(cred)) == 0 {
-							if page := apitest.DecodeBody[core.IssueListPageV2ForTest](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
+							if page := apitest.DecodeBody[apiissues.IssueListPageV2ForTest](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
 								t.Fatalf("%s as %s with the listener down: status=%d body=%s, want an empty page", row.target, cred.name, resp.Code, resp.Body.String())
 							}
 						} else if code, _ := testserver.RefusalOf(t, resp); resp.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" {
@@ -3117,7 +3119,7 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 
 func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, target, what string) v2ChangedAfterTestPage {
 	t.Helper()
-	due := fake.Now().Add(core.ChangedAfterSinceWaitForTest)
+	due := fake.Now().Add(apiissues.ChangedAfterSinceWaitForTest)
 	answered := apitest.StartRead(t, handler, target)
 	answeredEarly := func() {
 		select {
@@ -3472,7 +3474,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 			(*time.Time)(nil), access.VisibilityArgument(model.Viewer{All: true, Open: true}),
 			"", false, (*string)(nil), false, []string(nil), false, 50, 0,
 		}
-		control := analyzeStatementsIssuesScans(t, database, []apitest.SpeedStatement{{Sql: core.V2IssueListBuiltByKeyForTest[core.V2IssueListTextKeyForTest{}], Arguments: arguments}}, false)
+		control := analyzeStatementsIssuesScans(t, database, []apitest.SpeedStatement{{Sql: apiissues.V2IssueListBuiltByKeyForTest[apiissues.V2IssueListTextKeyForTest{}], Arguments: arguments}}, false)
 		if read := totalIssueRows(control, "custom"); read < float64(len(fixture.flat)) || len(control.unclassified()) == 0 {
 			t.Errorf("control: the project-wide priority terms read %.0f issue rows with %d scans outside the rule, want every issue of P02 (%d) and a flagged scan\n%s",
 				read, len(control.unclassified()), len(fixture.flat), control.summary())
@@ -4054,7 +4056,7 @@ func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 	counted := context.WithValue(ctx, apitest.CountedRead{}, true)
 	checks := map[string]bool{}
 	checked.trace.Take()
-	core.ServerPrioritySideDropsForTest(checked.served.Server, counted, []int16{2}, false)
+	apiissues.ServerPrioritySideDropsForTest(checked.served.Server, counted, []int16{2}, false)
 	statements, _ := checked.trace.Take()
 	if len(statements) == 0 {
 		t.Fatal("prioritySideDrops sent no statement on a server that had not run it")

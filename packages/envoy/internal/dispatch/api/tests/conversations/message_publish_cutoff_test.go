@@ -22,7 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -183,7 +184,7 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 					retries, failure = 0, ""
 				}
 				if intent := testserver.IntentOfPost(t, database, message.ID); intent.FirstTriedAt == nil || intent.AttemptCount != retries ||
-					(intent.NextAttemptAt == nil) != row.cutoff || core.DerefForTest(intent.LastError) != failure {
+					(intent.NextAttemptAt == nil) != row.cutoff || documentkit.DerefForTest(intent.LastError) != failure {
 					t.Fatalf("the intent after try %d = %+v, want its first try kept, %d retries recorded, a next try: %t, and the failure %q",
 						index+1, intent, retries, !row.cutoff, failure)
 				}
@@ -202,7 +203,7 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 				t.Fatalf("the relay's last try: %v", err)
 			}
 			if got := testserver.MessageAttempts(t, database, message.ID); len(got) != 1 || got[0].State != state ||
-				core.DerefForTest(got[0].Error) != failure || got[0].Duplicate != row.stored ||
+				documentkit.DerefForTest(got[0].Error) != failure || got[0].Duplicate != row.stored ||
 				(got[0].EnvelopeID != nil) != (state == model.DeliveryStateQueued && !row.stored) {
 				t.Fatalf("stored attempts after the last try = %#v, want attempt 1 %s with the failure %q, a duplicate: %t", got, state, failure, row.stored)
 			}
@@ -280,7 +281,7 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 				t.Errorf("the relay answered %+v, saying it made no send: %t; want %t", outcome, outcome.Unsent, unsent)
 			}
 			if stored := testserver.IntentOfPost(t, database, message.ID); stored.State != model.IntentFailed ||
-				core.DerefForTest(stored.LastError) != row.failure || stored.FirstTriedAt == nil {
+				documentkit.DerefForTest(stored.LastError) != row.failure || stored.FirstTriedAt == nil {
 				t.Errorf("the relay left %+v, want it failed with %q and its first try kept", stored, row.failure)
 			}
 		})
@@ -338,7 +339,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 				t.Fatalf("created message = %s, want %s from the queued frame", message.ID, messageID)
 			}
 			if got := testserver.MessageAttempts(t, database, messageID); len(got) != 1 || got[0].Attempt != 1 ||
-				got[0].State != model.DeliveryStateSent || got[0].SessionID != "ghost" || core.DerefForTest(got[0].ReplyID) != reply.ID ||
+				got[0].State != model.DeliveryStateSent || got[0].SessionID != "ghost" || documentkit.DerefForTest(got[0].ReplyID) != reply.ID ||
 				got[0].Error != nil || got[0].EnvelopeID != nil || got[0].Duplicate {
 				t.Fatalf("stored attempts = %#v, want attempt 1 sent with reply %s and no publish result", got, reply.ID)
 			}

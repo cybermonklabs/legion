@@ -12,8 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
 
@@ -48,7 +51,7 @@ func WriteThreadRootless(w http.ResponseWriter, r *http.Request, commentID strin
 }
 
 func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
-	state, err := core.ReadThreadFollowState(ctx, tx, root, sessionID)
+	state, err := conversationkit.ReadThreadFollowState(ctx, tx, root, sessionID)
 	if err != nil {
 		return false, err
 	}
@@ -188,4 +191,83 @@ func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers
 		return nil, fmt.Errorf("read the sessions the spec of %s credits: %w", issueKey, err)
 	}
 	return followers, nil
+}
+
+func (s *Server) followCommentThread(w http.ResponseWriter, r *http.Request) {
+	s.changeThreadFollower(w, r, true)
+}
+
+func (s *Server) unfollowCommentThread(w http.ResponseWriter, r *http.Request) {
+	s.changeThreadFollower(w, r, false)
+}
+
+func (s *Server) changeThreadFollower(w http.ResponseWriter, r *http.Request, follow bool) {
+	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+		return
+	}
+	sessionID, actor, ok := apiasks.Of(s.Server).AskRoutes().Follower(w, r, follow)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	var comment model.Comment
+	var own core.Owner
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if comment, err = conversationkit.Of(s.Server).LoadComment(ctx, tx, r.PathValue("id")); err != nil {
+			return err
+		}
+		own = core.OwnerOf(comment.IssueKey, comment.ArtifactID)
+		return s.Deps.Events.LockOwners(ctx, tx, own.Event(actor))
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	root, askID, err := ThreadRootOf(ctx, tx, comment.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if askID != "" {
+		verb := "unfollow"
+		if follow {
+			verb = "follow"
+		}
+		core.WriteError(w, r, apicode.AskThread, fmt.Sprintf(
+			"comment %s is in the thread of ask %s, which is the ask's to follow: run `dispatch %s --ask %s` (%s /api/v1/asks/%s/followers/%s)",
+			comment.ID, askID, verb, askID, r.Method, askID, sessionID))
+		return
+	}
+	if root == "" {
+		WriteThreadRootless(w, r, comment.ID)
+		return
+	}
+	changed, err := SetThreadFollow(ctx, tx, root, sessionID, follow)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !changed {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	kind := model.ThreadFollowerRemoved
+	if follow {
+		kind = model.ThreadFollowerAdded
+	}
+	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event(actor), actor, model.ThreadFollowerEventPayload{
+		CommentID: root, SessionID: sessionID, By: actor,
+	}))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(ctx, event)
+	w.WriteHeader(http.StatusNoContent)
 }

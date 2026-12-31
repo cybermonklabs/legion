@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 )
@@ -54,13 +55,13 @@ func (s *Server) readMessageThreadPage(ctx context.Context, who model.Actor, key
 	if len(selected.Positions) == 0 {
 		return result, nil
 	}
-	rows, err := pool.Query(ctx, `select `+core.MessageColumns+`
+	rows, err := pool.Query(ctx, `select `+conversationkit.MessageColumns+`
   from unnest($1::uuid[]) with ordinality picked(thread_id, pos)
   join messages on id = picked.thread_id order by picked.pos`, selected.IDs())
 	if err != nil {
 		return messageThreadPage{}, err
 	}
-	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Message, error) { return core.ScanMessage(row) })
+	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Message, error) { return conversationkit.ScanMessage(row) })
 	if err != nil {
 		return messageThreadPage{}, err
 	}

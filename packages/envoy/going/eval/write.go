@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -517,7 +517,7 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		if answer == nil {
 			continue
 		}
-		answered, err := json.Marshal(api.SeedAskAnsweredPayload(stored, model.ReferenceChanges{}, scope))
+		answered, err := json.Marshal(asks.SeedAskAnsweredPayload(stored, model.ReferenceChanges{}, scope))
 		if err != nil {
 			return err
 		}

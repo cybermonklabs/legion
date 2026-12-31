@@ -3,7 +3,7 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -16,8 +16,8 @@ type ProjectsTestOptions struct {
 	ExclusionRosterReaders   map[string]string
 }
 
-func projectsTestInput(options ProjectsTestOptions) api.ProjectsDepsInput {
-	return api.ProjectsDepsInput{
+func projectsTestInput(options ProjectsTestOptions) access.ProjectsDepsInput {
+	return access.ProjectsDepsInput{
 		Admins:                   options.Admins,
 		AccessAccounts:           options.AccessAccounts,
 		PrivacyStores:            options.PrivacyStores,

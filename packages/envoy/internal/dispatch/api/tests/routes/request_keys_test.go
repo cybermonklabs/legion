@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -417,7 +419,7 @@ func TestV2KeyOutcomesEchoTheCurrentRequest(t *testing.T) {
 		}
 		testserver.AnswerRun(run, w, r)
 	})
-	rig.Handler = api.WithAPIVersionForTest(core.ApiV2ForTest, rig.Handler.ServeHTTP)
+	rig.Handler = requestkit.WithAPIVersionForTest(core.ApiV2ForTest, rig.Handler.ServeHTTP)
 	names := func(name string, response *httptest.ResponseRecorder, status int, code, key string) {
 		t.Helper()
 		if response.Code != status || response.Header().Get(contracts.IdempotencyKeyHeader) != key {
@@ -467,7 +469,7 @@ func TestV2PreKeyLookupFailureEchoesTheCurrentRequest(t *testing.T) {
 	request.Header.Set(contracts.IdempotencyKeyHeader, `"lookup-1"`)
 	request.Header.Set(contracts.GoingRunHeader, "not-a-run")
 	response := httptest.NewRecorder()
-	api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerWithinGoingRunForTest(rig.Server, rig.Handler.ServeHTTP, true))(response, request)
+	requestkit.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerWithinGoingRunForTest(rig.Server, rig.Handler.ServeHTTP, true))(response, request)
 	if response.Code != http.StatusInternalServerError || response.Header().Get(contracts.IdempotencyKeyHeader) != `"lookup-1"` {
 		t.Fatalf("lookup failure: status=%d key=%q body=%s, want 500 naming the current quoted key", response.Code, response.Header().Get(contracts.IdempotencyKeyHeader), response.Body.String())
 	}
@@ -900,7 +902,7 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 		}
 		core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run, "bytes": len(data)})
 	})
-	content := bytes.Repeat([]byte("0123456789abcdef"), (api.KeyedBodyInMemoryForTest/16)*2)
+	content := bytes.Repeat([]byte("0123456789abcdef"), (requestkit.KeyedBodyInMemoryForTest/16)*2)
 	upload := func(boundary string, file []byte) *httptest.ResponseRecorder {
 		t.Helper()
 		var body bytes.Buffer
@@ -948,14 +950,14 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 	t.Parallel()
 	body := "--BOUNDARY\r\nfield\r\n--BOUNDARY--\r\n"
-	want := strings.ReplaceAll(body, "BOUNDARY", string(api.MaskedBoundaryForTest))
+	want := strings.ReplaceAll(body, "BOUNDARY", string(requestkit.MaskedBoundaryForTest))
 	for size := 1; size <= len(body); size++ {
 		var out bytes.Buffer
-		mask := api.NewBoundaryMaskForTest(api.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte("BOUNDARY")})
+		mask := requestkit.NewBoundaryMaskForTest(requestkit.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte("BOUNDARY")})
 		for at := 0; at < len(body); at += size {
 			_, _ = mask.Write([]byte(body[at:min(at+size, len(body))]))
 		}
-		api.BoundaryMaskFlushForTest(mask)
+		requestkit.BoundaryMaskFlushForTest(mask)
 		if out.String() != want {
 			t.Fatalf("writes of %d bytes masked %q, want %q", size, out.String(), want)
 		}
@@ -1075,7 +1077,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			ctx := t.Context()
 			switch route {
 			case "results":
-				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, core.NoCommitNamedForTest, false, nil, nil)
+				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, checkkit.NoCommitNamedForTest, false, nil, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}

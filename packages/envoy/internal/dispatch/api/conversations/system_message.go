@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -23,13 +25,13 @@ func (s *Server) PostSystemMessage(ctx context.Context, actor model.Actor, messa
 		return message.ID, err
 	}
 	input := core.CreateMessageInput{Body: message.Body}
-	delivery, err := core.ValidateCreateMessage(&input)
+	delivery, err := conversationkit.ValidateCreateMessage(&input)
 	if err != nil {
 		return "", err
 	}
 	issueKey := message.IssueKey
-	stored, _, err := s.CreateStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
-	if core.IsUniqueViolation(err) {
+	stored, _, err := conversationkit.Of(s.Server).CreateStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
+	if issuekit.IsUniqueViolation(err) {
 		if posted, readErr := s.systemMessagePosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr
 		}

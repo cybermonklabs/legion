@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -286,7 +288,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	read := func(login, want, when string) *core.CommentListForTest {
 		t.Helper()
 		what := fmt.Sprintf("%s's read of %s %s", login, target, when)
-		(*api.ServerListAnswersForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
+		(*api.ServerListAnswersForTest(served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest)
 		answer := testserver.CommentListBody(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Login: login, Trees: true, Gzip: true}), what)
 		if whole := wholeCommentList(t, served, readers[login], core.IssueOwnerForTest(world.Issue), "", true); !bytes.Equal(answer, whole) {
 			t.Fatalf("%s answers other bytes than the list read whole for %s:\n\tread:  %s\n\twhole: %s",
@@ -866,7 +868,7 @@ func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 // UPDATE of the watermark.
 func TestACommentListContinuesOnlyThroughARaiseThatMarked(t *testing.T) {
 	t.Parallel()
-	kept := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 5, RaisedBy: 100, Epoch: 1, Storage: "s"}), time.Time{}, nil, nil)
+	kept := conversationkit.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 5, RaisedBy: 100, Epoch: 1, Storage: "s"}), time.Time{}, nil, nil)
 	marked := []core.CommentListMarkForTest{*core.NewCommentListMarkForTest(core.CommentListMarkFieldsForTest{Comment: [16]byte{1}, Seq: 6, Xmin: 200})}
 	for _, reading := range []struct {
 		name   string
@@ -993,7 +995,7 @@ func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
 	id := list.comment("Selected by its own id.")
 	world.Settle(t)
 	for _, ids := range [][]string{nil, {}, {id}} {
-		comments, err := core.ReadOwnerCommentsAmongForTest(t.Context(), api.ServerDepsForTest(world.Served).Store.Pool, list.owner, "", ids)
+		comments, err := conversationkit.ReadOwnerCommentsAmongForTest(t.Context(), api.ServerDepsForTest(world.Served).Store.Pool, list.owner, "", ids)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1011,7 +1013,7 @@ func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
 	t.Parallel()
 	request := strings.Repeat("x", 1<<20)
 	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: request[10:20], Filter: request[30:40]})
-	kept := core.NewCommentListForTest(core.CommentListStampForTest{}, time.Time{}, nil, nil)
+	kept := conversationkit.NewCommentListForTest(core.CommentListStampForTest{}, time.Time{}, nil, nil)
 	cache := conversations.NewCommentListCacheForTest(1 << 20)
 	core.CommentListCachePutForTest(cache, key, kept)
 	entry := core.CommentListCacheOrderForTest(cache).Front().Value.(*core.CommentListEntryForTest)
@@ -1072,7 +1074,7 @@ func TestACommentListsCompressedAnswerInflatesToItsPlainAnswer(t *testing.T) {
 		}
 	}
 
-	first := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 1}), start, rows, nil)
+	first := conversationkit.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 1}), start, rows, nil)
 	if len(core.CommentListPiecesForTest(first)) < 3 {
 		t.Fatalf("%d rows of %d bytes were compressed in %d pieces; this case needs several", len(rows), core.CommentListSizeForTest(first), len(core.CommentListPiecesForTest(first)))
 	}
@@ -1083,13 +1085,13 @@ func TestACommentListsCompressedAnswerInflatesToItsPlainAnswer(t *testing.T) {
 	for index := len(rows); index < len(rows)+5; index++ {
 		changed = append(changed, row(index, words))
 	}
-	next := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 2}), start, changed, core.CommentListPiecesForTest(first))
+	next := conversationkit.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 2}), start, changed, core.CommentListPiecesForTest(first))
 	requireInflates(next, "a build after a row was rewritten and rows were added")
 	if &core.CommentListPieceDeflatedForTest(&core.CommentListPiecesForTest(next)[0])[0] != &core.CommentListPieceDeflatedForTest(&core.CommentListPiecesForTest(first)[0])[0] {
 		t.Error("the first piece, which the change left alone, was compressed again")
 	}
 
-	empty := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 3}), start, nil, nil)
+	empty := conversationkit.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 3}), start, nil, nil)
 	if got := string(core.CommentListPlainForTest(empty)); got != "[]\n" || core.CommentListSizeForTest(empty) != len(got) {
 		t.Fatalf("the empty list answers %q (size %d), want %q", got, core.CommentListSizeForTest(empty), "[]\n")
 	}
@@ -1109,7 +1111,7 @@ func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T
 
 	encoded := append(make([]byte, 0, 64<<10), `{"id":"00000000-0000-0000-0000-000000000001"}`...)
 	row := core.NewCommentListRowForTest(core.CommentListRowFieldsForTest{Id: "00000000-0000-0000-0000-000000000001", Encoded: encoded})
-	kept := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 1}), time.Time{}, []*core.CommentListRowForTest{row}, nil)
+	kept := conversationkit.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 1}), time.Time{}, []*core.CommentListRowForTest{row}, nil)
 	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: "KEPT-1", Filter: strings.Repeat("f", 8<<10)})
 	core.CommentListCachePutForTest(cache, key, kept)
 	least := int64(cap(core.CommentListRowEncodedForTest(row)) + cap(core.CommentListPieceDeflatedForTest(&core.CommentListPiecesForTest(kept)[0])) + len(core.CommentListKeyOwnerForTest(&key)) + len(core.CommentListKeyFilterForTest(&key)))
@@ -1119,7 +1121,7 @@ func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T
 	}
 
 	const most = limit / 256
-	empty := core.NewCommentListForTest(core.CommentListStampForTest{}, time.Time{}, nil, nil)
+	empty := conversationkit.NewCommentListForTest(core.CommentListStampForTest{}, time.Time{}, nil, nil)
 	for index := range 10_000 {
 		core.CommentListCachePutForTest(cache, *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: core.CommentListKeyOwnerForTest(&key), Filter: fmt.Sprintf("made-up-%d", index)}), empty)
 		held, lists, _ := commentListCacheHolds(cache)

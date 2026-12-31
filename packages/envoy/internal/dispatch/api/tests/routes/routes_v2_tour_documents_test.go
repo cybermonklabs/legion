@@ -15,7 +15,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -170,7 +171,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	const asked = api.IncludedPageMaxForTest + 1
+	const asked = requestkit.IncludedPageMaxForTest + 1
 	apitest.CreateListedIssues(t, handler, "CORE", asked-1)
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")

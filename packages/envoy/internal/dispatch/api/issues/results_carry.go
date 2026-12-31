@@ -8,6 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,19 +42,19 @@ func (s *Server) dryRunResultCarry(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) readResultCarry(w http.ResponseWriter, r *http.Request) (core.ResultWrite, bool) {
-	input := core.V2Body[core.CarryCheckResultInput](r)
+func (s *Server) readResultCarry(w http.ResponseWriter, r *http.Request) (checkkit.ResultWrite, bool) {
+	input := core.V2Body[checkkit.CarryCheckResultInput](r)
 	write, err := input.ResultWrite(core.V2BodyBytes(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return core.ResultWrite{}, false
+		return checkkit.ResultWrite{}, false
 	}
 	return write, true
 }
 
 func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(core.DocumentRefusals([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.IssueMissingRefusal, resultInputInvalidRefusal,
+		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, resultInputInvalidRefusal,
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
 		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
@@ -64,7 +66,7 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}...), more...)
 }
 
-func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, check ResolvedCheck, input *core.ResultWrite) (*string, error) {
+func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, check ResolvedCheck, input *checkkit.ResultWrite) (*string, error) {
 	if docs.CarriesCICheck(check.Attributes) {
 		return nil, core.Errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
 	}
@@ -85,7 +87,7 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, check R
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256,
 		When: docs.CheckWhenBeforeMerge,
 	}
-	rows, err := q.Query(ctx, core.CheckResultSelect+`
+	rows, err := q.Query(ctx, checkkit.CheckResultSelect+`
 		where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
 		  and not exists (select from check_result_retractions where result_id = check_results.id)
 		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc`, check.ArtifactID, check.BlockID, from)
@@ -94,7 +96,7 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, check R
 	}
 	basis := model.ResultCommitStands{Answer: model.CommitAtBasis}
 	for rows.Next() {
-		result, err := core.ScanCheckResult(rows)
+		result, err := checkkit.ScanCheckResult(rows)
 		if err != nil {
 			rows.Close()
 			return nil, err
@@ -106,11 +108,11 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, check R
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	var words core.CheckWordsMemo
+	var words checkkit.CheckWordsMemo
 	if err := words.Annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}
-	state := core.SubjectState(atSource, model.CheckBasis{Commit: from}, repo, false, core.PassAndFailCommits(atSource), nil)
+	state := checkkit.SubjectState(atSource, model.CheckBasis{Commit: from}, repo, false, checkkit.PassAndFailCommits(atSource), nil)
 	if state.Answer != model.PassStandsYes {
 		return nil, core.Errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)
@@ -133,7 +135,7 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, check R
 	if err != nil {
 		return nil, err
 	}
-	if !strings.EqualFold(repo, core.Deref(ownRepo)) {
+	if !strings.EqualFold(repo, documentkit.Deref(ownRepo)) {
 		return &repo, nil
 	}
 	return nil, nil

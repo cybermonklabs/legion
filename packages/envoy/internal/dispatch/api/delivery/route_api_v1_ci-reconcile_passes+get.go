@@ -26,5 +26,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/ci-reconcile-passes"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: []core.PassRecord{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: []PassRecord{}},
 })

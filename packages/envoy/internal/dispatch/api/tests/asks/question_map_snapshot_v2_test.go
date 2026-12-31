@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -68,7 +69,7 @@ func requireAskListMap(t *testing.T, response *httptest.ResponseRecorder, want q
 		t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, response.Body.String())
 	}
 	list := apitest.DecodeBody[askroutes.AskListV2](t, response)
-	got := questionMapAnswer{Document: core.DerefForTest(list.Document)}
+	got := questionMapAnswer{Document: documentkit.DerefForTest(list.Document)}
 	for _, row := range list.Items {
 		got.Questions = append(got.Questions, questionMapEntry{BlockID: row.QuestionBlockID, Ask: row.ID, Reference: row.Ref})
 	}

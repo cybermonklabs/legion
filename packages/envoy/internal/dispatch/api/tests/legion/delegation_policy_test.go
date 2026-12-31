@@ -12,10 +12,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -55,11 +58,11 @@ func delegationInventoryRead(route core.ApiRouteForTest) bool {
 }
 
 func delegationInventoryNeedsScope(route core.ApiRouteForTest) bool {
-	if len(dispatchapi.CallerRuleScopesForTest(route.Caller)) != 0 {
+	if len(requestkit.CallerRuleScopesForTest(route.Caller)) != 0 {
 		return true
 	}
 	for _, rule := range route.Authorities {
-		if dispatchapi.HoldsForForTest(rule, &core.V2RequestForTest{}) && len(rule.Scopes) != 0 {
+		if requestkit.HoldsForForTest(rule, &core.V2RequestForTest{}) && len(rule.Scopes) != 0 {
 			return true
 		}
 	}
@@ -239,7 +242,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 	t.Parallel()
 	marked := func(row core.RouteRowForTest) []core.ApiRouteForTest {
-		mounted := dispatchapi.MountRowForTest(row)
+		mounted := requestkit.MountRowForTest(row)
 		for at := range mounted {
 			mounted[at].DelegationRead = true
 		}
@@ -248,7 +251,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 	rank := core.RouteRowForTest{Method: http.MethodPost, Pattern: "/widget-ranks", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Resource: "widget-ranks", Kind: core.KindComputationForTest}
 	t.Run("a computation at both versions", func(t *testing.T) {
 		table := marked(rank)
-		if faults := core.ApplyDelegationPolicyForTest(table, nil); len(faults) != 0 {
+		if faults := access.ApplyDelegationPolicyForTest(table, nil); len(faults) != 0 {
 			t.Fatalf("faults = %q; want none", faults)
 		}
 		for _, route := range table {
@@ -277,7 +280,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 		{"a computation a route file answers for", "POST /api/v2/widget-ranks", append(marked(successorOfAFile), routeFile)},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
-			faults := core.ApplyDelegationPolicyForTest(refused.table, nil)
+			faults := access.ApplyDelegationPolicyForTest(refused.table, nil)
 			if len(faults) != 1 || !strings.HasPrefix(faults[0], refused.route+" ") {
 				t.Fatalf("faults = %q; want one naming %s", faults, refused.route)
 			}
@@ -293,7 +296,7 @@ func TestADelegatedWriteWithTwoForbiddenMembersIsRefusedForTheFirstByName(t *tes
 		t.Fatal(err)
 	}
 	for range 100 {
-		err := dispatchapi.DelegationBodyRefusalForTest(core.ApiRouteForTest{Delegation: core.DelegationIssueCommentForTest}, members, data)
+		err := usecases.DelegationBodyRefusalForTest(core.ApiRouteForTest{Delegation: core.DelegationIssueCommentForTest}, members, data)
 		if err == nil || !strings.Contains(err.Error(), `member "mentions" `) {
 			t.Fatalf("the refusal of a delegated comment that sends mentions and target = %v, want it to name mentions", err)
 		}

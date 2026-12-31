@@ -55,3 +55,13 @@ type SendOutcomeFieldsForTest struct {
 var SettlementBoundHitForTest = settlementBoundHit
 
 var SettlementTxBeforeForTest = (*settlementTx).before
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const MessageReplyChainsQueryForTest = messageReplyChainsQuery
+
+var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -77,7 +78,7 @@ func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 				t.Fatal("the PATCH ran no advice query, so the binding never changed between its read and write phases")
 			}
 			if got := rig.ReadController(t, project).Session; !core.StringPointersEqualForTest(got, bound) {
-				t.Fatalf("the change did not commit during the write: GET names %q", core.DerefForTest(got))
+				t.Fatalf("the change did not commit during the write: GET names %q", documentkit.DerefForTest(got))
 			}
 			apitest.RequireP0Refusal(t, refused)
 			apitest.RequireP0IssueKept(t, rig.Database, issue.Key, before)

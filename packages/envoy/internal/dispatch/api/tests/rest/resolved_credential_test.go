@@ -19,6 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -108,7 +112,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	machineToken := model.Actor{Kind: "session", ID: "s-machine", Service: new("example/machine"), Proven: true,
 		Credential: &model.Credential{Session: "s-machine", ProjectScope: ciphertoken.ProjectScopePerson}}
 	decodedState := func(request *http.Request, state string) *http.Request {
-		return api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}}))
+		return requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}}))
 	}
 	approveOnly := &model.Credential{ApproveOnly: true, Scopes: []string{model.ScopePerson, model.ScopeApprove}}
 	personalCaller := model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "t"}}
@@ -128,7 +132,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			}},
 		{"the approve-only ask check, for an approve-only token's keyed answer of an ask no id names",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: core.ApiV2ForTest, ApproveApprovalAsks: true}), next))
+				return requestkit.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: core.ApiV2ForTest, ApproveApprovalAsks: true}), next))
 			},
 			func() *http.Request {
 				request := decided(approveOnly, http.MethodPut, "/api/v2/asks/not-an-ask/state")
@@ -361,14 +365,14 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	}
 	writing := func(fields core.UpdateIssueInput) layer {
 		return answering(func(served *api.ServerForTest, r *http.Request) error {
-			_, err := served.WriteIssue(r.Context(), core.IssueWriteCall{Key: "ACME-1", Fields: fields})
+			_, err := issuekit.Of(served.Server).WriteIssue(r.Context(), core.IssueWriteCall{Key: "ACME-1", Fields: fields})
 			return err
 		})
 	}
 	reading := func(id string) layer {
 		return func(served *api.ServerForTest, _ core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
-				if served.RequireMessageV2(w, r, id) {
+				if conversationkit.Of(served.Server).RequireMessageV2(w, r, id) {
 					next(w, r)
 				}
 			}
@@ -378,7 +382,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 		return api.ServerGateDelegatedWriteForTest(served, route, nil, next)
 	}
 	delegatedV2 := func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
-		return api.ServerGateDelegatedWriteForTest(served, route, api.MustV2DecoderForTest(route), next)
+		return api.ServerGateDelegatedWriteForTest(served, route, usecases.MustV2DecoderForTest(route), next)
 	}
 	keyed := func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
 		keyed := api.ServerKeyedWritesForTest(served, route, next)
@@ -432,13 +436,13 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 		for named, database := range map[string]*store.Store{"no store": nil, "a store with no pool": {}} {
 			t.Run(row.name+" on "+named, func(t *testing.T) {
 				served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler), Store: database}})
-				route := *api.RouteMountedAtForTest(routes, row.method, row.pattern)
+				route := *requestkit.RouteMountedAtForTest(routes, row.method, row.pattern)
 				request := apitest.RawJSONRequest(row.method, "/requested", row.body)
 				request.Header.Set("Authorization", "DPoP presented")
 				request.SetPathValue("key", "ACME")
 				request.SetPathValue("id", short)
 				response, passed := httptest.NewRecorder(), false
-				api.WithAPIVersionForTest(route.Version, row.layer(served, route, func(http.ResponseWriter, *http.Request) { passed = true }))(
+				requestkit.WithAPIVersionForTest(route.Version, row.layer(served, route, func(http.ResponseWriter, *http.Request) { passed = true }))(
 					response, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: row.caller})))
 				if passed != (row.code == "") {
 					t.Errorf("the handler ran: %t, and it answered %d %s, want the refusal %q", passed, response.Code, response.Body, row.code)

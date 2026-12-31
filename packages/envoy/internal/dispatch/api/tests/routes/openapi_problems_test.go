@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -116,7 +117,7 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 		if core.ApiRouteRefusalFormForTest(route) != apirefusal.V2Problem {
 			other++
 			plain := "ErrorBody"
-			if core.KeyedMethodForTest(route) {
+			if usecases.KeyedMethodForTest(route) {
 				plain = "ErrorBodyWithInvocationSteps"
 			}
 			if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, "application/json") != plain || len(def) != 1 {
@@ -131,7 +132,7 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 		}
 		bound++
 		problem := "Problem"
-		if core.KeyedMethodForTest(route) {
+		if usecases.KeyedMethodForTest(route) {
 			problem = "ProblemWithInvocationSteps"
 		}
 		if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, apirefusal.ProblemContentType) != problem || len(def) != 1 {
@@ -152,7 +153,7 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 					t.Errorf("%s's %s names no component schema", name, status)
 				}
 				holdProblems(name, status, named)
-			case numeric && code/100 == 2 && code != http.StatusNoContent && core.KeyedMethodForTest(route):
+			case numeric && code/100 == 2 && code != http.StatusNoContent && usecases.KeyedMethodForTest(route):
 				schema := apitest.OpenAPIAt(content, apirefusal.ProblemContentType, "schema")
 				if referenceOf(content, apirefusal.ProblemContentType) != "Problem" && !slices.Contains(openAPIAnyOfRefs(schema), api.SchemaPrefix+"Problem") {
 					t.Errorf("%s is keyed, and its %s lists %v, want Problem under %s for ANSWER_NOT_KEPT, alone or beside the problem of the write's own refusal",

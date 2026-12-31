@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -30,18 +31,18 @@ func TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone(t *testing.T
 	t.Parallel()
 	inserts := []string{"insert issue_continuations", "insert issue_continuation_keys"}
 	var statements []string
-	for key, text := range core.V2IssueListBuiltByKeyForTest {
-		if !core.V2IssueListTextKeyContinuedForTest(&key) {
+	for key, text := range issues.V2IssueListBuiltByKeyForTest {
+		if !issues.V2IssueListTextKeyContinuedForTest(&key) {
 			continue
 		}
 		want := inserts
-		if core.V2IssueListTextKeyRoutesForTest(&key) {
+		if issues.V2IssueListTextKeyRoutesForTest(&key) {
 			want = nil
 		} else {
 			statements = append(statements, text)
 		}
 		if writes, readable := apitest.DriveWritesOf(text); !readable || !slices.Equal(writes, want) {
-			t.Errorf("the drive reads the key statement %s as the writes %v (every write word placed: %v), want %v", core.V2IssueListTextKeyNameForTest(key), writes, readable, want)
+			t.Errorf("the drive reads the key statement %s as the writes %v (every write word placed: %v), want %v", issues.V2IssueListTextKeyNameForTest(key), writes, readable, want)
 		}
 	}
 	if len(statements) == 0 {

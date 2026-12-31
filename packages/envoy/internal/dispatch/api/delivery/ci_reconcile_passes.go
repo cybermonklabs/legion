@@ -3,7 +3,10 @@ package delivery
 import (
 	"net/http"
 
+	"cmp"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"time"
 )
 
 func (s *Server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
@@ -13,4 +16,8 @@ func (s *Server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, passes)
+}
+
+func (s *Server) CiPassLiveWindow() time.Duration {
+	return cmp.Or(s.ProcessLiveWindow, processes.LiveWindow)
 }

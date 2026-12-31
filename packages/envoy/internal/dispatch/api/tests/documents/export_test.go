@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -18,7 +19,7 @@ import (
 
 // BodyTypes is the types that route's body can have, one for each arm of a union.
 func BodyTypes(route core.Route) []reflect.Type {
-	return core.BodyTypesForTest(core.RouteRouteForTest(&route).Body)
+	return access.BodyTypesForTest(core.RouteRouteForTest(&route).Body)
 }
 
 // Errorf is a refusal of the server's own, as a body's check gives one.

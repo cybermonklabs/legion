@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -359,7 +360,7 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 	}
 	layout, revision := apitest.CommentBlockLayout(t, database, comment.ID)
 	want := fmt.Sprintf("body %q edited at %q; blocks %s at revision %d; 1 replaced bodies; 1 comment.edited",
-		written, core.DerefForTest(testserver.ReadThreadComment(t, handler, comment.ID).EditedAt), layout, revision)
+		written, documentkit.DerefForTest(testserver.ReadThreadComment(t, handler, comment.ID).EditedAt), layout, revision)
 	if got := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID); got != want || revision != 2 {
 		t.Fatalf("after the two saves the comment is at\n\t%s\nwant the one save written, at revision 2:\n\t%s", got, want)
 	}
@@ -401,7 +402,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 					t.Fatalf("%s: no blocks or no revision: %s", step, response.Body.String())
 				}
 				return fmt.Sprintf("body %q edited at %q; revision %d, indexed %v, item edited at %v; blocks %s",
-					read.Body, core.DerefForTest(read.EditedAt), *read.Blocks.Revision, read.Blocks.Indexed, read.Blocks.Item.EditedAt,
+					read.Body, documentkit.DerefForTest(read.EditedAt), *read.Blocks.Revision, read.Blocks.Indexed, read.Blocks.Item.EditedAt,
 					apitest.DescribeItemBlocks(read.Blocks.Blocks)), *read.Blocks.Revision
 			},
 		},

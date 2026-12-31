@@ -25,8 +25,8 @@ type RouteRoster struct {
 	RetryAfter string          `json:"-" dispatch:"private"`
 	Sessions   []envoy.Session `json:"-" dispatch:"private"`
 	entries    map[string]int
-	holders    map[string]string
-	Err        error `json:"-" dispatch:"private"`
+	Holders    map[string]string `json:"-" dispatch:"private"`
+	Err        error             `json:"-" dispatch:"private"`
 	sent       time.Time
 }
 
@@ -91,19 +91,19 @@ type storedRosterRead func(context.Context) (roster RouteRoster, left time.Durat
 // ReadRouteRoster returns the listener's answer once Dispatch has stored it. Every read that need
 // not wait for that storage uses readRouteRosterOnArrival.
 func (s *Server) ReadRouteRoster(ctx context.Context) (RouteRoster, error) {
-	return s.sendRouteRoster(ctx).finish(ctx, s, true)
+	return s.sendRouteRoster(ctx).Finish(ctx, s, true)
 }
 
-func (s *Server) readRouteRosterOnArrival(ctx context.Context) (RouteRoster, error) {
-	return s.sendRouteRoster(ctx).finish(ctx, s, false)
+func (s *Server) ReadRouteRosterOnArrival(ctx context.Context) (RouteRoster, error) {
+	return s.sendRouteRoster(ctx).Finish(ctx, s, false)
 }
 
-func (s *Server) sendRouteRoster(ctx context.Context) *queuedRouteRoster {
+func (s *Server) sendRouteRoster(ctx context.Context) *QueuedRouteRoster {
 	var b pgx.Batch
 	read := s.QueueRouteRoster(&b)
 	if b.Len() != 0 {
 		started := time.Now()
-		read.err = s.Deps.Store.Pool.SendBatch(ctx, &b).Close()
+		read.Err = s.Deps.Store.Pool.SendBatch(ctx, &b).Close()
 		read.readTime = time.Since(started)
 	}
 	return read
@@ -151,7 +151,7 @@ func (s *Server) finishRouteRoster(ctx context.Context, stored storedRosterRead,
 	}
 }
 
-func (s *Server) currentRouteRoster(ctx context.Context, read *queuedRouteRoster) RouteRoster {
+func (s *Server) currentRouteRoster(ctx context.Context, read *QueuedRouteRoster) RouteRoster {
 	cache := &s.Rosters
 	since := read.sent
 	if read.known.After(since) {
@@ -235,11 +235,11 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 }
 
 func (s *Server) RouteRosterOrUnknown(ctx context.Context) RouteRoster {
-	roster, err := s.readRouteRosterOnArrival(ctx)
+	roster, err := s.ReadRouteRosterOnArrival(ctx)
 	return RouteRosterOrUnknown(ctx, roster, err)
 }
 
-func warnRoutesUnknown(ctx context.Context, err error) {
+func WarnRoutesUnknown(ctx context.Context, err error) {
 	if ctx.Err() == nil {
 		slog.Warn("dispatch: routes read unknown", "error", err)
 	}
@@ -247,7 +247,7 @@ func warnRoutesUnknown(ctx context.Context, err error) {
 
 func RouteRosterOrUnknown(ctx context.Context, roster RouteRoster, err error) RouteRoster {
 	if err != nil {
-		warnRoutesUnknown(ctx, err)
+		WarnRoutesUnknown(ctx, err)
 		roster.Answered = false
 		roster.Reason = model.RouteReasonUnreachable
 	}
@@ -263,17 +263,17 @@ const (
 	from (values (true)) as one (present)
 	left join route_roster r on true`
 
-	routeRosterQuery = routeRosterStateColumns + `,
+	RouteRosterQuery = routeRosterStateColumns + `,
 	       case when r.sent_at is distinct from $1::timestamptz then r.sessions end` + routeRosterRow
 	routeRosterStateQuery = routeRosterStateColumns + routeRosterRow
 )
 
 func (s *Server) storedRouteRoster(ctx context.Context) (RouteRoster, time.Duration, time.Time, time.Time, error) {
 	built, known := s.Rosters.storedBasis()
-	return s.Rosters.scanStored(s.Deps.Store.Pool.QueryRow(ctx, routeRosterQuery, known), built)
+	return s.Rosters.scanStored(s.Deps.Store.Pool.QueryRow(ctx, RouteRosterQuery, known), built)
 }
 
-type queuedRouteRoster struct {
+type QueuedRouteRoster struct {
 	roster   RouteRoster
 	left     time.Duration
 	now      time.Time
@@ -281,38 +281,38 @@ type queuedRouteRoster struct {
 	known    time.Time
 	asked    time.Time
 	uncached bool
-	err      error
+	Err      error `json:"-" dispatch:"private"`
 	readTime time.Duration
 }
 
-func (s *Server) QueueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
+func (s *Server) QueueRouteRoster(b *pgx.Batch) *QueuedRouteRoster {
 	if s.Deps.Envoy == nil {
 		return nil
 	}
 	if s.Deps.ListenerRosterUncached {
-		return &queuedRouteRoster{uncached: true}
+		return &QueuedRouteRoster{uncached: true}
 	}
 	built, known := s.Rosters.storedBasis()
-	read := &queuedRouteRoster{known: built.sent, asked: s.Clock().Now()}
-	b.Queue(routeRosterQuery, known).QueryRow(func(row pgx.Row) error {
+	read := &QueuedRouteRoster{known: built.sent, asked: s.Clock().Now()}
+	b.Queue(RouteRosterQuery, known).QueryRow(func(row pgx.Row) error {
 		start := time.Now()
-		read.roster, read.left, read.now, read.sent, read.err = s.Rosters.scanStored(row, built)
-		if read.err == nil {
+		read.roster, read.left, read.now, read.sent, read.Err = s.Rosters.scanStored(row, built)
+		if read.Err == nil {
 			read.readTime = time.Since(start)
 		}
-		return read.err
+		return read.Err
 	})
 	return read
 }
 
-func (read *queuedRouteRoster) finish(ctx context.Context, s *Server, awaitStorage bool) (RouteRoster, error) {
+func (read *QueuedRouteRoster) Finish(ctx context.Context, s *Server, awaitStorage bool) (RouteRoster, error) {
 	if read == nil {
 		return RouteRoster{Reason: model.RouteReasonUnreachable}, nil
 	}
 	wait := read.readTime
 	defer func() { accesslog.TimingOf(ctx).AddRosterWait(wait) }()
-	if read.err != nil {
-		return RouteRoster{}, fmt.Errorf("read the stored listener answer: %w", read.err)
+	if read.Err != nil {
+		return RouteRoster{}, fmt.Errorf("read the stored listener answer: %w", read.Err)
 	}
 	started := time.Now()
 	defer func() { wait += time.Since(started) }()
@@ -565,18 +565,18 @@ func buildRouteRoster(listed []envoy.Session) RouteRoster {
 		Answered: true,
 		Sessions: listed,
 		entries:  make(map[string]int, len(listed)),
-		holders:  map[string]string{},
+		Holders:  map[string]string{},
 	}
 	lastSeen := map[string]int64{}
 	for index, session := range listed {
 		roster.entries[session.SessionID] = index
 		for _, role := range session.Roles {
-			current, held := roster.holders[role]
+			current, held := roster.Holders[role]
 			if held && (lastSeen[current] > session.LastSeen ||
 				(lastSeen[current] == session.LastSeen && current < session.SessionID)) {
 				continue
 			}
-			roster.holders[role] = session.SessionID
+			roster.Holders[role] = session.SessionID
 			lastSeen[session.SessionID] = session.LastSeen
 		}
 	}
@@ -599,7 +599,7 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 	holder := ""
 	switch parsed.Kind {
 	case "role":
-		holder = r.holders[parsed.ID]
+		holder = r.Holders[parsed.ID]
 	case "session":
 		holder = parsed.ID
 	}
@@ -626,13 +626,13 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 	if index, found := r.entries[claim.Actor.ID]; found {
 		lastSeen = r.Sessions[index].LastSeen
 	}
-	judged := judgeClaim(held, lastSeen, now)
+	judged := JudgeClaim(held, lastSeen, now)
 	liveness := model.IssueClaimLiveness{HolderState: new(held)}
-	if !judged.lastSeen.IsZero() {
-		liveness.LastSeen = &judged.lastSeen
+	if !judged.LastSeen.IsZero() {
+		liveness.LastSeen = &judged.LastSeen
 	}
-	if !judged.takeableAt.IsZero() {
-		liveness.TakeableAt = &judged.takeableAt
+	if !judged.TakeableAt.IsZero() {
+		liveness.TakeableAt = &judged.TakeableAt
 	}
 	return liveness
 }

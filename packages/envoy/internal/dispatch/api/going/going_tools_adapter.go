@@ -15,13 +15,14 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *Server) GoingCandidateRead(ctx context.Context, doer core.GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
+func (s *Server) GoingCandidateRead(ctx context.Context, doer GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
 	var visibility []byte
 	visible := func(keys []string) (map[string]bool, error) {
 		if visibility == nil {
@@ -51,13 +52,13 @@ func (s *Server) GoingCandidateRead(ctx context.Context, doer core.GoingDoer, ca
 	return s.GoingReadCandidates(ctx, doer, name, raw, visible)
 }
 
-func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+func (s *Server) GoingReadCandidates(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	tool, ok := goingtools.Lookup(name)
 	if !ok {
-		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
+		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
 	}
 	refuse := func(reason string) (agentwire.CallAnswer, error) {
-		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: reason}
+		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: reason}
 	}
 	args, err := goingtools.DecodeArguments(raw)
 	if err != nil || json.Unmarshal(raw, new(any)) != nil {
@@ -148,7 +149,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 		if err != nil || answer.Status != http.StatusOK || answer.Cut {
 			return answer, err
 		}
-		var resolved core.IssueRefResolved
+		var resolved issuekit.IssueRefResolved
 		if json.Unmarshal(answer.Body, &resolved) != nil || !text.IsIssueKey(resolved.Key) {
 			return agentwire.CallAnswer{}, errors.New("issue reference did not resolve to an issue key")
 		}
@@ -286,7 +287,7 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	return answer, err
 }
 
-func (*Server) GoingPeopleCandidates(ctx context.Context, doer core.GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
+func (*Server) GoingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" || limit < 1 || limit > 50 {
 		return agentwire.CallAnswer{}, errors.New("people candidates need a query and a limit from 1 to 50")
@@ -322,7 +323,7 @@ func goingCandidatePath(pattern string, values map[string]string) string {
 	return pattern
 }
 
-func goingGetCandidate(ctx context.Context, doer core.GoingDoer, path string, query url.Values) (agentwire.CallAnswer, error) {
+func goingGetCandidate(ctx context.Context, doer GoingDoer, path string, query url.Values) (agentwire.CallAnswer, error) {
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
 	}

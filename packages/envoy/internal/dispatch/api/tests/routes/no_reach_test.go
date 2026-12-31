@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -89,7 +91,7 @@ func personReadReach(t *testing.T) {
 	if answered.Code != http.StatusOK {
 		t.Fatalf("a person-scoped credential: status=%d body=%s, want 200", answered.Code, answered.Body.String())
 	}
-	read := apitest.DecodeBody[core.PersonNodesForTest](t, answered)
+	read := apitest.DecodeBody[graph.PersonNodesForTest](t, answered)
 	if read.Person != "alice" || read.Total != 1 || len(read.Rows) != 1 {
 		t.Fatalf("the page = %+v, want alice's one authored comment", read)
 	}
@@ -129,7 +131,7 @@ func personReadReach(t *testing.T) {
 		if own.Code != http.StatusOK {
 			t.Fatalf("carol reading her own page with no node: status=%d body=%s, want 200", own.Code, own.Body.String())
 		}
-		if read := apitest.DecodeBody[core.PersonNodesForTest](t, own); read.Person != "carol" || read.Total != 0 || len(read.Rows) != 0 {
+		if read := apitest.DecodeBody[graph.PersonNodesForTest](t, own); read.Person != "carol" || read.Total != 0 || len(read.Rows) != 0 {
 			t.Fatalf("carol's own page with no node = %+v, want carol's page with no rows", read)
 		}
 	}
@@ -699,7 +701,7 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 		daemon := testserver.TourCaller{Token: token, Broker: credential}
 		apitest.WantStatus(t, "publish architect of "+issue.Key, testserver.PeopleRequest(t, tour, http.MethodPut,
 			"/api/v2/issues/"+issue.Key+"/role-holder-session-set", daemon, map[string]any{
-				"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
+				"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
 				"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 			}), http.StatusOK)
 		return architect
