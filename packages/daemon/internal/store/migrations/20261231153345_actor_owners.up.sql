@@ -31,18 +31,21 @@
 -- the rollback if, for any live row, you are not sure which actor the row owns, that the actor's work
 -- is saved, or that the actor is gone.
 -- 1. Stop every daemon that shares the database. Note the time when the last one stopped.
--- 2. Wait at least 10 minutes after the last daemon stopped. A CreateActor that a daemon sent before
---    it stopped can still make its actor after the daemon stopped, until Agent Substrate ends the
---    call, and Agent Substrate ends each call after 10 minutes (maxRPCDeadline, sjawhar/substrate
---    7da0180f cmd/ateapi/internal/server/server.go:56).
+-- 2. Wait at least 10 minutes after the last daemon stopped, and note the time when the wait ended. A
+--    CreateActor that a daemon sent before it stopped can still make its actor after the daemon
+--    stopped, until Agent Substrate ends the call, and Agent Substrate ends each call after 10 minutes
+--    (maxRPCDeadline, sjawhar/substrate 7da0180f cmd/ateapi/internal/server/server.go:56).
 -- 3. Confirm that each such create has settled. The end of the call does not stop the create at
 --    once: CreateActor writes the actor with one insert into actors (atepg/actor.go:48 at the same
 --    commit), and the driver sends the database's cancel of that insert asynchronously, so an insert
---    that waits on a lock can still commit after the wait. So confirm on Agent Substrate's database
---    that no transaction that began before the last daemon stopped is still open. As a role that can
---    read every session of pg_stat_activity (pg_read_all_stats), with <stop> the time of step 1, this
---    read must return no row:
---      select pid, state, xact_start, left(query, 120) from pg_stat_activity where datname = current_database() and xact_start <= '<stop>';
+--    that waits on a lock can still commit after the wait. The read reaches back to the end of the
+--    wait, not only to the stop, because the insert can begin after the daemon stopped, while the
+--    call lasts (for example after a wait for a connection of the pool), but not after the call ended.
+--    So confirm on Agent Substrate's database that no transaction that began before the end of the
+--    wait of step 2 is still open. As a role that can read every session of pg_stat_activity
+--    (pg_read_all_stats), with <end> the time when the wait of step 2 ended, this read must return no
+--    row:
+--      select pid, state, xact_start, left(query, 120) from pg_stat_activity where datname = current_database() and xact_start <= '<end>';
 --    If it returns a row, wait for that transaction to end and read again. If you cannot run the
 --    read, keep each row with no actor_uid open and stop the rollback. Read Agent Substrate's actors
 --    only after this confirmation.
