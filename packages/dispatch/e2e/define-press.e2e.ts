@@ -100,8 +100,8 @@ const READ_PLACES: readonly Place[] = [
         .getByRole("textbox", { name: "Document editor" });
       await expect(editor).toContainText(FIRST);
       await expect(editor).toHaveAttribute("contenteditable", "false");
-      await expect(editor.locator("[data-inbox-thread-turn]").getByText(REPLY)).toBeVisible();
-      await expect(editor.locator("[data-inbox-thread-unread]")).toHaveCount(0);
+      await expect(inboxPane(page).locator("[data-held-foot]")).toContainText(REPLY);
+      await expect(editor.locator("[data-inbox-thread-turn]")).toHaveCount(0);
       return editor;
     },
   },
