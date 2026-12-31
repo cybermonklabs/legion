@@ -74,6 +74,7 @@ interface Server {
   answerAfter?: Promise<void>;
   readAfter?: Promise<void>;
   asks?: IssueAskRow[];
+  asksHeld?: Promise<void>;
 }
 
 function server(page: ConversationPage = samplePage()): Server {
@@ -132,7 +133,10 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
+    http.get("/api/v1/issues/:key/asks", async () => {
+      await given.asksHeld;
+      return Response.json(asks());
+    }),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));
       return read === undefined
@@ -356,6 +360,47 @@ test("an open question the person asked back on says asked back in its by-line, 
     expect(byOf(q2)).toContain(TREE_WORDS.askedBack);
     expect(byOf(q2)).not.toContain(TREE_WORDS.unanswered);
     expect(within(q2).queryByTestId(`turn-${IDS.q2}`), "the card draws no turn line").toBeNull();
+  });
+});
+
+test("Contents marks an open question as waiting for the person until the person asks back on it", async () => {
+  const marked = () =>
+    document.querySelector(
+      `[data-tree-map="ask/${IDS.q2}"] [role=img][aria-label="${TREE_WORDS.waits}"]`
+    );
+  await withTree(server(), async () => {
+    await waitFor(() => expect(marked()).not.toBeNull());
+  });
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
+  );
+  await withTree(given, async () => {
+    await waitFor(() => expect(marked()).toBeNull());
+  });
+});
+
+test("the questions' answer that says a question waits for the agent clears its mark in Contents and leaves the current row where the tree opened", async () => {
+  const page = samplePage();
+  const answered = Promise.withResolvers<void>();
+  const given = server({
+    ...page,
+    nodes: page.nodes.filter((node) => node.id === IDS.q2 || node.id === IDS.post),
+  });
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
+  );
+  given.asksHeld = answered.promise;
+  const waits = () => entry(Q2).querySelector(`[role=img][aria-label="${TREE_WORDS.waits}"]`);
+  await withTree(given, async ({ row }) => {
+    await waitFor(() => expect(document.activeElement).toBe(row(Q2)));
+    expect(markedEntry()).toBe(Q2);
+    expect(waits()).not.toBeNull();
+    await act(async () => answered.resolve());
+    await waitFor(() => expect(waits()).toBeNull());
+    expect(markedEntry(), "the current row moved when the questions arrived").toBe(Q2);
+    expect(row(Q2).getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(row(Q2));
   });
 });
 
@@ -1729,6 +1774,7 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Next open question",
         "Next proposal that waits for you",
         "Put the row under the one above it",
+        "Answer; write beside a post, under a post you zoomed into, or under any other row",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();
       }

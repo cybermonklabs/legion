@@ -28,6 +28,7 @@ import {
   NO_DELIVERIES,
 } from "./codex-inbox"
 import { lastInRollout, threadRollouts } from "./codex-rollouts"
+import { uuidV7Time } from "./codex-run-claims"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
@@ -384,6 +385,9 @@ function isRealtimeDelegation(words: string): boolean {
 }
 
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
+
+const QUEUED_SENDER_NOT_RECORDED =
+  "sender not recorded: a person, another session, Dispatch or a notice"
 
 const HOOK_SENDERS_NOT_RECORDED =
   "senders not recorded: a hook, a person, another session, Dispatch or a notice"
@@ -1037,6 +1041,11 @@ function lineEvents(
         const clientId = text(item["client_id"])
         const queued = deliveries.queued(words, clientId)
         if (queued !== undefined) return [queuedEvent(queued, words, item["content"], itemId, at)]
+        const queuedAt = clientId === undefined ? undefined : uuidV7Time(clientId)
+        if (queuedAt !== undefined && !deliveries.followed(queuedAt)) {
+          const origin = QUEUED_SENDER_NOT_RECORDED
+          return [{ at, content: words, id: itemId, kind: "event", origin }]
+        }
         if (clientId === undefined && isRealtimeDelegation(words)) {
           return [{ at, content: words, id: itemId, kind: "event", origin: NO_RECORDED_SENDER }]
         }
