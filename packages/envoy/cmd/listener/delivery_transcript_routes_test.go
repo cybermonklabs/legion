@@ -317,6 +317,9 @@ func TestTranscriptPublishOverheadSizesAnInputToTheByte(t *testing.T) {
 		{"session publish", frame, at(1, true)},
 		{roleSend, notKept, at(0, false)},
 		{roleSend, admission, at(1, false)},
+		{"session publish", accepted, at(0, false)},
+		{"session publish", accepted, at(-1, false)},
+		{"daemon publish", accepted, at(0, false)},
 	}
 	for index, edge := range edges {
 		t.Run(edge.kind+" at "+edge.size.name, func(t *testing.T) {
