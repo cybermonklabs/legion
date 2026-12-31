@@ -164,6 +164,8 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 
 const KindLogForTest = KindLogForAPI
 
+type LegionOutageInputForTest = LegionOutageInput
+
 var MarkCISupersessionForTest = markCISupersession
 
 const MaxEventIDsForTest = MaxEventIDs

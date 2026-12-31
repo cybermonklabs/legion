@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func init() { addTourSteps("threads", threadsTourSteps) }
+func init() { addTourSteps("threads", ThreadsTourSteps) }
 
-func threadsTourSteps() []TourStep {
+func ThreadsTourSteps() []TourStep {
 	alice := TourPerson("alice")
 	recipient := TourBearer("agent-token")
 	asRecipient := map[string]any{"kind": "session", "id": apitest.TourRecipient}

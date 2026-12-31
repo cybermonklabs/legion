@@ -53,6 +53,8 @@ var AppendGoingEventForTest = appendGoingEvent
 
 var AppendTaskNoticeMessagesForTest = appendTaskNoticeMessages
 
+type ApprovalRequestResponseForTest = approvalRequestResponse
+
 type AskRewriteRunForTest = askRewriteRun
 
 type AttemptClaimFieldsForTest struct {
@@ -583,6 +585,8 @@ type PointerWrittenForTest = pointerWritten
 type PostHistoryReadForTest = postHistoryRead
 
 type PreparedPullForTest = preparedPull
+
+var PriorityIDFromTitleForTest = priorityIDFromTitle
 
 type PriorityReadAnswerForTest = priorityReadAnswer
 

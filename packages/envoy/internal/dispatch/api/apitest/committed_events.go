@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,4 +66,21 @@ func GainedSince(before, after map[string]int64) map[string]int64 {
 		}
 	}
 	return gained
+}
+
+func RefuseEventsAtCommit(t *testing.T, database *store.Store, holding string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), fmt.Sprintf(`
+		create function refuse_marked_event() returns trigger language plpgsql as $$
+		begin
+			if new.payload::text ilike '%%%s%%' then
+				raise exception 'the test refuses this event at its commit';
+			end if;
+			return new;
+		end $$;
+		create constraint trigger refuse_marked_event after insert on events
+			deferrable initially deferred for each row execute function refuse_marked_event();
+	`, holding)); err != nil {
+		t.Fatalf("install the commit's refusal: %v", err)
+	}
 }

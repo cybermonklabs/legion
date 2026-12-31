@@ -269,8 +269,6 @@ const PriorityFaultRowsForTest = priorityFaultRows
 
 var PriorityFromForTest = priorityFrom
 
-var PriorityIDFromTitleForTest = priorityIDFromTitle
-
 const PriorityIDMaxForTest = priorityIDMax
 
 var PriorityIDRefusalForTest = priorityIDRefusal

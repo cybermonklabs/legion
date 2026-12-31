@@ -86,6 +86,8 @@ var AppendSearchOriginsForTest = appendSearchOrigins
 
 const ArtifactByIDStatementForTest = ArtifactByIDStatement
 
+var ArtifactMetadataForTest = ArtifactMetadata
+
 type ArtifactReadForTest = ArtifactRead
 
 type ArtifactTextForTest = ArtifactText

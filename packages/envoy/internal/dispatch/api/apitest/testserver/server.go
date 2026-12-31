@@ -439,7 +439,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	graphTestQuestionMaps(options.GraphTestOptions, served, logs)
 	searchTestRelatedBound(options.SearchTestOptions, served)
 	documentClock, _ := options.DocumentClock.(*clocktest.Fake)
-	registerQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
+	RegisterQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
 	atEnd(func() { WaitBackgroundOf(t, served) })
 	if relaying {
 		notices.RunUntil(test, atEnd)
@@ -603,7 +603,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 	t.Helper()
 	servers := QuietServersOn(name)
 	for index, quiet := range servers {
-		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
+		served, at := quiet.Served, fmt.Sprintf("server %d", index+1)
 		if mark := api.ServerBootMarkForTest(served); mark != nil {
 			select {
 			case <-mark:
@@ -621,11 +621,11 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 	joined := map[*docs.Service]bool{}
 	for index, quiet := range servers {
 		at := fmt.Sprintf("server %d", index+1)
-		if quiet.documents == nil || joined[quiet.documents] {
+		if quiet.Documents == nil || joined[quiet.Documents] {
 			continue
 		}
-		joined[quiet.documents] = true
-		if err := quiet.documents.IdleForTest(ctx); err != nil {
+		joined[quiet.Documents] = true
+		if err := quiet.Documents.IdleForTest(ctx); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
 	}
@@ -652,8 +652,8 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 }
 
 type QuietServer struct {
-	served        *api.ServerForTest
-	documents     *docs.Service
+	Served        *api.ServerForTest
+	Documents     *docs.Service
 	documentClock *clocktest.Fake
 	handler       http.Handler
 	Relaying      atomic.Bool
@@ -664,10 +664,10 @@ var quietServers = struct {
 	byDatabase map[string][]*QuietServer
 }{byDatabase: map[string][]*QuietServer{}}
 
-func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
+func RegisterQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
 	(*api.ServerReadWorkersForTest(served)) = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
-	entry := &QuietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
+	entry := &QuietServer{Served: served, Documents: documents, documentClock: documentClock, handler: handler}
 	entry.Relaying.Store(relaying)
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
@@ -723,7 +723,7 @@ func EnsureRelayBeside(t *testing.T, database *store.Store) {
 	beside := servers[len(servers)-1]
 	beside.Relaying.Store(true)
 	quietServers.Unlock()
-	runRelayBesideUntil(beside.served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
+	runRelayBesideUntil(beside.Served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
 		testcleanup.Add(t, func() {
 			stop()
 			beside.Relaying.Store(false)
@@ -744,7 +744,7 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 	for _, servers := range quietServers.byDatabase {
 		for _, quiet := range servers {
 			if quiet.handler == handler {
-				return api.ServerDepsForTest(quiet.served).Store, true
+				return api.ServerDepsForTest(quiet.Served).Store, true
 			}
 		}
 	}

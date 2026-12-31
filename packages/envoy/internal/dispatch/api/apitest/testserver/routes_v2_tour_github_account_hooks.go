@@ -15,7 +15,7 @@ func githubAccountTourSteps() []TourStep {
 	return []TourStep{{
 		Method: http.MethodGet, Pattern: "/me/github-account", Status: http.StatusOK,
 		Setup: func(*testing.T, *RouteTour) TourRequest {
-			return TourRequest{As: tourVerifiedPerson()}
+			return TourRequest{As: TourVerifiedPerson()}
 		},
 	}, {
 		Method: http.MethodDelete, Pattern: "/me/github-account", Status: http.StatusOK,
@@ -23,9 +23,9 @@ func githubAccountTourSteps() []TourStep {
 			if signedIn := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/me", nil, apitest.TourPrincipalLogin); signedIn.Code != http.StatusOK {
 				t.Fatalf("sign %s in: %d %s", apitest.TourPrincipalLogin, signedIn.Code, signedIn.Body.String())
 			}
-			return TourRequest{As: tourVerifiedPerson()}
+			return TourRequest{As: TourVerifiedPerson()}
 		},
 	}}
 }
 
-func tourVerifiedPerson() TourCaller { return TourPerson(apitest.TourPrincipalLogin) }
+func TourVerifiedPerson() TourCaller { return TourPerson(apitest.TourPrincipalLogin) }

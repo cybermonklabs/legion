@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func removeQualifiedNeedFixtureProcess(t *testing.T, database *store.Store, instance string) {
@@ -21,23 +20,6 @@ func removeQualifiedNeedFixtureProcess(t *testing.T, database *store.Store, inst
 	tag, err := database.Pool.Exec(t.Context(), `delete from server_processes where instance = $1::uuid`, instance)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("deregister fixture process %s: %v, %d rows", instance, err, tag.RowsAffected())
-	}
-}
-
-func seedHeldQualifiedNeed(t *testing.T, database *store.Store, consumer, producer testserver.DependencyPlanIssue) {
-	t.Helper()
-	source, err := workflowstore.NewestPlan(t.Context(), database.Pool, producer.Issue.Key)
-	if err != nil || source == nil || len(source.Tasks) != 1 || source.Tasks[0].ID != "work" {
-		t.Fatalf("read the fixture producer %s's work task: %+v, %v", producer.Issue.Key, source, err)
-	}
-	tag, err := database.Pool.Exec(t.Context(), `
-		update workflow_nodes
-		set attributes = jsonb_set(attributes, '{tasks,0,qualified_needs}', jsonb_build_array(
-			jsonb_build_object('reference', $2::text, 'issue', $3::text, 'task_key', $4::text)))
-		where kind = 'plan' and id = $1 and attributes #>> '{tasks,0,id}' = 'work'`,
-		consumer.Plan, producer.Need("work"), producer.Issue.Key, source.Tasks[0].TaskKey())
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("seed the held need of %s in plan %s: %v, %d rows", consumer.Issue.Key, consumer.Plan, err, tag.RowsAffected())
 	}
 }
 
@@ -82,7 +64,7 @@ func TestPlanSelectionKeepsAHeldNeedIntoAnotherIssueWhileAnEarlierBuildServes(t 
 	consumer := testserver.NewDependencyPlanIssue(t, tour, "work")
 	apitest.UseQualifiedNeedWriterSchema(t, 27)
 	apitest.RegisterQualifiedNeedFixtureProcess(t, tour.Database, 22)
-	seedHeldQualifiedNeed(t, tour.Database, consumer, producer)
+	testserver.SeedHeldQualifiedNeed(t, tour.Database, consumer, producer)
 	candidate := consumer.Plan
 	task := apitest.GraphTask("work", producer.Need("work"))
 	apitest.EditToVersion(t, tour.Handler, consumer.Issue.Document, 2, map[string]any{
@@ -108,7 +90,7 @@ func TestTaskTakeNeedingAnotherIssueWaitsForEveryProcessToReadPlanNeeds(t *testi
 	source["repository"] = "example/producer"
 	apitest.WantStatus(t, "select the producer's repository", tour.Serve(producer.Selection(t, uuid.NewString(), 2, source)), http.StatusOK)
 	earlier := apitest.RegisterQualifiedNeedFixtureProcess(t, tour.Database, 24)
-	seedHeldQualifiedNeed(t, tour.Database, consumer, producer)
+	testserver.SeedHeldQualifiedNeed(t, tour.Database, consumer, producer)
 	team := uuid.NewString()
 	take := func(rig testserver.DependencyPlanIssue, taskID, request string) *http.Request {
 		t.Helper()

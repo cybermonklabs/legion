@@ -18,8 +18,6 @@ type AgentPodRowForTest = agentPodRow
 
 const AgentStateCutoffSkewForTest = agentStateCutoffSkew
 
-type ApprovalRequestResponseForTest = approvalRequestResponse
-
 func CheckStateAtVersionForTest(v *checkStateAt) *int { return &v.version }
 
 type CheckStateKeyFieldsForTest struct {

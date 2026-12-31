@@ -74,7 +74,7 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	}
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), deps)
-	registerQuietServerUntil(apitest.CleanupsOf(t), database, served, documents, documentClock, nil, false)
+	RegisterQuietServerUntil(apitest.CleanupsOf(t), database, served, documents, documentClock, nil, false)
 	testcleanup.Add(t, api.ServerWaitBackgroundFuncForTest(served))
 	return RepairFixture{Handler: mux, Database: database, Documents: documents, Deps: deps, served: served}
 }
