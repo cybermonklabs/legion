@@ -730,7 +730,7 @@ func (s *supervision) overtakenByLaunch(ctx context.Context, recorded store.PodR
 func (s *supervision) roundReplaced(ctx context.Context, replace podReplacement, ended roundEnd, members []supervise.Claim, recorded store.PodReplacement, yield bool) (store.PodReplacementFinish, bool) {
 	issue, round, pod := replace.issue, replace.round, replace.pod
 	bounded := ended.bounded()
-	line := []any{"issue", issue, "round", round, "pod", pod, "reasons", replace.reasons, "atTheBound", bounded}
+	line := []any{"issue", issue, "round", round, "pod", pod, "reasons", replace.reasons, "atTheBound", !bounded}
 	if replace.by == viaProcess {
 		line = append(line, "notWaitedFor", namesOf(notWaitedFor(members, round, roundClock{})),
 			"waitingOnThePodNotWaitedFor", namesOf(unwaitedOnThePod(members, round)))
