@@ -918,13 +918,7 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
       const composer = page.getByRole("form", { name: "Change Store notices in a table" });
       await composer.getByRole("textbox").fill("Measure the file store first.");
       if (label === "Send change") {
-        await checkPress(
-          button(composer, label),
-          label,
-          /Sending/,
-          "POST",
-          commentsURL(issue.key)
-        );
+        await checkPress(button(composer, label), label, /Sending/, "POST", commentsURL(issue.key));
       } else {
         await page.clock.install();
         const comments = commentsURL(issue.key);

@@ -225,14 +225,26 @@ function inboxOpenWithout(routes: readonly string[]): StepRule {
   };
 }
 
+const V1_COMMENT_PARTS = ["Server POST /api/v1/issues/{key}/comments"];
+const BEFORE_V2_COMMENT_POSTS: RecordFormat = {
+  ...CURRENT,
+  steps: {
+    ...CURRENT.steps,
+    "issue-a-comment": { ...currentRule("issue-a-comment"), serverParts: V1_COMMENT_PARTS },
+    "issue-b-comment": { ...currentRule("issue-b-comment"), serverParts: V1_COMMENT_PARTS },
+  },
+};
 const previousInboxOpen = inboxOpenWithout([ROUTES.comment, ROUTES.issueMessage]);
 const BEFORE_FOCUSED_COMMENT: RecordFormat = {
-  ...CURRENT,
-  steps: { ...CURRENT.steps, "inbox-open": previousInboxOpen },
+  ...BEFORE_V2_COMMENT_POSTS,
+  steps: { ...BEFORE_V2_COMMENT_POSTS.steps, "inbox-open": previousInboxOpen },
 };
 const BEFORE_FOCUSED_MESSAGE: RecordFormat = {
-  ...CURRENT,
-  steps: { ...CURRENT.steps, "inbox-open": inboxOpenWithout([ROUTES.issueMessage]) },
+  ...BEFORE_V2_COMMENT_POSTS,
+  steps: {
+    ...BEFORE_V2_COMMENT_POSTS.steps,
+    "inbox-open": inboxOpenWithout([ROUTES.issueMessage]),
+  },
 };
 
 function earlierPress(title: string, serverParts: readonly string[] = []): StepRule {
@@ -270,10 +282,7 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
         ...SHARED_STEPS,
         "inbox-open": previousInboxOpen,
         "issue-answer": earlierPress("Issue answer ask", currentRule("issue-a-answer").serverParts),
-        "issue-comment": earlierPress(
-          "Issue post comment",
-          currentRule("issue-a-comment").serverParts
-        ),
+        "issue-comment": earlierPress("Issue post comment", V1_COMMENT_PARTS),
         "live-send": currentRule("live-send"),
       },
       deliverySplit: true,
@@ -282,7 +291,8 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
   ["4", BEFORE_FOCUSED_COMMENT],
   ["5", BEFORE_FOCUSED_COMMENT],
   ["6", BEFORE_FOCUSED_MESSAGE],
-  ["7", CURRENT],
+  ["7", BEFORE_V2_COMMENT_POSTS],
+  ["8", CURRENT],
 ]);
 
 function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
@@ -542,7 +552,7 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 7.`;
+const FORMAT = `${FORMAT_PREFIX} 8.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
