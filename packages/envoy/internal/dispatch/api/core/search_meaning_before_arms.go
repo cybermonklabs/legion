@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -238,7 +239,7 @@ func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, 
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds SearchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
-	issueThen := searchAsOfIssueThen(cut, "key", "project_key", "title", "status", "created_by", "updated_at")
+	issueThen := asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
@@ -345,7 +346,7 @@ func searchAsOfWalkedIssues(arm, cut, columns, walk string) string {
           join public.issues present_issue on present_issue.key = keys.key
         offset 0
       ) present_issue` +
-		searchAsOfIssueThen(cut, "key", "title", "status", "updated_at") + `
+		asof.IssueThen("present_issue", cut, "i", "key", "title", "status", "updated_at") + `
   )
   select ` + columns + `, i.title as issue_title, i.status as issue_status,
          coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
