@@ -270,6 +270,50 @@ test("Stop ambiguity waits for Dispatch then records terminal outcome and late d
   expect(updated.completions[0]?.shown).toBe(true)
 })
 
+test.each(["save it", "write it again"] as const)(
+  "a message whose Stop ended as not known is refused where the mod asks to %s afterwards",
+  async (asks) => {
+    const f = await fixture("late words")
+    const stop = Promise.withResolvers<"withdrawn" | "not-known">()
+    const turns: Parameters<ModSession["deliver"]>[0][] = []
+    const router = routerOn(f, f.runtime, {
+      deliver: async (turn) => {
+        turns.push(turn)
+        if (asks === "write it again") await turn.saveAttempt?.()
+        return { end: new Promise<never>(() => undefined) }
+      },
+    })
+    const input = { ...(await inputFor(f)), stopped: stop.promise }
+    const prepared = await router.prepareRecorded?.(input)
+    if (prepared === undefined) throw new Error("expected accepted person turn")
+    const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+    await work.admitted
+    stop.resolve("not-known")
+    expect((await work.effect).kind).toBe("stop-not-known")
+    const [turn] = turns
+    const answer = asks === "save it" ? turn?.saveAttempt?.() : turn?.mayWrite?.()
+    await expect(answer).rejects.toThrow("a Stop ended this message")
+  },
+)
+
+test("a Stop that ends as not known during the hand-over refuses the write and settles the message", async () => {
+  const f = await fixture("late words")
+  const stop = Promise.withResolvers<"withdrawn" | "not-known">()
+  const router = routerOn(f, f.runtime, {
+    deliver: async ({ saveAttempt }) => {
+      stop.resolve("not-known")
+      await settled()
+      await saveAttempt?.()
+      throw new Error("the write was allowed")
+    },
+  })
+  const input = { ...(await inputFor(f)), stopped: stop.promise }
+  const prepared = await router.prepareRecorded?.(input)
+  if (prepared === undefined) throw new Error("expected accepted person turn")
+  const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+  expect((await work.effect).kind).toBe("stop-not-known")
+})
+
 test("a send the mod never answered is settled by its row, with no refusal posted", async () => {
   const f = await fixture("late words")
   const uuid = "55555555-5555-4555-8555-555555555555"
