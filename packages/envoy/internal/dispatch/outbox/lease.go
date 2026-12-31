@@ -188,6 +188,7 @@ type Outbox struct {
 	// cleared once a probe of its connection is answered (answering). Only Run's goroutine reads
 	// and writes it.
 	probeBeforeHold bool
+	unended         duty.ReplacedHold
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
@@ -198,9 +199,10 @@ type Outbox struct {
 	keptDeliveriesPrunedAt time.Time
 }
 
-// New returns an outbox for deps, with an instance id of its own. Run starts it. It runs the
-// timers that Deps.Clock names on deps.Clock (the real clock when that is nil), and it bounds each
-// read through deps.KeptLanes at probeTimeout (boundedKeptLanes).
+// New returns an outbox for deps, whose instance id is deps.Instance, or one of its own where that
+// is zero. Run starts it. It runs the timers that Deps.Clock names on deps.Clock (the real clock
+// when that is nil), and it bounds each read through deps.KeptLanes at probeTimeout
+// (boundedKeptLanes).
 func New(deps Deps) *Outbox {
 	host, err := os.Hostname()
 	if err != nil {
@@ -215,7 +217,7 @@ func New(deps Deps) *Outbox {
 	deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
 	o := &Outbox{
 		deps:        deps,
-		instance:    uuid.New(),
+		instance:    cmp.Or(deps.Instance, uuid.New()),
 		token:       fmt.Sprintf("%s/%d", host, os.Getpid()),
 		wake:        make(chan struct{}, 1),
 		rankWake:    make(chan struct{}, 1),
@@ -509,6 +511,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	var remaining time.Duration
 	held := false
 	if err == nil {
+		o.unended = duty.ReplacedHold{}
 		if o.deps.StoodBy != nil {
 			o.deps.StoodBy()
 		}
@@ -531,6 +534,17 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // lost when a record found the hold another's with the loss deadline still ahead, and the release
 // is what stops that hold's renewal before the next take starts another. Its delete and notify are
 // guarded on this holder, so a hold another process has taken is left alone.
+//
+// Where the take replaced another holder's lapsed row, publish first ends the database sessions that
+// wait for that process inside a transaction begun before the lapse (endReplacedSessions), since a
+// process that stopped inside a transaction keeps its locks, and the first batch would wait on them.
+// It looks again after each ending: a lock that goes free can pass to another transaction of that
+// process, which then keeps it in the same way. An ending that fails or takes longer than
+// endSessionsTimeout holds the first batch back no longer: one more runs beside the loop below
+// (endReplacedSessionsAgain). A turn that ends before that one is done leaves it to this process's
+// next turn (unended), unless it ended for NATS lost, after which this process tries no hold until
+// NATS answers, or a try of the hold finds that another process has it by then (tryHold): the
+// replaced process can have had the hold since, so it has not stayed frozen.
 //
 // Before it sends anything, publish reads the last event an earlier holder may have sent
 // (readPriorSends), at every take, one of a row that still names this process among them. The read
@@ -610,11 +624,13 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
+	o.endReplacedSessions(ctx, hold)
 	var end holdEnd
 	if o.deps.Publisher != nil {
 		end = o.readPriorSends(ctx)
 	}
 	if end == "" {
+		stopEndingSessions := o.endReplacedSessionsAgain(ctx, hold)
 		// The intent pass and the renewal of the claims it holds run beside the loop below, under
 		// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
 		// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.
@@ -625,6 +641,10 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 			end = o.serve(ctx, hold, passLost)
 		}
 		stopIntentWork()
+		stopEndingSessions()
+		if end == natsLost {
+			o.unended = duty.ReplacedHold{}
+		}
 	}
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)

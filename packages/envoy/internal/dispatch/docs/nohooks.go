@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type roomSettleDue struct{}
@@ -31,7 +32,7 @@ func (*issueSeams) afterMissingRecord(string) {}
 
 func (*issueSeams) beforeSocketRecord(string) {}
 
-func (*testHooks) nameSettlement(context.Context, pgx.Tx) error { return nil }
+func (*testHooks) nameSettlement(context.Context, *store.Pool, pgx.Tx) error { return nil }
 
 func countDocumentRender(string) {}
 
