@@ -131,6 +131,7 @@ func (e *Evaluator) ReadBranchRules(ctx context.Context, repo string, s Snapshot
 		return s
 	}
 	rules, err := e.Rules.ReadBranchRules(ctx, repo, s.DefaultBranch)
+	_, _ = e.Rules.ReadBranchRules(ctx, repo, s.DefaultBranch)
 	if err != nil {
 		e.log().Warn("dispatch: merge window decides nothing: the rules of the default branch could not be read",
 			"repository", repo, "branch", s.DefaultBranch, "error", err)
