@@ -43,15 +43,18 @@ func Run(ctx context.Context, values Values, failing func(), logger *slog.Logger
 			option, _ := natscred.RoleService(values.credential)
 			return connect("envoy-role-service", values.NATSURLs, option, natsgrant.RoleServiceInbox, logger)
 		},
-		Stores: func() (*nats.Conn, error) {
-			option, _ := natscred.RoleStorage(values.credential)
-			return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
-		},
+		Stores: func() (*nats.Conn, error) { return ConnectStores(values, logger) },
 		Hub: func(ctx context.Context, conn *nats.Conn) error {
 			return bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return conn }).Serving(ctx)
 		},
 		Open: rolestore.Open,
 	}, failing, logger)
+}
+
+// ConnectStores signs in to NATS by the login that writes the role stores. The connection is never made again.
+func ConnectStores(values Values, logger *slog.Logger) (*nats.Conn, error) {
+	option, _ := natscred.RoleStorage(values.credential)
+	return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
 }
 
 func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {

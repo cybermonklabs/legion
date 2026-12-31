@@ -1747,9 +1747,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.
   It rests on clocks that agree: an act that uses the time stops where the service's clock and the store's are more than 10 seconds apart.
   Two such clocks can still differ by 20 seconds, so for 30 seconds after the noted loss nobody gets a role that has no lease.
-  A replica can go by the groups' records from before the note, so whoever makes the bucket again waits 30 seconds after the note.
-  Whoever makes a stream of role mail again waits as long, for the same reason.
-  A page from before the note shows no gap, so a holder that reads on after its last number gets newer mail before the mail that is stored below that number.
+  A replica can go by the groups' records from before the note, so whoever makes a lost store of the service again waits 30 seconds after the note.
+  That holds for each store but the two of those records, whose loss needs no note.
+  A page of role mail from before the note shows no gap, so a holder that reads on after its last number gets newer mail before the mail that is stored below that number.
 
 - What is in a role's mailbox is unread, also after its holder has read it: only a receipt, a refusal or its age takes a message out, and nothing records how far a reader got.
   So a new holder starts at the oldest message, and a message whose push was lost is still there for the next read.
@@ -1797,6 +1797,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The loss of one bucket stops nothing, and the next minute pass writes the record there again.
   Where the two contradict each other and no number says which one is later, nobody serves the group, and only a person writes the record again after a loss of both.
   Outside a move, `rolestore.CreateGroup`, `ChangeGroup` and `ReplaceGroup` alone write a record, and the time in seconds is the lowest number that they give: after a loss of both nobody can read the last number, and every process that has seen it must still follow the new record.
+  An operator calls `ChangeGroup` with `envoy-role-service change-group`, which waits after the note of a loss, so that a store made after the command is made late enough.
 
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
