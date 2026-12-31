@@ -2299,10 +2299,7 @@ carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
 browser's, so the access log names the web app at most by its build, in `web_build`.
 
-`/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such
-as `2027-01-01T00:00:00Z`; `envoy-infra`'s `gcp:Dispatch` component sets it from its `apiV1End`
-input. While the instant is ahead, an `/api/v1` answer carries a `Sunset` header naming it.
-Once it has passed, a path under `/api/v1` answers `410 API_V1_ENDED`, pointing to
-`GET /api/v2`. Dispatch reads the clock on each request, so the end needs no restart, and it
-refuses to start on a value that is not an RFC 3339 time. Unset, `/api/v1` has no end: leave it so
-until no client you run still calls `/api/v1`, since such a client fails every call once it ends.
+The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
+`410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update
+the `dispatch` command. The access log writes a line for it under the route `unmatched`, whose
+`address` and `user_agent` show what still sends it.

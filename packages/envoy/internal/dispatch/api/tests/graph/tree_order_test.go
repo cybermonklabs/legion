@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -344,7 +344,7 @@ func TestAnAfterNamesAConstraintOrADeletedCommentThatStandsUnderItsUnder(t *test
 	t.Parallel()
 	rig := newTreeOrderRig(t)
 	root := "dispatch://" + rig.issue
-	constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, apitest.WantStatus(t, "write a constraint under the issue",
+	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.WantStatus(t, "write a constraint under the issue",
 		apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/constraints",
 			map[string]any{"standard": "Every read answers in a second", "reference": "the service's own target"}, "alice"),
 		http.StatusCreated))
