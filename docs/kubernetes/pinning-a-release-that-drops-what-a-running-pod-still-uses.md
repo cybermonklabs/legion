@@ -71,7 +71,7 @@ The round opens when the limits allow and any cache the replacement needs is rea
 A launch of such a claim with no start row, an operator's spawn, a retry or the boot's launch of an unfinished claim, is refused with a wait that names the pod (`runtime.AwaitsPodUpdate`, a `runtime.AwaitingPodRound`):
 it is charged nothing and tried again every minute, the claim keeps the pod it waits on, and the round reads the pod's drift through that claim for its own role.
 That pod is kept in memory only, so after a restart the first sweep can end such a round as one over drift that drains before the claim's next try records the pod again;
-the sweep after that try opens the round again.
+the walk of the pod updates that the refused try asks for, or else the next sweep, opens the round again.
 That round asks each role to push, and then replaces the pod without a read of its workspace.
 A start's wait begins (`waitBegan`), by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
 a later try of the same wait keeps that moment, a try that ends another way clears it, and a start written over a waiting row carries none of that row's wait, whichever role it starts (`record.Store.EnqueueStart`).
