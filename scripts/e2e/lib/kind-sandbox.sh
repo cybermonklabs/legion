@@ -303,6 +303,12 @@ kind_sandbox_teardown() {
   if ! kind_sandbox_capture --stderr 600 "$kind_bin" delete cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig"; then
     echo "could not delete kind cluster $kind_cluster (${kind_sandbox_captured##*$'\n'}); delete it with: $kind_bin delete cluster --name $kind_cluster" >&2
     kept=1
+  elif ! kind_sandbox_capture --both 60 "$kind_bin" get clusters; then
+    echo "could not list kind clusters after deleting kind cluster $kind_cluster (${kind_sandbox_captured##*$'\n'}), so it may remain; delete it with: $kind_bin delete cluster --name $kind_cluster" >&2
+    kept=1
+  elif grep -Fqx -- "$kind_cluster" <<<"$kind_sandbox_captured"; then
+    echo "kind still lists kind cluster $kind_cluster after its delete; delete it with: $kind_bin delete cluster --name $kind_cluster" >&2
+    kept=1
   fi
   return "$kept"
 }

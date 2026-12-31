@@ -110,6 +110,14 @@ printf '%s|%s\n' "${BOUNDED_LIMIT:--}" "$*" >>"$fx/kind.log"
 case "$1 $2" in
   'get clusters')
     [ ! -e "$fx/fault.kind-get" ] || exit 1
+    if [ -e "$fx/fault.kind-relist" ] && grep -q '|delete cluster ' "$fx/kind.log"; then
+      relist=$(cat "$fx/fault.kind-relist")
+      rm -f "$fx/fault.kind-relist"
+      case $relist in
+        hang) printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
+        *) echo 'kind stand-in: the listing after the delete fails' >&2; exit 1 ;;
+      esac
+    fi
     found=
     for cluster in "$fx"/clusters/*; do
       [ -e "$cluster" ] || continue
@@ -118,6 +126,7 @@ case "$1 $2" in
     done
     [ -n "$found" ] || echo 'No kind clusters found.' >&2 ;;
   'delete cluster')
+    if [ -e "$fx/fault.kind-delete" ] && [ "$(cat "$fx/fault.kind-delete")" = keep ]; then exit 0; fi
     if [ -e "$fx/fault.kind-delete" ] && [ "$(cat "$fx/fault.kind-delete")" = after-removal ]; then rm -f "$fx/clusters/$4"; fi
     if [ -e "$fx/fault.kind-delete" ]; then printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60; fi
     rm -f "$fx/clusters/$4" ;;
@@ -519,6 +528,37 @@ part_teardown_hang_after_removal() {
   check "a kind delete that removes the cluster, then hangs: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
 }
 
+part_delete_kept() {
+  setup delete-kept
+  echo keep >"$fx/fault.kind-delete"
+  run_case --host pi
+  what='a kind delete that exits 0 and leaves the cluster'
+  check "$what: the run fails" "$(is "$status" 1)"
+  check "$what: names the cluster that kind still lists" \
+    "$(contains "$(<"$fx/err")" '^kind still lists kind cluster host-records-[0-9]* after its delete; delete it with: .* delete cluster --name host-records-[0-9]*$')"
+  check "$what: the cluster is still there" "$(is "$(empty_dir "$fx/clusters")" false)"
+  check "$what: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+  check "$what: the work directory is still removed" "$(no_work_dir)"
+}
+
+part_delete_unlisted() {
+  for fault in hang fail; do
+    setup "delete-unlisted-$fault"
+    short=2
+    echo "$fault" >"$fx/fault.kind-relist"
+    run_case --host pi
+    case $fault in
+      hang) what='a listing after the kind delete that passes its deadline' said='kind get clusters did not finish within 60s' ;;
+      fail) what='a listing after the kind delete that fails' said='kind stand-in: the listing after the delete fails' ;;
+    esac
+    check "$what: the run fails" "$(is "$status" 1)"
+    check "$what: names the cluster and the listing's failure" \
+      "$(contains "$(<"$fx/err")" "^could not list kind clusters after deleting kind cluster host-records-[0-9]* (.*$said), so it may remain; delete it with: ")"
+    check "$what: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+    check "$what: the work directory is still removed" "$(no_work_dir)"
+  done
+}
+
 part_load_hang() {
   setup load-hang
   short=2
@@ -639,7 +679,7 @@ part_term_read() {
   done
 }
 
-parts=(preflight omitted-read wrong-image lockfile-version lockfile-invalid omp-build read-hang pull-hang full rm ps-fail rm-hang logs-hang probe-hang pg-hang teardown-hang teardown-hang-after-removal load-hang term-pg term term-twice term-pid term-read)
+parts=(preflight omitted-read wrong-image lockfile-version lockfile-invalid omp-build read-hang pull-hang full rm ps-fail rm-hang logs-hang probe-hang pg-hang teardown-hang teardown-hang-after-removal delete-unlisted delete-kept load-hang term-pg term term-twice term-pid term-read)
 selected=()
 case ${1:-} in
   '') selected=("${parts[@]}") ;;

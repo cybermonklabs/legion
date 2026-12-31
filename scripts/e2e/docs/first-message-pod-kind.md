@@ -124,4 +124,6 @@ The test checks that:
 - a hung `kind get clusters` in the teardown is named, and the cluster is deleted all the same;
 
 - a `kind delete cluster` that removes the cluster and then fails, or then passes its deadline, fails the run and names the cluster and the failure, and the cleanup still removes PostgreSQL and the work directory;
-  kind no longer lists the cluster in either, so the deletion's own status is what fails the run.
+  kind no longer lists the cluster in either, so the deletion's own status is what fails the run;
+
+- a `kind delete cluster` that exits 0 and leaves the cluster, and a listing after the delete that fails or passes its 60-second deadline, fail the run and name the cluster, and the cleanup still removes PostgreSQL and the work directory.

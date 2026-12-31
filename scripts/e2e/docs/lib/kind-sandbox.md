@@ -150,6 +150,8 @@ Each item below names a function, then what it does.
   It deletes nothing once kind lists the cluster as gone;
   a listing that fails says neither, so the teardown names the failed listing on standard error and deletes the cluster all the same.
   A delete that fails or passes its deadline names the cluster, what kind said last and the command that deletes the cluster, and the teardown then returns 1, even where kind no longer lists the cluster.
+  A delete that exits 0 is not taken as proof that the cluster is gone:
+  the teardown lists kind's clusters again, under a 60-second deadline, and returns 1, naming the cluster and the command that deletes it, when kind still lists the cluster or the listing fails or passes its deadline.
   kind's whole cluster list is read before the name is matched, for the reason the gvisor check's log is: kind writes a line per cluster, and a lookup that killed kind before its last line would leave the cluster running as one already gone
 
 ## Deadlines

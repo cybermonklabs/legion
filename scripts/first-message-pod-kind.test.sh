@@ -93,17 +93,20 @@ cat >"$bin/kind" <<'SH'
 set -eu
 fx=$FIXTURE
 printf '%s|%s\n' "${BOUNDED_LIMIT:--}" "$*" >>"$fx/kind.log"
+mode() { if [ -e "$fx/fault.$1" ]; then cat "$fx/fault.$1"; fi; }
 apply() {
-  case $(if [ -e "$fx/fault.$1" ]; then cat "$fx/fault.$1"; fi) in
+  case $(mode "$1") in
     hang) printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
     hang-once) rm -f "$fx/fault.$1"; printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
     fail) echo "kind stand-in: $1 fails" >&2; exit 1 ;;
+    fail-once) rm -f "$fx/fault.$1"; echo "kind stand-in: $1 fails" >&2; exit 1 ;;
   esac
 }
 case "$1 $2" in
   'create cluster') : >"$fx/clusters/$4"; apply create ;;
   'version ') echo 'kind v0.33.0 stand-in' ;;
   'get clusters')
+    if grep -q '|delete cluster ' "$fx/kind.log"; then apply relist; fi
     apply clusters
     found=
     for cluster in "$fx"/clusters/*; do
@@ -112,7 +115,9 @@ case "$1 $2" in
       found=1
     done
     [ -n "$found" ] || echo 'No kind clusters found.' >&2 ;;
-  'delete cluster') rm -f "$fx/clusters/$4"; apply delete ;;
+  'delete cluster')
+    [ "$(mode delete)" = keep ] || rm -f "$fx/clusters/$4"
+    apply delete ;;
   *) echo "unexpected kind call: $*" >&2; exit 99 ;;
 esac
 SH
@@ -456,6 +461,37 @@ part_delete() {
   done
 }
 
+part_delete_kept() {
+  setup delete-kept
+  echo keep >"$fx/fault.delete"
+  run_case
+  what='a kind delete that exits 0 and leaves the cluster'
+  check "$what: the run fails" "$(is "$status" 1)"
+  check "$what: names the cluster that kind still lists" \
+    "$(contains "$(<"$fx/err")" '^kind still lists kind cluster first-message-pod-[0-9]* after its delete; delete it with: .* delete cluster --name first-message-pod-[0-9]*$')"
+  check "$what: the cluster is still there" "$(is "$(empty_dir "$fx/clusters")" false)"
+  check "$what: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+  check "$what: the work directory is still removed" "$(no_work_dir)"
+}
+
+part_delete_unlisted() {
+  for fault in hang-once fail-once; do
+    setup "delete-unlisted-$fault"
+    short=2
+    echo "$fault" >"$fx/fault.relist"
+    run_case
+    case $fault in
+      hang-once) what='a listing after the kind delete that passes its deadline' said='kind get clusters did not finish within 60s' ;;
+      fail-once) what='a listing after the kind delete that fails' said='kind stand-in: relist fails' ;;
+    esac
+    check "$what: the run fails" "$(is "$status" 1)"
+    check "$what: names the cluster and the listing's failure" \
+      "$(contains "$(<"$fx/err")" "^could not list kind clusters after deleting kind cluster first-message-pod-[0-9]* (.*$said), so it may remain; delete it with: ")"
+    check "$what: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+    check "$what: the work directory is still removed" "$(no_work_dir)"
+  done
+}
+
 part_driver_hang() {
   setup driver-hang
   short=2
@@ -618,7 +654,7 @@ part_outer_timeout_status() {
   check "under timeout 60 bash <script>, a failed driver: the cluster is gone" "$(empty_dir "$fx/clusters")"
 }
 
-parts=(full early driver-fails credentials-kept-work rm ps-fail pg-hang probe-hang cleanup-hang kubectl-hang clusters-hang delete driver-hang setup-hang interrupt term-pid-driver int-probe probe-hang-child probe-stubborn-child term-pid-probe-stubborn-child registrations-unread registrations-read outer-timeout outer-timeout-status)
+parts=(full early driver-fails credentials-kept-work rm ps-fail pg-hang probe-hang cleanup-hang kubectl-hang clusters-hang delete driver-hang setup-hang interrupt term-pid-driver int-probe probe-hang-child probe-stubborn-child term-pid-probe-stubborn-child registrations-unread registrations-read outer-timeout outer-timeout-status delete-unlisted delete-kept)
 selected=()
 case ${1:-} in
   '') selected=("${parts[@]}") ;;

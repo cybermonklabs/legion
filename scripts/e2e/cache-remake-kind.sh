@@ -56,7 +56,7 @@ cleanup() {
 trap cleanup EXIT
 
 run_arm() {
-  local arm=$1 binary=$2 expectation=$3 arm_work=$work/$1 cluster=legion-cache-remake-$$-$1 status=0 clusters config row
+  local arm=$1 binary=$2 expectation=$3 arm_work=$work/$1 cluster=legion-cache-remake-$$-$1 status=0 config row
   arm_evidence=$evidence/$arm
   mkdir -p "$arm_work" "$arm_evidence"
 
@@ -91,10 +91,6 @@ run_arm() {
 
   begin "$arm-teardown"
   kind_sandbox_teardown 0 "$arm_evidence" || fail "the teardown of kind cluster $cluster failed"
-  clusters=$("$kind_bin" get clusters) || fail "could not verify deletion of cluster $cluster"
-  if grep -Fxq "$cluster" <<<"$clusters"; then
-    fail "kind still lists cluster $cluster"
-  fi
   kind_cluster=
   pass
 }
