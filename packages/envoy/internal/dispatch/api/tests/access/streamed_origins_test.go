@@ -180,9 +180,9 @@ func TestAStreamedListHidesEveryOriginItCannotAskFor(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "the mark of the filled pairs taken away", `alter table session_projects_filled rename to session_projects_filled_away`)
 	for _, list := range streamedLists {
 		what := "while the agents cannot be asked for, an outsider reads " + list.path
-		mark := logged.Len()
+		mark, asked := logged.Len(), rig.failing.Asked.Load()
 		sent := rig.sentToOutsider(t, list.path, func(string) {})
-		requireOneUnanswered(t, what, sent, list.blocks, list.last, logged.String()[mark:])
+		requireOneUnanswered(t, what, sent, list.blocks, list.last, logged.String()[mark:], rig.failing.Asked.Load()-asked)
 		requireOrigins(t, what, sent.ResponseRecorder, streamedAgents, streamedAgents)
 	}
 }
@@ -204,13 +204,13 @@ func TestAStreamedListKeepsWhatItKnowsOnceItCannotAsk(t *testing.T) {
 					rig.failing.Passes = 0
 				}
 			})
-			requireOneUnanswered(t, what, sent, list.blocks, list.last, logged.String()[mark:])
+			requireOneUnanswered(t, what, sent, list.blocks, list.last, logged.String()[mark:], rig.failing.Failed.Load())
 			requirePublicWithoutHidden(t, what, sent, public, rig.readers()[0].hidden)
 		})
 	}
 }
 
-func requireOneUnanswered(t *testing.T, what string, sent *sentBlocks, blocks int, last, logged string) {
+func requireOneUnanswered(t *testing.T, what string, sent *sentBlocks, blocks int, last, logged string, failed int32) {
 	t.Helper()
 	requireSentInBlocks(t, what, sent, blocks, last)
 	decodedAnswer(t, what, sent.ResponseRecorder)
@@ -219,5 +219,8 @@ func requireOneUnanswered(t *testing.T, what string, sent *sentBlocks, blocks in
 	}
 	if lines := strings.Count(logged, unansweredBlock); lines != 1 {
 		t.Errorf("%s: %d lines say that agents could not be asked for, want one for the whole list: %s", what, lines, logged)
+	}
+	if failed != 1 {
+		t.Errorf("%s: %d questions for the agents failed, want one for the whole list", what, failed)
 	}
 }
