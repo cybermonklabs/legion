@@ -84,7 +84,7 @@ type Config struct {
 	// nothing at all in a process the registry refuses.
 	Serving <-chan struct{}
 	// Events is signalled after each commit that wrote an event (the listener hub's wake on the
-	// events channel, api.EventsChannel): the holder's passes run on it. Nil wakes no pass but the
+	// events channel, events.EventsChannel): the holder's passes run on it. Nil wakes no pass but the
 	// first of each hold and the horizon's own re-reads.
 	Events <-chan struct{}
 	// Released is signalled after a hold is released (the listener hub's wake on
