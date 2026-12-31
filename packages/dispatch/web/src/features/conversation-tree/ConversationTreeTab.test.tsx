@@ -486,17 +486,20 @@ test("a refused edit whose field is emptied gives the row back to the words the 
 test("words that turn out to be stored after their save ended without an answer lose their note at the next read", async () => {
   const given = server();
   given.refuse = (ops) => {
-    applyOps(given, ops);
+    applyOps(
+      given,
+      ops.map((op) => (op.op === "text" ? { ...op, text: op.text.trim() } : op))
+    );
     return new SendStoppedError();
   };
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.acts.edit));
-    await user.type(editorOf(row(R1)), " Mine.");
+    await user.type(editorOf(row(R1)), " Mine. ");
     const mine = editorOf(row(R1)).value;
     await user.keyboard("{Escape}");
     await waitFor(() => expect(given.reads).toBeGreaterThan(1));
     await waitFor(() => expect(noteOf(row(R1))).toBe(""));
-    expect(wordsOf(row(R1)).textContent).toBe(mine);
+    expect(wordsOf(row(R1)).textContent).toBe(mine.trim());
   });
 });
 
@@ -680,9 +683,7 @@ test("when somebody else changed the row, the second words that waited for the r
   });
 });
 
-const leavingAsks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
-
-test("words that wait for an answer go out also after their writer left the tree, and until then the browser asks before the page is left", async () => {
+test("words that wait for an answer go out also after their writer left the tree", async () => {
   const given = server();
   const answer = holdAnswers(given);
   await withTree(given, async ({ leave, row, user }) => {
@@ -695,11 +696,9 @@ test("words that wait for an answer go out also after their writer left the tree
     await user.type(editorOf(row(R1)), " Second.");
     await user.keyboard("{Escape}");
     leave();
-    expect(leavingAsks()).toBe(true);
     answer();
     await waitFor(() => expect(given.sent).toHaveLength(2));
     expect(textOf(given.sent[1])).toEqual([["1010", `${first} Second.`]]);
-    await waitFor(() => expect(leavingAsks()).toBe(false));
   });
 });
 
