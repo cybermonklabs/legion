@@ -673,11 +673,12 @@ func Span(ctx context.Context) (end func()) {
 }
 
 // ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names
-// (model.Actor.SameCredential), a credential on both or on neither, the same list, a broker's
-// session on both or on neither, and a browser, as Resolve tells one from an agent, on both or on
-// neither.
+// (model.Actor.SameCredential), a credential on both or on neither, the same list, the same project
+// that a token is fixed to, a broker's session on both or on neither, and a browser, as Resolve tells
+// one from an agent, on both or on neither.
 func ResolvesAlike(a, b model.Actor) bool {
-	if !a.SameCredential(b) || readsAsAgent(a) != readsAsAgent(b) || (a.Credential == nil) != (b.Credential == nil) {
+	if !a.SameCredential(b) || readsAsAgent(a) != readsAsAgent(b) || (a.Credential == nil) != (b.Credential == nil) ||
+		HeldTo(a, false) != HeldTo(b, false) {
 		return false
 	}
 	return a.Credential == nil ||
@@ -690,7 +691,7 @@ func CallerKey(caller model.Actor) string {
 	visibility, err := visibilityCredentialOf(caller)
 	key, _ := json.Marshal([]any{
 		caller.Kind, caller.ID, caller.Owner, caller.Service, caller.Act != nil,
-		caller.Credential != nil, credential.Projects, credential.Session != "",
+		caller.Credential != nil, credential.Projects, credential.Session != "", HeldTo(caller, false),
 		visibility, err != nil,
 	})
 	return string(key)
