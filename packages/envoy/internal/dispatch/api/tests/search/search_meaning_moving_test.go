@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -31,8 +31,8 @@ import (
 // every public project; alice owns VAULT.
 //
 // The searches of one read go out searchesAtOnce at a time. That is below the server's meaning slots
-// (core.DefaultMeaningSlots), so no search waits for another's, and three searches with their
-// helpers and the writes of their records stay within one slot of the test connection budget
+// (core.DefaultMeaningSlots), so no search waits for another's. The next ones wait until the records
+// of these are written, so the test stays within one slot of the test connection budget
 // (testdb.SlotConnections). One form alone filters, so the server's one place for a filtered search
 // is free when it asks.
 func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
@@ -68,22 +68,15 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	const searchesAtOnce = 3
 	read := func(login string, readsVault bool) []answer {
 		t.Helper()
-		next := make(chan int, len(forms))
-		for index := range forms {
-			next <- index
+		var calls []testserver.ProjectAccessCall
+		for _, form := range forms {
+			calls = append(calls, testserver.ProjectAccessCall{Method: http.MethodGet, Target: form.target, Login: login})
 		}
-		close(next)
-		responses := make([]*httptest.ResponseRecorder, len(forms))
-		var searching sync.WaitGroup
-		for range searchesAtOnce {
-			searching.Go(func() {
-				for index := range next {
-					responses[index] = apitest.DispatchRequest(t, f.Handler, http.MethodGet, forms[index].target, nil, login)
-				}
-			})
+		var responses []*httptest.ResponseRecorder
+		for together := range slices.Chunk(calls, searchesAtOnce) {
+			responses = append(responses, f.ServeAtOnce(t, searchesAtOnce, together)...)
+			api.ServerDetachedForTest(f.Served).Wait()
 		}
-		searching.Wait()
-		api.ServerDetachedForTest(f.Served).Wait()
 		answers := make([]answer, len(forms))
 		for index, form := range forms {
 			response := responses[index]
