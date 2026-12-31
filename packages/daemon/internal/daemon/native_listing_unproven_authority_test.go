@@ -12,7 +12,7 @@ import (
 func (r listedProofRig) rereadOwed() int64 {
 	r.queue.mu.Lock()
 	defer r.queue.mu.Unlock()
-	return r.queue.retryReads[writeChild]
+	return r.queue.retryReads[writeChild].Revision
 }
 
 // TestAListingOfAnUnprovenTodoChildTakesOnlyATodoThatMayOutdateTheNoticeBeforeIt: writeChild is an

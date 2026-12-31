@@ -64,7 +64,7 @@ type taskIssueQueue struct {
 	room              chan struct{}
 	roster            chan struct{}
 	retryRoster       bool
-	retryReads        map[string]int64
+	retryReads        map[string]intake.IssueHint
 	// bootPass is the boot whose first roster pass still owes its durable mark, and pass counts the
 	// reconciles that pass offers while it reads the roster.
 	bootPass     int64
@@ -103,9 +103,11 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 	if hint.Reload && pending.reload != nil {
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
 		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
+		ordinary := pending.reload.hint.OrdinaryRead && hint.OrdinaryRead
 		if hint.Revision > pending.reload.hint.Revision {
 			pending.reload.hint = hint
 		}
+		pending.reload.hint.OrdinaryRead = ordinary
 		if complete != nil {
 			pending.reload.complete = append(pending.reload.complete, complete)
 		}
@@ -283,7 +285,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return nil
 			}
 			if history != nil {
-				q.work.wakeIssueReconcile(snapshot.Issue)
+				q.work.wakeIssueRead(snapshot.Issue, !hint.OrdinaryRead)
 			}
 		}
 		if err != nil {
@@ -1972,8 +1974,7 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	if roster {
 		q.requestRoster()
 	}
-	for issue, revision := range reads {
-		hint := intake.IssueHint{Issue: issue, Revision: revision, Reload: true}
+	for _, hint := range reads {
 		if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) && ctx.Err() == nil {
 			q.deferRead(hint)
 		}
@@ -1981,8 +1982,8 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	for _, replay := range replays {
 		q.work.offerListedEvents(ctx, replay.events, replay.listed, func(rest []intake.IssueHint) { q.deferReplay(rest, replay.listed) })
 	}
-	for issue := range admissions {
-		q.work.wakeIssueReconcile(issue)
+	for issue, catchUp := range admissions {
+		q.work.wakeIssueRead(issue, catchUp)
 	}
 }
 
@@ -1998,9 +1999,13 @@ func (q *taskIssueQueue) retryAfter(ctx context.Context, hint intake.IssueHint) 
 func (q *taskIssueQueue) deferRead(hint intake.IssueHint) {
 	q.mu.Lock()
 	if q.retryReads == nil {
-		q.retryReads = make(map[string]int64)
+		q.retryReads = make(map[string]intake.IssueHint)
 	}
-	q.retryReads[hint.Issue] = max(q.retryReads[hint.Issue], hint.Revision)
+	pending, owed := q.retryReads[hint.Issue]
+	q.retryReads[hint.Issue] = intake.IssueHint{
+		Issue: hint.Issue, Revision: max(pending.Revision, hint.Revision), Reload: true,
+		OrdinaryRead: hint.OrdinaryRead && (!owed || pending.OrdinaryRead),
+	}
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
 }
@@ -2021,24 +2026,24 @@ func (q *taskIssueQueue) deferReplay(events []intake.IssueHint, listed intake.Is
 		if len(events) > len(replay.events) {
 			replay.events = events
 		}
+		ordinary := replay.listed.OrdinaryRead && listed.OrdinaryRead
 		if listed.Revision > replay.listed.Revision {
 			replay.listed = listed
 		}
+		replay.listed.OrdinaryRead = ordinary
 	}
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
 }
 
-// deferAdmissionRead owes the issue reconcile of issue (reconcileIssues), which reads its row and
-// decides its admission again, once the paced retry is due. It is for a listing that could not read
-// what admission needs: a snapshot reload does not decide admission for an issue whose stop is
-// recorded (applyTaskSnapshot).
-func (q *taskIssueQueue) deferAdmissionRead(issue string) {
+// deferAdmissionRead retries a listing without changing why it was requested. A snapshot reload
+// cannot decide admission while the stop remains recorded.
+func (q *taskIssueQueue) deferAdmissionRead(issue string, ordinary bool) {
 	q.mu.Lock()
 	if q.retryAdmissions == nil {
 		q.retryAdmissions = make(map[string]bool)
 	}
-	q.retryAdmissions[issue] = true
+	q.retryAdmissions[issue] = !ordinary || q.retryAdmissions[issue]
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
 }

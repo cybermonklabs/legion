@@ -35,6 +35,9 @@ type IssueHint struct {
 	Lifecycle     bool
 	Priority      bool
 	ParentChanged bool
+
+	// OrdinaryRead keeps a deferred admission listing from becoming a recovery read.
+	OrdinaryRead bool `json:"-"`
 }
 
 type taskRootReopen struct {

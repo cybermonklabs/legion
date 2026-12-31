@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -820,22 +821,22 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 }
 
 func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) ([]string, error) {
-	return a.reconcile(ctx, tx, summaries, target, position, true, nil)
+	return a.reconcile(ctx, tx, summaries, target, position, true, false)
 }
 
 func (a *Admission) Recover(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) ([]string, error) {
-	return a.reconcile(ctx, tx, summaries, target, position, false, nil)
+	return a.reconcile(ctx, tx, summaries, target, position, false, false)
 }
 
 // RecoverWithCatchUp applies native admission readings and holds the issues that need recovery.
 func (a *Admission) RecoverWithCatchUp(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue,
-	target intake.RecoveryBarrier, position intake.DispatchConsumerPosition, waitForCatchUp func(string) bool,
+	target intake.RecoveryBarrier, position intake.DispatchConsumerPosition,
 ) ([]string, error) {
-	return a.reconcile(ctx, tx, summaries, target, position, false, waitForCatchUp)
+	return a.reconcile(ctx, tx, summaries, target, position, false, true)
 }
 
 func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier,
-	position intake.DispatchConsumerPosition, boot bool, waitForCatchUp func(string) bool,
+	position intake.DispatchConsumerPosition, boot, nativeListing bool,
 ) ([]string, error) {
 	op := &operation{Admission: a}
 	name := "admit.Recover"
@@ -878,8 +879,8 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	var refused []string
 	for _, summary := range parentsFirst(summaries) {
 		hold := !caughtUp
-		if waitForCatchUp != nil {
-			hold = hold && waitForCatchUp(summary.Key) || a.HoldsIssue(summary.Key)
+		if nativeListing {
+			hold = (hold && !summary.OrdinaryRead) || a.HoldsIssue(summary.Key)
 		}
 		var outcome summaryOutcome
 		if applied, found := withoutAdmission[summary.Key]; found && !summaryNeedsApply(summary) {
@@ -899,6 +900,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 		case summaryHeld:
 			a.log.Debug("admission reconcile: the stream may still hold or redeliver an event for this issue; holding it for the consumer to catch up",
 				"issue", summary.Key, "status", summary.Status, "dispatch", summary.Seq)
+			summary.OrdinaryRead = false
 			deferred[summary.Key] = summary
 		case summaryStale:
 			refused = append(refused, summary.Key)
@@ -1081,7 +1083,13 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	}
 	if stored != nil && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
 		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
-		return summaryAwaitingReopen, nil
+		return summaryNeedsRead, nil
+	}
+	// The issue worker records the stop before this label removal can advance the issue's cursor.
+	if a.taskAdmissionOwed != nil && stored != nil && stored.Project == a.project &&
+		stored.HandedOver && stored.StoppedBy == "" && !record.OutOfWorkflow(stored.Status) && stored.Behind(summary.Seq) &&
+		summary.Status != record.DoneStatus && !summary.UnderParentOfItsProject() && !summary.HandedOver {
+		return summaryNeedsRead, nil
 	}
 	if store.InAdmission(ctx) && NeedsRetainedListing(stored, summary) {
 		if hold {
@@ -1159,7 +1167,7 @@ func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, li
 		if err != nil {
 			return nil, err
 		}
-		if outcome != summaryAwaitingReopen {
+		if outcome != summaryNeedsRead {
 			inputs = append(inputs, issueRankInput(summary.Key, summary.Seq, summary.RankRevision, summary.Status, summary.Blockers))
 		}
 	}
@@ -1177,7 +1185,7 @@ const (
 	summaryApplied summaryOutcome = iota
 	summaryStale
 	summaryHeld
-	summaryAwaitingReopen
+	summaryNeedsRead
 )
 
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
@@ -3257,9 +3265,11 @@ type heldSummary struct {
 func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, target intake.RecoveryBarrier) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	barrier := a.barrier.Join(target)
 	updated := false
 	for key, summary := range deferred {
-		if held, ok := a.pending[key]; ok && held.summary.Seq > summary.Seq {
+		if held, ok := a.pending[key]; ok && (held.summary.Seq > summary.Seq ||
+			barrier == a.barrier && reflect.DeepEqual(held.summary, summary)) {
 			continue
 		}
 		a.stamps++
@@ -3267,7 +3277,7 @@ func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, targe
 		updated = true
 	}
 	if updated {
-		a.barrier = a.barrier.Join(target)
+		a.barrier = barrier
 		a.holds++
 	}
 }
@@ -3321,6 +3331,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		releasing = a.releasable(position)
 	}
 	caughtUp := releasing != nil
+	var reread []string
 	if caughtUp {
 		issues, err := a.liveIssues(ctx, tx)
 		if err != nil {
@@ -3349,6 +3360,9 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			} else if outcome, err = a.applySummary(ctx, tx, summary, live, false); err != nil {
 				return err
 			}
+			if outcome == summaryNeedsRead {
+				reread = append(reread, summary.Key)
+			}
 			if outcome == summaryStale {
 				key, listed := summary.Key, summary.Seq
 				pg.OnCommit(ctx, func() {
@@ -3369,7 +3383,14 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 	if err != nil || !caughtUp {
 		return err
 	}
-	pg.OnCommit(ctx, func() { a.clearReleased(releasing) })
+	pg.OnCommit(ctx, func() {
+		a.clearReleased(releasing)
+		if owe := a.taskAdmissionOwed; owe != nil {
+			for _, key := range reread {
+				owe(key)
+			}
+		}
+	})
 	return nil
 }
 
