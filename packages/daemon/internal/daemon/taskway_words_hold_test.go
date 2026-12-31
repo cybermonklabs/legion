@@ -1,0 +1,393 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+const (
+	wordsEnd      = "the words of a start end unsent, because they no longer hold"
+	wordsOver     = "the words of a start end unsent, because its claim is over"
+	secondLookID  = "N5YR3SAM8VCW7PXKJD6EMQ4ZHB"
+	olderWords    = "Words that an older daemon stored."
+	checkFailure  = "the store does not answer"
+	guidanceWords = "Use `skill://using-dispatch` for Dispatch procedures."
+)
+
+func wireTheChecks(r *retroOutboxRig) {
+	checks := &workflowRuntime{pool: r.pool, records: r.records, engine: workflow.New(r.records, workflow.Config{Project: "LEGION",
+		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)}
+	r.sup.deps.StepStands, r.sup.deps.LookHolds, r.sup.deps.WaitTaskCurrent = checks.stepStands, checks.lookHolds, checks.waitTaskCurrent
+}
+
+type heldWords struct {
+	*retroOutboxRig
+	told      *storedMessages
+	logs      *syncBuffer
+	root      record.Issue
+	role      claim.Role
+	machine   *supervise.Machine
+	token     claim.Token
+	ahead     time.Duration
+	failCheck atomic.Bool
+}
+
+func newHeldWords(t *testing.T, issues []record.Issue, role claim.Role) *heldWords {
+	t.Helper()
+	r := newRetroOutboxRig(t, issues)
+	wireTheChecks(r)
+	w := &heldWords{retroOutboxRig: r, told: &storedMessages{}, logs: &syncBuffer{}, root: issues[len(issues)-1], role: role}
+	retroHolds := r.sup.deps.RetroAfterCloseHolds
+	r.sup.deps.RetroAfterCloseHolds = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+		if w.failCheck.Swap(false) {
+			return false, errors.New(checkFailure)
+		}
+		return retroHolds(ctx, c, d)
+	}
+	r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
+	r.runner.reportSender = w.told.send
+	r.runner.log = slog.New(slog.NewTextHandler(w.logs, nil))
+	w.machine, w.token = r.claimOf(w.root, role, supervise.StateQueued)
+	return w
+}
+
+func (w *heldWords) run(id int64) {
+	w.t.Helper()
+	ahead := w.ahead
+	w.runner.now = func() time.Time { return time.Now().Add(ahead) }
+	runLeased(w.t, w.runner, id)
+	w.ahead += 10 * time.Minute
+}
+
+func (w *heldWords) queue(payload record.SuperviseRequest) int64 {
+	w.t.Helper()
+	payload.Op, payload.Tree, payload.Role, payload.Generation = "start", w.root.Tree, w.role, w.root.GenerationOf("start", w.role)
+	id := enqueueID(w.t, w.pool, w.records, mustOutboxRow(w.t, w.root.Key, payload, time.Now()))
+	w.run(id)
+	return id
+}
+
+func (w *heldWords) start(payload record.SuperviseRequest) int64 {
+	w.t.Helper()
+	id := w.queue(payload)
+	if state := w.machine.Claim().State; state == supervise.StateQueued || len(w.told.sent) != 0 {
+		w.t.Fatalf("the claim is %s and was sent %+v; want it launched and nothing sent before it answers", state, w.told.sent)
+	}
+	readyUp(w.ctx, w.t, w.machine, w.token)
+	return id
+}
+
+func (w *heldWords) refusedOnce(id int64) {
+	w.t.Helper()
+	w.told.refuse = errors.New("envoy does not answer")
+	w.run(id)
+	w.told.refuse = nil
+	if _, _, held := rowUnder(w.t, w.pool, id); !held || len(w.told.tries) != 1 {
+		w.t.Fatalf("after one refused send the words are held=%t with %d tries; want them kept for their next try", held, len(w.told.tries))
+	}
+}
+
+func (w *heldWords) said(words ...string) {
+	w.t.Helper()
+	oneMessage(w.t, w.told.sent, retroAgentSession, words...)
+}
+
+func (w *heldWords) endedUnsent(id int64, line string) {
+	w.t.Helper()
+	if len(w.told.tries) != 0 {
+		w.t.Fatalf("the words were tried %d times and sent as %+v; want them ended unsent", len(w.told.tries), w.told.sent)
+	}
+	wantRowDone(w.t, w.pool, id)
+	if logs := w.logs.String(); strings.Count(logs, line) != 1 {
+		w.t.Fatalf("the log says %q %d times, want once:\n%s", line, strings.Count(logs, line), logs)
+	}
+}
+
+func (w *heldWords) inTx(write func(context.Context, pgx.Tx) error) {
+	w.t.Helper()
+	if err := store.Transact(w.ctx, w.pool, write); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *heldWords) runAgain() {
+	w.t.Helper()
+	again := w.root
+	again.Phase, again.Status, again.Generation = phase.Admitted, "todo", w.root.Generation+1
+	putOutboxIssue(w.t, w.pool, w.records, again)
+}
+
+func (w *heldWords) boot() {
+	w.t.Helper()
+	stored, err := testpg.ClaimSnapshot(w.ctx, w.st, "legion")
+	if err != nil {
+		w.t.Fatalf("read the stored claims: %v", err)
+	}
+	restarted := newSupervisor(w.ctx, w.st, "legion", "LEGION", w.t.TempDir(), quietLogger())
+	restarted.deps = w.sup.deps
+	w.t.Cleanup(restarted.stop)
+	if _, err := restarted.restore(w.ctx, stored); err != nil {
+		w.t.Fatalf("restore the stored claims: %v", err)
+	}
+	again, found := restarted.Machine(w.token)
+	if !found {
+		w.t.Fatalf("the restarted daemon holds no claim %s", w.token)
+	}
+	w.sup, w.runner.supervisor, w.machine = restarted, restarted, again
+	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	if _, err := intake.ApplyFact(w.ctx, w.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
+		w.t.Fatalf("apply the boot: %v", err)
+	}
+	rows, err := w.runner.listDue(w.ctx, w.root.Key, []record.OutboxKind{record.OutboxKindSupervise}, time.Now())
+	if err != nil || len(rows) != 1 {
+		w.t.Fatalf("the boot queued %+v for %s (%v), want the one start of the retro's agent", rows, w.root.Key, err)
+	}
+	w.run(rows[0].ID)
+	readyUp(w.ctx, w.t, w.machine, w.token)
+}
+
+func TestTheWordsOfAStartThatNoLongerHoldEndUnsent(t *testing.T) {
+	t.Parallel()
+	running := func() record.Issue {
+		root := checkRoot()
+		root.Phase, root.Status, root.LingerUntil = phase.Implementing, "in_progress", nil
+		return root
+	}
+	for _, tc := range []struct {
+		name   string
+		root   func() record.Issue
+		role   claim.Role
+		start  func(*heldWords) record.SuperviseRequest
+		change func(*heldWords)
+	}{
+		{"a retro whose issue runs again", checkRoot, claim.RoleImplementer, func(w *heldWords) record.SuperviseRequest {
+			return record.SuperviseRequest{RetroRun: w.openRetroAfterClose(w.root, w.token), Task: retroTaskLine(w.root)}
+		}, (*heldWords).runAgain},
+		{"a retro's wake whose tree runs again", checkRoot, claim.RoleArchitect, func(w *heldWords) record.SuperviseRequest {
+			w.openRetroAfterClose(w.root, mustClaimToken(w.t, w.root.Key, claim.RoleImplementer))
+			return record.SuperviseRequest{WakeKind: pods.WakeRoleMessage, RetroWake: true, Task: retroWakeTask}
+		}, (*heldWords).runAgain},
+		{"a look that ended", checkRoot, claim.RoleImplementer, func(w *heldWords) record.SuperviseRequest {
+			putProductionCheck(w.t, w.pool, w.records, openCheck(w.root, "a1b2c3d4"))
+			return record.SuperviseRequest{CheckLook: 1, LookID: checkLookID, Task: "Production check of " + w.root.Key}
+		}, func(w *heldWords) {
+			check := readProductionCheck(w.t, w.pool, w.records, w.root.Key)
+			check.LookOpen = false
+			putProductionCheck(w.t, w.pool, w.records, check)
+		}},
+		{"the time of a wait that was declared again", running, claim.RoleImplementer, func(w *heldWords) record.SuperviseRequest {
+			at := time.Now().UTC().Add(-time.Hour)
+			w.inTx(func(ctx context.Context, tx pgx.Tx) error {
+				run, found, err := w.records.RunOfClaim(ctx, tx, w.root.Key, w.root.Generation, w.token)
+				if err != nil || !found {
+					return fmt.Errorf("the implementer's run: found=%t, %w", found, err)
+				}
+				if err := w.records.PutRunWait(ctx, tx, run.Ref, w.token, record.RunWait{ID: "wait-9", WaitingOn: "the remote check",
+					Session: retroAgentSession, DeclaredAt: at, WakeAt: at.Add(time.Minute), TakenEntry: run.Entry.Entry}); err != nil {
+					return err
+				}
+				_, err = w.records.EndRunWait(ctx, tx, run.Ref, "wait-9", record.WaitTimeCame, "wait-due:wait-9", at.Add(time.Minute))
+				return err
+			})
+			return record.SuperviseRequest{WaitID: "wait-9", Task: "The time of your wait wait-9 came.\nYou waited on this: the remote check"}
+		}, func(w *heldWords) {
+			at := time.Now().UTC()
+			w.inTx(func(ctx context.Context, tx pgx.Tx) error {
+				run, _, err := w.records.RunOfClaim(ctx, tx, w.root.Key, w.root.Generation, w.token)
+				if err != nil {
+					return err
+				}
+				return w.records.PutRunWait(ctx, tx, run.Ref, w.token, record.RunWait{ID: "wait-10", WaitingOn: "the remote check again",
+					Session: retroAgentSession, DeclaredAt: at, WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry})
+			})
+		}},
+		{"a step whose run ended", running, claim.RoleImplementer, func(w *heldWords) record.SuperviseRequest {
+			var entry int64
+			w.inTx(func(ctx context.Context, tx pgx.Tx) error {
+				run, _, err := w.records.RunOfClaim(ctx, tx, w.root.Key, w.root.Generation, w.token)
+				entry = run.Entry.Entry
+				return err
+			})
+			return record.SuperviseRequest{Phase: phase.Implementing, Entry: max(entry, 1), Task: "Implement " + w.root.Key + "."}
+		}, func(w *heldWords) {
+			w.inTx(func(ctx context.Context, tx pgx.Tx) error {
+				run, _, err := w.records.RunOfClaim(ctx, tx, w.root.Key, w.root.Generation, w.token)
+				if err != nil {
+					return err
+				}
+				_, ended, err := w.records.EndRun(ctx, tx, run.Ref, "")
+				if err == nil && !ended {
+					return errors.New("the implementer's run was not open")
+				}
+				return err
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newHeldWords(t, []record.Issue{tc.root()}, tc.role)
+			id := w.start(tc.start(w))
+			tc.change(w)
+			w.run(id)
+			w.endedUnsent(id, wordsEnd)
+		})
+	}
+}
+
+func TestAnOlderLookNeverReachesAWorkerAfterANewerOne(t *testing.T) {
+	t.Parallel()
+	w := newHeldWords(t, []record.Issue{checkRoot()}, claim.RoleImplementer)
+	putProductionCheck(t, w.pool, w.records, openCheck(w.root, "a1b2c3d4"))
+	first := w.start(record.SuperviseRequest{CheckLook: 1, LookID: checkLookID, Task: "Look 1 of the production check of " + w.root.Key})
+	w.refusedOnce(first)
+	check := readProductionCheck(t, w.pool, w.records, w.root.Key)
+	check.Looks, check.LookID, check.LookIDLook = 2, secondLookID, 2
+	putProductionCheck(t, w.pool, w.records, check)
+	second := w.queue(record.SuperviseRequest{CheckLook: 2, LookID: secondLookID, Task: "Look 2 of the production check of " + w.root.Key})
+	w.run(second)
+	w.run(first)
+	w.said("Look 2 of")
+	wantRowDone(t, w.pool, first)
+	wantRowDone(t, w.pool, second)
+}
+
+func TestTheWordsOfAStartWaitWhileACheckOfThemFails(t *testing.T) {
+	t.Parallel()
+	w := newHeldWords(t, []record.Issue{checkRoot()}, claim.RoleImplementer)
+	id := w.start(record.SuperviseRequest{RetroRun: w.openRetroAfterClose(w.root, w.token), Task: retroTaskLine(w.root)})
+	w.failCheck.Store(true)
+	w.run(id)
+	if _, kept, held := rowUnder(t, w.pool, id); !held || len(w.told.tries) != 0 || !strings.Contains(kept, checkFailure) {
+		t.Fatalf("after a check of the words failed, the row is held=%t (%q) and %d sends were tried; want it kept with the failure and nothing tried",
+			held, kept, len(w.told.tries))
+	}
+	w.run(id)
+	w.said("Phase: retro.")
+	wantRowDone(t, w.pool, id)
+}
+
+func TestTheWordsOfAStartReachTheRetrosAgentThatAProjectReleaseStopped(t *testing.T) {
+	t.Parallel()
+	for _, launchFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the words run before the boot", true: "the boot runs before the words"}[launchFirst], func(t *testing.T) {
+			t.Parallel()
+			closed := retroClosedChild()
+			w := newHeldWords(t, []record.Issue{retroRunningTree(), closed}, claim.RoleImplementer)
+			id := w.start(record.SuperviseRequest{RetroRun: w.openRetroAfterClose(closed, w.token), Task: retroTaskLine(closed)})
+			w.refusedOnce(id)
+			if err := w.machine.Handle(w.ctx, supervise.RequestEnd{Claim: w.token, ProjectRelease: true,
+				Reason: "the project release stops it to delete its pod"}); err != nil {
+				t.Fatalf("the release's stop of the agent: %v", err)
+			}
+			w.machine.Wait()
+			if got := w.machine.Claim(); !got.ProjectReleased() {
+				t.Fatalf("the agent after the release's stop is %s (release mark %t), want it queued with the release's mark", got.State, got.ProjectReleaseStopped)
+			}
+			if !launchFirst {
+				w.run(id)
+				if _, kept, held := rowUnder(t, w.pool, id); !held || len(w.told.sent) != 0 {
+					t.Fatalf("before the boot the words are held=%t (%q) and sent as %+v; want them kept for the boot that starts the claim again",
+						held, kept, w.told.sent)
+				}
+			}
+			w.boot()
+			w.run(id)
+			w.said("Phase: retro.")
+			wantRowDone(t, w.pool, id)
+		})
+	}
+}
+
+func TestTheWordsOfAStartEndWhenTheirClaimIsOverForGood(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		words func(*heldWords, uint64) int64
+		end   supervise.RequestEnd
+	}{
+		{"a stop that is no release's", func(w *heldWords, run uint64) int64 {
+			id := w.start(record.SuperviseRequest{RetroRun: run, Task: retroTaskLine(w.root)})
+			w.refusedOnce(id)
+			return id
+		}, supervise.RequestEnd{Reason: "a person stops it"}},
+		{"a release's stop after which the retro ended", func(w *heldWords, run uint64) int64 {
+			id := w.start(record.SuperviseRequest{RetroRun: run, Task: retroTaskLine(w.root)})
+			w.run(id)
+			w.said("Phase: retro.")
+			return enqueueID(w.t, w.pool, w.records, mustOutboxRow(w.t, w.root.Key, record.AgentMessage{Role: w.role, Start: true, Text: olderWords}, time.Now()))
+		}, supervise.RequestEnd{ProjectRelease: true, Reason: "the project release stops it to delete its pod"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			closed := retroClosedChild()
+			w := newHeldWords(t, []record.Issue{retroRunningTree(), closed}, claim.RoleImplementer)
+			run := w.openRetroAfterClose(closed, w.token)
+			id := tc.words(w, run)
+			w.told.sent, w.told.tries = nil, nil
+			end := tc.end
+			end.Claim = w.token
+			if err := w.machine.Handle(w.ctx, end); err != nil {
+				t.Fatalf("the stop of the agent: %v", err)
+			}
+			w.machine.Wait()
+			if end.ProjectRelease {
+				w.endRetroAfterClose(closed, run, record.RetroOutcomePassed, record.RetroEndReport)
+			}
+			w.run(id)
+			w.endedUnsent(id, wordsOver)
+		})
+	}
+}
+
+func TestTheWordsAnOlderDaemonStoredAreSentAsBefore(t *testing.T) {
+	t.Parallel()
+	w := newHeldWords(t, []record.Issue{checkRoot()}, claim.RoleImplementer)
+	run := w.openRetroAfterClose(w.root, w.token)
+	id := w.start(record.SuperviseRequest{RetroRun: run, Task: retroTaskLine(w.root)})
+	w.endRetroAfterClose(w.root, run, record.RetroOutcomePassed, record.RetroEndReport)
+	older := enqueueID(t, w.pool, w.records, mustOutboxRow(t, w.root.Key, record.AgentMessage{Role: w.role, Start: true, Text: olderWords}, time.Now()))
+	twin := mustOutboxRow(t, w.root.Key, record.AgentMessage{Role: w.role, Start: true, Text: "Words of the ended retro."}, time.Now())
+	twin.Payload = fmt.Appendf(nil, `{"role":%q,"session":"","start":true,"text":"Words of the ended retro.","holds":{"retroRun":%d}}`, w.role, run)
+	twinID := enqueueID(t, w.pool, w.records, twin)
+	for _, row := range []int64{id, older, twinID} {
+		w.run(row)
+	}
+	for _, row := range []int64{id, older, twinID} {
+		if stored, kept, held := rowUnder(t, w.pool, row); held {
+			t.Errorf("row %d is still queued as %s (%q) with payload %s, want it done", row, stored.Kind, kept, stored.Payload)
+		}
+	}
+	if len(w.told.sent) != 1 || w.told.sent[0].Text != olderWords {
+		t.Fatalf("the agent was sent %+v, want only the words an older daemon stored, since the retro of the others ended", w.told.sent)
+	}
+}
+
+func TestTheWordsOfARetroByCommandCarryItsStepGuidance(t *testing.T) {
+	t.Parallel()
+	w := newHeldWords(t, []record.Issue{checkRoot()}, claim.RoleImplementer)
+	id := w.start(record.SuperviseRequest{RetroRun: w.openRetroAfterClose(w.root, w.token), Task: retroTaskLine(w.root)})
+	w.run(id)
+	w.said("Phase: retro.", guidanceWords)
+	wantRowDone(t, w.pool, id)
+}

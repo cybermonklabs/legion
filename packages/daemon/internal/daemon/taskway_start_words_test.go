@@ -63,6 +63,12 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 		rig.sup.deps.TaskByCommand = func(c supervise.Claim) bool {
 			return supervise.TaskByCommand(c, p.agentProgramRole(c.Role), p.agentRuns.ordered(c.Token, c.Generation))
 		}
+		checks := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatchProject: heldTaskProject}
+		rig.sup.deps.StepStands, rig.sup.deps.LookHolds = checks.stepStands, checks.lookHolds
+		rig.sup.deps.RetroWakeHolds, rig.sup.deps.RetroAfterCloseHolds = checks.retroWakeHolds, checks.retroAfterCloseHolds
+		rig.sup.deps.WaitTaskCurrent = func(ctx context.Context, c supervise.Claim, id string) (bool, error) {
+			return (&workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatch: rig.runner.dispatch}).waitTaskCurrent(ctx, c, id)
+		}
 	})
 	r.approvalRuns = &approvalRuns{heldTaskRig: rig, step: record.DesignStepSpec, notices: &noticesDuring{}}
 	r.runner.notices = r.notices
@@ -555,6 +561,7 @@ func TestWhatOnlyAStartRowSaysReachesAWorkerByCommand(t *testing.T) {
 			t.Parallel()
 			root := tc.root()
 			r := newRetroOutboxRig(t, []record.Issue{root})
+			wireTheChecks(r)
 			told := &storedMessages{}
 			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
 			r.runner.reportSender = told.send
@@ -586,6 +593,7 @@ func TestAWorkersStepSaysNothingBesideItsTask(t *testing.T) {
 			root := checkRoot()
 			root.Phase, root.Status, root.LingerUntil = phase.Implementing, "in_progress", nil
 			r := newRetroOutboxRig(t, []record.Issue{root})
+			wireTheChecks(r)
 			told := &storedMessages{}
 			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
 			r.runner.reportSender = told.send
