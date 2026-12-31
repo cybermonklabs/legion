@@ -103,8 +103,6 @@ func (r ownReplyRequests) RequestWithContext(ctx context.Context, subject string
 	return askOnOwnReply(ctx, r.client, r.replies, &nats.Msg{Subject: subject, Data: data})
 }
 
-// wholeListRequests refuses a leader's list of subjects that holds fewer than the leader counts. ReadSubject would take
-// such a list for one without the subject.
 type wholeListRequests struct{ ownReplyRequests }
 
 func (r wholeListRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {

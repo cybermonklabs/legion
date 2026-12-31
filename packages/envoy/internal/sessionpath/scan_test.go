@@ -1,9 +1,11 @@
 package sessionpath_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/sessionpath"
@@ -95,6 +97,16 @@ func TestTheScanStartsAnewAfterARestore(t *testing.T) {
 			require.Equal(t, sessionpath.Old, h.Ask(h.ctx, "ses_none", moved("legacy", 0)).Side)
 		})
 	}
+	t.Run("no identity before it either, and as many records", func(t *testing.T) {
+		h := newHub(t)
+		h.makeBucket("")
+		h.putRecord("ses_a")
+		h.run()
+		h.makeBucket("")
+		h.putRecord("ses_a", closed, kept)
+		h.look()
+		h.sides(map[string]sessionpath.Side{"ses_a": sessionpath.Old})
+	})
 	t.Run("the same identity, once the number has grown past the old one", func(t *testing.T) {
 		h := newHub(t)
 		h.makeBucket("one")
@@ -183,6 +195,32 @@ func TestWhileTheLooksFailTheLastAnswerStands(t *testing.T) {
 	h.complete(true)
 	h.sides(map[string]sessionpath.Side{"ses_none": sessionpath.Old})
 	require.Equal(t, 2, h.lines("every record"), h.log)
+	h.fails(denied)
+	require.Equal(t, sessionpath.Answer{}, h.Ask(h.ctx, "ses_none", nil), "a look has read the store, so it is not one that was never there")
+}
+
+func TestALookDoesNotReplaceANewerRead(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.run()
+	h.putRecord(session, closed, kept)
+	h.set(func() {
+		h.answered = func(subject string) {
+			if subject != readsValue {
+				return
+			}
+			h.set(func() { h.answered = nil })
+			h.putRecord(session)
+			assert.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, session, nil).Side)
+			h.fails(func(context.Context, string) error {
+				h.fails(nil)
+				assert.Equal(t, sessionpath.NotOld, h.Last(session, nil).Side, "before the look reads on")
+				return nil
+			})
+		}
+	})
+	h.look()
+	require.Equal(t, sessionpath.NotOld, h.Last(session, nil).Side)
 }
 
 func TestAStoreThatWasNeverReadServesAsBefore(t *testing.T) {

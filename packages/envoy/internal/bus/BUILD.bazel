@@ -112,6 +112,7 @@ go_library(
         "subscription_state.go",
         "takeover.go",
         "testhooks.go",
+        "transfer_reads.go",
         "waiting_edge_names.go",
         "waiting_items.go",
         "window_answers.go",

@@ -105,7 +105,7 @@ func (r *Records) Ask(ctx context.Context, sessionID string, told *Told) Answer 
 		return r.answer(sessionID, told, Read{Found: failure(err)})
 	}
 	r.answered = true
-	if held := r.sessions[sessionID]; held != nil && held.learned > learned && held.seq > got.seq {
+	if held := r.sessions[sessionID]; held != nil && held.learned > learned && (pass != r.pass || held.seq > got.seq) {
 		return r.answer(sessionID, told, held.read)
 	}
 	if pass == r.pass {

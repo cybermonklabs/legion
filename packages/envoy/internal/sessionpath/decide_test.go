@@ -35,7 +35,6 @@ type asked struct {
 	told *sessionpath.Told
 }
 
-// everyRequest is each kind of what a request can say about the stored path.
 func everyRequest() []asked {
 	return []asked{
 		{"no request at hand", noRequest},

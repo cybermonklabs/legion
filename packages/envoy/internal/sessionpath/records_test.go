@@ -124,6 +124,47 @@ func TestAnOlderReadDoesNotReplaceANewerOne(t *testing.T) {
 	require.Equal(t, sessionpath.NotOld, h.Last(session, nil).Side)
 }
 
+func TestAReadFromBeforeARestoreDoesNotCountAfterIt(t *testing.T) {
+	for _, late := range []string{"once the look has read the record", "before the look has read the record"} {
+		t.Run(late, func(t *testing.T) {
+			h := newHub(t)
+			h.makeBucket("one")
+			h.putRecord("ses_other")
+			h.putRecord(session)
+			h.run()
+			answered, goesOn := make(chan struct{}), make(chan struct{})
+			h.set(func() {
+				h.answered = func(string) {
+					h.set(func() { h.answered = nil })
+					close(answered)
+					<-goesOn
+				}
+			})
+			side := make(chan sessionpath.Side, 1)
+			go func() { side <- h.Ask(h.ctx, session, nil).Side }()
+			<-answered
+			h.makeBucket("two")
+			h.putRecord(session, closed, kept)
+			if late == "once the look has read the record" {
+				h.look()
+				close(goesOn)
+				require.Equal(t, sessionpath.Old, <-side)
+			} else {
+				h.fails(func(_ context.Context, subject string) error {
+					if subject == readsValue {
+						h.fails(nil)
+						close(goesOn)
+						side <- <-side
+					}
+					return nil
+				})
+				h.look()
+			}
+			require.Equal(t, sessionpath.Old, h.Last(session, nil).Side)
+		})
+	}
+}
+
 func TestWhatTheProgramNamesHoldsUntilAnotherAnswerOrRecord(t *testing.T) {
 	h := newHub(t)
 	h.makeBucket("")
@@ -141,7 +182,7 @@ func TestWhatTheProgramNamesHoldsUntilAnotherAnswerOrRecord(t *testing.T) {
 		require.Equal(t, sessionpath.Old, side(nil), sessionID)
 
 		require.Equal(t, sessionpath.NotOld, side(path("ended")), sessionID)
-		h.putRecord(sessionID, closed, went(native.SideLegacy, morning), kept)
+		h.putRecord(sessionID, closed, kept)
 		require.Equal(t, sessionpath.Old, side(nil), "%s with another record", sessionID)
 	}
 }

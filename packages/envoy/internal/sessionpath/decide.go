@@ -18,7 +18,6 @@ const (
 	NotOld
 )
 
-// The stored paths that the sign-in service names in its answer about a token.
 const (
 	pathLegacy  = "legacy"
 	pathNative  = "native"
@@ -29,15 +28,15 @@ const (
 
 // Told is what the token check of the request at hand said about the session's stored path. The zero
 // Told is a request without a token, or an answer from a sign-in service that knows no paths.
+//
+// Moved is the number of the session's newest change, 0 where it never moved and nil where the answer
+// names none. TryAgain says that the answer has the problem try_again. OldOnly says, beside the path
+// unknown, that no session of the stack can be on the new path.
 type Told struct {
-	Path string
-	// Moved is the number of the session's newest change, 0 where it never moved and nil where the
-	// answer names none.
-	Moved *int64
-	// TryAgain says that the answer has the problem try_again.
+	Path     string
+	Moved    *int64
 	TryAgain bool
-	// OldOnly says, beside the path unknown, that no session of the stack can be on the new path.
-	OldOnly bool
+	OldOnly  bool
 }
 
 // Found is the kind of what a read of a session's record found.
@@ -57,13 +56,13 @@ const (
 	Recorded
 )
 
-// Read is what one read of a session's record found. The other fields belong to Recorded.
+// Read is what one read of a session's record found. The other fields belong to Recorded: Delete says
+// that the open record permits the delete of the old consumer, and Change is the side of the newest
+// change that was made, "" where none was.
 type Read struct {
-	Found Found
-	Open  bool
-	// Delete says that the open record permits the delete of the old consumer.
+	Found  Found
+	Open   bool
 	Delete bool
-	// Change is the side of the newest change that was made, and "" where none was.
 	Change native.Side
 	Kept   bool
 }
@@ -73,18 +72,18 @@ func (r Read) noChange() bool {
 }
 
 // Seen is what this process knows of a session from its earlier reads.
+//
+// Last is the last answer about the session that was not NotKnown. Elsewhere says that the session's
+// program has named another path than the old one since its record last changed. Record says that a
+// record of the session was seen, also one that could not be read. Whole says that the process has had
+// one complete scan of the records. Answered says that the hub has answered this process a read of any
+// record: without one, a missing right or bucket counts as no record.
 type Seen struct {
-	// Last is the last answer about the session that was not NotKnown.
-	Last Side
-	// Elsewhere says that the session's program has named another path than the old one since its
-	// record last changed.
+	Last      Side
 	Elsewhere bool
-	// Record says that a record of the session was seen, also one that could not be read.
-	Record bool
-	// Whole says that the process has had one complete scan of the records.
-	Whole bool
-	// Answered says that the hub has answered this process a read of any record.
-	Answered bool
+	Record    bool
+	Whole     bool
+	Answered  bool
 }
 
 // Decide says which side serves a session. told is nil where no request of the session's program is at
@@ -103,8 +102,6 @@ func Decide(read Read, told *Told, seen Seen) Side {
 	return NotKnown
 }
 
-// after is what r says to a process that has seen seen: without one good read before it, a missing right
-// or bucket counts as no record.
 func (r Read) after(seen Seen) Read {
 	if r.Found == NoStore && !seen.Answered {
 		r.Found = NoRecord
