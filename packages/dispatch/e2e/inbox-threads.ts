@@ -182,7 +182,7 @@ export async function seedBulkReplyThreads({
   prefix: string;
   session?: FakeSession;
 }): Promise<void> {
-  await sql(`
+  const insert = `
     with roots as (
       insert into comments (issue_key, author, body, created_at)
       select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
@@ -196,7 +196,35 @@ export async function seedBulkReplyThreads({
            replace(roots.body, ' root ', ' reply '), roots.id,
            roots.created_at + interval '1 minute'
     from roots
-  `);
+  `;
+  if (count !== 5_000) {
+    await sql(insert);
+    return;
+  }
+  const stamp = (phase: string) =>
+    `select '${phase}', extract(epoch from clock_timestamp())`;
+  const functions = (phase: string) => `
+    select '${phase}', funcname, calls, total_time, self_time
+    from pg_stat_xact_user_functions
+    where calls > 0
+    order by self_time desc, funcname
+  `;
+  const readings = await sql(
+    "begin",
+    "set local track_functions = 'all'",
+    "set local plan_cache_mode = force_generic_plan",
+    "show plan_cache_mode",
+    stamp("before insert"),
+    insert,
+    stamp("after insert"),
+    functions("after insert"),
+    "set constraints all immediate",
+    stamp("after deferred triggers"),
+    functions("after deferred triggers"),
+    "commit",
+    stamp("after commit")
+  );
+  console.log(`Dismissed scale seed timings:\n${readings}`);
 }
 
 export async function seedBulkAgentThreads({
