@@ -330,7 +330,7 @@ func (r *runnerConsumerRig) consumerNames(t *testing.T) []string {
 }
 
 // run starts c.Run until the test ends, and returns a check that fails the test once Run returned.
-func (r *runnerConsumerRig) run(t *testing.T, c *mergebot.RunnerConsumer) func() {
+func (r *runnerConsumerRig) run(t testing.TB, c *mergebot.RunnerConsumer) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -688,28 +688,36 @@ func TestRunnerConsumerWaitsLongerAfterEachFailedBind(t *testing.T) {
 	var logged logtest.Recorder
 	c := r.consumerLogging(t, slog.New(&logged), "acme/widgets")
 	r.conn.Close()
-	running := r.run(t, c)
-	want := []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond}
-	var failures []time.Time
-	testwait.Until(t, fmt.Sprintf("failed binds that wait %v", want), func() ([]time.Duration, bool) {
+	want := []time.Duration{
+		100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond,
+		1600 * time.Millisecond, 3200 * time.Millisecond, 5 * time.Second, 5 * time.Second,
+	}
+	testwait.Bubble(t, func(t testing.TB) {
+		began := time.Now()
+		var due []time.Duration
+		var until time.Duration
+		for _, wait := range want {
+			due, until = append(due, until), until+wait
+		}
+		running := r.run(t, c)
+		testwait.Idle(t, until-time.Nanosecond, "the reader's waits after its failed binds, all but the last one's end")
 		running()
-		failures = nil
-		var waits []time.Duration
+		var failed, waits []time.Duration
 		for _, record := range logged.Records() {
 			record.Attrs(func(attr slog.Attr) bool {
 				if attr.Key == "wait" {
-					failures, waits = append(failures, record.Time), append(waits, attr.Value.Duration())
+					failed, waits = append(failed, record.Time.Sub(began)), append(waits, attr.Value.Duration())
 				}
 				return true
 			})
 		}
-		return waits, len(waits) >= len(want) && slices.Equal(waits[:len(want)], want)
-	})
-	for i, wait := range want[:len(want)-1] {
-		if waited := failures[i+1].Sub(failures[i]); waited < wait {
-			t.Errorf("try %d followed failure %d after %s, want a wait of at least %s", i+2, i+1, waited, wait)
+		if !slices.Equal(waits, want) {
+			t.Errorf("the failed binds announced the waits %v, want %v", waits, want)
 		}
-	}
+		if !slices.Equal(failed, due) {
+			t.Errorf("the binds failed %v after the start, want %v", failed, due)
+		}
+	})
 }
 
 // An idle pull ends with no message, and the reader pulls again.
