@@ -36,35 +36,38 @@ const DefaultURL = "http://127.0.0.1:9020"
 
 // Settings is the settings answer. Its fields hold no secret; Bearer and CheckSeed resolve the
 // secrets on demand.
+//
+// Path is the envoy.json read, and PathSource the variable that chose it, or "--config".
+// FileFound is false when no file exists at Path. Enabled says whether Envoy is on; EnabledBy
+// names what turned it on ("envoy.enabled", "ENVOY_URL" or "ENVOY_NATS_URL"), and OffReason says
+// why it is off. URL is the listener's URL, and URLSource "ENVOY_URL", "envoy.url" or "default";
+// both are empty when Envoy is off. BearerSource is "ENVOY_TOKEN_FILE", "ENVOY_TOKEN",
+// "envoy.token", or empty for no bearer. BearerKind is "none" (no bearer), "file"
+// (ENVOY_TOKEN_FILE), "literal" (ENVOY_TOKEN or a literal envoy.token), "command" (an envoy.token
+// that starts with !) or "empty" (an empty envoy.token, which cannot be sent). SeedKind is
+// envoy.natsSeed's kind: "none", "empty", "literal" or "command". NatsURLs is envoy.natsUrls, each
+// entry trimmed.
 type Settings struct {
-	// Path is the envoy.json read, and PathSource the variable that chose it, or "--config".
-	Path       string
-	PathSource string
-	// FileFound is false when no file exists at Path.
-	FileFound bool
-	// Enabled says whether Envoy is on. EnabledBy names what turned it on ("envoy.enabled",
-	// "ENVOY_URL" or "ENVOY_NATS_URL"); OffReason says why it is off.
-	Enabled   bool
-	EnabledBy string
-	OffReason string
-	// URL is the listener's URL, and URLSource "ENVOY_URL", "envoy.url" or "default". Both are
-	// empty when Envoy is off.
-	URL       string
-	URLSource string
-	// BearerSource is "ENVOY_TOKEN_FILE", "ENVOY_TOKEN", "envoy.token", or empty for no bearer.
+	Path         string
+	PathSource   string
+	FileFound    bool
+	Enabled      bool
+	EnabledBy    string
+	OffReason    string
+	URL          string
+	URLSource    string
 	BearerSource string
-	// SeedKind is envoy.natsSeed's kind: "none", "empty", "literal" or "command".
-	SeedKind string
-	// NatsURLs is envoy.natsUrls, each entry trimmed.
-	NatsURLs []string
+	BearerKind   string
+	SeedKind     string
+	NatsURLs     []string
 
 	secrets *secrets
 }
 
 // String describes the settings without any secret.
 func (s Settings) String() string {
-	return fmt.Sprintf("envoysettings.Settings{Path: %q, PathSource: %q, FileFound: %t, Enabled: %t, EnabledBy: %q, OffReason: %q, URL: %q, URLSource: %q, BearerSource: %q, SeedKind: %q, NatsURLs: %q}",
-		s.Path, s.PathSource, s.FileFound, s.Enabled, s.EnabledBy, s.OffReason, s.URL, s.URLSource, s.BearerSource, s.SeedKind, s.NatsURLs)
+	return fmt.Sprintf("envoysettings.Settings{Path: %q, PathSource: %q, FileFound: %t, Enabled: %t, EnabledBy: %q, OffReason: %q, URL: %q, URLSource: %q, BearerSource: %q, BearerKind: %q, SeedKind: %q, NatsURLs: %q}",
+		s.Path, s.PathSource, s.FileFound, s.Enabled, s.EnabledBy, s.OffReason, s.URL, s.URLSource, s.BearerSource, s.BearerKind, s.SeedKind, s.NatsURLs)
 }
 
 // GoString describes the settings without any secret.
@@ -117,7 +120,7 @@ func Load(lookup func(string) (string, bool), explicit string) (Settings, error)
 		value, _ := lookup(key)
 		return value
 	}
-	var s Settings
+	s := Settings{BearerKind: "none"}
 	var err error
 	if s.Path, s.PathSource, err = configPath(get, explicit); err != nil {
 		return Settings{}, err
@@ -167,11 +170,11 @@ func Load(lookup func(string) (string, bool), explicit string) (Settings, error)
 	s.secrets.fileOrigin = listenerOrigin
 	switch {
 	case get("ENVOY_TOKEN_FILE") != "":
-		s.BearerSource, s.secrets.tokenFile = "ENVOY_TOKEN_FILE", get("ENVOY_TOKEN_FILE")
+		s.BearerSource, s.BearerKind, s.secrets.tokenFile = "ENVOY_TOKEN_FILE", "file", get("ENVOY_TOKEN_FILE")
 	case get("ENVOY_TOKEN") != "":
-		s.BearerSource, s.secrets.envToken = "ENVOY_TOKEN", get("ENVOY_TOKEN")
+		s.BearerSource, s.BearerKind, s.secrets.envToken = "ENVOY_TOKEN", "literal", get("ENVOY_TOKEN")
 	case file.enabled != nil && file.token.set:
-		s.BearerSource, s.secrets.fileToken = "envoy.token", file.token
+		s.BearerSource, s.BearerKind, s.secrets.fileToken = "envoy.token", file.token.kind(), file.token
 	}
 	return s, nil
 }
