@@ -249,6 +249,9 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 					if retry := failed.Add(wait); retry.After(at) {
 						at = retry
 					}
+					if longest := failed.Add(owedPassBackoffCap); at.After(longest) {
+						at = longest
+					}
 				}
 				if !at.After(o.clock.Now()) {
 					timer.Stop()
@@ -257,6 +260,10 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 					if _, err := apply(ctx, eventID, intake.OwedPass{Since: due.since}); err != nil {
 						if ctx.Err() != nil {
 							return
+						}
+						if after, _ := o.due(); failures > 0 && after.paid >= failedOn {
+							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "another pass")
+							failures, capped = 0, false
 						}
 						failures, failedOn, lastErr = failures+1, due.count, err
 						failed = o.clock.Now()
@@ -309,8 +316,5 @@ func owedPassBackoff(rest time.Duration, failures int) time.Duration {
 		}
 		wait *= 2
 	}
-	if wait > owedPassBackoffCap {
-		return max(owedPassBackoffCap, rest)
-	}
-	return wait
+	return min(wait, owedPassBackoffCap)
 }
