@@ -82,7 +82,7 @@ function rig(
     path: "relay" | "native";
     input: TransportFactoryInput<typeof context>;
     frames: number[][];
-    order(value: number): void;
+    order(value: number): unknown;
     closes: number;
   }[] = [];
   const start = async (path: "relay" | "native", input: TransportFactoryInput<typeof context>) => {
@@ -726,6 +726,18 @@ test("stale live-view callbacks cannot reach the next path", async () => {
   expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
   expect(host.admissions).toBe(1);
   await expect(changed.work).rejects.toThrow();
+  await host.close();
+});
+
+test("a path hears of an order that the host fails on only after a wait", async () => {
+  const host = rig();
+  host.answers.push(token("native"));
+  await host.controller.start();
+  host.controller.onOrder(async () => {
+    await turn();
+    throw new Error("the view is gone");
+  });
+  await expect(host.connections[0]?.order(11)).rejects.toThrow("the view is gone");
   await host.close();
 });
 
