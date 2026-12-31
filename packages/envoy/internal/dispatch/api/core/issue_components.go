@@ -182,6 +182,12 @@ func IssueComponentsTermsAtCutOver(owners string) string {
 	)`
 }
 
+// IssueComponentsTermsAtCutOn are the component terms of a list at a past time, over the parent chain
+// that the statement walked.
+func IssueComponentsTermsAtCutOn(chain string) string {
+	return IssueComponentsTermsAtCutOver(refs.IssueComponentOwnerTermsByKey(refs.IssueComponentChainOn(chain)))
+}
+
 const IssueComponentsJoin = `left join comp on comp.key = i.key`
 
 const IssueComponentsColumns = `comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown`

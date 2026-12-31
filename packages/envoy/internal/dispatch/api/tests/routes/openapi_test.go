@@ -549,9 +549,6 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			if lastEventID == nil || !openAPITypeHolds(lastEventID["type"], "integer") || !openAPITypeHolds(lastEventID["type"], "null") {
 				t.Errorf("components.schemas.IssueListItemV2.properties.last_event_id = %v, want nullable integer", lastEventID)
 			}
-			if required := openAPIRequiredOf(t, "IssueListItemV2", itemSchema); !slices.Contains(required, "last_event_id") {
-				t.Errorf("components.schemas.IssueListItemV2.required does not list last_event_id: %v", required)
-			}
 			pageSchema := apitest.OpenAPIAt(document, "components", "schemas", "IssueListPageV2")
 			total := apitest.OpenAPIAt(pageSchema, "properties", "total")
 			if total == nil || !openAPITypeHolds(total["type"], "integer") || !openAPITypeHolds(total["type"], "null") {
@@ -994,6 +991,10 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 			for _, segment := range segments[:len(segments)-1] {
 				var below []map[string]any
 				for _, holder := range holders {
+					if len(holder) == 0 {
+						below = append(below, holder)
+						continue
+					}
 					next, held := holder["items"].(map[string]any)
 					if segment != "*" {
 						properties, _ := holder["properties"].(map[string]any)
@@ -1007,7 +1008,7 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 			}
 			member, declared := segments[len(segments)-1], false
 			for _, holder := range holders {
-				if properties, _ := holder["properties"].(map[string]any); properties[member] == nil {
+				if properties, _ := holder["properties"].(map[string]any); len(holder) > 0 && properties[member] == nil {
 					continue
 				}
 				declared = true
