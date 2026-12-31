@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -53,6 +54,29 @@ func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
 	if !ok {
 		return
 	}
+	h.answerCreated(w, r, opened, suggestions)
+}
+
+// ReplayCreated answers a repeat of Create whose first answer was lost: the ask as it reads now,
+// with what opened kept of the first answer.
+func (h *Routes) ReplayCreated(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
+	caller, err := h.Kit.Caller(r)
+	var found asks.Answer
+	if err == nil {
+		found, err = h.Asks.Reads.Read(r.Context(), asks.Reader{Who: caller.Actor}, asks.Written(opened.Ask.ID))
+	}
+	if err == nil && len(found.Asks) == 0 {
+		err = NoAsk(opened.Ask.ID)
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	opened.Ask = found.Asks[0].Ask
+	h.answerCreated(w, r, opened, suggestions)
+}
+
+func (h *Routes) answerCreated(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
 	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskMentionResponse{
 		ShapedAsk: h.shaped(r, opened.Ask), People: opened.People, Under: opened.Under,
 	}, opened.Advice, suggestions))
@@ -65,6 +89,20 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 	if !ok {
 		return
 	}
+	h.answerCreatedV2(w, r, written, opened, suggestions)
+}
+
+// ReplayCreatedV2 is ReplayCreated for CreateV2.
+func (h *Routes) ReplayCreatedV2(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
+	written := h.NewWritten(r)
+	if err := written.ReadBack(r.Context(), h.Asks.Reads, opened.Ask.ID); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	h.answerCreatedV2(w, r, written, opened, suggestions)
+}
+
+func (h *Routes) answerCreatedV2(w http.ResponseWriter, r *http.Request, written *Written, opened asking.Written, suggestions *displaymodel.Suggestions) {
 	written.people = opened.People
 	row, err := written.Row(r)
 	if err != nil {

@@ -92,6 +92,9 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if opening.Under != nil {
 			written.Under = opening.Under.Address
 		}
+		if err := ledger.AfterWrites(func(b *store.WriteBatch) error { return a.Server.KeepOpened(ctx, b, written) }); err != nil {
+			return err
+		}
 		if quoted.VersionEvent != nil {
 			version, err := quoted.VersionEvent()
 			if err != nil {
