@@ -514,6 +514,43 @@ func TestARestartTakesTheConsumerAsItStandsWhileTheSideIsNotKnown(t *testing.T) 
 	})
 }
 
+func TestALossOfMessagesIsRepairedOnceTheSideIsKnownAgain(t *testing.T) {
+	t.Parallel()
+	for name, startsKnown := range map[string]bool{"the relay ran before": true, "the relay starts meanwhile": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_loss_while_not_known"
+			rig, copies, clk := relayRigOverThreeCopies(t)
+			records := followMoves(t, rig.sessionConsumerRig)
+			standIn := startSessionStandIn(t, rig.url, session, answerDone)
+			rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+			handled, seqs := handOverDirectly(t, rig, session, 3)
+			awaitAcked(t, rig.consumers, session, seqs[2])
+			created := rig.created(t, session)
+
+			copies.NameEnd(seqs[0], 0)
+			records.reads.fail.Store(!startsKnown)
+			rig.relays.setOwned(true)
+			clk.awaitQuestionArmed(t)
+			records.reads.fail.Store(true)
+			copies.StoreLaterFrom(seqs[0])
+			copies.NameEnd(seqs[0], testnats.PastServerClocks)
+			for range 2 {
+				clk.askAgain(t)
+				clk.awaitQuestionArmed(t)
+			}
+			rig.requireSameConsumer(t, session, created)
+
+			records.reads.fail.Store(false)
+			clk.askAgain(t)
+			requireFrames(t, standIn.receive(t, len(handled)), handled...)
+			if rig.created(t, session).Equal(created) {
+				t.Fatal("the consumer from before the loss still stands")
+			}
+		})
+	}
+}
+
 func TestARequestThatWaitsIsDroppedOnceTheSideIsKnownAgain(t *testing.T) {
 	t.Parallel()
 	const session = "ses_request_waits"
