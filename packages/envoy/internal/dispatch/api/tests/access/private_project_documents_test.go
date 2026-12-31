@@ -403,7 +403,7 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	}
 }
 
-func TestADefineOfADeletedAgentUploadNamesNoFile(t *testing.T) {
+func TestADefineOfAHiddenAgentsFileAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	const word = "cobaltlantern"
 	stand := modeltest.New(t)
@@ -427,25 +427,34 @@ func TestADefineOfADeletedAgentUploadNamesNoFile(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "place the session in the private project",
 		`insert into session_projects (session_id, project_key) values ('vaulted', $1)`, apitest.PrivateTestProject)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
-	define := func(version, document string) *httptest.ResponseRecorder {
+	apitest.SeedExec(t, rig.Database, "tie the session to a listed person", `insert into session_owners (session_id, login) values ('vaulted', $1)`, apitest.ListedPerson)
+	define := func(version, document, login string) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, version+"/definitions",
-			map[string]any{"document": document, "words": []string{"build"}}, apitest.UnlistedPerson)
+			map[string]any{"document": document, "words": []string{"build"}}, login)
+	}
+	requireRead := func(version, login, when string) {
+		t.Helper()
+		if gone := define(version, deleted, login); gone.Code != http.StatusGone || !strings.Contains(gone.Body.String(), word) {
+			t.Errorf("%s: %s a deleted file answers %s %d %s, want 410 with its name", version, when, login, gone.Code, gone.Body.String())
+		}
+		if live := define(version, standing, login); live.Code != http.StatusBadRequest || !strings.Contains(live.Body.String(), "DEFINITION_INPUT") {
+			t.Errorf("%s: %s a standing file answers %s %d %s, want 400 DEFINITION_INPUT", version, when, login, live.Code, live.Body.String())
+		}
 	}
 	versions := []string{"/api/v1", "/api/v2"}
 	for _, version := range versions {
-		if open := define(version, deleted); open.Code != http.StatusGone || !strings.Contains(open.Body.String(), word) {
-			t.Errorf("%s: while no project is private a deleted file answers %d %s, want 410 with its name", version, open.Code, open.Body.String())
-		}
+		requireRead(version, apitest.UnlistedPerson, "while no project is private")
 	}
 	rig.MakePrivate(t)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 	for _, version := range versions {
-		gone, live := define(version, deleted), define(version, standing)
-		if live.Code != http.StatusBadRequest {
-			t.Fatalf("%s: a standing file answers %d %s, want 400", version, live.Code, live.Body.String())
-		}
-		for _, difference := range apitest.AnswerDifferences(gone, live, strings.NewReplacer(standing, deleted)) {
-			t.Errorf("%s: the deleted file, against a standing one, %s", version, difference)
+		requireRead(version, apitest.ListedPerson, "while the project is private")
+		missing := define(version, apitest.MissingDocument, apitest.UnlistedPerson)
+		for what, document := range map[string]string{"standing": standing, "deleted": deleted} {
+			for _, difference := range apitest.AnswerDifferences(define(version, document, apitest.UnlistedPerson), missing, strings.NewReplacer(apitest.MissingDocument, document)) {
+				t.Errorf("%s: the %s file %s", version, what, difference)
+			}
 		}
 	}
 	if asked := len(stand.Requests()); asked != 0 {
