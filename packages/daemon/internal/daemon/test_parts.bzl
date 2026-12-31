@@ -39,6 +39,10 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
+_REAL_TASK_PROCESS = [
+    "TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart",
+]
+
 _WORKER_STREAM_TLS = [
     "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
 ]
@@ -87,6 +91,7 @@ PART_TESTS = (
     + _NEXT_CHANGE_DOORS
     + _HELD_SHUTDOWN
     + _TREE_STOP
+    + _REAL_TASK_PROCESS
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -208,6 +213,26 @@ def daemon_test_parts(daemon_test_env):
             anchored(_HELD_SHUTDOWN),
         ],
         deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_real_task_process_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_REAL_TASK_PROCESS),
+        ],
+        deadline = 60,
+        images = [],
         services = ["postgres"],
         shared = True,
         tags = ["x86_64"],
