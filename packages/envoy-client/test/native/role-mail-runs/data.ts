@@ -36,7 +36,7 @@ export interface Script {
   readonly seen?: readonly string[];
 }
 
-export interface Fault {
+interface Fault {
   readonly name: string;
   readonly on: readonly string[];
   readonly after?: number;

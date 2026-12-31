@@ -325,12 +325,13 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		landing.Answer = goingLandedAnswer(status, effect)
+		kept := landing
+		kept.Answer = goingLandedAnswer(status, effect)
 		if mutation.answerBody != nil {
-			landing.Answer.Body = mutation.answerBody
+			kept.Answer.Body = mutation.answerBody
 		}
-		landing.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
+		kept.Effect = effect
+		return goingplan.KeepLanding(ctx, tx, request.Run, kept, "done")
 	}
 	answer, code, wait := a.S.ServeGoingWrite(WithoutAuthTime(ctx), caller, calls[0], mutation)
 	if wait > 0 {
@@ -379,7 +380,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if code.IsZero() {
 		code = apicode.AgentCallFailed
 	}
-	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, goingAnswerMessage(answer)), ContentType: "application/json"}
+	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, GoingAnswerMessage(answer)), ContentType: "application/json"}
 	if err := a.finishGoingCall(ctx, request, landing, "failed"); err != nil {
 		return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -395,7 +396,7 @@ var goingPassingCodes = map[apicode.Code]bool{
 	apicode.RouteChanged:    true,
 }
 
-func goingAnswerMessage(answer agentwire.CallAnswer) string {
+func GoingAnswerMessage(answer agentwire.CallAnswer) string {
 	var told struct{ Error string }
 	if json.Unmarshal(answer.Body, &told) != nil || told.Error == "" {
 		return goingRowRefusedWords

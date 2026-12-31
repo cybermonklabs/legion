@@ -49,10 +49,10 @@ func TopIssueOf(issue string) string {
 	return topIssue(issue, "", "parent_key", "parent.parent_key")
 }
 
-// TopIssueSeen is TopIssueOf for the viewer that viewerParam binds. The walk stops at the first
+// topIssueSeen is TopIssueOf for the viewer that viewerParam binds. The walk stops at the first
 // issue that the viewer does not read, as if the issue below it had no parent. Of an issue that the
 // viewer does not read it selects no key.
-func TopIssueSeen(viewerParam string) func(issue string) string {
+func topIssueSeen(viewerParam string) func(issue string) string {
 	parentKey := func(key string) string {
 		return `case when ` + access.ProjectClause(access.KeyProjectSQL(key), viewerParam) + ` then ` + key + ` end as parent_key`
 	}
@@ -71,13 +71,22 @@ func topIssue(issue, and, parentOfIssue, parentOfParent string) string {
 // IssuesUnder selects the keys of the issue with the key root and of every issue under it.
 func IssuesUnder(root string) string { return issuesUnder(root, "", "") }
 
-// IssuesUnderSeen is IssuesUnder for the viewer that viewerParam binds. The walk stops at each issue
+// issuesUnderSeen is IssuesUnder for the viewer that viewerParam binds. The walk stops at each issue
 // that the viewer does not read, and selects neither it nor an issue under it. So under a root that
 // the viewer does not read it selects no key, as under a key that no issue holds.
-func IssuesUnderSeen(viewerParam string) func(root string) string {
+func issuesUnderSeen(viewerParam string) func(root string) string {
 	return func(root string) string {
 		return issuesUnder(root, ` and `+access.ProjectClause("project_key", viewerParam), ` and `+access.ProjectClause("child.project_key", viewerParam))
 	}
+}
+
+// IssueWalks are the walks over parents that viewer may take, up to the top issue and down to the issues
+// under one. viewerParam is the parameter that binds the viewer, where the viewer does not see every row.
+func IssueWalks(viewer model.Viewer, viewerParam string) (topIssue, under func(issue string) string) {
+	if access.SeesEveryRow(viewer) {
+		return TopIssueOf, IssuesUnder
+	}
+	return topIssueSeen(viewerParam), issuesUnderSeen(viewerParam)
 }
 
 func issuesUnder(root, andRoot, andChild string) string {
@@ -408,10 +417,38 @@ func IssuePriorityTermsOver(subjects, resolved string) string {
 }
 
 // IssuePriorityTermsOverRows is IssuePriorityTermsOver for subjects that hold the parent_key and the
-// priority of each issue beside its key, and that takes each parent from parents, the join clauses that
-// add the issue c.parent_key under the name p.
+// priority of each issue beside its key, and that takes each parent that is no subject from parents,
+// the join clauses that add the issue c.parent_key under the name p. parents can build an issue from
+// its events, so each such parent is read once, before the walk goes up over the subjects and them: a
+// walk that joined parents would build one again for each issue below it. The read goes up level by
+// level and holds a level in one row, because only a row that carries the keys seen so far can leave
+// out a parent that it meets again higher up.
 func IssuePriorityTermsOverRows(subjects, resolved, parents string) string {
-	return issuePriorityTermsReading(resolved, `s.key, s.parent_key, s.priority`, subjects+` s`, parents)
+	levels := resolved + "_levels"
+	unlisted := ` not exists (select 1 from ` + subjects + ` s where s.key = `
+	return levels + ` as (
+		select '[]'::jsonb as built, array(
+			select distinct c.parent_key from ` + subjects + ` c
+			where ` + issueRowNoPriority + ` and c.parent_key is not null and` + unlisted + `c.parent_key)
+		) as next, '{}'::text[] as seen, 0 as depth
+		union all
+		select level.built, level.next, l.seen || l.next, l.depth + 1
+		from ` + levels + ` l cross join lateral (
+			select held.built, array(select above.key from unnest(held.above) as above(key) where` + unlisted + `above.key)) as next
+			from (
+				select coalesce(jsonb_agg(jsonb_build_object('key', p.key, 'parent_key', p.parent_key, 'priority', p.priority)), '[]') as built,
+				       coalesce(array_agg(distinct p.parent_key) filter (where p.priority is null and p.parent_key <> all (l.seen || l.next)), '{}') as above
+				from unnest(l.next) as c(parent_key)
+				` + parents + `
+			) held
+		) level
+		where l.next <> '{}' and l.depth < ` + issueDepthCapSQL + `
+	), ` + issuePriorityTermsReading(resolved, `s.key, s.parent_key, s.priority`, subjects+` s`, `join (
+			select key, parent_key, priority from `+subjects+`
+			union all
+			select one.key, one.parent_key, one.priority
+			from `+levels+` l cross join lateral jsonb_to_recordset(l.built) as one(key text, parent_key text, priority smallint)
+		) p on p.key = c.parent_key`)
 }
 
 func issuePriorityTermsReading(resolved, own, subjects, parents string) string {
