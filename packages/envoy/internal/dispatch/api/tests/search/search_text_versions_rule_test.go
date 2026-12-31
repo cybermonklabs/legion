@@ -904,14 +904,14 @@ func r3MeasureSplit(t *testing.T, tx pgx.Tx, cut asof.Cut, shape string, input r
 			t.Fatalf("R3SPLIT %s replay route setting %q: %v", shape, setting.Sql, err)
 		}
 	}
-	var timeout, readOnly string
-	if err := tx.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('transaction_read_only')`).Scan(&timeout, &readOnly); err != nil {
+	var timeout, readOnly, planMode string
+	if err := tx.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('transaction_read_only'), current_setting('plan_cache_mode')`).Scan(&timeout, &readOnly, &planMode); err != nil {
 		t.Fatal(err)
 	}
 	if readOnly != "on" || len(input.settings) == 0 {
 		t.Fatalf("R3SPLIT %s UNKNOWN: read_only=%s, captured %d route settings", shape, readOnly, len(input.settings))
 	}
-	t.Logf("R3SPLIT %s query=%q statement_timeout=%s settings=%d", shape, input.query, timeout, len(input.settings))
+	t.Logf("R3SPLIT %s query=%q statement_timeout=%s plan_cache_mode=%s settings=%d", shape, input.query, timeout, planMode, len(input.settings))
 	if code := r3ShadowProbe(t, tx, `select * from (select 1 where (1/0)=1) x`, nil); code != "22012" {
 		t.Fatalf("R3SPLIT %s UNKNOWN: read shadow control SQLSTATE %q, want 22012", shape, code)
 	}
@@ -928,7 +928,7 @@ func r3MeasureSplit(t *testing.T, tx pgx.Tx, cut asof.Cut, shape string, input r
 		}
 		args = args[1:]
 	}
-	replayArgs := append([]any{pgx.QueryExecModeExec}, args...)
+	replayArgs := append([]any{pgx.QueryExecModeCacheDescribe}, args...)
 	var named, read, unused []string
 	for _, table := range asof.ShadowedTables() {
 		if strings.Contains(bound, asof.Shadows(cut, table)) {
@@ -1013,7 +1013,7 @@ func r3ShadowProbe(t *testing.T, tx pgx.Tx, sql string, args []any) string {
 		t.Fatal(err)
 	}
 	var plan []byte
-	err := tx.QueryRow(ctx, "explain (format json) "+sql, append([]any{pgx.QueryExecModeExec}, args...)...).Scan(&plan)
+	err := tx.QueryRow(ctx, "explain (format json) "+sql, append([]any{pgx.QueryExecModeCacheDescribe}, args...)...).Scan(&plan)
 	if err != nil {
 		if _, rollback := tx.Exec(ctx, "rollback to savepoint r3_shadow_probe"); rollback != nil {
 			t.Fatalf("R3SPLIT probe: %v; roll back savepoint: %v", err, rollback)
@@ -1028,6 +1028,9 @@ func r3ShadowProbe(t *testing.T, tx pgx.Tx, sql string, args []any) string {
 	var pgError interface{ SQLState() string }
 	if !errors.As(err, &pgError) {
 		t.Fatalf("R3SPLIT UNKNOWN: no SQLSTATE from probe: %v", err)
+	}
+	if pgError.SQLState() != "22012" {
+		t.Logf("R3SPLIT unexpected probe error: %v", err)
 	}
 	return pgError.SQLState()
 }
