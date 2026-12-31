@@ -38,7 +38,7 @@ func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
 	suffix := "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"actor\"\r\n\r\n" + artifactMultipartEligibilityActor + "\r\n--" + boundary + "--\r\n"
 	request := func(size int64) (*http.Request, *apitest.CountingBody) {
 		file := &apitest.CountingBody{Reader: io.LimitReader(apitest.RepeatedByte('a'), size)}
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+apitest.AgentSession+"/artifacts",
+		r := httptest.NewRequest(http.MethodPost, "/api/v2/agents/"+apitest.AgentSession+"/artifacts",
 			io.MultiReader(strings.NewReader(prefix), file, strings.NewReader(suffix)))
 		r.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
 		return r, file
@@ -85,7 +85,7 @@ func TestArtifactMultipartEligibilityStopsAtOrdinaryMetadataBudget(t *testing.T)
 	}
 	readers = append(readers, strings.NewReader("--"+boundary+"--\r\n"))
 	body := &apitest.CountingBody{Reader: io.MultiReader(readers...)}
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", body)
+	r := httptest.NewRequest(http.MethodPost, "/api/v2/agents/"+apitest.AgentSession+"/artifacts", body)
 	r.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
 	_, err := documents.RepeatedUploadActorForTest(r, core.ArtifactUploadMediaTypeForTest(r))
 	var refusal *apicode.Refused

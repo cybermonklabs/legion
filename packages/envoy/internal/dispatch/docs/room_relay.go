@@ -11,9 +11,6 @@ import (
 )
 
 func (p *PgVersioned) publishRoomRelay(room string, generation int64, first, last persistence.Version, updates []BrowserUpdate) {
-	if p.roomBus == nil {
-		return
-	}
 	relay := roombus.Relay{Room: room, Generation: generation, Head: uint64(last)}
 	if !slices.ContainsFunc(updates, func(update BrowserUpdate) bool {
 		return len(update.guarded) > 0 || len(update.landed) > 0
@@ -25,7 +22,7 @@ func (p *PgVersioned) publishRoomRelay(room string, generation int64, first, las
 		}
 	}
 	p.roomBus.PublishRelay(relay)
-	p.roomBus.PublishSignal(headSignal(room, generation, int64(last)))
+	p.publishDocumentHead(room, generation, int64(last))
 }
 
 func (s *Service) Relayed(ctx context.Context, relay roombus.Relay) {

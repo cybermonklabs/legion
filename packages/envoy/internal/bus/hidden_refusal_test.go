@@ -284,7 +284,7 @@ func TestAResentCoreSubscriptionKeepsTheMarkOfARefusalHandledAfterItsJudgement(t
 	if _, err := client.SubscribeCore(hiddenSubject, func(*nats.Msg) {}, hiddenSubQueue); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	testwait.Eventually(t, "the client to mark the refused core subscription", func() bool { return !client.CoreSubOK() })
+	testwait.Eventually(t, "the client to mark the refused core subscription", func() bool { return !client.CoreSubOK(hiddenSubject) })
 	slowConsumer(t, conn)
 	release, handled := holdErrors(t, conn)
 
@@ -322,7 +322,7 @@ func TestAResentCoreSubscriptionKeepsTheMarkOfARefusalHandledAfterItsJudgement(t
 	if _, refused := readSubscriptionRefusal(testwait.Receive(t, "the client to handle the refusal of the resent subscription", handled)); !refused {
 		t.Fatal("the first error that the client handled after the resend is not the refusal of the subscription")
 	}
-	if client.CoreSubOK() {
+	if client.CoreSubOK(hiddenSubject) {
 		t.Fatal("CoreSubOK reads true for a core subscription that the server refused: the resend cleared the mark of a refusal handled after its judgement, so nothing sends the subscription again")
 	}
 }
@@ -416,18 +416,23 @@ func TestADiscardedConnectionIsForgottenOnceItIsClosed(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	discarded := testnats.Connect(t, uri)
-	keeps := func() bool {
+	keeps := func() (errors, report bool) {
 		client.heard.mu.Lock()
-		defer client.heard.mu.Unlock()
-		_, kept := client.heard.handled[discarded]
-		return kept
+		_, errors = client.heard.handled[discarded]
+		client.heard.mu.Unlock()
+		client.connFlagMu.Lock()
+		defer client.connFlagMu.Unlock()
+		_, report = client.connReports[discarded]
+		return errors, report
 	}
+	client.noteConnection(discarded, true)
 	client.heard.hear(discarded, nats.ErrPermissionViolation)
-	if !keeps() {
-		t.Fatal("the client keeps nothing of a connection whose refusal it handled")
+	if errors, report := keeps(); !errors || !report {
+		t.Fatalf("the client keeps the errors of a connection that it heard: %t, its report: %t, want both", errors, report)
 	}
 	client.discard(discarded)
-	testwait.Eventually(t, "the client to forget the discarded connection", func() bool { return !keeps() })
+	testwait.Eventually(t, "the client to forget the discarded connection's errors", func() bool { errors, _ := keeps(); return !errors })
+	testwait.Eventually(t, "the client to forget the discarded connection's report", func() bool { _, report := keeps(); return !report })
 }
 
 type storedPublisher struct {
@@ -458,6 +463,12 @@ func startRefusedStoredPublisher(t *testing.T, denied string, options ...Connect
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(p.client.Close)
+	testwait.Eventually(t, "the client to handle its first connect", func() bool {
+		conn := p.client.ConnectedConn()
+		p.client.heard.mu.Lock()
+		defer p.client.heard.mu.Unlock()
+		return conn != nil && p.client.heard.handled[conn].begun
+	})
 	return p
 }
 
@@ -532,8 +543,10 @@ func reconnect(t *testing.T, conn *nats.Conn) {
 
 func TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish(t *testing.T) {
 	t.Parallel()
+	inBackground := []ConnectOption{WithConnectInBackground()}
 	for _, row := range []struct {
 		name           string
+		options        []ConnectOption
 		before, behind []connStep
 		reconnected    bool
 		reconnects     bool
@@ -543,10 +556,12 @@ func TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish(t *testing.
 		{name: "a slow consumer hides it and one came before it", before: []connStep{slowConsumer}, behind: []connStep{slowConsumer}},
 		{name: "a reconnect came after it", reconnects: true},
 		{name: "it came between two reconnects", reconnected: true, reconnects: true},
+		{name: "a reconnect came after it in a client that connects in the background", options: inBackground, reconnects: true},
+		{name: "it came between two reconnects of a client that connects in the background", options: inBackground, reconnected: true, reconnects: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			p := startRefusedStoredPublisher(t, "")
+			p := startRefusedStoredPublisher(t, "", row.options...)
 			conn := p.client.Connection()
 			for _, step := range row.before {
 				step(t, conn)
@@ -585,34 +600,46 @@ func TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish(t *testing.
 
 func TestAnOlderRefusalHandledWhileTheLinkIsDownNeverAnswersAStoredPublish(t *testing.T) {
 	t.Parallel()
-	var beforeSend atomic.Pointer[func()]
-	p := startRefusedStoredPublisher(t, "", clientOption(func(o *connectOpts) {
-		o.beforeRequestSend = func() {
-			if hook := beforeSend.Swap(nil); hook != nil {
-				(*hook)()
+	for name, options := range map[string][]ConnectOption{"a client": nil, "a client that connects in the background": {WithConnectInBackground()}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var beforeSend atomic.Pointer[func()]
+			p := startRefusedStoredPublisher(t, "", append(options, clientOption(func(o *connectOpts) {
+				o.beforeRequestSend = func() {
+					if hook := beforeSend.Swap(nil); hook != nil {
+						(*hook)()
+					}
+				}
+			}))...)
+			conn, tries := p.client.Connection(), make(chan struct{})
+			again := sync.OnceFunc(func() { close(tries) })
+			t.Cleanup(again)
+			conn.Opts.CustomReconnectDelayCB = func(int) time.Duration {
+				<-tries
+				return 0
 			}
-		}
-	}))
-	conn := p.client.Connection()
-	older := holdRefusal(t, conn, p.subject)
-	p.server.Regrant(t, testnats.GrantedUser{Public: p.public, Grant: refusingGrant()})
-	down := make(chan uint64, 1)
-	cut := func() {
-		p.hold.Cut()
-		testwait.Eventually(t, "the link to be down", func() bool { return conn.Status() == nats.RECONNECTING && conn.LastError() == nil })
-		down <- p.client.reconnectWaits.Load()
-	}
-	beforeSend.Store(&cut)
+			older := holdRefusal(t, conn, p.subject)
+			p.server.Regrant(t, testnats.GrantedUser{Public: p.public, Grant: refusingGrant()})
+			down := make(chan uint64, 1)
+			cut := func() {
+				p.hold.Cut()
+				testwait.Eventually(t, "the link to be down", func() bool { return conn.Status() == nats.RECONNECTING && conn.LastError() == nil })
+				down <- p.client.reconnectWaits.Load()
+			}
+			beforeSend.Store(&cut)
 
-	answered := p.publish(t)
-	waits := testwait.Receive(t, "the link to go down right before the send", down)
-	testwait.Eventually(t, "the publish to wait for the link after its send failed", func() bool { return p.client.reconnectWaits.Load() > waits })
-	older.handle(t)
-	testwait.Quiet(t, "an answer to the stored publish while the link is down", answered, 500*time.Millisecond,
-		"an older refusal that counts ends the publish once the client has handled it, though nothing of the publish was sent")
-	p.hold.Restore()
-	if got := testwait.Receive(t, "the stored publish's answer once the link is back", answered); got.Err != nil || got.Ack.Sequence != 1 {
-		t.Fatalf("the publish that the stream takes once the link is back = %+v, %v, want sequence 1 and no error", got.Ack, got.Err)
+			answered := p.publish(t)
+			waits := testwait.Receive(t, "the link to go down right before the send", down)
+			testwait.Eventually(t, "the publish to wait for the link after its send failed", func() bool { return p.client.reconnectWaits.Load() > waits })
+			older.handle(t)
+			testwait.Quiet(t, "an answer to the stored publish while the link is down", answered, 500*time.Millisecond,
+				"an older refusal that counts ends the publish once the client has handled it, though nothing of the publish was sent")
+			p.hold.Restore()
+			again()
+			if got := testwait.Receive(t, "the stored publish's answer once the link is back", answered); got.Err != nil || got.Ack.Sequence != 1 {
+				t.Fatalf("the publish that the stream takes once the link is back = %+v, %v, want sequence 1 and no error", got.Ack, got.Err)
+			}
+		})
 	}
 }
 
@@ -684,7 +711,7 @@ func TestAWatchStartsAnewAfterAnErrorHandledDuringItsStart(t *testing.T) {
 		heard, conn := &heardErrors{}, &nats.Conn{}
 		seen := heard.handled[conn].events
 		heard.hear(conn, err)
-		if heard.open(&errorWatch{errors: heard, conn: conn, before: err}, seen) {
+		if heard.open(&errorWatch{errors: heard, conn: conn, seen: seen, before: err}) {
 			t.Errorf("a watch started with %q as the last error, though the client had handled it meanwhile, and no later callback can report it", err)
 		}
 	}
