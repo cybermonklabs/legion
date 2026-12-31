@@ -369,8 +369,8 @@ func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
 			cut := apitest.DatabaseCut(t, f.Rig.Database)
 			apitest.AwaitDatabasePast(t, f.Rig.Database, cut.Time())
 			later := []plantedEvent{
-				{name: "a later event of the visible issue", issue: f.Seen.Issue, kind: "comment.edited", payload: nothing},
 				{name: "a later event of the issue", issue: f.Hidden.Issue, kind: "comment.edited", payload: nothing},
+				{name: "a later event of the visible issue", issue: f.Seen.Issue, kind: "comment.edited", payload: nothing},
 			}
 			require := func(when, path, login string, held []plantedEvent, left []plantedEvent) {
 				t.Helper()
@@ -395,7 +395,7 @@ func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
 			plantEvents(t, f, later)
 			for _, login := range slices.Concat(row.sawIt, row.neverSaw) {
 				require("after the change", past, login, then[:1], slices.Concat(then[1:], later))
-				require("after the change", log, login, slices.Concat(then[:1], later[:1]), slices.Concat(then[1:], later[1:]))
+				require("after the change", log, login, slices.Concat(then[:1], later[1:]), slices.Concat(then[1:], later[:1]))
 			}
 			require("after the change", past, apitest.SightControl, then, later)
 			require("after the change", log, apitest.SightControl, slices.Concat(then, later), nil)
