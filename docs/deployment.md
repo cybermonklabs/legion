@@ -161,7 +161,10 @@ They resolve that App's key on the driver, from the operator's `LEGION_E2E_REVIE
 
 The daemon runs the command with `sh -c` whenever it needs a lease: at boot, and again once fewer
 than 20 minutes remain on a lease it holds.
-At boot it runs each App's command once to read the App's login and once more to prove its key.
+At boot it runs each App's command once to read the App's login, and the proof of the App's key
+takes the installations that run released, unless the run started more than five minutes before.
+An App that sets `app_operations_url` reads its login and lists its installations for that proof
+through Cipher instead.
 A login read that fails after the release, and is tried again, reads under the same token until
 fewer than 20 minutes remain on it, and an App whose login was read is not read again.
 The command's environment is the daemon's, less the NATS seeds and every variable whose name starts
@@ -202,6 +205,9 @@ The launch of a start's work goes on waiting, and the deadline of that work tell
 With no key, the daemon reads each App's bot login from GraphQL's `viewer` under one of its
 tokens, refuses a token whose `GET /apps/<slug>` names an id other than `app_id`, and reads whether
 the App is installed on a repository from that owner's installation's repository list.
+It reads `viewer` for each token, and `GET /apps/<slug>` once for each role, slug and `app_id`
+while it runs: after an answer names `app_id`, a later token of that role and slug is not checked
+again.
 A read-only token holds what the read profile names, cut to what the App's installation holds:
 the broker asks GitHub for each permission the installation holds at the level it holds it, leaves
 out one it holds none of, and `agent-secrets` names each one left out on its stderr.
@@ -225,12 +231,15 @@ A daemon that gets its tokens from the secrets broker through `token_command`, a
 A daemon that mints with its own App key counts every installation and keeps no list of owners.
 An account that installs the implement App gets a directory with that App's write token in the gh bundle of each role that acts as that App (the implementer, the merger and each role of an issue's plan of type `implementation`).
 An install of the review App gives each other such role that App's token and gives the controller its read-only token.
-A daemon on `token_command` reads the installations at each minute's refresh, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
-A daemon that mints with its own App key keeps each App's installation list for five minutes and reads it again at once for an owner a mint needs and the list lacks, so a pane holds the directory of a new installation that no pane's issue repository is on, and loses the directory of an uninstall, within about six minutes.
+A daemon keeps each App's installation list for five minutes.
+With an App key the list is `GET /app/installations`, read again at once for an owner a mint needs and the list lacks.
+On `token_command` it is the owners the command released when last asked for every installation, timed from the start of that run,
+and an owner the broker answers it has no installation on leaves the list at once.
+So a pane holds the directory of a new installation that no pane's issue repository is on, and loses the directory of an uninstall, within about six minutes.
 The one exception is the account that holds the pane's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner; from then every bundle built for the pane fails, no refresh writes any of its directories, and the pane keeps its last tokens until they expire.
-The controller's default owner is refused once `ControllerCredential` reads the installations without it: at once on `token_command`, and within about six minutes with an App key, when the kept list ends.
+The controller's default owner is refused once `ControllerCredential` reads the installations without it: within about six minutes, when the kept list ends.
 The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 What an install changes for a running pod is in `docs/kubernetes/anatomy-of-a-sandbox-pod.md`.
 

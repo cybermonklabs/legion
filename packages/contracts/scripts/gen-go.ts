@@ -310,7 +310,6 @@ import { renderEnvoyNativeCopyGo } from "./gen-go-envoy-native-copy";
 import { renderEnvoyNativeFanoutGo } from "./gen-go-envoy-native-fanout";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeHeartbeatGo } from "./gen-go-envoy-native-heartbeat";
-import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeNumbers } from "./gen-go-envoy-native-numbers";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
@@ -1659,7 +1658,7 @@ func GithubSubject(owner string, repo string, kind string) string {
 
 // GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
 // sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
-// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
 // check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
 // other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
 // is also published as job.<run_id>.completed.
@@ -2638,11 +2637,6 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
     rendered: renderEnvoyNativeTokenGo(),
-    language: "go",
-  },
-  {
-    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/marks_generated.go"),
-    rendered: renderEnvoyNativeMarksGo(),
     language: "go",
   },
   {
