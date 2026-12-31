@@ -160,6 +160,7 @@ func goingAPIOperations(
 		Words:         route.Going.Words,
 		Example:       route.Going.Example,
 		Same:          goingAPIName(route.Going.Same),
+		Beyond:        route.Going.Beyond,
 		Edits:         route.Going.Edits,
 	}
 	if len(route.Body.Arms) == 0 {
