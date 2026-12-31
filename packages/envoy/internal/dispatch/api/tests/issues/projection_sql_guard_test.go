@@ -48,7 +48,7 @@ type sqlProjectionReport struct {
 func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 	columns := censustest.ProjectedColumns()
 	var out sqlProjectionReport
-	err := eventidtest.Walk(sql, eventidtest.Visitor{
+	err := walkProjectionSQL(sql, eventidtest.Visitor{
 		SQLNode: func(kind string, body json.RawMessage, statement string, _ int) error {
 			switch kind {
 			case "InsertStmt":
@@ -516,7 +516,7 @@ func sameSQLTree(left, right string) bool {
 	tree := func(sql string) (string, bool) {
 		var roots []json.RawMessage
 		current := ""
-		err := eventidtest.Walk(sql, eventidtest.Visitor{
+		err := walkProjectionSQL(sql, eventidtest.Visitor{
 			SQLNode: func(kind string, body json.RawMessage, statement string, _ int) error {
 				if current != statement {
 					current = statement
