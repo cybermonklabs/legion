@@ -1358,7 +1358,8 @@ type Config struct {
 	// paths are set again after a restore of the login's database: no session is admitted, no token
 	// names a path, and the operator may set each session's path whatever is stored.
 	// BROKER_NATS_NATIVE_SESSIONS is session ids parted by spaces, at most 256, that the offer holds for
-	// alone; empty, it holds for every session. BROKER_NATS_NEW_SESSION_PATH, legacy by default or
+	// alone; empty, it holds for every session. Neither holds for an id that native cannot name
+	// (native.ValidNativeSessionID). BROKER_NATS_NEW_SESSION_PATH, legacy by default or
 	// native, is the path of a new session whose program can run it. BROKER_NATS_NATIVE_INSTALL is one
 	// line with the versions of the programs that can run native, which the listener tells the owner of
 	// an older one. The broker refuses to start where native is offered and it has no install line,

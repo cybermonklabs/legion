@@ -9,6 +9,8 @@ body: |-
   A session on `native` is refused as `path_try_again` where the broker's answer names no `authority`
   or one that cannot be read, and on a hub with a layout step, which places sessions in `CLIENTS`. The
   log names the cause. Sessions on `legacy` keep their rights.
+  A session whose id holds another character than letters, digits, `-`, `_`, `=` and `/` stays on
+  `legacy`, since `native` cannot name it, and `BROKER_NATS_NATIVE_SESSIONS` must not name one.
   Once a stack offers `native`, do not roll its broker back below this release.
 time: 2026-12-29T10:00:00Z
 custom:
