@@ -788,6 +788,11 @@ func (h *mergeBotRuntime) squash(i int, message string) (string, int, string) {
 	if err != nil {
 		return "", http.StatusMethodNotAllowed, "Pull Request is not mergeable"
 	}
+	if h.scenario.SquashTree != nil {
+		if tree, err = h.scenario.SquashTree(h, p, tree); err != nil {
+			return "", http.StatusInternalServerError, "write the squash tree: " + err.Error()
+		}
+	}
 	args := []string{"commit-tree", tree, "-p", main, "-m", fmt.Sprintf("ACME-%d: Runtime member (#%d)", p.Number, p.Number)}
 	if message != "" {
 		args = append(args, "-m", "GitHub adds this explanation.\n"+message+"\nSigned-off-by: Fixture Person <person@example.invalid>")

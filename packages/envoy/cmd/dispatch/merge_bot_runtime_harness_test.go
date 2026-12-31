@@ -167,6 +167,10 @@ type runtimeScenario struct {
 	// status and body that Dispatch receives. The rehearsals plant GitHub's faults here (an
 	// UNKNOWN mergeable, a 405, a lost reply). It runs outside the harness's lock; next takes it.
 	GitHub func(h *mergeBotRuntime, r *http.Request, body []byte, next func() (int, []byte)) (int, []byte)
+	// SquashTree, when set, gives the tree of the stand-in's squash of p in place of the clean
+	// merge's tree, so GitHub's own squash commit, its reply and its events hold that tree. It runs
+	// under the harness's lock. Rehearsal 1a's tree-drift fault plants here.
+	SquashTree func(h *mergeBotRuntime, p runtimePull, tree string) (string, error)
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T

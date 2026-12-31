@@ -25,7 +25,8 @@ import (
 // lands whole, and main's tree is compared with the member's staging commit after each merge, not
 // only at the end. 1e: Dispatch is killed in the middle of a landing, and the restarted process
 // lands the rest. Each rehearsal can fail: a source control (-control, runtimeControls) or a GitHub
-// fault (-rehearsal-fault, planted through runtimeScenario.GitHub) makes the assertion it names fail.
+// fault (-rehearsal-fault, planted through runtimeScenario.GitHub or SquashTree) makes the assertion
+// it names fail.
 
 var mergeBotRehearsalFault = flag.String("rehearsal-fault", os.Getenv("LEGION_MERGE_BOT_REHEARSAL_FAULT"), "plant one GitHub fault of a merge-bot rehearsal (see rehearsalFaults)")
 
@@ -83,11 +84,11 @@ func rehearsalSkip(t *testing.T, subtest, scenario string) {
 func TestMergeBotRehearsal1aGroupLandsWhole(t *testing.T) {
 	t.Parallel()
 	rehearsalSkip(t, "rehearsal-1a", "land")
-	var github func(*mergeBotRuntime, *http.Request, []byte, func() (int, []byte)) (int, []byte)
+	scenario := runtimeScenario{Name: "rehearsal-1a", BuildService: true}
 	if *mergeBotRehearsalFault == "tree-drift" {
-		github = rehearsalTreeDrift
+		scenario.SquashTree = rehearsalTreeDrift
 	}
-	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "rehearsal-1a", BuildService: true, GitHub: github})
+	h := startMergeBotRuntime(t, "land", scenario)
 	staging := h.acceptBuildPassForLanding()
 	landed, state := h.rehearsalLandingEnd(staging, 2*time.Minute)
 	h.assert("group-lands-whole", "rehearsal-1a", []string{"rehearsal-1a-skip-merge"}, state.whole(h, staging, landed), map[string]any{"landed": landed, "landing": state})
@@ -241,47 +242,20 @@ func (k *rehearsalKill) fire(h *mergeBotRuntime) {
 	close(k.killed)
 }
 
-// rehearsalTreeDrift is the tree-drift fault (rehearsalFaults).
-func rehearsalTreeDrift(h *mergeBotRuntime, r *http.Request, _ []byte, next func() (int, []byte)) (int, []byte) {
-	status, answer := next()
-	if r.Method != http.MethodPut || !runtimeMergePath.MatchString(r.URL.Path) || status != http.StatusOK {
-		return status, answer
-	}
-	var reply map[string]any
-	if json.Unmarshal(answer, &reply) != nil {
-		return status, answer
-	}
-	old, _ := reply["sha"].(string)
-	h.mu.Lock()
-	defer h.mu.Unlock()
+// rehearsalTreeDrift is the tree-drift fault (rehearsalFaults). GitHub's squash of the second
+// member holds the drift file, which no staging commit holds, and its squash of the third takes
+// the file out. The squash commit, the merge reply and GitHub's events all carry that tree.
+func rehearsalTreeDrift(h *mergeBotRuntime, _ runtimePull, tree string) (string, error) {
 	merged := 0
 	for _, p := range h.pulls {
 		if p.Merged {
 			merged++
 		}
 	}
-	if merged != 2 && merged != 3 {
-		return status, answer
+	if merged != 1 && merged != 2 {
+		return tree, nil
 	}
-	rewritten, err := h.rehearsalRewriteSquash(old, merged == 2)
-	if err != nil {
-		h.t.Errorf("tree-drift fault at merge %d: %v", merged, err)
-		return status, answer
-	}
-	for i := range h.pulls {
-		if h.pulls[i].MergeCommit == old {
-			h.pulls[i].MergeCommit = rewritten
-		}
-	}
-	reply["sha"] = rewritten
-	b, _ := json.Marshal(reply)
-	return status, b
-}
-
-// rehearsalRewriteSquash replaces main's tip, the squash old, with a commit of the same parent and
-// message whose tree has the drift file added (add) or taken out.
-func (h *mergeBotRuntime) rehearsalRewriteSquash(old string, add bool) (string, error) {
-	listing, err := h.rehearsalGit("", "ls-tree", old+"^{tree}")
+	listing, err := h.rehearsalGit("", "ls-tree", tree)
 	if err != nil {
 		return "", err
 	}
@@ -291,38 +265,22 @@ func (h *mergeBotRuntime) rehearsalRewriteSquash(old string, add bool) (string, 
 			entries = append(entries, line)
 		}
 	}
-	if add {
+	if merged == 1 {
 		blob, err := h.rehearsalGit("GitHub wrote a file that the group did not test.\n", "hash-object", "-w", "--stdin")
 		if err != nil {
 			return "", err
 		}
 		entries = append(entries, "100644 blob "+strings.TrimSpace(blob)+"\t"+rehearsalDriftFile)
 	}
-	tree, err := h.rehearsalGit(strings.Join(entries, "\n")+"\n", "mktree")
+	drifted, err := h.rehearsalGit(strings.Join(entries, "\n")+"\n", "mktree")
 	if err != nil {
 		return "", err
 	}
-	parent, err := h.rehearsalGit("", "rev-parse", old+"^")
-	if err != nil {
-		return "", err
-	}
-	message, err := h.rehearsalGit("", "show", "-s", "--format=%B", old)
-	if err != nil {
-		return "", err
-	}
-	commit, err := h.rehearsalGit(message, "commit-tree", strings.TrimSpace(tree), "-p", strings.TrimSpace(parent), "-F", "-")
-	if err != nil {
-		return "", err
-	}
-	commit = strings.TrimSpace(commit)
-	if _, err := h.rehearsalGit("", "update-ref", "refs/heads/main", commit, old); err != nil {
-		return "", err
-	}
-	return commit, nil
+	return strings.TrimSpace(drifted), nil
 }
 
 func (h *mergeBotRuntime) rehearsalGit(stdin string, args ...string) (string, error) {
-	command := exec.Command("git", append([]string{"--git-dir=" + h.bare, "-c", "user.name=Runtime", "-c", "user.email=runtime@example.com"}, args...)...)
+	command := exec.Command("git", append([]string{"--git-dir=" + h.storage(), "-c", "user.name=Runtime", "-c", "user.email=runtime@example.com"}, args...)...)
 	command.Env = h.origin.Environment()
 	command.Stdin = strings.NewReader(stdin)
 	var stderr bytes.Buffer

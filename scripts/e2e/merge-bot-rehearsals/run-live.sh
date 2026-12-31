@@ -12,8 +12,9 @@
 #  1. Mint three GitHub App installation tokens into a private mktemp directory (umask 077), each
 #     by a shell command that prints the token on stdout, never on the terminal:
 #       write   every call Dispatch makes (staging pushes, merges, reads, check runs, approvals):
-#               App 5341240's bare token, by default the broker profile GITHUB_MERGE_BOT_SCRATCH
-#               through agent-secrets; give the profile that releases it with --write-token-cmd
+#               App 5341240's bare token, by default the broker profile GITHUB_MERGE_QUEUE_SPIKE_BOT
+#               (theorem-labs/agent-infra#27784) through agent-secrets with a 1h grant, which serves
+#               cybermonklabs/merge-queue-spike alone; another --repo needs --write-token-cmd
 #       checks  check-run writes and PR approvals: by default the write token's own file
 #       author  the harness's PRs and member pushes: gh-app-token's agent profile (another App
 #               than the checks token's, since an App cannot approve its own PR)
@@ -94,9 +95,11 @@ owner=${repo%%/*} name=${repo#*/}
 
 # The default token commands. Each prints one token on stdout.
 reason="INFRA-7964 merge bot proof rehearsal on $repo: Dispatch's staging pushes, merges and merge-bot checks from a legion-remote-test pod"
-# shellcheck disable=SC2016 # the release's own sh expands $GITHUB_MERGE_BOT_SCRATCH, never this shell
-extract='v=$GITHUB_MERGE_BOT_SCRATCH; if t=$(printf %s "$v" | jq -er --arg o "$1" ".installations[\$o].token" 2>/dev/null); then printf "run-live: GITHUB_MERGE_BOT_SCRATCH released an installations object; %s token expires_at %s\n" "$1" "$(printf %s "$v" | jq -r --arg o "$1" ".installations[\$o].expires_at" 2>/dev/null)" >&2; v=$t; fi; printf "%s\n" "$v"'
-[[ -n $write_cmd ]] || write_cmd="agent-secrets GITHUB_MERGE_BOT_SCRATCH --reason $(sq "$reason") --target $(sq "$repo") -- sh -c $(sq "$extract") _ $(sq "$owner")"
+# shellcheck disable=SC2016 # the release's own sh expands $GITHUB_MERGE_QUEUE_SPIKE_BOT, never this shell
+if [[ -z $write_cmd ]]; then
+	[[ $repo == cybermonklabs/merge-queue-spike ]] || die "--repo $repo needs --write-token-cmd: the default profile GITHUB_MERGE_QUEUE_SPIKE_BOT serves cybermonklabs/merge-queue-spike alone"
+	write_cmd="agent-secrets GITHUB_MERGE_QUEUE_SPIKE_BOT --ttl 1h --reason $(sq "$reason") -- sh -c 'printf \"%s\\n\" \"\$GITHUB_MERGE_QUEUE_SPIKE_BOT\"'"
+fi
 [[ -n $author_cmd ]] || author_cmd="GH_APP_TOKEN_MIN_LIFETIME=3600 /opt/sami/bin/gh-app-token agent --owner $(sq "$owner") --repo $(sq "$name")"
 checks_separate=0
 [[ -z $checks_cmd ]] || checks_separate=1
