@@ -27,6 +27,129 @@
 // flag missing or wrong, a server it cannot reach, a set or a cut it refuses, or a commit that is
 // not one of main. Each failure prints a line on stderr that names its cause. No line names a URL,
 // which carries the server's password.
+//
+// guards declares the statements that a cut repeats in its baseline (guardStatements). pg_dump
+// writes each row policy, and each GRANT and REVOKE on an object in the database that a clean
+// server shows, with the exceptions below; the baseline repeats from the files what no dump holds,
+// such as the statements that make the roles dispatch_reader, dispatch_app and dispatch_row_limited
+// where the server has none, the one that lets the server's role act as dispatch_app, those that
+// revoke rights from the first two, the one of 20261224031500_role_statement_timeout that gives the
+// server's role its statement_timeout in the database, the one of
+// 20261230125920_one_process_maintenance that gives the database its
+// max_parallel_maintenance_workers (from the first cut that covers that file), and those of
+// 20261130131125_pull_request_texts that refuse a database whose encoding is not UTF8 or whose
+// collation folds ASCII letters in another way than C. An entry with afterRights runs after the
+// dumped rights; of the others, one that names a role runs before the baseline's first object, and
+// one that names none after the baseline's objects and before those rights.
+//
+// So the two that revoke the rights of dispatch_reader on the tables and sequences of schema
+// public run after every object and before the dumped rights, because a default right that names
+// this schema opens each table to the role as it is made. Where default rights that name this
+// schema (IN SCHEMA public) already open its tables to dispatch_reader, therefore, a table that a
+// covered file makes after 20261224052013_dispatch_reader_columns keeps the right that they give
+// in a database that the files built, and lacks it in one that the baseline built.
+//
+// The grants of 20261225163000_request_roles to dispatch_app on all tables and all sequences run
+// before the baseline's first object, so the only tables of Dispatch that they reach are
+// schema_migrations and index_build_declarations, whose rights the baseline's dump does not hold:
+// the cut leaves those two tables out of it, because the runner makes them. The default rights
+// that this file gives dispatch_app are repeated too, after every object, because an object made
+// after them would take rights that the files do not give it; the cut takes them out of the dump:
+// pg_dump writes them FOR ROLE the role that the cut runs as, which another server can lack.
+//
+// The block of 20261229060001_check_scope_trigger_owners, which refuses a server where another
+// role holds EXECUTE on a trigger function of schema public, or PUBLIC holds it on one of the
+// block's own twelve, stands last in the baseline that the cut writes, after the dumped rights:
+// before them its own functions are still open to PUBLIC. So it judges the end state: where a
+// later covered file opens one of its twelve functions, or gives a role any trigger function of
+// schema public, the baseline refuses every empty database, and the proof fails.
+//
+// dumpedBlocks declares the blocks that the cut takes without repeating them. Declare a block in
+// dumpedBlocks instead of guards where the dump holds all of its work and a repeat would do harm:
+// the block of 20261228210345_dispatch_reader_task_workflow_columns could give back a right that a
+// later covered file takes.
+//
+// refuseUnknownKinds refuses each statement of a covered file that no baseline is known to carry.
+// A clean server shows nothing of a statement that acts on what a server or a deployment had
+// before, or that gives a right which the default already gives, so no comparison of two
+// databases there shows that a baseline lacks it. Of the statements that neither guards nor
+// dumpedBlocks declares, the cut therefore takes only the kinds that carried lists, and refuses
+// every other one, with its file, before it replays anything.
+//
+// blockHides reports whether a DO block holds what the cut does not take. Inside a DO block that
+// neither guards nor dumpedBlocks declares, the cut takes one form of GRANT:
+// GRANT SELECT (<columns>) ON <table> TO <role>;, to one role that the baseline makes, named in
+// small letters and without quotes. The names of the columns can stand in quotes, and so can the
+// table's, which holds only ASCII letters, digits, underscores and dots, does not begin with
+// information_schema. and does not end in schema_migrations or index_build_declarations. The cut
+// refuses such a block where it holds any other GRANT, a REVOKE, the words DEFAULT PRIVILEGES,
+// POLICY, ROW LEVEL SECURITY, DROP OWNED or REASSIGN OWNED, or one of CREATE, ALTER and DROP
+// directly before ROLE, USER, GROUP, DATABASE or SYSTEM, in capitals or not. It looks for nothing
+// else in a block, so before the replay it misses, among others:
+//
+//   - a statement that holds none of those words whole, because the block builds it from parts,
+//     or one that stands between "grant select (" in a quoted text or a comment and the next ")",
+//     where that belongs to such a grant;
+//   - a right on an object of information_schema that a statement names without its schema, after
+//     a change of the search path, or with the name of the database before that of the schema;
+//   - a comment that a block puts on an extension or an object that belongs to one, on a role, on
+//     a database or on a built-in object;
+//   - whatever a function does that a file makes and then calls;
+//   - a block that changes nothing and only refuses some servers;
+//   - a GRANT that a block makes only under a condition that a clean server does not meet, other
+//     than that the role exists;
+//   - a grant to dispatch_app or dispatch_row_limited that a block makes if the role exists, in a
+//     file numbered below 20261225163000: whether the replay makes it depends on the server that
+//     cuts.
+//
+// carried reports whether the cut takes a statement of this kind where neither guards nor
+// dumpedBlocks declares it; blockHides looks inside a block. An undeclared GRANT outside a block
+// passes only in the forms ON TABLE, with or without that word, ON SCHEMA and ON FUNCTION, never
+// on schema_migrations or index_build_declarations, and only to roles that the baseline makes:
+// pg_dump writes no grant that gives an owner what it holds by default, and the role that the cut
+// runs as owns every object that the files make, so such a grant to it would be lost. An
+// undeclared REVOKE outside a block passes only as REVOKE … ON FUNCTION … FROM PUBLIC. pg_dump
+// writes nothing that a file does in information_schema. Outside a block the cut refuses each
+// undeclared GRANT and REVOKE on this schema, or on an object that the statement names with this
+// schema, but it can take another statement that acts on an object there, such as CREATE TABLE or
+// CREATE POLICY, and the baseline then lacks its work.
+//
+// refuseWhatNoBaselineCarries refuses a replay that made what no baseline carries: each line that
+// lostWithRunnerTables found (lost), a change of schema public's owner or comment, and what
+// follows. After the replay the cut also refuses, by the object and the role, each right on a
+// table, a column other than a system column, a sequence, a function, a type or a schema that
+// names a role other than PUBLIC, the object's owner and the roles that the baseline makes, and
+// each change of the owner's own rights on such an object, since a server can lack the one role and
+// give the other another name. It refuses each row policy that names a role other than PUBLIC and
+// the roles that the baseline makes. It refuses comments on the objects that the files make, save
+// on an extension, on an object that belongs to one, or on a role. It refuses a right on the
+// database, and a relation, a function, a type or a schema that the files make and that belongs to
+// another role than the one that the cut runs as. In its looks at rights, comments and owners it
+// passes over the objects of PostgreSQL's own schemas and of extensions. It reads no right on
+// schema_migrations or index_build_declarations: those come from the runner after each run, and
+// from the declared grants to dispatch_app.
+//
+// lostWithRunnerTables answers what schema_migrations and index_build_declarations hold in the
+// replay beyond, or short of, what the runner makes in a database of no files. The cut reads no
+// right on them, and the dump leaves out everything else on those two tables too, so the cut
+// refuses a replay where either is not as the runner makes it: one with a constraint, a row
+// policy, a trigger, an index or a setting of its own; it can miss a change in the order of a
+// table's columns, in its tablespace or in its access method.
+//
+// dumpFlags leave schema_migrations and index_build_declarations out of each dump: the runner makes
+// them. The dump leaves out the rows of those two tables too. The proof finds a row that a covered
+// file adds to schema_migrations or deletes from it. Neither the cut nor the proof reads the rows
+// of index_build_declarations, so a baseline loses unseen each row that a covered file writes
+// there, and each one that the runner writes for a marked index build that the baseline covers.
+//
+// compareCatalogs compares what two databases hold beside their dumps: the extensions, the
+// sequences, the roles' settings in the database, the rights on schema_migrations and
+// index_build_declarations, and the indexes. The proof does not compare a row policy, a
+// constraint, an index or a trigger that a file which the baseline does not name puts on one of
+// those two tables, so it can miss one that such a file makes in only one of the databases. On
+// those two tables it leaves out which columns dispatch_reader may read, since the runner of each
+// build that knows the role gives those itself. It also leaves out each right on a system column of
+// those two tables, such as ctid.
 package main
 
 import (

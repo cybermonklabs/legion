@@ -29,13 +29,6 @@ func (s *Store) process() string {
 	return s.processName
 }
 
-// takeBatchTurn gives a batch its turn, so the fill and the workers of the session tuple marks share one turn in the whole
-// cluster, and nobody begins a batch until the rest has passed that the pace asks for after the last one. A batch gives
-// way to the migrations: it takes the key of the migration runner shared and without waiting, and while a migration runs,
-// the fill waits, says 'a migration' in key_fill_control.waits_for, and tries again each second (awaitTurn). The runner
-// itself never queues for its key: it tries, and sleeps up to a second between two tries (pollSessionKey). While anything
-// is private, a session tuple worker takes neither turn nor key, because a mark that waits for a migration would show or
-// hide its rows wrongly for that long.
 func takeBatchTurn(ctx context.Context, tx pgx.Tx, by string) error {
 	var free, rests bool
 	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, batchTurnKey).Scan(&free); err != nil {

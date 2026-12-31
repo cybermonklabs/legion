@@ -43,15 +43,6 @@ var errSessionTupleMarkLeft = errors.New("a session tuple mark is left")
 
 func rowSecurityKeyFills() []keyFill { return RowSecurityClasses.keyFills() }
 
-// keyFills lists the steps of the key fill in the order in which they run. A change that adds a step to the fill is
-// released before the fill starts, or its migration sets paused = true in key_fill_control. After the fill has ended the
-// row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would
-// begin the new step at once, with nobody watching it. A release that takes a step out of the fill deletes the step's row
-// in a migration, because every row without a done_at keeps the fill from being done.
-//
-// The steps comment_deliveries_error_author and message_deliveries_error_author run just before the step of their table,
-// and so before events, which takes projects from the deliveries. The steps comment_deliveries_error_receipts and
-// message_deliveries_error_receipts run just after the step of their table.
 func (l RowSecurityList) keyFills() []keyFill {
 	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_projects", places: sessionsToPlace})
@@ -109,10 +100,6 @@ func (l RowSecurityList) keyFills() []keyFill {
 	return fills
 }
 
-// countAfterTheLastSource counts a table's rows without their source after the step of its last source. Where two tables
-// take keys from each other, a row of the one that is filled first can wait for the other, so its number is counted once
-// the other one's step has ended. That count is a statement of its own, because the check of a batch lets the batch write
-// one row of key_fills.
 func (l RowSecurityList) countAfterTheLastSource(fills []keyFill) {
 	place := map[string]int{}
 	for index, fill := range fills {
@@ -273,11 +260,7 @@ func (r errorReceipt) ofAttempt(delivery, event string) string {
 
 // authorsIn names the author of a delivery's error, and gives the delivery the projects of whoever wrote an error of the
 // attempt: a receipt in events keeps such a text after a later state cleared or replaced it, and takes its projects from
-// the delivery. The error text of a delivery belongs to whoever wrote it, and error_author says who that is. A text from
-// before that column gets its author from the newest receipt in events (comment.delivery, message.delivery) of the same
-// attempt that has the same text. Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
-// Nobody knows who wrote a text without such a receipt, so its delivery gets the project *, which only a reader who sees
-// every project passes. The fill counts and logs those rows.
+// the delivery.
 func (r errorReceipt) authorsIn(table string) keyFill {
 	const unnamed = `delivery.error is not null and delivery.error_author is null`
 	return keyFill{table: table, progress: table + "_error_author", writes: []string{"error_author"}, unsourced: "t.error is not null and t.error_author is null", statement: `
@@ -354,6 +337,32 @@ const keyFillMarkSeen = `select not exists (
 // It commits batches of blocks, or parts of a block that does not fit, and records each batch's
 // counts and completed blocks in key_fills. A later call repeats any partly filled block.
 // A table is done after a walk over all its blocks finds no row left to fill.
+//
+// keyFills lists the steps of the key fill in the order in which they run. A change that adds a step to the fill is
+// released before the fill starts, or its migration sets paused = true in key_fill_control. After the fill has ended the
+// row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would
+// begin the new step at once, with nobody watching it. A release that takes a step out of the fill deletes the step's row
+// in a migration, because every row without a done_at keeps the fill from being done.
+//
+// The steps comment_deliveries_error_author and message_deliveries_error_author run just before the step of their table,
+// and so before events, which takes projects from the deliveries. The steps comment_deliveries_error_receipts and
+// message_deliveries_error_receipts run just after the step of their table.
+//
+// The error text of a delivery belongs to whoever wrote it, and error_author says who that is. A text from before that
+// column gets its author from the newest receipt in events (comment.delivery, message.delivery) of the same attempt that
+// has the same text (authorsIn). Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
+// Nobody knows who wrote a text without such a receipt, so its delivery gets the project *, which only a reader who sees
+// every project passes. The fill counts and logs those rows.
+//
+// countAfterTheLastSource counts a table's rows without their source after the step of its last source. Where two tables
+// take keys from each other, a row of the one that is filled first can wait for the other, so its number is counted once
+// the other one's step has ended. That count is a statement of its own, because the check of a batch lets the batch write
+// one row of key_fills.
+//
+// unnamedHolderWaits finds an answer of the command bar about an issue that an agent held. Such an answer waits for good
+// where no source names that agent, and the expected keys of its row do not know that rule. So the fill, which walks a
+// table until no row differs from its expected keys, gives the row its project, then passes over it and counts it
+// (fillRows).
 func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
 	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
 }

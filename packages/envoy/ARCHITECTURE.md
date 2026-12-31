@@ -466,6 +466,11 @@ The three share one module, which pins their dependency versions, and one image;
   It records the use where it is charged for its database time, once it goes on as that session or through it (`writeAsSession` and `actThroughSession`, `internal/dispatch/api/core/session_use.go`), so one place names the session for both.
   A session that its own token proves is recorded earlier, when the token is checked.
   A check that can still discard the session records nothing (`ResolveBearerSession`).
+  While nobody is a limited member, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it (`recordSessionUse`).
+  What that request writes can keep the session alone as its owner, so each case is a warning with its reason (lock, time or error) and the count of such cases with that reason since the server started.
+  Once a person is a limited member, such a request is refused instead, unless a second try within the server's transaction bound records the use.
+  It is refused too, after the same second try, while the token lists a project that is not public and the session's record lacks that project, because the record alone places an agent in a project, and without it the agent shows to a reader who may not see that project (`access.SessionUseRequired`).
+  Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
 
 - A stamp locks its parent-key sources before a separate read, so a wait for a change of keys cannot retain the snapshot from before that change.
   An unlocked parent-key read relies on the source's change to stamp the row again, and the generator refuses such a source whose keys can change where nothing does that.

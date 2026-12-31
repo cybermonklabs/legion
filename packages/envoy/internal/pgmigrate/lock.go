@@ -614,6 +614,11 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // the migration and starts no watch under either. It refuses a baseline, as it refuses a
 // non-transactional file, before it sends a statement: a runner that plans baselines runs one with
 // ExecBaseline, and one that plans none, the broker's, applies none.
+//
+// cancelWaitColumn is the cancel of a reading past the retry budget's cut. It cancels the runner's
+// own wait only where that wait began before the watch's last reading that answered with a row
+// ($2), or before the watch's own connection, because a reading that the watch gave up on can still
+// run in PostgreSQL and would otherwise cancel a later statement's wait.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
@@ -1157,10 +1162,6 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 
 const cancelWaitQuery = lockWaitColumns + cancelWaitColumn + lockWaitRows
 
-// cancelWaitColumn is the cancel of a reading past the retry budget's cut. It cancels the runner's
-// own wait only where that wait began before the watch's last reading that answered with a row
-// ($2), or before the watch's own connection, because a reading that the watch gave up on can still
-// run in PostgreSQL and would otherwise cancel a later statement's wait.
 const cancelWaitColumn = `,
 		case when ((w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
 			or exists (

@@ -123,14 +123,6 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	return facts, nil
 }
 
-// compareCatalogs compares what two databases hold beside their dumps: the extensions, the
-// sequences, the roles' settings in the database, the rights on schema_migrations and
-// index_build_declarations, and the indexes. The proof does not compare a row policy, a
-// constraint, an index or a trigger that a file which the baseline does not name puts on one of
-// those two tables, so it can miss one that such a file makes in only one of the databases. On
-// those two tables it leaves out which columns dispatch_reader may read, since the runner of each
-// build that knows the role gives those itself. It also leaves out each right on a system column of
-// those two tables, such as ctid.
 func compareCatalogs(ctx context.Context, log io.Writer, aLabel, a, bLabel, b string, order indexOrder) ([]finding, error) {
 	fa, err := readCatalog(ctx, a)
 	if err != nil {

@@ -30,6 +30,19 @@ const meaningVectorMoveSlice = 5 * time.Second
 // a partition hold its project's key. Then it gives each other project a partition of meaning_vectors. While the vectors
 // of a project move, in either direction, a reader of meaning_vectors finds only those that stand in one of its
 // partitions at that moment.
+//
+// meaningVectorReturn is the way back of a project's vectors into its partition.
+// On the way back look for the project's vectors in the default partition with a range of
+// project_key, not with project_key = $1, and order by project_key, kind, id, which only the
+// primary key can answer in order. The table's statistics are from before the batches and promise
+// many vectors, so with = the planner can take the index on (kind, id), or no index, and read the
+// vectors of every other project before it finds the few that are left, while writers wait for the
+// step's locks.
+//
+// meaningVectorBatchSettings is what a batch on the way back runs with. A batch starts behind the
+// last vector of the batch before, by a row comparison that begins with project_key. The planner
+// estimates that comparison by project_key alone, so its choice hangs on the sizes of the other
+// projects: in a small partition it collected and sorted all vectors of the project for each batch.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 	return (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx)
 }
@@ -163,13 +176,6 @@ const (
 	listMeaningVectorsAgain
 )
 
-// meaningVectorReturn is the way back of a project's vectors into its partition.
-// On the way back look for the project's vectors in the default partition with a range of
-// project_key, not with project_key = $1, and order by project_key, kind, id, which only the
-// primary key can answer in order. The table's statistics are from before the batches and promise
-// many vectors, so with = the planner can take the index on (kind, id), or no index, and read the
-// vectors of every other project before it finds the few that are left, while writers wait for the
-// step's locks.
 type meaningVectorReturn struct {
 	key  string
 	step meaningVectorReturnStep
@@ -282,10 +288,6 @@ func moreMeaningVectorsWait(ctx context.Context, tx pgx.Tx, key string, batch in
 const meaningVectorNewerWins = `on conflict (project_key, kind, id) do update
 	set owner_id = excluded.owner_id, author_kind = excluded.author_kind, model = excluded.model, embedding = excluded.embedding`
 
-// meaningVectorBatchSettings is what a batch on the way back runs with. A batch starts behind the
-// last vector of the batch before, by a row comparison that begins with project_key. The planner
-// estimates that comparison by project_key alone, so its choice hangs on the sizes of the other
-// projects: in a small partition it collected and sorted all vectors of the project for each batch.
 const meaningVectorBatchSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off`
 
 func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int) error {

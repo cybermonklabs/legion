@@ -565,12 +565,6 @@ create or replace trigger zz_row_security_propagate after insert or update on pu
 `, parent, planCache, declarations, inserted.String(), changedColumns(passed), held, updated.String(), parent, parent, parent), nil
 }
 
-// sessionTuplesPrepareSQL is how a session change counts up to 201 naming tuples under its row lock, then makes or resets
-// its mark before it touches other tables, including its node. A mark keeps made_at, the start of the transaction that
-// first made it, across a repeated session change and every committed step. Up to 200 tuples are stamped in that commit
-// when no mark exists (sessionTuplesFinishSQL); a session's node leaves those tuples to the session once the session has
-// a row. Before the tuple fill starts, an existing unfilled session's first keys may pass over tuples, but a session-row
-// insert never does.
 func sessionTuplesPrepareSQL() string {
 	return `select count(*) into tuple_count from (
   select seq from public.graph_tuples where to_kind = 'session' and to_id = new.id

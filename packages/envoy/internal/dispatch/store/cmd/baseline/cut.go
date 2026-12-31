@@ -510,20 +510,6 @@ var whatTheDumpDrops = []string{
 		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and n.nspowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 }
 
-// refuseWhatNoBaselineCarries refuses a replay that made what no baseline carries: each line that
-// lostWithRunnerTables found (lost), a change of schema public's owner or comment, and what
-// follows. After the replay the cut also refuses, by the object and the role, each right on a
-// table, a column other than a system column, a sequence, a function, a type or a schema that
-// names a role other than PUBLIC, the object's owner and the roles that the baseline makes, and
-// each change of the owner's own rights on such an object, since a server can lack the one role and
-// give the other another name. It refuses each row policy that names a role other than PUBLIC and
-// the roles that the baseline makes. It refuses comments on the objects that the files make, save
-// on an extension, on an object that belongs to one, or on a role. It refuses a right on the
-// database, and a relation, a function, a type or a schema that the files make and that belongs to
-// another role than the one that the cut runs as. In its looks at rights, comments and owners it
-// passes over the objects of PostgreSQL's own schemas and of extensions. It reads no right on
-// schema_migrations or index_build_declarations: those come from the runner after each run, and
-// from the declared grants to dispatch_app.
 func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before publicSchema, roles, lost []string) error {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
@@ -565,12 +551,6 @@ func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before
 	return nil
 }
 
-// lostWithRunnerTables answers what schema_migrations and index_build_declarations hold in the
-// replay beyond, or short of, what the runner makes in a database of no files. The cut reads no
-// right on them, and the dump leaves out everything else on those two tables too, so the cut
-// refuses a replay where either is not as the runner makes it: one with a constraint, a row
-// policy, a trigger, an index or a setting of its own; it can miss a change in the order of a
-// table's columns, in its tablespace or in its access method.
 func lostWithRunnerTables(ctx context.Context, server, databaseURL, noFiles string) ([]string, error) {
 	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
 	if err != nil {

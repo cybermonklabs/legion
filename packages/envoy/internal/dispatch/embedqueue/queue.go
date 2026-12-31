@@ -148,6 +148,11 @@ func (d Deps) batchReady(ctx context.Context) (bool, error) {
 	return active, err
 }
 
+// ProcessBatch works off one batch of the due items of embedding_queue.
+//
+// markKeptRowsDead marks dead, in embeddings, the row that holds the vector of each item that a
+// confirmed failure makes dead in embedding_queue. While the kept triggers stand, a changed text
+// and a dead item are written to that row too, for a rollback.
 func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
 	if ready, err := deps.batchReady(ctx); err != nil || !ready {
 		return 0, 0, false, false, err

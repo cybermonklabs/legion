@@ -117,10 +117,6 @@ const unnamedHolderStep = `if new.kind = 'issue' and (was_unfilled or copy_repla
 end if;
 `
 
-// unnamedHolderWaits finds an answer of the command bar about an issue that an agent held. Such an answer waits for good
-// where no source names that agent, and the expected keys of its row do not know that rule. So the fill, which walks a
-// table until no row differs from its expected keys, gives the row its project, then passes over it and counts it
-// (fillRows).
 const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null and t.copied_project_keys is not null
   and (t.project_key is not null or t.owner is not null)
   and not exists (select from public.going_request_sources agent where agent.request_id = t.request_id and agent.kind = 'session')`

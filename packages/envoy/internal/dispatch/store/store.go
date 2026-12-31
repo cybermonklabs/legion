@@ -359,6 +359,13 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 	return declared, nil
 }
 
+// Migrate applies every pending migration of the store's set.
+//
+// ensureReadRole makes dispatch_reader, where the role is absent, on a database that records
+// 20261224052013, before the runner applies a later migration, so a database restored into a
+// server without the role migrates; a login that may not make roles stops there, before any
+// migration. The runner does not make the role on a database that has not run 20261224052013:
+// that migration makes the role when it runs, and so does a baseline that covers it.
 func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrateSet(ctx, s.migrationSet, math.MaxInt)
 }

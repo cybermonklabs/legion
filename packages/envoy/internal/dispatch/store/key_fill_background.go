@@ -31,6 +31,14 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 // batch, and returns ErrKeyFillPaused while the fill is paused and ErrKeyFillUnwatched once its watch has ended. After
 // each batch, whether or not it failed, it sleeps on c for what wait answers. It writes no batch of graph_tuples while a
 // session tuple mark is left.
+//
+// takeBatchTurn gives a batch its turn, so the fill and the workers of the session tuple marks share one turn in the whole
+// cluster, and nobody begins a batch until the rest has passed that the pace asks for after the last one. A batch gives
+// way to the migrations: it takes the key of the migration runner shared and without waiting, and while a migration runs,
+// the fill waits, says 'a migration' in key_fill_control.waits_for, and tries again each second (awaitTurn). The runner
+// itself never queues for its key: it tries, and sleeps up to a second between two tries (pollSessionKey). While anything
+// is private, a session tuple worker takes neither turn nor key, because a mark that waits for a migration would show or
+// hide its rows wrongly for that long.
 func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {
 	return s.fillKeys(ctx, log, RowSecurityClasses, inBackground(rowSecurityKeyFills(), s.keyFillTurn(), s.inTurn(c, s.pausedAndPaced(c, wait))))
 }
