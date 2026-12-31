@@ -71,6 +71,8 @@ So a replica joins the queue only when none of its dead connections can be there
 3. One second later it ends the subscription of its own, and answers what that one had taken. It takes heartbeats all the time, so the change is no break.
 
 A renewal of the logins begins no new 91 seconds: the new connection goes on with what is left of them, or straight in the queue.
+It does begin them where a connection that may be in the queue is lost in the renewal: the old one, a new one that never took over, or an old one whose end the server does not confirm within 5 seconds.
+Then the connection that answers leaves the queue again and takes every heartbeat itself.
 
 In the 91 seconds two things differ:
 
@@ -118,16 +120,16 @@ So a replica that crashes again and again, or whose connection does, does not wr
 
 Two things are a break, and after each of them the 41 seconds begin anew:
 
-- **The answering connection was lost,** for however short a time. A dead connection takes no heartbeat for up to 15 seconds before the replica finds it, so the time until it is back does not say how long the replica was away.
+- **The answering connection was lost,** for however short a time. A dead connection takes no heartbeat for up to 15 seconds before the replica finds it, so the time until it is back does not say how long the replica was away. The same holds where a connection that may be in the queue is [lost in a renewal of the logins](#who-takes-a-heartbeat): it can have taken heartbeats that nobody answers.
 - **The process stood still for more than 10 seconds.** It notes its own clock every 5 seconds, apart from every wait for a server, and compares two notes by the longer of the monotonic and the wall clock. Each write of the record compares too, so a process that wakes writes nothing first.
 
-A renewal of the logins is no break, since the new subscription stands before the old one ends, and nor is the loss of an old login after it. Joining the queue is none for the same reason.
-A NATS server that restarts is one, so with every replica on it the record grows about 55 seconds old, and 30 seconds older where a presence cannot be written in that time.
+A renewal of the logins is otherwise no break, since the new subscription stands before the old one ends. Joining the queue is none for the same reason.
+A NATS server that restarts is a break, so with every replica on it the record grows about 55 seconds old, and 30 seconds older where a presence cannot be written in that time.
 
 A connection that hangs is lost after 10 to 15 seconds: the replica sends a ping every 5 seconds and gives up at the third without an answer.
 A write that the connection does not take ends after 5 seconds, so that it holds back no ping for longer.
 Where the connection takes no more bytes at all, two pings can each wait those 5 seconds, and it is lost after about 25.
-A server that stands still for up to 10 seconds keeps the connection, and the heartbeats that it held are answered afterwards. That is no break.
+A server that stands still for up to 10 seconds keeps the connection, and the heartbeats that it held are answered afterwards. That is no break, unless it stands still for more than 5 seconds while the old connection of a renewal leaves the queue: it has then not confirmed in time that this connection has left.
 
 The hub has to drop a client that has died within less than the 91 seconds after which a replica [joins the queue](#who-takes-a-heartbeat).
 It drops one that answers no ping 40 to 80 seconds after its death (`ping_interval: "20s"` and `ping_max: 2`, which it renders with the auth service), and a test of `infra/core` holds that setting below `catchup.ApartFor`. NATS's default takes up to 8 minutes.
