@@ -211,6 +211,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	if open != "" {
 		terms, repository := s.roundTerms(group, open), roundRepository(group, open)
 		if replace, decided := s.completePodUpdate(ctx, issue, group, live, open, pod, terms, clock); decided {
+			if replace == nil {
+				s.joinRoundWaiters(told, open, terms, repository)
+			}
 			return replace
 		}
 		s.openPodUpdate(ctx, issue, told, pod, terms, repository, clock)
@@ -1953,6 +1956,16 @@ func (s *supervision) endPodUpdates(issue string, group []supervise.Claim, round
 		c := m.View().Claim
 		if c.Issue == issue && !posted[c.Token] && !memberOf(c, round) && awaitsRoundPod(c, round) {
 			s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
+		}
+	}
+}
+
+// joinRoundWaiters posts the open round to each claim that waits on its pod and is not in it yet: a sweep
+// that holds the replacement does not reach openPodUpdate, which posts the round to such a claim.
+func (s *supervision) joinRoundWaiters(group []supervise.Claim, round, reasons string, repository ghrepo.Repository) {
+	for _, c := range roundPodWaiters(group, round) {
+		if !memberOf(c, round) {
+			s.supervisor.post(c.Token, supervise.PodUpdateOpen{Claim: c.Token, Round: round, Reasons: reasons, Repository: repository})
 		}
 	}
 }
