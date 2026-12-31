@@ -13,12 +13,23 @@ It uses the real pinned host, the packed plugin and a scripted model without a c
 ## Candidate image
 
 The worker image must contain the selected source commit and production packed plugins.
-The script checks the OCI revision label, `legion version`, and for each selected host:
+The script inspects the image once and takes its ID and its labels from that one inspection.
+The OCI revision label must be the checkout's `HEAD`.
+Every read then runs a container of that image ID, with `--cpus 1 --memory 512m`, and each answer must match exactly:
 
-- Claude Code: `/opt/legion/claude-code/package.json` pins the `@anthropic-ai/claude-code` that `.claude-code-pin` names, and `/opt/legion/claude-envoy/dist/build-commit` matches `HEAD`.
+- `legion version` prints `legion <version> commit <HEAD>`, and at most a second line that names the plugin versions.
 
-- Oh My Pi: the image's `dev.legion.omp-version` label is the full build `.omp-pin` pins, such as `18.18.6-sami.20261229-194819`, and `/opt/omp/bin/omp --version` names that build's release, its version before any `-` suffix, since a fork build prints only `omp/18.18.6`.
-  `/opt/legion/pi-envoy/dist/build-commit` matches `HEAD`.
+- For Claude Code, `/opt/legion/claude-code/package.json` pins the `@anthropic-ai/claude-code` that `.claude-code-pin` names, `/opt/legion/claude-code/package-lock.json` installs that version, and `/opt/legion/claude-envoy/dist/build-commit` is `HEAD`.
+
+- For Oh My Pi, the image's `dev.legion.omp-version` label is the full build `.omp-pin` pins, such as `18.18.6-sami.20261229-194819`.
+  `/opt/omp/bin/omp --version` prints `omp/` and that build's release, its version before any `-` suffix, since a fork build prints only `omp/18.18.6`.
+  `/opt/legion/pi-envoy/dist/build-commit` is `HEAD`.
+
+A selection of both hosts makes six reads; Claude alone makes four and Oh My Pi alone three.
+The script refuses the run, before it creates a cluster, unless it made every read its selection needs and compared each one.
+`images/preflight.txt` in the evidence directory names the image, its ID, the commit and the reads it compared.
+After kind loads the image, the node must hold it as that ID, either as its own image ID or as a digest of its registry or imported names.
+Docker's image ID is the config digest with Docker's classic image store and the manifest digest with the containerd image store, where the node names that digest among its image's digests.
 
 Each host agent checks its executable's version again inside the pod.
 When Pi starts a rollback on the base image, its agent omits the candidate version comparison because that image carries its own pin.
@@ -31,7 +42,7 @@ See `docs/deployment.md` for the release procedure.
 LEGION_E2E_IMAGE='ghcr.io/cybermonklabs/legion-worker@sha256:<digest>' \
   bash scripts/e2e/host-records-pod-kind.sh \
   --host claude --case conformance \
-  --evidence-dir /work/out/claude-pod-conformance
+  --evidence-dir /tmp/host-records/claude-pod-conformance
 ```
 
 A read-only scratch workflow can build the normal worker image locally instead.
@@ -44,13 +55,33 @@ This script does not invent a second worker build.
 LEGION_E2E_LOCAL_IMAGE="host-records-worker:$commit" \
   bash scripts/e2e/host-records-pod-kind.sh \
   --host pi --case conformance \
-  --evidence-dir /work/out/pi-pod-conformance
+  --evidence-dir /tmp/host-records/pi-pod-conformance
 ```
 
 Set exactly one image variable.
-The local route loads the image into kind, checks the node's image ID and records the image/cluster preflight.
-The published route pulls by digest.
+The local route loads the image into kind with `kind load docker-image`.
+The published route pulls by digest, and kind's node pulls the same digest.
+Both routes then check the node's image against the image ID and record the image/cluster preflight.
 Neither route writes to a registry.
+
+### Image preflight alone
+
+`HOST_RECORDS_PREFLIGHT_ONLY=1` stops the script with exit 0 after the image reads and the `--base-image` check, before it creates a work directory, a cluster or a container other than the reads.
+Run it once for each host, with either image variable:
+
+```sh
+for host in pi claude; do
+  HOST_RECORDS_PREFLIGHT_ONLY=1 \
+    LEGION_E2E_IMAGE='ghcr.io/cybermonklabs/legion-worker@sha256:<digest>' \
+    bash scripts/e2e/host-records-pod-kind.sh \
+    --host "$host" --case conformance \
+    --evidence-dir "/tmp/host-records-preflight-$host"
+done
+```
+
+Omit `--host` to read for both hosts in one run.
+Each evidence directory then holds `images/inspect.json`, `images/image-id.txt`, `images/preflight.txt` and the output of each read.
+`HOST_RECORDS_VALIDATE_ONLY=1` stops earlier, before any read.
 
 ## Prerequisites
 
@@ -70,7 +101,10 @@ Unknown and inapplicable schedules are refused with exit 2 before cluster creati
 
 The launcher is the production `legion launcher`, controlled through its real launcher protocol.
 Resume reads the transcript or journal and HostRecords from the isolated PostgreSQL database alone.
-The root PostgreSQL connection remains loopback on the VM.
+The root PostgreSQL connection is loopback on the VM, because the [stack helper](lib/host-records-stack.md) refuses a `LEGION_TEST_PG_DSN` whose host is not loopback before it creates and drops databases.
+So the PostgreSQL container alone publishes port 5432 on `127.0.0.1`, at a host port Docker chooses, and the run reads that port with `docker port`, an exception to [the rule for test containers](../../../docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses).
+The container gets `--cpus 2 --memory 2g --shm-size 1g` and keeps its data directory on `tmpfs`.
+Its password is generated for the run and reaches PostgreSQL through an `--env-file` written under `umask 077`, which the run removes once the container has started; the exit removes the container with `docker rm -f -v`.
 Pods reach the forwarded services through the host gateway in the PostgreSQL container's `NetworkSettings.Networks.kind.Gateway` endpoint field.
 The driver's own servers and forwards listen on that address alone, because the scratch Dispatch takes the person's name from a header.
 `HOST_RECORDS_ADVERTISE_HOST` gives the address to the driver, which refuses a pod run (exit 2) where it is missing, no IPv4 address or `0.0.0.0`.

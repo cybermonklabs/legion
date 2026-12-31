@@ -38,32 +38,68 @@ else
   docker pull "$image" >"$evidence/images/pull.log" 2>&1 || fail 'pull the candidate image'
 fi
 docker image inspect "$image" >"$evidence/images/inspect.json"
-image_id=$(docker image inspect -f '{{.Id}}' "$image")
-revision=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
-[ "$revision" = "$head" ] || refuse 'the candidate OCI source revision does not equal the checkout commit'
+image_id=$(jq -er 'if length == 1 then .[0].Id | select(test("^sha256:[0-9a-f]{64}$")) else empty end' "$evidence/images/inspect.json") ||
+  refuse "the inspection of $image names no single image ID"
+label() { jq -r --arg name "$1" '.[0].Config.Labels[$name] // ""' "$evidence/images/inspect.json"; }
+[ "$(label org.opencontainers.image.revision)" = "$head" ] || refuse 'the candidate OCI source revision does not equal the checkout commit'
 printf '%s\n' "$image_id" >"$evidence/images/image-id.txt"
-docker run --rm --cpus 1 --memory 512m --entrypoint /opt/legion/bin/legion "$image" version >"$evidence/images/version.txt"
-[[ $(cat "$evidence/images/version.txt") == *"$head"* ]] || refuse 'the candidate image version does not name the selected source commit'
 selected_hosts=$(jq -er '[.schedules[].host] | unique | join(",")' <<<"$selection")
+reads=(version.txt)
+if [[ ,$selected_hosts, == *,claude,* ]]; then reads+=(claude-code-package.json claude-code-package-lock.json claude-envoy-dist-build-commit); fi
+if [[ ,$selected_hosts, == *,pi,* ]]; then reads+=(omp-version.txt pi-envoy-dist-build-commit); fi
+made=()
+compared=()
+image_read() {
+  local out=$1 entrypoint=$2
+  shift 2
+  docker run --rm --cpus 1 --memory 512m --entrypoint "$entrypoint" "$image_id" "$@" >"$evidence/images/$out" ||
+    fail "the candidate image $image_id did not answer $entrypoint $*"
+  made+=("$out")
+}
+built_from_head() { [ "$(<"$evidence/images/$1")" = "$head" ] || refuse "$2 was built from another commit than $head"; }
+image_read version.txt /opt/legion/bin/legion version
+mapfile -t version_lines <"$evidence/images/version.txt"
+[[ ${#version_lines[@]} -ge 1 && ${#version_lines[@]} -le 2 && ${version_lines[0]} =~ ^legion\ [^[:space:]]+\ commit\ $head$ ]] &&
+  [[ ${#version_lines[@]} == 1 || ${version_lines[1]} =~ ^plugins\ @sjawhar/pi-legion\ [^[:space:]]+\ @sjawhar/pi-envoy\ [^[:space:]]+$ ]] ||
+  refuse "the candidate image's legion version is not 'legion <version> commit $head'"
+compared+=(version.txt)
 if [[ ,$selected_hosts, == *,claude,* ]]; then
+  claude_pin=$(<"$root/.claude-code-pin")
+  [[ -n $claude_pin && $claude_pin != *[[:space:]]* ]] || refuse '.claude-code-pin names no Claude Code version'
   for file in claude-code/package.json claude-code/package-lock.json claude-envoy/dist/build-commit; do
-    docker run --rm --cpus 1 --memory 512m --entrypoint cat "$image" "/opt/legion/$file" >"$evidence/images/${file//\//-}"
+    image_read "${file//\//-}" cat "/opt/legion/$file"
   done
-  [ "$(jq -r '.dependencies["@anthropic-ai/claude-code"]' "$evidence/images/claude-code-package.json")" = "$(<"$root/.claude-code-pin")" ] || refuse 'the Claude Code that the candidate worker pins differs from .claude-code-pin'
-  [ "$(cat "$evidence/images/claude-envoy-dist-build-commit")" = "$head" ] || refuse 'the Claude plugin was built from another commit'
+  jq -e --arg pin "$claude_pin" '.dependencies["@anthropic-ai/claude-code"] == $pin' "$evidence/images/claude-code-package.json" >/dev/null ||
+    refuse "the candidate worker's claude-code/package.json does not pin Claude Code $claude_pin, the version .claude-code-pin names"
+  compared+=(claude-code-package.json)
+  jq -e --arg pin "$claude_pin" '.packages[""].dependencies["@anthropic-ai/claude-code"] == $pin and .packages["node_modules/@anthropic-ai/claude-code"].version == $pin' \
+    "$evidence/images/claude-code-package-lock.json" >/dev/null ||
+    refuse "the candidate worker's claude-code/package-lock.json does not install Claude Code $claude_pin, the version .claude-code-pin names"
+  compared+=(claude-code-package-lock.json)
+  built_from_head claude-envoy-dist-build-commit 'the Claude plugin'
+  compared+=(claude-envoy-dist-build-commit)
 fi
 if [[ ,$selected_hosts, == *,pi,* ]]; then
-  docker run --rm --cpus 1 --memory 512m --entrypoint /opt/omp/bin/omp "$image" --version >"$evidence/images/omp-version.txt"
   omp_build=$(<"$root/.omp-pin")
   omp_build=${omp_build##*@}
-  omp_label=$(jq -r '.[0].Config.Labels["dev.legion.omp-version"] // ""' "$evidence/images/inspect.json")
-  [ "$omp_label" = "$omp_build" ] || refuse "the candidate image's dev.legion.omp-version label is '$omp_label', not the Oh My Pi build .omp-pin pins, $omp_build"
   omp_release=${omp_build%%-*}
-  tr ' /@' '\n' <"$evidence/images/omp-version.txt" | grep -Fqx -e "$omp_release" -e "v$omp_release" || refuse "the actual worker omp executable is not Oh My Pi $omp_release, the release .omp-pin pins"
-  docker run --rm --cpus 1 --memory 512m --entrypoint cat "$image" /opt/legion/pi-envoy/dist/build-commit >"$evidence/images/pi-envoy-dist-build-commit"
-  [ "$(cat "$evidence/images/pi-envoy-dist-build-commit")" = "$head" ] || refuse 'the Pi plugin was built from another commit'
+  [[ $omp_release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse ".omp-pin names no Oh My Pi build: $omp_build"
+  [ "$(label dev.legion.omp-version)" = "$omp_build" ] ||
+    refuse "the candidate image's dev.legion.omp-version label is '$(label dev.legion.omp-version)', not the Oh My Pi build .omp-pin pins, $omp_build"
+  image_read omp-version.txt /opt/omp/bin/omp --version
+  [ "$(<"$evidence/images/omp-version.txt")" = "omp/$omp_release" ] ||
+    refuse "the candidate image's /opt/omp/bin/omp --version is not omp/$omp_release, the release of the build .omp-pin pins"
+  compared+=(omp-version.txt)
+  image_read pi-envoy-dist-build-commit cat /opt/legion/pi-envoy/dist/build-commit
+  built_from_head pi-envoy-dist-build-commit 'the Pi plugin'
+  compared+=(pi-envoy-dist-build-commit)
 fi
+[ "${made[*]}" = "${reads[*]}" ] && [ "${compared[*]}" = "${reads[*]}" ] ||
+  refuse "the image preflight read (${made[*]}) and compared (${compared[*]}), want each of (${reads[*]})"
+printf '%s\n' "image=$image" "image_id=$image_id" "commit=$head" "hosts=$selected_hosts" "compared=${compared[*]}" >"$evidence/images/preflight.txt"
+note "image preflight: ${#compared[@]} reads of $image_id each match $head and the checkout's pins"
 if [ -n "$base_image" ]; then [[ $base_image =~ @sha256:[0-9a-f]{64}$ ]] || refuse '--base-image must be an exact immutable digest'; fi
+if [ "${HOST_RECORDS_PREFLIGHT_ONLY:-}" = 1 ]; then exit 0; fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/host-records-kind.XXXXXXXX")
 pg=host-records-pg-$$
 cleanup() {
@@ -74,7 +110,7 @@ cleanup() {
   fi
   kind_sandbox_teardown 0 "$evidence" || status=1
   if [ -s "$evidence/postgres-container.txt" ]; then docker logs "$pg" >"$evidence/postgres.log" 2>&1 || true; fi
-  docker rm -f "$pg" >/dev/null 2>&1 || true
+  docker rm -f -v "$pg" >/dev/null 2>&1 || true
   rm -rf -- "$work"
   printf 'Evidence: %s\n' "$evidence"
   exit "$status"
@@ -88,18 +124,22 @@ kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
 if [ -n "$local_image" ]; then
   "$kind_bin" load docker-image "$image" --name "$kind_cluster"
-  docker exec "$kind_node" crictl inspecti "$image" >"$evidence/images/node-image.json"
-  [ "$(jq -r .status.id "$evidence/images/node-image.json")" = "$image_id" ] || refuse 'kind loaded a different local image ID'
   export HOST_RECORDS_VERIFIED_LOCAL_IMAGE="$image"
 else
   kind_sandbox_load_image "$image"
 fi
+docker exec "$kind_node" crictl inspecti "$image" >"$evidence/images/node-image.json"
+jq -e --arg id "$image_id" '.status.id == $id or any(.status.repoDigests[]?; endswith("@" + $id))' "$evidence/images/node-image.json" >/dev/null ||
+  refuse "kind holds $image as another image than $image_id, the one the image preflight read"
 printf '%s\n' "cluster=$kind_cluster" "image=$image" "image_id=$image_id" "commit=$head" >"$evidence/cluster-image-preflight.txt"
 if [ -n "$base_image" ]; then kind_sandbox_load_image "$base_image"; fi
-docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g -p 127.0.0.1::5432 \
-  -e POSTGRES_PASSWORD=host-records-private \
+pg_password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+(umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$pg_password" >"$work/postgres.env")
+docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g --tmpfs /var/lib/postgresql -p 127.0.0.1::5432 \
+  --env-file "$work/postgres.env" \
   ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
   postgres -c max_connections=400 >"$evidence/postgres-container.txt"
+rm -f -- "$work/postgres.env"
 for ((i=0;i<90;i++)); do if docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then break; fi; sleep 1; done
 if ! docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null; then
   docker inspect --format 'postgres container: {{json .State}}' "$pg" >&2 || true
@@ -115,7 +155,8 @@ pg_port=${pg_port##*:}
 export HOST_RECORDS_PLACEMENT=pod HOST_RECORDS_IMAGE="$image" HOST_RECORDS_ADVERTISE_HOST="$host_ip"
 export HOST_RECORDS_KUBECONFIG="$kind_kubeconfig" HOST_RECORDS_KUBE_CONTEXT="$kind_context"
 export HOST_RECORDS_SESSION_PG_HOST="$pg_ip" HOST_RECORDS_SESSION_PG_PORT=5432
-export LEGION_TEST_PG_DSN="postgres://postgres:host-records-private@127.0.0.1:$pg_port/postgres?sslmode=disable"
+printf -v LEGION_TEST_PG_DSN 'postgres://postgres:%s@127.0.0.1:%s/postgres?sslmode=disable' "$pg_password" "$pg_port"
+export LEGION_TEST_PG_DSN
 exec_status=0
 bun "$root/scripts/e2e/host-records-relay.ts" "${args[@]}" || exec_status=$?
 exit "$exec_status"

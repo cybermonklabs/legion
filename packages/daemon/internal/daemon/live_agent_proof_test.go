@@ -87,8 +87,8 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 	var appeared time.Duration
 	started := time.Now()
 	ready := testwait.Holds(paneReady, 50*time.Millisecond, func() bool {
-		var found bool
-		held, shown, found = r.listedClaim(token)
+		observed, count, found := r.listedClaim(token)
+		shown = count
 		if !found {
 			if listed {
 				r.t.Fatalf("claim %s left the operator's inventory (%d shown) before its pane reported ready; it was %s",
@@ -97,6 +97,7 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 			unlisted++
 			return false
 		}
+		held = observed
 		if !listed {
 			listed, appeared = true, time.Since(started)
 		}
@@ -114,7 +115,7 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 		r.t.Fatalf("timed out after %s waiting for %s's pane to register and report ready; it is %s", paneReady, token, held.State)
 	}
 	if unlisted > 0 {
-		r.note("%s was not in the operator's inventory for its first %d reads, and was listed %s after the first read",
+		r.note("%s was not in the operator's inventory for its first %d reads, and was listed %s after the wait began",
 			token, unlisted, appeared.Round(time.Millisecond))
 	}
 	r.note("%s is %s in session %s, plugin contract %d, process %s",

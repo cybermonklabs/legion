@@ -125,11 +125,11 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
 	r.awaitReady(implementer)
 	_, implementerLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleImplementer)
-	if held := r.claim(implementer); held.Session != implementerLaunch.Session {
-		t.Fatalf("claim %s runs session %s, want session %s of the launch Dispatch confirmed for the implementer task",
-			implementer, held.Session, implementerLaunch.Session)
-	}
 	impl := firstMessagePodClaim(t, r, implementer)
+	if impl.Session != implementerLaunch.Session {
+		t.Fatalf("claim %s runs session %s, want session %s of the launch Dispatch confirmed for the implementer task",
+			implementer, impl.Session, implementerLaunch.Session)
+	}
 	pod := impl.Locator.Sandbox
 	if pod == nil || pod.Container != runtime.IssuePodContainer {
 		t.Fatalf("implementer locator is not an issue pod: %+v", impl.Locator)
@@ -188,10 +188,12 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	firstMessageMakeChecksReady(t, r, taskClient, issue, firstMessagePodRepository.head)
 	_, testLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleTester)
 	_, reviewLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleReviewer)
-	firstMessagePodInput(t, r, sessions, tester, text, pod)
-	firstMessagePodInput(t, r, sessions, reviewer, comment, pod)
+	firstMessagePodInput(t, r, sessions, tester, testLaunch.Session, text, pod)
+	firstMessagePodInput(t, r, sessions, reviewer, reviewLaunch.Session, comment, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, reviewer, pod)
+	firstMessagePodKeptOnce(t, r, sessions, tester, testLaunch.Session, text)
+	firstMessagePodKeptOnce(t, r, sessions, reviewer, reviewLaunch.Session, comment)
 	if r.claim(tester).Session != testLaunch.Session || r.claim(reviewer).Session != reviewLaunch.Session {
 		t.Fatal("the issue pod did not deliver the messages to the sessions Dispatch authorized")
 	}
@@ -220,34 +222,48 @@ func firstMessagePodClaim(t *testing.T, r *rig, token claim.Token) supervise.Cla
 	return got
 }
 
-func firstMessagePodInput(t *testing.T, r *rig, sessions *ompsessions.Conn, token claim.Token, text string, pod *runtime.SandboxLocator) {
+func firstMessagePodInput(t *testing.T, r *rig, sessions *ompsessions.Conn, token claim.Token, session, text string, pod *runtime.SandboxLocator) {
 	t.Helper()
 	r.await("the kept message in the pod session for "+string(token), 10*time.Minute, func() bool {
 		c, found := firstMessageRecordedClaim(t, r, token)
 		if !found || c.SessionFile == "" || c.Locator == nil || c.Locator.Sandbox == nil {
 			return false
 		}
+		if c.Session != session {
+			t.Fatalf("claim %s runs session %s, want session %s of the launch Dispatch confirmed", token, c.Session, session)
+		}
 		if c.Locator.Sandbox.PodUID != pod.PodUID {
 			t.Fatalf("%s runs in pod %s, want issue pod %s", token, c.Locator.Sandbox.PodUID, pod.PodUID)
 		}
-		content, ok, err := ompsessions.Read(testwait.Context(t), sessions, c.SessionFile)
-		if err != nil {
-			t.Fatalf("read pod session %s: %v", c.SessionFile, err)
-		}
-		if !ok {
-			return false
-		}
-		kept := 0
-		for _, input := range sessionsReadTranscript(content).inputs {
-			if strings.Contains(input, text) {
-				kept++
-			}
-		}
-		if kept > 1 {
-			t.Fatalf("the pod session of %s received %q in %d inputs, want once", token, text, kept)
-		}
-		return kept == 1
+		kept, ok := firstMessagePodKept(t, sessions, c, text)
+		return ok && kept > 0
 	})
+}
+
+func firstMessagePodKeptOnce(t *testing.T, r *rig, sessions *ompsessions.Conn, token claim.Token, session, text string) {
+	t.Helper()
+	c, found := firstMessageRecordedClaim(t, r, token)
+	if !found || c.Session != session || c.SessionFile == "" {
+		t.Fatalf("after its start settled, claim %s runs session %q with session file %q (found %t), want session %s of the launch Dispatch confirmed",
+			token, c.Session, c.SessionFile, found, session)
+	}
+	kept, ok := firstMessagePodKept(t, sessions, c, text)
+	if !ok || kept != 1 {
+		t.Fatalf("after its start settled, the pod session %s of %s holds %q %d times (stored: %t), want once", session, token, text, kept, ok)
+	}
+}
+
+func firstMessagePodKept(t *testing.T, sessions *ompsessions.Conn, c supervise.Claim, text string) (int, bool) {
+	t.Helper()
+	content, ok, err := ompsessions.Read(testwait.Context(t), sessions, c.SessionFile)
+	if err != nil {
+		t.Fatalf("read pod session %s: %v", c.SessionFile, err)
+	}
+	kept := 0
+	for _, input := range sessionsReadTranscript(content).inputs {
+		kept += strings.Count(input, text)
+	}
+	return kept, ok
 }
 
 func firstMessagePodOneProcess(t *testing.T, r *rig, kubeconfig, kubecontext string, token claim.Token, pod *runtime.SandboxLocator) {
@@ -269,7 +285,7 @@ func firstMessagePodOneProcess(t *testing.T, r *rig, kubeconfig, kubecontext str
 
 func firstMessagePodRoles(t *testing.T, kubeconfig, kubecontext, namespace, pod string) map[string]int {
 	t.Helper()
-	out, err := exec.Command("kubectl", "--kubeconfig", kubeconfig, "--context", kubecontext, "-n", namespace,
+	out, err := exec.CommandContext(testwait.Context(t), "kubectl", "--kubeconfig", kubeconfig, "--context", kubecontext, "-n", namespace,
 		"exec", pod, "-c", runtime.IssuePodContainer, "--", "ps", "-eo", "pid=,args=").CombinedOutput()
 	if err != nil {
 		t.Fatalf("list issue-pod processes: %v\n%s", err, out)
