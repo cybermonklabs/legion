@@ -682,20 +682,28 @@ function codexTests(group: "exec" | "terminal"): void {
 
     function typist({
       running,
+      screen,
       terminal,
-    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal">) {
+    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "screen" | "terminal">) {
       return async <T>(words: string, what: string, read: () => Promise<T | undefined>) => {
         terminal.write(words)
         let enterAt = performance.now() + PASTE_ENDS_MS
-        return until(what, async () => {
-          running()
-          const found = await read()
-          if (found === undefined && performance.now() >= enterAt) {
-            terminal.write("\r")
-            enterAt = performance.now() + ENTER_AGAIN_MS
-          }
-          return found
-        })
+        try {
+          return await until(what, async () => {
+            running()
+            const found = await read()
+            if (found === undefined && performance.now() >= enterAt) {
+              terminal.write("\r")
+              enterAt = performance.now() + ENTER_AGAIN_MS
+            }
+            return found
+          })
+        } catch (error) {
+          throw new Error(
+            `${(error as Error).message}\nThe screen ends with: ${screen().slice(-2_000)}`,
+            { cause: error },
+          )
+        }
       }
     }
 
@@ -1162,11 +1170,12 @@ function codexTests(group: "exec" | "terminal"): void {
         const type = typist(session)
         const source = setup.session
 
+        const drawnSince = (shown: number) => session.screen().slice(shown).replace(/\s/g, "")
         const forked = async (except?: string) => {
           const shown = session.screen().length
           return type("/fork", `the rollout of a /fork of ${source}`, async () => {
             const fork = await forkRollout(source, except)
-            return session.screen().slice(shown).includes("Fork created") ? fork : undefined
+            return drawnSince(shown).includes("Forkcreated") ? fork : undefined
           })
         }
         const handedOver = async ({ id, path, payload }: Awaited<ReturnType<typeof forked>>) => {
@@ -1190,9 +1199,12 @@ function codexTests(group: "exec" | "terminal"): void {
         expect(await handedOver(fork)).toEqual([source])
 
         const shown = session.screen().length
-        await type(`/resume ${source}`, "the source's words on the screen again", async () =>
-          session.screen().slice(shown).includes(words) ? true : undefined,
-        )
+        await type(`/resume ${source}`, "the source's own view above an empty input", async () => {
+          const view = drawnSince(shown).split(words).slice(1).at(-1)
+          return view?.includes("AskCodextodoanything") && !view.includes("Forkcreated")
+            ? true
+            : undefined
+        })
         expect(await handedOver(await forked(fork.id))).toEqual([])
       },
     )
