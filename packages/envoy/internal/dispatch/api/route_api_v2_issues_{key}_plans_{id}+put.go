@@ -49,8 +49,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"RUN_REPORT_FORBIDDEN means the writer does not act for the plan task's current holder, or that holder cannot write the " +
 			"plan now, for example when another project's team holds the plan task and the issue's own daemon writes. " +
 			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
-			"When Dispatch refuses a write because the plan's task graph changed while the write was being selected, it answers " +
-			"409 RUN_REPORT_CONFLICT: read the plan again. " +
+			"A 409 RUN_REPORT_CONFLICT from the graph check means the plan's task graph changed while the write was being selected: " +
+			"read the plan again. " +
 			"For a positional record, an authorized Legion daemon must use a broker token with legion-status that proves " +
 			"its session. A daemon from another project must use a token that also names its own project. " +
 			"Among writers the route's earlier checks admit, Dispatch refuses any other writer of a positional record, including one whose credential lacks the required " +
