@@ -891,7 +891,7 @@ func TestARefusedReopenSendsNothingElse(t *testing.T) {
 	refusals := []struct {
 		code int
 		want error
-	}{{-32002, ErrNoSession}, {-32601, ErrNotOffered}, {-32603, nil}}
+	}{{-32002, ErrNoSession}, {-32601, ErrNotOffered}, {-32603, nil}, {legionacp.CodeNotAuthorized, nil}}
 	for _, tc := range calls {
 		for _, refusal := range refusals {
 			t.Run(fmt.Sprintf("%s %d", tc.name, refusal.code), func(t *testing.T) {
