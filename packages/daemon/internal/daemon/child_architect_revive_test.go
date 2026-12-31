@@ -32,9 +32,7 @@ const (
 
 func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAfterItsRetryDelay(t *testing.T) {
 	t.Parallel()
-	rig := newTaskNativeChildArchitectRig(t)
-	clock := &childArchitectRetryClock{microClock()}
-	rig.sup.deps.Clock = clock
+	rig, clock := newChildArchitectRetryRig(t)
 	machine := admitChildForArchitectRetry(rig)
 	before, calls := failChildArchitect(rig, machine, clock.Now())
 	due := clock.Now().Add(time.Hour)
@@ -88,12 +86,7 @@ func TestAFailedChildArchitectsRetryLeavesTheChildsWorkingPlannerInItsTurn(t *te
 	}{{name: "a planner in its turn"}, {name: "a planner between turns", idle: true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newTaskNativeChildArchitectRig(t)
-			clock := &childArchitectRetryClock{microClock()}
-			rig.sup.deps.Clock = clock
-			rig.sup.deps.ChildArchitectRetryHolds = func(ctx context.Context, c supervise.Claim, generation uint64) error {
-				return childArchitectRetryHolds(ctx, rig.sup.store, c, generation)
-			}
+			rig, clock := newChildArchitectRetryRig(t)
 			machine := admitChildForArchitectRetry(rig)
 			planner := startChildTaskPlanner(rig, clock.Now(), tc.idle)
 			before, calls := failChildArchitect(rig, machine, clock.Now())
@@ -183,12 +176,7 @@ func (p childTaskPlanner) wantStillRunning(after string) {
 
 func TestAFailedChildArchitectKeepsItsRetryWhileItsTreeLingers(t *testing.T) {
 	t.Parallel()
-	rig := newTaskNativeChildArchitectRig(t)
-	clock := &childArchitectRetryClock{microClock()}
-	rig.sup.deps.Clock = clock
-	rig.sup.deps.ChildArchitectRetryHolds = func(ctx context.Context, c supervise.Claim, generation uint64) error {
-		return childArchitectRetryHolds(ctx, rig.sup.store, c, generation)
-	}
+	rig, clock := newChildArchitectRetryRig(t)
 	machine := admitChildForArchitectRetry(rig)
 	before, calls := failChildArchitect(rig, machine, clock.Now())
 	due := clock.Now().Add(time.Hour)
@@ -223,12 +211,7 @@ func TestAFailedChildArchitectKeepsItsRetryWhileItsTreeLingers(t *testing.T) {
 
 func TestAChildArchitectThatFailsAsItsTreeBeginsToLingerIsRetriedWhenTheTreeRunsAgain(t *testing.T) {
 	t.Parallel()
-	rig := newTaskNativeChildArchitectRig(t)
-	clock := &childArchitectRetryClock{microClock()}
-	rig.sup.deps.Clock = clock
-	rig.sup.deps.ChildArchitectRetryHolds = func(ctx context.Context, c supervise.Claim, generation uint64) error {
-		return childArchitectRetryHolds(ctx, rig.sup.store, c, generation)
-	}
+	rig, clock := newChildArchitectRetryRig(t)
 	machine := admitChildForArchitectRetry(rig)
 	generation := readIssue(t, rig.pool, doorChild).Generation
 
@@ -261,9 +244,7 @@ func TestAChildArchitectThatFailsAsItsTreeBeginsToLingerIsRetriedWhenTheTreeRuns
 
 func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {
 	t.Parallel()
-	rig := newTaskNativeChildArchitectRig(t)
-	clock := &childArchitectRetryClock{microClock()}
-	rig.sup.deps.Clock = clock
+	rig, clock := newChildArchitectRetryRig(t)
 	machine := admitChildForArchitectRetry(rig)
 	rig.personMoves("release-grandchild", dispatch.Issue{
 		Key: doorGrandchild, Status: "todo", Title: doorGrandchild, Parent: new(doorChild), Rank: "W",
@@ -315,6 +296,16 @@ type childArchitectRetryClock struct{ *heldClock }
 
 func (c *childArchitectRetryClock) AfterFuncKind(kind supervise.TimerKind, delay time.Duration, f func()) supervise.Cancel {
 	return c.AtKind(kind, c.Now().Add(delay), f)
+}
+
+func newChildArchitectRetryRig(t *testing.T) (*childArchitectRig, *childArchitectRetryClock) {
+	rig := newTaskNativeChildArchitectRig(t)
+	clock := &childArchitectRetryClock{microClock()}
+	rig.sup.deps.Clock = clock
+	rig.sup.deps.ChildArchitectRetryHolds = func(ctx context.Context, c supervise.Claim, generation uint64) error {
+		return childArchitectRetryHolds(ctx, rig.sup.store, c, generation)
+	}
+	return rig, clock
 }
 
 func admitChildForArchitectRetry(rig *childArchitectRig) *supervise.Machine {
