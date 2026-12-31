@@ -82,13 +82,13 @@
     "GOMODCACHE=/legion/go/mod",
     "BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache",
     "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-208,legion.role=architect",
+    "PI_CONFIG_FILES=:",
     "JJ_EMAIL=1+legion-implement[bot]@users.noreply.github.com",
     "JJ_USER=legion-implement[bot]",
     "ENVOY_TOKEN_FILE=/var/run/legion/private/g1/ENVOY_TOKEN",
     "OMP_SESSION_STORAGE=sql",
     "OMP_SESSION_SQL_DSN_FILE=/var/run/legion/providers/OMP_SESSION_SQL_DSN",
-    "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g1/LEGION_BOOT_TOKEN",
-    "PI_CONFIG_FILES=:"
+    "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g1/LEGION_BOOT_TOKEN"
   ],
   "files": {
     "ENVOY_TOKEN": "envoy-bearer",
