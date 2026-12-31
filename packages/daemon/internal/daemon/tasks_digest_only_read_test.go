@@ -91,8 +91,8 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 				requests.Add(1)
 				switch route {
 				case "POST /api/v2/issues/" + ancestryImportIssue + "/workflow/prepared-pull-check":
-					var proof dispatch.PreparedPullCheck
-					if err := json.NewDecoder(req.Body).Decode(&proof); err != nil || proof.Repository != ancestryRepo ||
+					proof, err := readPreparedPullCheck(req.Body)
+					if err != nil || proof.Repository != ancestryRepo ||
 						proof.Branch != branch || proof.Head != head || !maps.Equal(proof.Inputs, exact) {
 						t.Errorf("prepared pull check = %+v, %v, want %s at %s containing %v", proof, err, branch, head, exact)
 						w.WriteHeader(http.StatusBadRequest)
@@ -106,7 +106,7 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 						}
 					}
 					writeOutsideTaskTestJSON(t, w, dispatch.PreparedPullAnswer{Reason: "prepared", PreparedPlacementSupported: true,
-						Pull: &dispatch.PreparedPull{Repository: ancestryRepo, Number: ancestryPullNumber, Branch: branch, Head: head, Base: "main"}})
+						Pull: &dispatch.PreparedPull{Repository: ancestryRepo, Number: ancestryPullNumber, Branch: branch, Head: head, BaseRef: "main"}})
 				case "PUT /api/v2/issues/" + ancestryImportIssue + "/workflow/import":
 					var input dispatch.TaskWorkflowImport
 					if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.Plan == nil {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -19,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "admission-blocks", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
 		Description: "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A block carries the daemon's rank where the daemon supplied one. A project-scoped credential is refused 403 PROJECT_SCOPE.",
 		Handler:     (&Server{Server: s}).getLegionAdmissionBlocks,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionAdmissionBlocksResponse{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionwire.AdmissionBlocks{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.AdmissionBlocksScoped, Code: apicode.ProjectScope},
@@ -27,10 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		RefusalForm: core.RefusalProblem,
 	}
 })
-
-type legionAdmissionBlocksResponse struct {
-	Projects []legion.AdmissionBlock `json:"projects" nullable:"false"`
-}
 
 func (s *Server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request) {
 	pool, err := s.ReadyPool()
@@ -52,7 +49,11 @@ func (s *Server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, legionAdmissionBlocksResponse{Projects: projects})
+	answer := legionwire.AdmissionBlocks{Projects: make([]legionwire.AdmissionBlock, len(projects))}
+	for index, block := range projects {
+		answer.Projects[index] = legionwire.AdmissionBlock{Project: block.Project, Admission: block.Admission.Served(), ObservedAt: block.ObservedAt}
+	}
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func admissionBlocksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, projects []legion.AdmissionBlock) ([]legion.AdmissionBlock, error) {

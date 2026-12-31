@@ -6,13 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -25,16 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type IssueCloseInput struct {
-	RequestID        string  `json:"request_id" required:"true" format:"uuid"`
-	ExpectedRevision *int64  `json:"expected_revision" required:"true" minimum:"0"`
-	Reason           *string `json:"reason,omitempty"`
-}
-
-type issueCloseActor struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-}
+type (
+	IssueCloseInput   = issues.CloseInput
+	IssueCloseBlocker = issues.CloseBlocker
+	issueCloseActor   = issues.CloseActor
+)
 
 const (
 	closeOutcomeClosed        = "closed"
@@ -43,17 +37,9 @@ const (
 )
 
 type IssueCloseRecord struct {
-	Issue            string              `json:"issue"`
-	RequestID        string              `json:"request_id" format:"uuid"`
-	ExpectedRevision int64               `json:"expected_revision" minimum:"0"`
-	Actor            issueCloseActor     `json:"actor"`
-	Outcome          string              `json:"outcome" enum:"closed,already_closed,refused"`
-	Code             *string             `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
-	Reason           string              `json:"reason"`
-	Revision         int64               `json:"revision" minimum:"0"`
-	AnsweredAt       time.Time           `json:"answered_at"`
-	ReasonDetails    []closeReasonDetail `json:"-" dispatch:"private"`
-	requestReason    string
+	issues.CloseRecord
+	ReasonDetails []closeReasonDetail `json:"-" dispatch:"private"`
+	requestReason string
 }
 
 type closeReasonDetail struct {
@@ -72,12 +58,6 @@ type closeDeliveryJoin struct {
 	Input   string  `json:"input"`
 	Pull    string  `json:"pull"`
 	Project *string `json:"project"`
-}
-
-type IssueCloseBlocker struct {
-	Rule  string   `json:"rule" enum:"CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
-	Keys  []string `json:"keys" nullable:"false"`
-	Count int      `json:"count" minimum:"0"`
 }
 
 func closeActorOf(actor model.Actor) issueCloseActor {
@@ -200,8 +180,9 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		c.Record = &held
 		return true, nil
 	}
-	record := IssueCloseRecord{Issue: before.Key, RequestID: c.requestID, ExpectedRevision: c.Expected, Actor: c.actor,
-		Revision: int64(before.LastSeq), requestReason: c.reason}
+	record := IssueCloseRecord{requestReason: c.reason, CloseRecord: issues.CloseRecord{
+		Issue: before.Key, RequestID: c.requestID, ExpectedRevision: c.Expected, Actor: c.actor, Revision: int64(before.LastSeq),
+	}}
 	switch {
 	case before.Status == "done" && (c.reason == "" || c.Expected == record.Revision):
 		record.Outcome = closeOutcomeAlreadyClosed
@@ -252,8 +233,9 @@ func (record *IssueCloseRecord) refuse(code apicode.Code, reason string) {
 }
 
 func (c *issueCloseRequest) queueClosed(b *store.WriteBatch, key string) {
-	record := IssueCloseRecord{Issue: key, RequestID: c.requestID, ExpectedRevision: c.Expected, Actor: c.actor,
-		Outcome: closeOutcomeClosed, requestReason: c.reason}
+	record := IssueCloseRecord{requestReason: c.reason, CloseRecord: issues.CloseRecord{
+		Issue: key, RequestID: c.requestID, ExpectedRevision: c.Expected, Actor: c.actor, Outcome: closeOutcomeClosed,
+	}}
 	if c.cancelled {
 		record.Reason = c.reason
 	}

@@ -390,6 +390,7 @@ _CI_REQUIRED_PARTS = [
             ".github/workflows/ci-full.yaml",
             "MODULE.bazel",
             "//bazel/go:all_files.bzl",
+            "//packages/daemon/internal/dispatch:BUILD.bazel",
         ],
         env = {"CI_REQUIRED_SEPARATE": " ".join([suite for _, part in _CI_REQUIRED_PARTS for suite in part])} if name == "ci_required_test" else {},
         tags = ["block-network"],

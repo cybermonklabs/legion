@@ -13,11 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WorkflowWaitDeclaration names the exact revision of the issue ask that the architect read.
-type WorkflowWaitDeclaration struct {
-	AskID       string `json:"ask_id" required:"true" format:"uuid"`
-	AskRevision int    `json:"ask_revision" required:"true" minimum:"1"`
-}
+type WorkflowWaitDeclaration = report.WorkflowWaitDeclaration
 
 // WorkflowWait keeps the original declaration, its matching decision and its exact receipt.
 type WorkflowWait struct {

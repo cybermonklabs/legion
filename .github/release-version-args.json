@@ -185,6 +185,7 @@
       "packages/envoy/dispatchwire/",
       "packages/envoy/dispatchwire/documents/",
       "packages/envoy/dispatchwire/github/",
+      "packages/envoy/dispatchwire/identity/",
       "packages/envoy/dispatchwire/issues/",
       "packages/envoy/dispatchwire/legion/",
       "packages/envoy/dispatchwire/posts/",

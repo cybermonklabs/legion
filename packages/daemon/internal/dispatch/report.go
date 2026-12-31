@@ -100,7 +100,8 @@ func (c *HTTPClient) SubmitRunReport(ctx context.Context, issue, run string, wri
 }
 
 // ReportAnswer is Dispatch's whole answer to a report, of any status.
-// Receipt is what an answer of success holds, and Refusal what any other answer says.
+// Receipt is what an answer of success holds, and Refusal what any other answer says. An answer that
+// is not JSON is a proxy's, and Refusal then says its status alone.
 // Echoed says that the answer names exactly the key of the request: without it, a proxy can have answered.
 type ReportAnswer struct {
 	Status           int
@@ -146,12 +147,16 @@ func (c *HTTPClient) SubmitRunReportBody(ctx context.Context, issue, run, key st
 		return ReportAnswer{}, c.unreadAnswer(http.MethodPut, path, err)
 	}
 	answer := ReportAnswer{Status: response.StatusCode, Body: payload}
+	answer.Echoed, answer.Replayed = keyedHeaders(response, key)
 	if answer.Status/100 == 2 {
 		_ = c.decode(payload, &answer.Receipt)
-	} else {
-		answer.Refusal = dispatchError(answer.Status, response.Status, payload)
+		return answer, nil
 	}
-	answer.Echoed, answer.Replayed = keyedHeaders(response, key)
+	if !json.Valid(payload) {
+		payload = nil
+	}
+	answer.Refusal = dispatchError(answer.Status, response.Status, payload)
+	answer.Refusal.Echoed, answer.Refusal.Replayed = answer.Echoed, answer.Replayed
 	return answer, nil
 }
 
@@ -170,8 +175,5 @@ func (c *HTTPClient) ApplyRunReport(ctx context.Context, issue, run, receipt str
 }
 
 func (c *HTTPClient) ReturnRunReport(ctx context.Context, issue, run, receipt, reason string) error {
-	body := struct {
-		Reason string `json:"reason"`
-	}{Reason: reason}
-	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-returns/"+url.PathEscape(receipt), body, nil)
+	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-returns/"+url.PathEscape(receipt), report.RunReportReturnInput{Reason: reason}, nil)
 }

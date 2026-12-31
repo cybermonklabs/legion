@@ -93,8 +93,8 @@ func TestTaskImportKeepsOnlyExactPositiveAncestry(t *testing.T) {
 				switch req.Method + " " + req.URL.Path {
 				case "POST /api/v2/issues/" + ancestryImportIssue + "/workflow/prepared-pull-check":
 					proofs++
-					var proof dispatch.PreparedPullCheck
-					if err := json.NewDecoder(req.Body).Decode(&proof); err != nil || proof.Repository != ancestryRepo ||
+					proof, err := readPreparedPullCheck(req.Body)
+					if err != nil || proof.Repository != ancestryRepo ||
 						proof.Branch != branch || proof.Head != head || proof.Task != "d" || proof.Generation != 1 || proof.Attempt != 2 ||
 						proof.Number != 0 || !maps.Equal(proof.Inputs, wantHeads) {
 						t.Errorf("Dispatch did not receive the exact saved join and inputs: %+v, %v, want branch %s, head %s and inputs %v", proof, err, branch, head, wantHeads)
@@ -115,7 +115,7 @@ func TestTaskImportKeepsOnlyExactPositiveAncestry(t *testing.T) {
 					}
 					writeOutsideTaskTestJSON(t, w, dispatch.PreparedPullAnswer{
 						Reason: "prepared", PreparedPlacementSupported: true,
-						Pull: &dispatch.PreparedPull{Repository: ancestryRepo, Branch: branch, Number: ancestryPullNumber, Head: head, Base: "main"},
+						Pull: &dispatch.PreparedPull{Repository: ancestryRepo, Branch: branch, Number: ancestryPullNumber, Head: head, BaseRef: "main"},
 					})
 				case "PUT /api/v2/issues/" + ancestryImportIssue + "/workflow/import":
 					raw, readErr := io.ReadAll(req.Body)
@@ -222,6 +222,15 @@ func TestTaskImportKeepsOnlyExactPositiveAncestry(t *testing.T) {
 			}
 		})
 	}
+}
+
+func readPreparedPullCheck(body io.Reader) (dispatch.PreparedPullCheck, error) {
+	var sent report.PreparedPullCheckInput
+	err := json.NewDecoder(body).Decode(&sent)
+	return dispatch.PreparedPullCheck{
+		Repository: sent.Repository, Branch: sent.Branch, Number: orZero(sent.Number), Head: orZero(sent.Head), Task: sent.Task,
+		Generation: uint64(sent.Generation), Attempt: orZero(sent.Attempt), Inputs: sent.Inputs,
+	}, err
 }
 
 func seedAncestryImport(t *testing.T, st *store.Store, branch, work, review, held string, repeated bool) {

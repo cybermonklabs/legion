@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The package `dispatchwire/identity` holds the answer of `GET /api/v2/me`, and new types in
+  `dispatchwire/issues`, `dispatchwire/legion`, `dispatchwire/projects` and `dispatchwire/report` hold the
+  bodies and answers of an issue's close, of a daemon's outage, of the admission blocks, of a project, of
+  the import of a retained workflow and of the check of a prepared pull request. Dispatch's routes use
+  these types, and no body or answer of a route changes.
+time: 2026-12-31T16:30:00Z
+custom:
+  Issue: INFRA-10463

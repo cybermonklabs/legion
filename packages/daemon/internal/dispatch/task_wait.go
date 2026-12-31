@@ -16,15 +16,11 @@ type TaskWaitClient interface {
 }
 
 func (c *HTTPClient) DeclareTaskWait(ctx context.Context, issue, id string, input report.TaskWaitDeclaration) (report.TaskWait, error) {
-	return c.writeTaskWait(ctx, issue, id, "", struct {
-		Wait report.TaskWaitDeclaration `json:"task_wait"`
-	}{input})
+	return c.writeTaskWait(ctx, issue, id, "", report.WorkflowWaitRequest{TaskWait: &input})
 }
 
 func (c *HTTPClient) EndTaskWait(ctx context.Context, issue, id string, input report.TaskWaitProof) (report.TaskWait, error) {
-	return c.writeTaskWait(ctx, issue, id, "/acknowledgement", struct {
-		Wait report.TaskWaitProof `json:"task_wait"`
-	}{input})
+	return c.writeTaskWait(ctx, issue, id, "/acknowledgement", report.WorkflowWaitAcknowledgement{TaskWait: &input})
 }
 
 func (c *HTTPClient) writeTaskWait(ctx context.Context, issue, id, suffix string, input any) (report.TaskWait, error) {

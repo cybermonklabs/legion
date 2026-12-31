@@ -54,3 +54,17 @@ type RankUnread struct {
 	Code   string `json:"code" enum:"RANK_BOUND,RANK_INPUT_MISSING"`
 	Reason string `json:"reason"`
 }
+
+// ProjectRankOrderAnswer is the order of a project's issues at one revision of the project.
+type ProjectRankOrderAnswer struct {
+	Project  string   `json:"project"`
+	Revision int64    `json:"revision"`
+	Keys     []string `json:"keys" nullable:"false"`
+}
+
+// ProjectRankOrderUnread answers for a project whose order Dispatch could not read.
+type ProjectRankOrderUnread struct {
+	Project  string     `json:"project"`
+	Revision int64      `json:"revision"`
+	Unread   RankUnread `json:"unread"`
+}

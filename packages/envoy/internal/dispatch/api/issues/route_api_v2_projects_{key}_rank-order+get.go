@@ -35,17 +35,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	}
 })
 
-type projectRankOrderAnswer struct {
-	Project  string   `json:"project"`
-	Revision int64    `json:"revision"`
-	Keys     []string `json:"keys" nullable:"false"`
-}
-
-type projectRankOrderUnread struct {
-	Project  string            `json:"project"`
-	Revision int64             `json:"revision"`
-	Unread   issues.RankUnread `json:"unread"`
-}
+type (
+	projectRankOrderAnswer = issues.ProjectRankOrderAnswer
+	projectRankOrderUnread = issues.ProjectRankOrderUnread
+)
 
 func (s *Server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")

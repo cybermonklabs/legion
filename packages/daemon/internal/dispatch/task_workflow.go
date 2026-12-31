@@ -77,6 +77,10 @@ type (
 	TaskReleaseOpen                = report.TaskOpenInput
 	TaskRelease                    = report.TaskRelease
 	TaskLaunchEnd                  = report.LaunchEnd
+	OutsideTaskGrant               = report.OutsideTaskGrant
+	PreparedPull                   = report.PreparedPull
+	PreparedPullAnswer             = report.PreparedPullCheckResult
+	WorkflowNotice                 = report.WorkflowNotice
 )
 
 type WorkflowSnapshot struct {
@@ -126,34 +130,32 @@ func (s WorkflowSnapshot) PositionalPlan() bool {
 		!slices.ContainsFunc(s.Plan.Tasks, func(task WorkflowTask) bool { return task.Role != "" })
 }
 
+// PreparedPullCheck names the branch that a retained task holds. A Number of 0 and an empty Head are
+// those that the daemon did not save.
 type PreparedPullCheck struct {
-	Repository string            `json:"repository"`
-	Branch     string            `json:"branch"`
-	Number     int               `json:"number,omitempty"`
-	Head       string            `json:"head,omitempty"`
-	Task       string            `json:"task"`
-	Generation uint64            `json:"generation"`
-	Attempt    int               `json:"attempt"`
-	Inputs     map[string]string `json:"inputs"`
-}
-
-type PreparedPull struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Branch     string `json:"branch"`
-	Head       string `json:"head"`
-	Base       string `json:"base_ref"`
-}
-
-type PreparedPullAnswer struct {
-	Reason                     string        `json:"reason,omitempty"`
-	Pull                       *PreparedPull `json:"pull,omitempty"`
-	PreparedPlacementSupported bool          `json:"prepared_placement_supported,omitempty"`
+	Repository string
+	Branch     string
+	Number     int
+	Head       string
+	Task       string
+	Generation uint64
+	Attempt    int
+	Inputs     map[string]string
 }
 
 func (c *HTTPClient) CheckPreparedPull(ctx context.Context, issue string, check PreparedPullCheck) (PreparedPullAnswer, error) {
+	body := report.PreparedPullCheckInput{
+		Repository: check.Repository, Branch: check.Branch, Task: check.Task,
+		Generation: int64(check.Generation), Attempt: &check.Attempt, Inputs: check.Inputs,
+	}
+	if check.Number != 0 {
+		body.Number = &check.Number
+	}
+	if check.Head != "" {
+		body.Head = &check.Head
+	}
 	var answer PreparedPullAnswer
-	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/workflow/prepared-pull-check", check, &answer)
+	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/workflow/prepared-pull-check", body, &answer)
 	return answer, err
 }
 
@@ -228,34 +230,8 @@ type WorkflowWait struct {
 	TaskWait            *report.TaskWait       `json:"task_wait,omitempty"`
 }
 
-type WorkflowNotice struct {
-	ID              string    `json:"id"`
-	Kind            string    `json:"kind"`
-	Recipient       string    `json:"recipient"`
-	Session         string    `json:"session,omitempty"`
-	SourceID        string    `json:"source_id"`
-	SourceEvent     *int64    `json:"source_event_id,omitempty"`
-	OwedAt          time.Time `json:"owed_at"`
-	State           string    `json:"state"`
-	OriginalSession string    `json:"original_session,omitempty"`
-	Attempt         int       `json:"attempt,omitempty"`
-	Sequence        *int64    `json:"sequence,omitempty"`
-	ThreadVersion   *int64    `json:"thread_version,omitempty"`
-}
-
-type OutsideTaskGrant struct {
-	Issue     string `json:"issue"`
-	Revision  int64  `json:"revision"`
-	Task      string `json:"task"`
-	Attempt   string `json:"attempt"`
-	TeamRun   string `json:"team_run"`
-	TeamIssue string `json:"team_issue"`
-}
-
 func (c *HTTPClient) OutsideTaskGrants(ctx context.Context, project string) ([]OutsideTaskGrant, error) {
-	var response struct {
-		Grants []OutsideTaskGrant `json:"grants"`
-	}
+	var response report.OutsideTaskGrants
 	path := "/api/v2/projects/" + url.PathEscape(project) + "/outside-task-grants"
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
 		return nil, err

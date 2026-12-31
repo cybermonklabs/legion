@@ -3,22 +3,15 @@ package legion
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-type outsideTaskGrant struct {
-	Issue     string `json:"issue"`
-	Revision  int64  `json:"revision"`
-	Task      string `json:"task"`
-	Attempt   string `json:"attempt"`
-	TeamRun   string `json:"team_run"`
-	TeamIssue string `json:"team_issue"`
-}
-
-type outsideTaskGrants struct {
-	Grants []outsideTaskGrant `json:"grants" nullable:"false"`
-}
+type (
+	outsideTaskGrant  = report.OutsideTaskGrant
+	outsideTaskGrants = report.OutsideTaskGrants
+)
 
 func (s *Server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()

@@ -27,7 +27,7 @@ type PreparedPullBasisFieldsForTest struct {
 
 type PreparedPullCheckInputForTest = preparedPullCheckInput
 
-var PreparedPullCheckInputValidateForTest = preparedPullCheckInput.validate
+var PreparedPullCheckInputValidateForTest = validatePreparedPullCheck
 
 var PreparedPullCommitForTest = preparedPullCommit
 

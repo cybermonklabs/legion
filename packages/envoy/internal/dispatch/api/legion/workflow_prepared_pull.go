@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,30 +29,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type preparedPullCheckInput struct {
-	Repository string            `json:"repository" required:"true"`
-	Branch     string            `json:"branch" required:"true"`
-	Number     *int              `json:"number,omitempty" nullable:"false" min:"1"`
-	Head       *string           `json:"head,omitempty" nullable:"false"`
-	Task       string            `json:"task" required:"true"`
-	Generation int64             `json:"generation" required:"true" min:"1"`
-	Attempt    *int              `json:"attempt" required:"true" nullable:"false" min:"0"`
-	Inputs     map[string]string `json:"inputs" required:"true" nullable:"false"`
-}
-
-type preparedPullCheckResult struct {
-	Reason                     string        `json:"reason"`
-	Pull                       *preparedPull `json:"pull,omitempty"`
-	PreparedPlacementSupported bool          `json:"prepared_placement_supported,omitempty"`
-}
-
-type preparedPull struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Branch     string `json:"branch"`
-	Head       string `json:"head"`
-	BaseRef    string `json:"base_ref"`
-}
+type (
+	preparedPullCheckInput  = report.PreparedPullCheckInput
+	preparedPullCheckResult = report.PreparedPullCheckResult
+	preparedPull            = report.PreparedPull
+)
 
 type preparedPullBasis struct {
 	plan       *workflowstore.Plan
@@ -78,7 +60,7 @@ func (s *Server) checkPreparedPull(w http.ResponseWriter, r *http.Request) {
 	}
 	input := core.V2Body[preparedPullCheckInput](r)
 	decoded, _ := core.DecodedV2(r)
-	if err := input.validate(decoded.Members); err != nil {
+	if err := validatePreparedPullCheck(input, decoded.Members); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -90,7 +72,7 @@ func (s *Server) checkPreparedPull(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (input preparedPullCheckInput) validate(members map[string]json.RawMessage) error {
+func validatePreparedPullCheck(input preparedPullCheckInput, members map[string]json.RawMessage) error {
 	if _, _, err := refs.SplitGitHubRepo(input.Repository); err != nil || strings.HasSuffix(strings.ToLower(input.Repository), ".git") {
 		return core.Errorf(apicode.RunReportInput, "repository must name owner/repo")
 	}

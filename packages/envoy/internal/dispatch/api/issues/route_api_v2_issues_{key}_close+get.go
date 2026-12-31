@@ -99,7 +99,7 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			request, err := readNewestCloseRecord(ctx, tx, key)
 			if request != nil {
 				visible := core.ReaderCloseRecord(*request, sees)
-				answer.Request = &visible
+				answer.Request = &visible.CloseRecord
 			}
 			return err
 		})

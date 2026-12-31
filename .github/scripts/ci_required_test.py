@@ -1022,6 +1022,17 @@ service_test rule {target}
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set()))
 
+    def test_the_document_test_reads_only_packages_whose_change_selects_it(self):
+        selector = runpy.run_path(str(SCRIPT))
+        client, trees = selector['CLIENT'], selector['CLIENT_INPUT_TREES']
+        build = ast.parse((REPO / client / 'BUILD.bazel').read_text())
+        rules = [{keyword.arg: keyword.value for keyword in call.keywords} for call in ast.walk(build) if isinstance(call, ast.Call)]
+        [data] = [rule['data'] for rule in rules if 'name' in rule and getattr(rule['name'], 'value', None) == 'api_document_test']
+        read = {label.removeprefix('//').partition(':')[0] for label in ast.literal_eval(data)}
+        in_trees = {package for package in read if any(package == tree or package.startswith(tree + '/') for tree in trees)}
+        self.assertEqual(selector['CLIENT_INPUTS'], read - in_trees)
+        self.assertEqual(set(), {tree for tree in trees if tree not in in_trees})
+
     def test_envoy_changes_select_the_broker_reference_checks(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         site = 'docs/site'

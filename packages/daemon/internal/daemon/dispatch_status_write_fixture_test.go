@@ -128,10 +128,10 @@ func (b *liveDispatch) takeCloseRequest(key string, req *http.Request, w http.Re
 		answerRefusal(w, refusal.status, refusal.code, refusal.message)
 		return
 	}
-	if ask.ExpectedRevision != b.lastSeq(key) {
+	if orZero(ask.ExpectedRevision) != b.lastSeq(key) {
 		b.mu.Unlock()
 		answerRefusal(w, http.StatusConflict, dispatch.CloseRevisionStale,
-			fmt.Sprintf("the close request names revision %d; %s is at revision %d", ask.ExpectedRevision, key, b.lastSeq(key)))
+			fmt.Sprintf("the close request names revision %d; %s is at revision %d", orZero(ask.ExpectedRevision), key, b.lastSeq(key)))
 		return
 	}
 	outcome := closedOutcome
@@ -150,7 +150,7 @@ func (b *liveDispatch) takeCloseRequest(key string, req *http.Request, w http.Re
 	})
 	// A close request is not a status write: Dispatch commits done itself, so it is kept apart
 	// from the writes the daemon PATCHes, which statusWritesOf reads.
-	answer := dispatch.CloseRecord{Issue: key, RequestID: ask.RequestID, ExpectedRevision: ask.ExpectedRevision,
+	answer := dispatch.CloseRecord{Issue: key, RequestID: ask.RequestID, ExpectedRevision: orZero(ask.ExpectedRevision),
 		Outcome: outcome, Revision: b.lastSeq(key)}
 	b.closeRecords[key] = answer
 	b.mu.Unlock()
@@ -177,7 +177,7 @@ func (b *liveDispatch) showCloseState(key string, req *http.Request, w http.Resp
 		kept := answer
 		state.Request = &kept
 		if issue.status == record.DoneStatus && answer.Outcome == closedOutcome {
-			state.Disposition = "verified"
+			state.Disposition = new("verified")
 		}
 	}
 	b.mu.Unlock()

@@ -3,6 +3,7 @@ package access
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/identity"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -19,19 +20,7 @@ var tokenScopesInvalidRefusal = apicode.Refusal{Condition: apicode.TokenScopesIn
 
 func v2TokenIDs() *core.IdRoute { return &core.IdRoute{Reason: "a personal agent token id"} }
 
-type MeV2 struct {
-	Kind           string   `json:"kind" enum:"user,agent"`
-	Person         *string  `json:"person"`
-	Session        *string  `json:"session"`
-	Service        *string  `json:"service"`
-	Project        *string  `json:"project"`
-	ProjectScope   *string  `json:"project_scope"`
-	Scopes         []string `json:"scopes"`
-	Cut            *string  `json:"cut"`
-	MemberKind     *string  `json:"member_kind" enum:"full,restricted"`
-	SignInRequired bool     `json:"sign_in_required"`
-	Admin          bool     `json:"admin"`
-}
+type MeV2 = identity.MeV2
 
 func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
 	actor, human, ok := s.AdmittedCaller(w, r)

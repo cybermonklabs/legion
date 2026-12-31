@@ -193,30 +193,6 @@ func (s *goSources) refusalCodes(file *ast.File, pkg string) []string {
 	return codes
 }
 
-func exportedTypes(t *testing.T) map[string]bool {
-	t.Helper()
-	exported := map[string]bool{}
-	err := filepath.WalkDir("../../../envoy/dispatchwire", func(dir string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.IsDir() {
-			return err
-		}
-		for _, file := range (&goSources{t: t}).files(dir) {
-			for _, decl := range file.Decls {
-				if types, ok := decl.(*ast.GenDecl); ok && types.Tok == token.TYPE {
-					for _, spec := range types.Specs {
-						exported[spec.(*ast.TypeSpec).Name.Name] = true
-					}
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return exported
-}
-
 func eachDaemonFile(t *testing.T, visit func(pkg, name string, file *ast.File)) {
 	t.Helper()
 	sources := &goSources{t: t}
@@ -331,7 +307,6 @@ func filled(t reflect.Type) reflect.Value {
 }
 
 var pathsOutsideTheClient = map[string]string{
-	"cmd/legion/rank_readers.go /api/v2/legion/admission-blocks":                "legion rank-readers reads the admission blocks with an HTTP client of its own",
 	"cmd/legion/tree_waits.go /api/v1/comments/{}":                              "legion tree-waits reads a comment through the command dispatch api",
 	"cmd/legion/tree_waits.go /api/v1/issues/{}":                                "legion tree-waits reads an issue through the command dispatch api",
 	"internal/daemon/daemon_credentials.go /api/v2/me":                          "the text of a fault names the route of Whoami",

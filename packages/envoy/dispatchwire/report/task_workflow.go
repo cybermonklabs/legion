@@ -35,6 +35,21 @@ type TaskGrant struct {
 	TeamRun string `json:"team_run"`
 }
 
+// OutsideTaskGrant names a task that a team of another issue holds, and that team's own issue.
+type OutsideTaskGrant struct {
+	Issue     string `json:"issue"`
+	Revision  int64  `json:"revision"`
+	Task      string `json:"task"`
+	Attempt   string `json:"attempt"`
+	TeamRun   string `json:"team_run"`
+	TeamIssue string `json:"team_issue"`
+}
+
+// OutsideTaskGrants lists the tasks that the teams of a project hold outside their own issues.
+type OutsideTaskGrants struct {
+	Grants []OutsideTaskGrant `json:"grants" nullable:"false"`
+}
+
 // TaskCloseInput stops one attempt from accepting further work. Without a team
 // run and attempt, it closes a selected task that no team holds.
 type TaskCloseInput struct {

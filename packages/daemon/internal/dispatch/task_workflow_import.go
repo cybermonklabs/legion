@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
@@ -14,73 +13,17 @@ type TaskWorkflowImportClient interface {
 	ImportTaskWorkflow(context.Context, string, json.RawMessage) (TaskWorkflowImportReceipt, error)
 }
 
-type TaskWorkflowImport struct {
-	TeamRun                string                `json:"team_run,omitempty"`
-	ID                     string                `json:"import_id"`
-	Plan                   *TaskImportPlan       `json:"plan,omitempty"`
-	Attempts               []TaskImportAttempt   `json:"attempts"`
-	Stopped                []string              `json:"stopped_tasks,omitempty"`
-	CompletedWithoutCommit []string              `json:"completed_without_commit,omitempty"`
-	PersonWait             *TaskImportPersonWait `json:"person_wait,omitempty"`
-	Waits                  []TaskImportWait      `json:"waits,omitempty"`
-	Notices                []WorkflowNotice      `json:"notices,omitempty"`
-}
-
-type TaskImportPlan struct {
-	report.PlanRecord
-	ProductionCheckRole *string `json:"production_check_role,omitempty"`
-}
-
-type TaskImportAttempt struct {
-	ID                string             `json:"id"`
-	Task              string             `json:"task"`
-	TeamRun           string             `json:"team_run"`
-	Current           bool               `json:"current"`
-	Result            bool               `json:"result,omitempty"`
-	StartedAt         *time.Time         `json:"started_at,omitempty"`
-	Previous          string             `json:"previous_attempt,omitempty"`
-	Inputs            []WorkflowInput    `json:"inputs,omitempty"`
-	Launches          []TaskImportLaunch `json:"launches,omitempty"`
-	PreparedPlacement *report.Placement  `json:"prepared_placement,omitempty"`
-	Report            *report.Receipt    `json:"report,omitempty"`
-	Decision          string             `json:"decision,omitempty"`
-	CheckSerial       int64              `json:"check_serial,omitempty"`
-	PlanVersion       *int               `json:"plan_version,omitempty"`
-	Role              string             `json:"role,omitempty"`
-	Type              string             `json:"type,omitempty"`
-	Model             string             `json:"model,omitempty"`
-	LegacyTask        string             `json:"legacy_task,omitempty"`
-	LegacyPlace       int                `json:"legacy_place,omitempty"`
-	LegacyReviewID    int64              `json:"legacy_review_id,omitempty"`
-}
-
-type TaskImportLaunch struct {
-	Number    int64             `json:"number"`
-	Session   string            `json:"session,omitempty"`
-	Retired   bool              `json:"retired"`
-	Agent     string            `json:"agent_key,omitempty"`
-	Placement *report.Placement `json:"placement,omitempty"`
-	BindingID string            `json:"binding_id"`
-}
-
-type TaskImportWait struct {
-	ID        string    `json:"id"`
-	Attempt   string    `json:"attempt"`
-	Session   string    `json:"session"`
-	WaitingOn string    `json:"waiting_on"`
-	WakeAt    time.Time `json:"wake_at"`
-}
-
-type TaskImportPersonWait struct {
-	ID          string `json:"id"`
-	AskID       string `json:"ask_id"`
-	AskRevision int    `json:"ask_revision"`
-}
-
-type TaskWorkflowImportReceipt struct {
-	ID   string `json:"import_id"`
-	Plan string `json:"plan_id"`
-}
+type (
+	TaskWorkflowImport        = report.TaskWorkflowImport
+	TaskImportPlan            = report.TaskImportPlan
+	TaskImportAttempt         = report.TaskImportAttempt
+	TaskImportLaunch          = report.TaskImportLaunch
+	TaskImportWait            = report.TaskImportWait
+	TaskImportPersonWait      = report.TaskImportPersonWait
+	TaskWorkflowImportReceipt = report.TaskWorkflowImportReceipt
+	TaskImportContinuation    = report.TaskImportContinuation
+	TaskContinuationReceipt   = report.TaskContinuationReceipt
+)
 
 func (c *HTTPClient) ImportTaskWorkflow(ctx context.Context, issue string, input json.RawMessage) (TaskWorkflowImportReceipt, error) {
 	var receipt TaskWorkflowImportReceipt
@@ -91,20 +34,6 @@ func (c *HTTPClient) ImportTaskWorkflow(ctx context.Context, issue string, input
 		return receipt, fmt.Errorf("Dispatch returned an incomplete task import receipt for %s", issue)
 	}
 	return receipt, nil
-}
-
-type TaskImportContinuation struct {
-	ID         string            `json:"import_id"`
-	Plan       string            `json:"plan_id"`
-	Generation int64             `json:"generation"`
-	Start      int64             `json:"start"`
-	Attempt    TaskImportAttempt `json:"attempt"`
-}
-
-type TaskContinuationReceipt struct {
-	ID   string `json:"import_id"`
-	Plan string `json:"plan_id"`
-	Run  string `json:"run"`
 }
 
 func (c *HTTPClient) ContinueTaskWorkflow(ctx context.Context, issue string, input json.RawMessage) (TaskContinuationReceipt, error) {

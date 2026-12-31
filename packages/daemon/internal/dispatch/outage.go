@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 )
 
 type OutageJoin struct {
@@ -17,20 +19,6 @@ type OutageJoin struct {
 	LastError string
 }
 
-type outageBody struct {
-	Action    string `json:"action"`
-	Item      int64  `json:"item"`
-	Effect    int64  `json:"effect"`
-	Kind      string `json:"kind,omitempty"`
-	Subject   string `json:"subject,omitempty"`
-	Episode   int64  `json:"episode,omitempty"`
-	LastError string `json:"last_error,omitempty"`
-}
-
-type outageAnswer struct {
-	Issue string `json:"issue"`
-}
-
 func OutageKey(project string, item, effect int64) string {
 	return fmt.Sprintf("core-outage:%s:%d:%d", project, item, effect)
 }
@@ -40,8 +28,8 @@ func outagePath(project string) string {
 }
 
 func (c *HTTPClient) OutageJoin(ctx context.Context, join OutageJoin) (string, error) {
-	var answer outageAnswer
-	err := c.requestKeyed(ctx, http.MethodPost, outagePath(join.Project), OutageKey(join.Project, join.Item, join.Effect), outageBody{
+	var answer legion.OutageRecord
+	err := c.requestKeyed(ctx, http.MethodPost, outagePath(join.Project), OutageKey(join.Project, join.Item, join.Effect), legion.OutageInput{
 		Action: "join", Item: join.Item, Effect: join.Effect, Kind: join.Kind, Subject: join.Subject,
 		Episode: join.Episode, LastError: join.LastError,
 	}, &answer)
@@ -53,7 +41,7 @@ func (c *HTTPClient) OutageJoin(ctx context.Context, join OutageJoin) (string, e
 
 func (c *HTTPClient) OutageEnd(ctx context.Context, project string, item, effect int64) error {
 	if err := c.requestKeyed(ctx, http.MethodPost, outagePath(project), OutageKey(project, item, effect),
-		outageBody{Action: "end", Item: item, Effect: effect}, nil); err != nil {
+		legion.OutageInput{Action: "end", Item: item, Effect: effect}, nil); err != nil {
 		return fmt.Errorf("end outage item %d of %s: %w", item, project, err)
 	}
 	return nil

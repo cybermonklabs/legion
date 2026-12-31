@@ -17,6 +17,7 @@ type WorkflowPeople struct {
 	Asks      []WorkflowAsk      `json:"asks" nullable:"false"`
 	Waits     []WorkflowWait     `json:"waits" nullable:"false"`
 	Notices   []WorkflowNotice   `json:"notices" nullable:"false"`
+	owed      []owedNotice
 }
 
 // WorkflowPeopleOf assembles one issue's people records.
@@ -36,7 +37,7 @@ func WorkflowPeopleOf(ctx context.Context, q store.Queryer, issue string, readAs
 	if people.Waits, err = workflowWaitsOf(ctx, q, issue, nil); err != nil {
 		return WorkflowPeople{}, err
 	}
-	if people.Notices, err = workflowNoticesOf(ctx, q, issue); err != nil {
+	if people.owed, err = workflowNoticesOf(ctx, q, issue); err != nil {
 		return WorkflowPeople{}, err
 	}
 	for _, wait := range people.Waits {
@@ -44,11 +45,11 @@ func WorkflowPeopleOf(ctx context.Context, q store.Queryer, issue string, readAs
 			continue
 		}
 		seq := int64(wait.Answered.Seq)
-		people.Notices = append(people.Notices, WorkflowNotice{
+		people.owed = append(people.owed, owedNotice{WorkflowNotice: WorkflowNotice{
 			ID: wait.ID, Kind: "wait_answer", Recipient: "role:architect", SourceID: wait.AskID,
 			OriginalSession: wait.Declared.Actor.ID, SourceEvent: &wait.Answered.ID, Sequence: &seq,
 			OwedAt: wait.Answered.At, State: "pending",
-		})
+		}})
 	}
 	return people, nil
 }

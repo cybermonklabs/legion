@@ -149,23 +149,24 @@ func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses 
 	return issues, nil
 }
 
+const noRevision = -1
+
 func (c *HTTPClient) RankOrder(ctx context.Context, project string) (RankOrder, error) {
 	var response struct {
-		Project  string             `json:"project"`
-		Revision *int64             `json:"revision"`
-		Keys     []string           `json:"keys"`
-		Unread   *issues.RankUnread `json:"unread"`
+		issues.ProjectRankOrderAnswer
+		Unread *issues.RankUnread `json:"unread"`
 	}
+	response.Revision = noRevision
 	if err := c.request(ctx, http.MethodGet, "/api/v2/projects/"+url.PathEscape(project)+"/rank-order", nil, &response); err != nil {
 		return RankOrder{}, err
 	}
 	if response.Unread != nil {
 		return RankOrder{}, fmt.Errorf("Dispatch could not read the committed order of %s (%s): %s", project, response.Unread.Code, response.Unread.Reason)
 	}
-	if response.Project != project || response.Keys == nil || response.Revision == nil || *response.Revision < 0 {
+	if response.Project != project || response.Keys == nil || response.Revision < 0 {
 		return RankOrder{}, fmt.Errorf("Dispatch returned an invalid committed order for %s", project)
 	}
-	return RankOrder{Project: project, Revision: *response.Revision, Keys: response.Keys}, nil
+	return RankOrder{Project: project, Revision: response.Revision, Keys: response.Keys}, nil
 }
 
 func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error) {
@@ -229,13 +230,13 @@ func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool
 }
 
 func (c *HTTPClient) ProjectDefaultRepo(ctx context.Context, project string) (string, error) {
-	projects, err := wholeList(ctx, c, "/api/v2/projects", func(listed projectResponse) string { return listed.Key })
+	listing, err := wholeList(ctx, c, "/api/v2/projects", func(listed projects.ProjectV2) string { return listed.Key })
 	if err != nil {
 		return "", err
 	}
-	for _, listed := range projects {
+	for _, listed := range listing {
 		if listed.Key == project {
-			return listed.DefaultRepo, nil
+			return deref(listed.DefaultRepository), nil
 		}
 	}
 	return "", fmt.Errorf("Dispatch lists no project %s", project)
@@ -946,6 +947,14 @@ func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 		return Caller{}, err
 	}
 	return caller, nil
+}
+
+// AdmissionBlocks reads the newest admission block that Dispatch stored of each project with a Legion
+// daemon setting. It follows no redirect, so the credential goes to Dispatch alone.
+func (c *HTTPClient) AdmissionBlocks(ctx context.Context) ([]legion.AdmissionBlock, error) {
+	var answer legion.AdmissionBlocks
+	_, err := c.exchange(ctx, c.readBack, http.MethodGet, "/api/v2/legion/admission-blocks", "", nil, &answer)
+	return answer.Projects, err
 }
 
 // CheckProjectRead verifies project visibility without relying on the issue list.

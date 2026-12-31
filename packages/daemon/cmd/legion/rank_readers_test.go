@@ -36,6 +36,9 @@ func TestRankReaders(t *testing.T) {
 		{"clear", list(current), counts(1, 1) + "CLEAR\n", 200, 0},
 		{"no_list", list(), counts(0, 0) + "UNKNOWN: Dispatch listed no projects with a Legion setting\n", 200, 3},
 		{"refused", `{"code":"PROJECT_SCOPE","error":"private ` + token + ` at https://dispatch.example"}`, "UNKNOWN: Dispatch returned HTTP 403 PROJECT_SCOPE\n", 403, 3},
+		{"proxy", "private " + token, "UNKNOWN: Dispatch returned HTTP 502\n", 502, 3},
+		{"redirect", "", "UNKNOWN: Dispatch returned HTTP 302\n", 302, 3},
+		{"unreadable", "private " + token, "UNKNOWN: Dispatch returned an unreadable admission block list\n", 200, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -46,6 +49,9 @@ func TestRankReaders(t *testing.T) {
 				}
 				if r.Header.Get("Authorization") != "Bearer "+token {
 					t.Error("request did not send the fixture bearer")
+				}
+				if tc.status == http.StatusFound {
+					w.Header().Set("Location", r.URL.Path)
 				}
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
@@ -92,5 +98,17 @@ func TestRankReadersRequiresDeployTime(t *testing.T) {
 		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--since must give the deploy time in RFC3339") {
 			t.Errorf("--since %q: exit %d, stdout %q, stderr %q; want usage error", value, code, stdout.String(), stderr.String())
 		}
+	}
+}
+
+func TestRankReadersOfADispatchThatDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	defer server.Close()
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"legion", "rank-readers", "--since", "2026-12-01T14:00:00Z", "--dispatch-url", server.URL,
+		"--dispatch-token-file", writeFile(t, "dispatch-token", "dispatch-token\n")}, &stdout, &stderr)
+	if want := "UNKNOWN: Dispatch did not answer the admission block read\n"; code != 3 || stdout.String() != want || stderr.Len() != 0 {
+		t.Errorf("exit %d, stdout %q, stderr %q; want exit 3 and %q", code, stdout.String(), stderr.String(), want)
 	}
 }

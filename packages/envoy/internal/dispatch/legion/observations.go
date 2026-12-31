@@ -5,31 +5,39 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+
+	wire "github.com/sjawhar/envoy/dispatchwire/legion"
 )
 
 const HoldDesignGate = "design_gate"
 
 type admissionFields Admission
 
-// MarshalJSON writes the admission block as a reader of Dispatch's own API sees it: without the
-// issues the daemon keeps out of its waiting line, which Dispatch decodes and stores but does not
-// serve. The copy it clears is its own, so the block a caller holds keeps Held.
+// Served is the admission block as a reader of Dispatch's own API sees it: without the issues the
+// daemon keeps out of its waiting line, which Dispatch decodes and stores but does not serve.
+func (admission *Admission) Served() *wire.Admission {
+	if admission == nil {
+		return nil
+	}
+	served := &wire.Admission{
+		Active: admission.Active, Cap: admission.Cap, P0Holders: admission.P0Holders,
+		Trees: admission.Trees, Waiting: admission.Waiting,
+	}
+	for _, blocked := range admission.Blocked {
+		served.Blocked = append(served.Blocked, wire.BlockedIssue(blocked))
+	}
+	if rank := admission.Rank; rank != nil {
+		served.Rank = &wire.AdmissionRank{Order: rank.Order, ReadAt: rank.ReadAt, Setting: rank.Setting, Unread: (*wire.RankUnread)(rank.Unread)}
+		if rank.Order == nil {
+			served.Rank.Order = []string{}
+		}
+	}
+	return served
+}
+
+// MarshalJSON writes the admission block as Served gives it. The block a caller holds keeps Held.
 func (admission Admission) MarshalJSON() ([]byte, error) {
-	public := admissionFields(admission)
-	public.Held = nil
-	if len(public.Active) == 0 {
-		public.Active = nil
-	}
-	if len(public.Waiting) == 0 {
-		public.Waiting = nil
-	}
-	if len(public.Trees) == 0 {
-		public.Trees = nil
-	}
-	if len(public.Blocked) == 0 {
-		public.Blocked = nil
-	}
-	return json.Marshal(public)
+	return json.Marshal(admission.Served())
 }
 
 type rankFields AdmissionRank

@@ -2292,7 +2292,7 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 	})
 	call("RequestClose", false, func() error {
 		closed, err := client.RequestClose(ctx, refs.delivery,
-			dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: issue.LastSeq})
+			dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: new(issue.LastSeq)})
 		if err == nil && closed.Outcome != "closed" {
 			return fmt.Errorf("verified close answered %+v, want a newly closed issue", closed)
 		}
@@ -2300,7 +2300,7 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 	})
 	call("ReadCloseState", true, func() error {
 		closed, err := client.ReadCloseState(ctx, refs.delivery)
-		if err == nil && (closed.State != "closed" || closed.Disposition != "verified") {
+		if err == nil && (closed.State != "closed" || orZero(closed.Disposition) != "verified") {
 			return fmt.Errorf("the close state is %+v, want verified delivery", closed)
 		}
 		return err
