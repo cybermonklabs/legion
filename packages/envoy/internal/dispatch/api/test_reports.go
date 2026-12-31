@@ -513,9 +513,17 @@ const testReportMarks = `select check_states_owe(issue_key) from (
 	where $2 = 'group' and lower(p.repo) = lower($3) and p.ref = $6 and s.sha = $7
 ) issues where issue_key is not null`
 
-// storeTestReport stores the report and its bindings in one transaction, under a lock of its
-// repository, with the marks and the test_report.recorded events the report causes, or answers
-// the receipt of the same report that a concurrent delivery stored.
+// testReportLock is the lock of a repository's test reports, which a report's write takes before
+// the locks of the issues it appends to.
+func testReportLock(repository string) store.AdvisoryLock {
+	return store.AdvisoryLock{Key: `hashtextextended('test-report:' || lower($1), 0)`, Arg: repository}
+}
+
+// storeTestReport stores the report and its bindings in one transaction, with the marks and the
+// test_report.recorded events the report causes, or answers the receipt of the same report that a
+// concurrent delivery stored. The transaction opens in the write's turn (store.Pool.BeginInTurn),
+// holding the lock of its repository's test reports and then the lock of each issue the report can
+// append test_report.recorded on (testReportEventIssues); the events go on those issues alone.
 func (s *server) storeTestReport(ctx context.Context, actor model.Actor, source testReportSource, input cireportwire.TestReportInput,
 	tests []cireportwire.ReportedTest,
 ) (cireportwire.TestReportReceipt, error) {
@@ -524,14 +532,24 @@ func (s *server) storeTestReport(ctx context.Context, actor model.Actor, source 
 		return cireportwire.TestReportReceipt{}, err
 	}
 	receipt := cireportwire.TestReportReceipt{Refused: []cireportwire.TestReportRefusal{}}
-	tx, err := s.Begin(ctx)
+	var issues []string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if err := store.LockAdvisory(ctx, tx, testReportLock(source.run.Repository)); err != nil {
+			return err
+		}
+		if issues, err = testReportEventIssues(ctx, tx, source); err != nil {
+			return err
+		}
+		owners := make([]store.Owner, len(issues))
+		for i, issue := range issues {
+			owners[i] = store.IssueOwner(issue)
+		}
+		return store.LockOwners(ctx, tx, owners...)
+	})
 	if err != nil {
 		return receipt, err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('test-report:' || lower($1), 0))`, source.run.Repository); err != nil {
-		return receipt, err
-	}
 	if err := reportRepositoryIsTheProjects(ctx, tx, source.project, source.run.Repository); err != nil {
 		return receipt, err
 	}
@@ -545,7 +563,7 @@ func (s *server) storeTestReport(ctx context.Context, actor model.Actor, source 
 	if report.Receipt, err = json.Marshal(receipt); err != nil {
 		return receipt, fmt.Errorf("encode the test report's receipt: %w", err)
 	}
-	before, err := s.openHeadEvidence(ctx, tx, source)
+	before, err := s.openHeadEvidence(ctx, tx, source, issues)
 	if err != nil {
 		return receipt, err
 	}
@@ -558,7 +576,7 @@ func (s *server) storeTestReport(ctx context.Context, actor model.Actor, source 
 			strings.TrimPrefix(source.run.Ref, "refs/heads/"), source.run.SHA); err != nil {
 			return receipt, fmt.Errorf("mark the issues of test report %d: %w", id, err)
 		}
-		if err := s.appendTestReportRecorded(ctx, tx, actor, source, report, id, before); err != nil {
+		if err := s.appendTestReportRecorded(ctx, tx, actor, source, report, id, issues, before); err != nil {
 			return receipt, err
 		}
 	}

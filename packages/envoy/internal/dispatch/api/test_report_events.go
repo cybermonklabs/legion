@@ -40,15 +40,34 @@ type decidingEvidence struct {
 	Tests      []cireport.Test `json:"tests"`
 }
 
-// openHeadEvidence answers, for each issue of the open pull request head that a pull_request
-// report is bound to, the head's evidence as one comparable string. Other reports have none.
-func (s *server) openHeadEvidence(ctx context.Context, tx pgx.Tx, source testReportSource) (map[string]string, error) {
+// testReportEventIssues answers each issue a report can append test_report.recorded on, which the
+// report's write locks as its transaction opens: for a pull_request report, the issues of the open
+// pull request head it is bound to, and for a main report, the issues of its project whose pull
+// request merged at the commit it tested. Other reports append no event.
+func testReportEventIssues(ctx context.Context, tx pgx.Tx, source testReportSource) ([]string, error) {
+	switch source.kind {
+	case testReportPullRequest:
+		issues, err := issueKeys(ctx, tx, testReportOpenHeadIssues, source.run.Repository, source.pullRequest, source.commit)
+		if err != nil {
+			return nil, fmt.Errorf("read the issues of pull request %d's head: %w", source.pullRequest, err)
+		}
+		return issues, nil
+	case testReportMain:
+		issues, err := issueKeys(ctx, tx, testReportMergedIssues, source.run.Repository, source.commit, source.project)
+		if err != nil {
+			return nil, fmt.Errorf("read the issues merged at %s: %w", source.commit, err)
+		}
+		return issues, nil
+	}
+	return nil, nil
+}
+
+// openHeadEvidence answers, for each of issues of the open pull request head that a pull_request
+// report is bound to (testReportEventIssues), the head's evidence as one comparable string. Other
+// reports have none.
+func (s *server) openHeadEvidence(ctx context.Context, tx pgx.Tx, source testReportSource, issues []string) (map[string]string, error) {
 	if source.kind != testReportPullRequest {
 		return nil, nil
-	}
-	issues, err := issueKeys(ctx, tx, testReportOpenHeadIssues, source.run.Repository, source.pullRequest, source.commit)
-	if err != nil {
-		return nil, fmt.Errorf("read the issues of pull request %d's head: %w", source.pullRequest, err)
 	}
 	basis := cireport.PullRequestHead(source.run.Repository, source.pullRequest, source.commit).WithProject(source.project)
 	evidence := make(map[string]string, len(issues))
@@ -78,29 +97,19 @@ func (s *server) openHeadEvidence(ctx context.Context, tx pgx.Tx, source testRep
 	return evidence, nil
 }
 
-// appendTestReportRecorded appends test_report.recorded on each issue whose open head's evidence
-// the stored report changed (before is openHeadEvidence before the insert), and, for a main
-// report, on each issue whose pull request merged at the tested commit.
+// appendTestReportRecorded appends test_report.recorded on each of issues, the issues the write
+// locked (testReportEventIssues): for a pull_request report, on each whose open head's evidence the
+// stored report changed (before is openHeadEvidence before the insert), and for a main report, on
+// each, since each one's pull request merged at the tested commit.
 func (s *server) appendTestReportRecorded(ctx context.Context, tx pgx.Tx, actor model.Actor, source testReportSource,
-	report cireport.Report, id int64, before map[string]string,
+	report cireport.Report, id int64, issues []string, before map[string]string,
 ) error {
-	after, err := s.openHeadEvidence(ctx, tx, source)
-	if err != nil {
-		return err
-	}
-	var issues []string
-	for issue, evidence := range after {
-		if before[issue] != evidence {
-			issues = append(issues, issue)
-		}
-	}
-	slices.Sort(issues)
-	if source.kind == testReportMain {
-		merged, err := issueKeys(ctx, tx, testReportMergedIssues, source.run.Repository, source.commit, source.project)
+	if source.kind == testReportPullRequest {
+		after, err := s.openHeadEvidence(ctx, tx, source, issues)
 		if err != nil {
-			return fmt.Errorf("read the issues merged at %s: %w", source.commit, err)
+			return err
 		}
-		issues = append(issues, merged...)
+		issues = slices.DeleteFunc(slices.Clone(issues), func(issue string) bool { return before[issue] == after[issue] })
 	}
 	for _, issue := range issues {
 		if _, err := s.AppendEvent(ctx, tx, model.TestReportRecorded.New(core.IssueOwner(issue).Event("", actor, nil), actor, model.TestReportRecordedEventPayload{
