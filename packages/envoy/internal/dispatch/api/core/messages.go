@@ -181,7 +181,7 @@ func (s *Server) CreateStoredMessage(
 			return message, plan.advice, nil
 		}
 		s.AwaitRelayOutcome(ctx, write, plan.intents, func(ctx context.Context) (bool, error) {
-			settled, err := LoadMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, plan.attempt.Attempt)
+			settled, err := LoadShownMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, plan.attempt.Attempt)
 			if err != nil {
 				return false, err
 			}
@@ -481,7 +481,7 @@ var ErrReplyParentOutsideConversation = Errorf(apicode.MessageInput, "in_reply_t
 // RefuseUnreadDirectMessage answers hidden where the admitted caller may not read the direct message id. While no project is
 // private, everybody may who reaches the question.
 func RefuseUnreadDirectMessage(ctx context.Context, q Queryer, id string, hidden error) error {
-	credential, err := replyReader(ctx)
+	credential, err := callerCredential(ctx)
 	if err != nil {
 		return err
 	}
@@ -726,7 +726,7 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil, nil
 	}
-	credential, err := replyReader(ctx)
+	credential, err := callerCredential(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

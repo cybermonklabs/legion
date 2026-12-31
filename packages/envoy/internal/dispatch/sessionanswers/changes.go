@@ -190,9 +190,12 @@ const cursorCheckQuery = `
 // now hold the session's topic $4 (destinationTest): an event the outbox published to the session
 // after that read. They are read through events_person_words_destinations, as the full read reads
 // the session's window, from $3 rather than from the window's start.
+//
+// An event of a direct message names nothing for a viewer $6 who may not read it (access.DirectEventClause): a message that they
+// may read would come back unchanged, and that alone tells them that somebody they may not see answered it.
 var touchedQuery = `
 	with logged as materialized (
-		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
+		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2 and ` + readableEvent("$6") + `
 	), own as (
 		select type, payload from logged
 		where actor->>'kind' = 'session' and actor->>'id' = $5
@@ -237,12 +240,17 @@ var touchedQuery = `
 		            when e.type = 'comment.created' then 'comment' else 'message' end,
 		       e.payload->>'id'
 		from events e
-		where ` + destinationTest("$3", "$4") + ` and e.id <= $1
+		where ` + destinationTest("$3", "$4") + ` and e.id <= $1 and ` + readableEvent("$6") + `
 	)
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
 	select 'comment', c.id::text from comments c
 	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
+
+func readableEvent(viewerParam string) string {
+	return `(e.type not like 'message.%' or e.issue_key is not null
+		or ` + access.DirectEventClause("e.type", `coalesce(e.payload->>'message_id', e.payload->>'id')`, viewerParam) + `)`
+}
 
 var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.answered', 'ask.resolved') then 'ask'
 		            when f.type = 'comment.created' then 'comment' else 'message' end, f.id`, "$2", "$1", `
@@ -374,7 +382,7 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if err != nil {
 			return err
 		}
-		touched, err := readTouched(ctx, tx, session, forms, after, upTo, since)
+		touched, err := readTouched(ctx, tx, viewer, session, forms, after, upTo, since)
 		if err != nil {
 			return err
 		}
@@ -443,7 +451,7 @@ func (t touchedItems) empty() bool {
 // publications on the other forms of the session's copy, forms, that formsTouchedQuery names. It
 // re-reads late publications from after's Unsettled, but from no earlier than since or than
 // Window before after's event.
-func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string, after Position, upTo int64, since time.Time) (touchedItems, error) {
+func readTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, forms []string, after Position, upTo int64, since time.Time) (touchedItems, error) {
 	var unsettled *time.Time
 	if !after.Unsettled.IsZero() {
 		from := after.Unsettled
@@ -454,7 +462,7 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string,
 		}
 		unsettled = &from
 	}
-	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, unsettled, contracts.LegacyAgentSubject(session), session)
+	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, unsettled, contracts.LegacyAgentSubject(session), session, access.VisibilityArgument(viewer))
 	if err != nil {
 		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
 	}

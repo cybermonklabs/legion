@@ -42,7 +42,7 @@ func rolePostEnvelope(d resolvedDelivery, role string) contracts.Envelope {
 }
 
 func (m ResolvedMention) lacksMode() bool {
-	return m.ResolveError == modeRefusalText(m.attemptSessionID, m.title, m.Delivery)
+	return m.ResolveError == modeRefusalText(m.attemptSessionID, m.Delivery)
 }
 
 func (outcome SendOutcome) leftUnsent() bool {

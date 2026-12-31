@@ -213,11 +213,30 @@ func (s *Server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		return
 	}
 	excluded, err := s.excludedNow(r, who, point.Excluded)
+	if err == nil {
+		err = s.withholdHiddenCopies(ctx, point.BroadcastID)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
+}
+
+func (s *Server) withholdHiddenCopies(ctx context.Context, id string) error {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select id::text from messages where broadcast_id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("read the copies of broadcast %s: %w", id, err)
+	}
+	copies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the copies of broadcast %s: %w", id, err)
+	}
+	withheld, err := core.AttemptsWithheld(ctx, s.Deps.Store.Pool, copies...)
+	if withheld {
+		core.WithholdWriteRecipients(ctx)
+	}
+	return err
 }
 
 // excludedNow is what a broadcast left out, with an agent that the caller no longer sees as one that isn't there.
@@ -456,7 +475,7 @@ func broadcastSummariesStatement(copies, answered string) string {
 var (
 	broadcastSummariesQuery     = broadcastSummariesStatement(`left join messages m on m.broadcast_id = b.id`, `d.reply_id is not null`)
 	seenBroadcastSummariesQuery = broadcastSummariesStatement(`join messages m on m.broadcast_id = b.id and `+access.MessageClause("m", "$3"),
-		`d.reply_id is not null and `+access.ConversationClause("m", "$3"))
+		`exists (select 1 from messages answer where answer.id = d.reply_id and `+access.MessageClause("answer", "$3")+`)`)
 	seenBroadcastCountQuery = `select count(distinct m.broadcast_id) from messages m where m.broadcast_id is not null and ` + access.MessageClause("m", "$1")
 )
 

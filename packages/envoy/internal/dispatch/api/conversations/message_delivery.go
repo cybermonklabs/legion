@@ -1,6 +1,7 @@
 package conversations
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,10 +93,14 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 	awaited := intentsOfRetry(committed)
 	if withheld {
 		core.WithholdWriteRecipients(r.Context())
-		attempt, awaited = core.AttemptsAsCommitted([]model.MessageDelivery{attempt})[0], nil
+		awaited = nil
+		if attempt, err = core.LoadShownMessageDeliveryAttempt(r.Context(), s.Deps.Store.Pool, message.ID, 1); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	s.AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
-		settled, err := core.LoadMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
+		settled, err := core.LoadShownMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
 		if err != nil {
 			return false, err
 		}
@@ -345,7 +350,15 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 	}
 	switch {
 	case !ownsAttempt:
-		core.WriteError(w, r, apicode.AcceptForbidden, "session may accept only its own delivery")
+		shown, err := showsAttempt(ctx, tx, message.ID, number)
+		switch {
+		case err != nil:
+			s.WriteHandlerError(w, r, err)
+		case !shown:
+			core.WriteError(w, r, apicode.MessageNotFound, "message delivery not found")
+		default:
+			core.WriteError(w, r, apicode.AcceptForbidden, "session may accept only its own delivery")
+		}
 		return
 	case !direct:
 		core.WriteError(w, r, apicode.AcceptNotDirect,
@@ -849,8 +862,12 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := ReplierRefusal(attempt, actor, roleReply, core.MessageTarget(message.Target), intentNamesActor); err != nil {
-		s.WriteHandlerError(w, r, err)
+	if refusal := ReplierRefusal(attempt, actor, roleReply, core.MessageTarget(message.Target), intentNamesActor); refusal != nil {
+		shown, err := showsAttempt(r.Context(), tx, message.ID, input.Attempt)
+		if err == nil && !shown {
+			refusal = errAttemptMissing
+		}
+		s.WriteHandlerError(w, r, cmp.Or(err, refusal))
 		return
 	}
 	if intentNamesActor {
@@ -1032,14 +1049,23 @@ func (s *Server) DeliveredMessage(ctx context.Context, q core.Queryer, id string
 
 const DeliveryAttemptSelect = `select ` + core.MessageDeliveryColumns + ` from message_deliveries where message_id = $1 and attempt = $2`
 
+var errAttemptMissing = core.Errorf(apicode.MessageNotFound, "message delivery not found")
+
+func showsAttempt(ctx context.Context, q core.Queryer, messageID string, attempt int) (bool, error) {
+	if attempt == 1 {
+		return true, nil
+	}
+	withheld, err := core.AttemptsWithheld(ctx, q, messageID)
+	return !withheld, err
+}
+
 func DeliveryAttemptOf(ctx context.Context, q core.Queryer, statement, messageID string, attempt int) (model.MessageDelivery, error) {
-	missing := core.Errorf(apicode.MessageNotFound, "message delivery not found")
 	if !core.FitsIntegerColumn(attempt) {
-		return model.MessageDelivery{}, missing
+		return model.MessageDelivery{}, errAttemptMissing
 	}
 	read, err := core.ScanMessageDelivery(q.QueryRow(ctx, statement, messageID, attempt))
 	if core.Unaddressed(err) {
-		return model.MessageDelivery{}, missing
+		return model.MessageDelivery{}, errAttemptMissing
 	}
 	if err != nil {
 		return model.MessageDelivery{}, err

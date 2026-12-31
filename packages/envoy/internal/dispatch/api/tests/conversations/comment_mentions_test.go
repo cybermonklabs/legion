@@ -147,7 +147,7 @@ func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 	}))
 	if settled := testserver.SettledCommentDeliveries(t, database, unadvertisedSteer.ID); len(settled) != 1 ||
 		settled[0].State != "failed" || settled[0].Error == nil ||
-		*settled[0].Error != "session s1 (planner) does not advertise steer" {
+		*settled[0].Error != "session s1 does not advertise steer" {
 		t.Fatalf("unadvertised steer result = %#v", settled)
 	}
 
@@ -157,7 +157,7 @@ func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 	}))
 	if settled := testserver.SettledCommentDeliveries(t, database, unadvertised.ID); len(settled) != 1 ||
 		settled[0].State != "failed" || settled[0].Error == nil ||
-		*settled[0].Error != "session s1 (planner) does not advertise btw" {
+		*settled[0].Error != "session s1 does not advertise btw" {
 		t.Fatalf("unadvertised mode result = %#v", settled)
 	}
 }

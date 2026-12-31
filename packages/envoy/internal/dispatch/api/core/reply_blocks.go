@@ -253,7 +253,7 @@ func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor,
 	}, nil
 }
 
-func replyReader(ctx context.Context) ([]byte, error) {
+func callerCredential(ctx context.Context) ([]byte, error) {
 	caller, _, admitted := AdmittedCallerIn(ctx)
 	if !admitted {
 		return nil, ErrNoAdmittedCaller
@@ -264,7 +264,7 @@ func replyReader(ctx context.Context) ([]byte, error) {
 // HydrateMessageReplyBlocks gives each message the block that it answers, where the admitted caller may read that block's
 // message.
 func HydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, messages ...*model.Message) error {
-	credential, err := replyReader(ctx)
+	credential, err := callerCredential(ctx)
 	if err != nil {
 		return err
 	}

@@ -134,7 +134,7 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 		{name: "the send's receipt timed out", script: []apitest.TakeOverAnswer{{Route: apitest.TakeOverSend, Answer: lateAnswer}}, wantDuplicate: true},
 		{name: "the session does not take the mode", script: []apitest.TakeOverAnswer{
 			{Route: apitest.TakeOverRegistry, Answer: apitest.AnswerJSON(http.StatusOK, `{"session_id":"s1","title":"planner","capabilities":["btw"]}`)},
-		}, failure: "session s1 (planner) does not advertise steer", triesRoute: apitest.TakeOverRegistry},
+		}, failure: "session s1 does not advertise steer", triesRoute: apitest.TakeOverRegistry},
 		{name: "the listener refuses the send", script: []apitest.TakeOverAnswer{
 			{Route: apitest.TakeOverSend, Answer: apitest.AnswerJSON(http.StatusBadRequest, `{"error":"message is required"}`)},
 		}, failure: "message is required", triesRoute: apitest.TakeOverSend},

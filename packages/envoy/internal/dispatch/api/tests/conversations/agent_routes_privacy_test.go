@@ -408,8 +408,8 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 				return apitest.WantStatus(t, "send "+agent+" a message", f.post(t, fmt.Sprintf(messages, agent), login,
 					keyFor(version, login, agent), map[string]any{"body": "A question from " + login, "delivery": "btw"}), http.StatusCreated)
 			}
-			if member := send(privateAgent, apitest.SightControl).Body.String(); !strings.Contains(member, plantedWord+" title") || !strings.Contains(member, attempt) {
-				t.Errorf("a member's send answers %s, want the settled attempt with the agent's title", member)
+			if member := send(privateAgent, apitest.SightControl).Body.String(); !strings.Contains(member, attempt) {
+				t.Errorf("a member's send answers %s, want the settled attempt with its reason", member)
 			}
 			private, unknown := send(privateAgent, apitest.SightOutsider), send(unknownAgent, apitest.SightOutsider)
 			requireAnswersAsUnknown(t, "the first send", private, unknown)
@@ -422,8 +422,8 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select coalesce(error, '') from message_deliveries where message_id = $1 and attempt = 1`, toPrivate.ID).Scan(&settled); err != nil {
 				t.Fatalf("read the settled attempt: %v", err)
 			}
-			if !strings.Contains(settled, plantedWord+" title") {
-				t.Fatalf("the settled attempt's error is %q, want one that names the agent's title", settled)
+			if !strings.Contains(settled, attempt) {
+				t.Fatalf("the settled attempt's error is %q, want the reason that the outsider may not read", settled)
 			}
 			private, unknown = send(privateAgent, apitest.SightOutsider), send(unknownAgent, apitest.SightOutsider)
 			if !apitest.Replayed(private) || !apitest.Replayed(unknown) {
@@ -499,6 +499,50 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			}
 		}
 	})
+}
+
+func TestARefusedMentionOfAPrivateProjectsAgentDoesNotTellItsTitle(t *testing.T) {
+	t.Parallel()
+	f := newAgentRoutesFixture(t)
+	on := "/issues/" + f.Seen.Issue
+	comment := apitest.DecodeMentionedComment(t, apitest.WantStatus(t, "a member's comment that mentions the private agent",
+		f.post(t, "/api/v1"+on+"/comments", apitest.SightControl, uuid.NewString(), map[string]any{
+			"body": "Is it done?", "mentions": []map[string]any{{"target": "session:" + privateAgent}}, "delivery": "btw",
+		}), http.StatusCreated))
+	if settled := testserver.SettledCommentDeliveries(t, f.Rig.Database, comment.ID); len(settled) != 1 || settled[0].State != model.DeliveryStateFailed {
+		t.Fatalf("the mention settled as %+v, want one failed attempt", settled)
+	}
+	message := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "a member's message at the public issue to the private agent",
+		f.post(t, "/api/v1"+on+"/messages", apitest.SightControl, uuid.NewString(), map[string]any{
+			"body": "Is it done?", "target": "session:" + privateAgent, "delivery": "btw",
+		}), http.StatusCreated)).ID
+	if settled := testserver.SettledMessageDelivery(t, f.Rig.Database, message, 1); settled.State != model.DeliveryStateFailed {
+		t.Fatalf("the message settled as %+v, want a failed attempt", settled)
+	}
+	refusal, titled := "session "+privateAgent+" does not advertise btw", "session "+privateAgent+" ("+plantedWord+" title (2))"
+	for _, reason := range []struct{ name, stored, shown string }{
+		{"as this release writes it", "", refusal},
+		{"as an earlier release wrote it", titled + " does not advertise btw", refusal},
+		{"as an earlier listener wrote it of a mode that it could not read", titled + " sent a delivery mode that cannot be read unambiguously",
+			"session " + privateAgent + " sent a delivery mode that cannot be read unambiguously"},
+		{"another reason with brackets", "envoy listener: no answer (a timeout) does not advertise", "envoy listener: no answer (a timeout) does not advertise"},
+	} {
+		t.Run(reason.name, func(t *testing.T) {
+			if reason.stored != "" {
+				apitest.SeedExec(t, f.Rig.Database, "store the mention's reason", `update comment_deliveries set error = $2, resolve_error = $2 where comment_id = $1`, comment.ID, reason.stored)
+				apitest.SeedExec(t, f.Rig.Database, "store the message's reason", `update message_deliveries set error = $2 where message_id = $1`, message, reason.stored)
+			}
+			for _, path := range []string{
+				"/api/v1" + on + "/comments", "/api/v2" + on + "/comments", "/api/v2/comments/" + comment.ID,
+				"/api/v1" + on + "/messages", "/api/v2" + on + "/message-threads", "/api/v1/messages/" + message, "/api/v2/messages/" + message,
+			} {
+				answer := apitest.WantStatus(t, "the outsider's read of "+path, f.get(t, path, apitest.SightOutsider), http.StatusOK).Body.String()
+				if !strings.Contains(answer, `"error":"`+reason.shown+`"`) || strings.Contains(answer, plantedWord+" title") {
+					t.Errorf("%s tells the outsider %s, want the error %q and no title of the private agent", path, answer, reason.shown)
+				}
+			}
+		})
+	}
 }
 
 func TestAVersionAnswerLeavesOutAnAuthorOfAProjectTheWriterDoesNotSee(t *testing.T) {

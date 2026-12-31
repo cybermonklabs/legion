@@ -874,7 +874,7 @@
       "body": {
         "request_id": "req-1",
         "outcome": "refused",
-        "error": "session ses_a (work) does not advertise btw"
+        "error": "session ses_a does not advertise btw"
       }
     },
     {

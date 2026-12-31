@@ -675,7 +675,7 @@ func (s *Server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 		s.WriteHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
-	read, err := core.LoadMessageDeliveryAttempt(r.Context(), s.Deps.Store.Pool, messageID, attempt)
+	read, err := core.LoadShownMessageDeliveryAttempt(r.Context(), s.Deps.Store.Pool, messageID, attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.WriteHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false

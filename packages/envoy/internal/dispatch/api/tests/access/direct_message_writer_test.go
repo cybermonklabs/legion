@@ -124,7 +124,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	}
 	copied := sent.Recipients[0].Message.ID
 	post(member, visibleAgent, visibleAnswer, copied)
-	post(hidden, visibleAgent, "To the broadcast: "+broadcastWord+".", copied)
+	hiddenAnswer := post(hidden, visibleAgent, "To the broadcast: "+broadcastWord+".", copied)
 	asking := agent(askingAgent, apitest.SightOutsider, apitest.SightSeen)
 	// Dispatch sends no broadcast to an agent that its sender may not see. This one stands for a broadcast from before the project was private.
 	askedCopy := post(asking, apitest.SightHiddenSession, "Who is done?", "")
@@ -384,8 +384,54 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			t.Errorf("%s reads what changed in the visible agent's answers: %s, want the member's message, and the hidden agent's: %t", reader.who, changes, holds)
 		}
 	}
+	newer := post(member, visibleAgent, "A question of its own.", "")
+	deliver()
+	for _, reader := range []messageCaller{visible, outsider} {
+		_, cursors[reader.who] = answersOf(reader, "v1", "")
+	}
+	post(hidden, visibleAgent, "The last one here.", asked)
+	deliver()
+	for _, reader := range []messageCaller{visible, outsider} {
+		reads := reader.who == visible.who
+		if changes, _ := answersOf(reader, "v1", "?after="+url.QueryEscape(cursors[reader.who])); strings.Contains(changes, asked) != reads {
+			t.Errorf("%s reads what changed since the hidden agent alone wrote: %s, want the message that it answered: %t", reader.who, changes, reads)
+		}
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/agents/" + visibleAgent + "/messages"
+			response := serve(reader.request(t, http.MethodGet, path, nil))
+			body := response.Body.String()
+			first, second := strings.Index(body, `"id":"`+asked+`"`), strings.Index(body, `"id":"`+newer+`"`)
+			if response.Code != http.StatusOK || first < 0 || second < 0 || first < second != reads {
+				t.Errorf("%s reads %s: %d %s, want the conversation that the hidden agent answered last before the newer question: %t", reader.who, path, response.Code, body, reads)
+			}
+		}
+	}
 	apitest.SeedExec(t, f.Rig.Database, "let the hidden agent have answered the member's question for the visible one",
 		`update message_deliveries set reply_id = $2::uuid where message_id = $1::uuid and attempt = 1`, asked, joined)
+	readAnswered := func(when string, everybody bool) {
+		t.Helper()
+		for _, reader := range []messageCaller{member, outsider} {
+			reads := everybody || reader.who == member.who
+			for _, version := range []string{"v1", "v2"} {
+				response := serve(reader.request(t, http.MethodGet, "/api/"+version+"/messages/"+asked, nil))
+				if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"reply_id":"`+joined+`"`) != reads {
+					t.Errorf("%s, %s reads the question that the hidden agent answered by %s: %d %s, want the answer's id: %t", when, reader.who, version, response.Code, response.Body.String(), reads)
+				}
+			}
+			counted := broadcastCount{ID: sent.ID, Recipients: 1}
+			if reads {
+				counted.Replies = 1
+			}
+			response := serve(reader.request(t, http.MethodGet, "/api/v2/broadcasts", nil))
+			var page struct{ Items []broadcastCount }
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &page) != nil || !slices.Contains(page.Items, counted) {
+				t.Errorf("%s, %s lists the broadcast that the hidden agent answered: %d %s, want %+v", when, reader.who, response.Code, response.Body.String(), counted)
+			}
+		}
+	}
+	apitest.SeedExec(t, f.Rig.Database, "let the hidden agent have answered the broadcast for the visible one",
+		`update message_deliveries set reply_id = $2::uuid where message_id = $1::uuid and attempt = 1`, copied, hiddenAnswer)
+	readAnswered("while HIDDEN is private", false)
 	reportAgain := func(key string) *httptest.ResponseRecorder {
 		request := apitest.JsonRequest(t, http.MethodPost, "/api/v1/messages/"+asked+"/reply",
 			map[string]any{"actor": map[string]any{"kind": "session", "id": visibleAgent}, "attempt": 1, "body": "Heard."}, nil)
@@ -416,6 +462,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	read("control: once HIDDEN is public", everybody)
 	readEvents("control: once HIDDEN is public", everybody)
 	readBroadcasts("control: once HIDDEN is public", true)
+	readAnswered("control: once HIDDEN is public", true)
 	if response := withSharedToken(asked); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), joinedByHidden.word) {
 		t.Errorf("control: once HIDDEN is public, the shared token's read of the conversation answers %d %s, want it whole", response.Code, response.Body.String())
 	}

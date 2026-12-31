@@ -46,13 +46,13 @@ func (s *Server) ResolveDeliveryTarget(ctx context.Context, route model.Route, d
 	}
 	if !apiaccess.AdvertisesDelivery(target, delivery) {
 		return DeliveryTarget{sessionID: target.SessionID, title: target.Title,
-			resolveError: modeRefusalText(target.SessionID, target.Title, delivery)}
+			resolveError: modeRefusalText(target.SessionID, delivery)}
 	}
 	return DeliveryTarget{sessionID: target.SessionID, title: target.Title}
 }
 
-func modeRefusalText(sessionID, title, delivery string) string {
-	return fmt.Sprintf("session %s (%s) does not advertise %s", sessionID, title, delivery)
+func modeRefusalText(sessionID, delivery string) string {
+	return fmt.Sprintf("session %s does not advertise %s", sessionID, delivery)
 }
 
 type DeliveryTarget struct {

@@ -206,7 +206,7 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.seesAgent(r.Context(), r.PathValue("session_id"))
+	withheld, err := core.AttemptsWithheld(r.Context(), s.Deps.Store.Pool, message.ID)
 	if err == nil && message.ReplyBlock != nil {
 		var reads bool
 		if reads, err = s.ReadsRow(r.Context(), core.ProjectPathMessageForAPI, core.StepPath{"id": message.ID}); !reads {
@@ -217,9 +217,8 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !seen {
+	if withheld {
 		core.WithholdWriteRecipients(r.Context())
-		message.Deliveries = core.AttemptsAsCommitted(message.Deliveries)
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
 	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
@@ -577,7 +576,7 @@ func (s *Server) issueRootMessages(ctx context.Context, key string) ([]model.Mes
 	return roots, rows.Err()
 }
 
-func agentConversationRoots(readable string) string {
+func agentConversationRoots(readable, activity string) string {
 	return `
 		with recursive` + core.UnreadDirectRepliesCTE + `,
 		-- Two indexed branches rather than one scan with an OR across two tables: the roots
@@ -609,9 +608,7 @@ func agentConversationRoots(readable string) string {
 			select descendants.root_id, reply.id, reply.created_at
 			from messages reply join descendants on reply.in_reply_to = descendants.id
 		),
-		activity as (
-			select root_id, max(created_at) as latest from descendants group by root_id
-		),
+		` + activity + `,
 		roots as (
 			select c.id::text as id, c.issue_key, c.author, c.body, c.target,
 			       c.in_reply_to::text as in_reply_to, c.broadcast_id, c.created_at, c.replies_to_block,
@@ -626,9 +623,27 @@ func agentConversationRoots(readable string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(`m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4"))
-	seenConversationRootsCTE  = agentConversationRoots(`(select ` + access.SessionClause("$3::text", "$4") + ` and ` +
-		access.SessionContentClause("$3::text", "$4") + `) and ` + access.MessageClause("m", "$4"))
+	agentConversationRootsCTE = agentConversationRoots(`m.issue_key is null or `+access.IssueProjectClause("m.issue_key", "$4"), `activity as (
+			select root_id, max(created_at) as latest from descendants group by root_id
+		)`)
+	seenConversationRootsCTE = agentConversationRoots(`(select `+access.SessionClause("$3::text", "$4")+` and `+
+		access.SessionContentClause("$3::text", "$4")+`) and `+access.MessageClause("m", "$4"), `newest_reply as materialized (
+			select distinct on (root_id) root_id, id, created_at from descendants order by root_id, created_at desc
+		),
+		-- The order of the conversations follows the answers that the reader may read. Most newest answers are readable, so the
+		-- others of a conversation are asked only where its newest one is not.
+		judged as materialized (
+			select newest_reply.root_id, newest_reply.created_at, `+access.MessageClause("reply", "$4")+` as readable
+			from newest_reply join messages reply on reply.id = newest_reply.id
+		),
+		activity as (
+			select root_id, created_at as latest from judged where readable
+			union all
+			select descendants.root_id, max(descendants.created_at)
+			from judged join descendants on descendants.root_id = judged.root_id join messages reply on reply.id = descendants.id
+			where not judged.readable and `+access.MessageClause("reply", "$4")+`
+			group by descendants.root_id
+		)`)
 
 	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
 	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)

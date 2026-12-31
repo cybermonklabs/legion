@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -28,6 +29,8 @@ type ReplyRead struct {
 
 const MessageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`
 
+// ScanMessageDelivery reads an attempt of a message, and leaves the agent's title out of its reason as ScanCommentDelivery does:
+// everybody who reads an issue reads what became of its messages.
 func ScanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, error) {
 	var delivery model.MessageDelivery
 	var requestedBy []byte
@@ -39,6 +42,7 @@ func ScanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err
 	}
+	delivery.Error = withoutAgentTitle(delivery.Error)
 	if requestedBy != nil {
 		delivery.RequestedBy = &model.Actor{}
 		if err := json.Unmarshal(requestedBy, delivery.RequestedBy); err != nil {
@@ -68,20 +72,62 @@ var withheldAttemptsSQL = `
 		)
 	`
 
+var hiddenAnswerSQL = `(reply_id is not null and ` + access.ViewerFlag(attemptVisibility, "private") + ` and not exists (
+			select 1 from messages answer where answer.id = reply_id and ` + access.MessageClause("answer", attemptVisibility) + `))`
+
+// LoadShownMessageDeliveryAttempt is LoadMessageDeliveryAttempt for an answer to the caller. One who may not read what became of the
+// attempts gets the first as it was committed (AttemptsAsCommitted), and no other: that there is a second tells that something
+// became of the first. It leaves out the id of an answer that they may not read, which another agent than the one that they wrote
+// to can have given in its place.
+func LoadShownMessageDeliveryAttempt(ctx context.Context, q Queryer, messageID string, attempt int) (model.MessageDelivery, error) {
+	read, err := LoadMessageDeliveryAttempt(ctx, q, messageID, attempt)
+	if _, _, admitted := AdmittedCallerIn(ctx); err != nil || !admitted || seesEveryRow(ctx) {
+		return read, err
+	}
+	credential, err := callerCredential(ctx)
+	if err != nil {
+		return model.MessageDelivery{}, err
+	}
+	var withheld, answerHidden bool
+	if err := q.QueryRow(ctx, withheldAttemptsSQL+`
+		select exists (select 1 from withheld), `+hiddenAnswerSQL+` from message_deliveries where message_id = any($1::uuid[]) and attempt = $3
+	`, []string{messageID}, credential, attempt).Scan(&withheld, &answerHidden); err != nil {
+		return model.MessageDelivery{}, err
+	}
+	if withheld && attempt != 1 {
+		return model.MessageDelivery{}, pgx.ErrNoRows
+	}
+	if withheld {
+		return AttemptsAsCommitted([]model.MessageDelivery{read})[0], nil
+	}
+	if answerHidden {
+		read.ReplyID = nil
+	}
+	return read, nil
+}
+
 var messageDeliveriesQuery = withheldAttemptsSQL + `
-		select ` + MessageDeliveryColumns + `, message_id in (select id from withheld)
+		select ` + MessageDeliveryColumns + `, message_id in (select id from withheld), ` + hiddenAnswerSQL + `
 		from message_deliveries where message_id = any($1::uuid[]) order by message_id, attempt
 	`
 
-// AttemptsWithheld tells whether the caller gets the attempts of the message id only as they were committed
+func seesEveryRow(ctx context.Context) bool {
+	viewer, read := ViewerFrom(ctx)
+	return read && access.SeesEveryRow(viewer)
+}
+
+// AttemptsWithheld tells whether the caller gets the attempts of one of the messages ids only as they were committed
 // (access.AttemptClause).
-func AttemptsWithheld(ctx context.Context, q Queryer, id string) (bool, error) {
-	credential, err := replyReader(ctx)
+func AttemptsWithheld(ctx context.Context, q Queryer, ids ...string) (bool, error) {
+	if seesEveryRow(ctx) {
+		return false, nil
+	}
+	credential, err := callerCredential(ctx)
 	if err != nil {
 		return false, err
 	}
 	var withheld bool
-	err = q.QueryRow(ctx, withheldAttemptsSQL+`select exists (select 1 from withheld)`, []string{id}, credential).Scan(&withheld)
+	err = q.QueryRow(ctx, withheldAttemptsSQL+`select exists (select 1 from withheld)`, ids, credential).Scan(&withheld)
 	return withheld, err
 }
 
@@ -98,9 +144,9 @@ func AttemptsAsCommitted(deliveries []model.MessageDelivery) []model.MessageDeli
 	}}
 }
 
-// ProjectKeptAttempt is the kept answer of one more attempt. A caller who may not read what became of it (AttemptsWithheld) gets the
-// attempt as it was committed, with no recipient, as their first answer would be now. An agent goes on reading the message that it
-// wrote once the one that it wrote to is hidden, so its repeat reaches the answer that was kept before.
+// ProjectKeptAttempt is the kept answer of one more attempt. A caller who may not read what became of it (AttemptsWithheld) gets
+// what their first answer would be now: the message's first attempt as it was committed, with no recipient. An agent goes on reading
+// the message that it wrote once the one that it wrote to is hidden, so its repeat reaches the answer that was kept before.
 func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) ([]byte, error) {
 	var attempt model.MessageDelivery
 	if err := json.Unmarshal(stored, &attempt); err != nil {
@@ -109,7 +155,11 @@ func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) ([]byte, 
 	if withheld, err := AttemptsWithheld(ctx, q, attempt.MessageID); err != nil || !withheld {
 		return stored, err
 	}
-	committed, err := json.Marshal(AttemptsAsCommitted([]model.MessageDelivery{attempt})[0])
+	first, err := LoadShownMessageDeliveryAttempt(ctx, q, attempt.MessageID, 1)
+	if err != nil {
+		return nil, err
+	}
+	committed, err := json.Marshal(first)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +167,8 @@ func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) ([]byte, 
 }
 
 // LoadMessageDeliveries reads the attempts of each message. A caller who may not read what became of them (access.AttemptClause)
-// gets them as they were committed.
+// gets them as they were committed, and one who may not read the answer to an attempt gets the attempt without the answer's id. At a
+// past time an attempt has its mode and its requester only from the moment when something became of it, so that caller gets neither.
 func (s *Server) LoadMessageDeliveries(ctx context.Context, q Queryer, messageIDs []string) (map[string][]model.MessageDelivery, error) {
 	deliveries := make(map[string][]model.MessageDelivery, len(messageIDs))
 	for _, id := range messageIDs {
@@ -126,7 +177,7 @@ func (s *Server) LoadMessageDeliveries(ctx context.Context, q Queryer, messageID
 	if len(messageIDs) == 0 {
 		return deliveries, nil
 	}
-	credential, err := replyReader(ctx)
+	credential, err := callerCredential(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -137,10 +188,13 @@ func (s *Server) LoadMessageDeliveries(ctx context.Context, q Queryer, messageID
 	defer rows.Close()
 	withheld := map[string]bool{}
 	for rows.Next() {
-		var hidden bool
-		delivery, err := ScanMessageDelivery(rows, &hidden)
+		var hidden, answerHidden bool
+		delivery, err := ScanMessageDelivery(rows, &hidden, &answerHidden)
 		if err != nil {
 			return nil, err
+		}
+		if answerHidden {
+			delivery.ReplyID = nil
 		}
 		deliveries[delivery.MessageID] = append(deliveries[delivery.MessageID], delivery)
 		withheld[delivery.MessageID] = hidden
@@ -152,6 +206,9 @@ func (s *Server) LoadMessageDeliveries(ctx context.Context, q Queryer, messageID
 	for id, hidden := range withheld {
 		if hidden {
 			deliveries[id] = AttemptsAsCommitted(deliveries[id])
+			if _, past := asof.CutFrom(ctx); past {
+				deliveries[id][0].Delivery, deliveries[id][0].RequestedBy = "", nil
+			}
 		}
 	}
 	var failed []FailedAttempt
@@ -162,6 +219,20 @@ func (s *Server) LoadMessageDeliveries(ctx context.Context, q Queryer, messageID
 		return nil, err
 	}
 	return deliveries, nil
+}
+
+// LoadStoredMessageDeliveries reads every attempt of a message as it is stored, for a write that settles them: what its caller may
+// read of an attempt does not decide what the write has to end.
+func LoadStoredMessageDeliveries(ctx context.Context, q Queryer, messageID string) ([]model.MessageDelivery, error) {
+	rows, err := q.Query(ctx, `select `+MessageDeliveryColumns+` from message_deliveries where message_id = $1 order by attempt`, messageID)
+	if err != nil {
+		return nil, err
+	}
+	attempts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.MessageDelivery, error) { return ScanMessageDelivery(row) })
+	if err != nil {
+		return nil, err
+	}
+	return attempts, loadMessageAttemptTimes(ctx, q, appendFailedMessageAttempts(nil, attempts))
 }
 
 func (s *Server) HydrateWrittenMessage(ctx context.Context, q Queryer, message *model.Message) error {
