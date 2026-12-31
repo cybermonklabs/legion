@@ -205,10 +205,12 @@ func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("private executing team", checkStepsWithholdPrivateExecutingTeamConversation)
 }
 
-func TestStepsWithholdPrivateExecutingTeamConversation(t *testing.T) {
-	t.Parallel()
+func checkStepsWithholdPrivateExecutingTeamConversation(t *testing.T) {
+	t.Helper()
 	source := testserver.NewTaskWorkflowRig(t)
 	executor, team, attempt := takeNativeStepFromPrivateTeam(t, source)
 	apitest.SeedSnapshotReader(t, source.Database)
