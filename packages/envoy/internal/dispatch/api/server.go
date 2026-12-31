@@ -499,7 +499,7 @@ type Background struct {
 	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
 	// refuses (NameCredential) records nothing.
 	TimeAuth    func(http.HandlerFunc) http.HandlerFunc
-	AskAtCommit func(ctx context.Context, w http.ResponseWriter, justResolved *http.Request) context.Context
+	AskAtCommit func(ctx context.Context, w http.ResponseWriter, aboutToResolve *http.Request) context.Context
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
