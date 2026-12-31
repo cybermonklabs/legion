@@ -115,9 +115,12 @@ func ReleaseStoppedStart(tree string, role claim.Role, named claim.Token, genera
 // ReleaseRestart is the start of a claim a project release stopped with no task. Only a bare restart of the issue's
 // root architect carries the generation the release stopped (releaseGeneration, zero for none), so it starts that
 // stopped process's claim and no later one.
+// MUT B4
+var mutBindEveryRole = true
+
 func ReleaseRestart(issue, tree string, role claim.Role, named claim.Token, generation, releaseGeneration uint64) SuperviseRequest {
 	start := ReleaseStoppedStart(tree, role, named, generation)
-	if start.BareRootRestart(issue) {
+	if start.BareRootRestart(issue) || mutBindEveryRole { // MUT B4
 		start.ReleaseGeneration = releaseGeneration
 	}
 	return start
