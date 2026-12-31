@@ -725,7 +725,9 @@ func (c *apiClient) shadowComments(ctx context.Context, issue string) ([]shadowC
 	return comments, nil
 }
 
-// shadowNamesMember reports whether body names #number, not the start of a longer number.
+// shadowNamesMember reports whether body names #number as a token of its own: '#' at the start of
+// the text or after whitespace, a backtick, '(' or '[', and after the number the end of the text,
+// whitespace, a backtick or one of . , ; : ! ? ) ]. A digit or a letter after it makes another token.
 func shadowNamesMember(body string, number int) bool {
 	needle := "#" + strconv.Itoa(number)
 	for i := 0; ; {
@@ -733,11 +735,11 @@ func shadowNamesMember(body string, number int) bool {
 		if k < 0 {
 			return false
 		}
-		end := i + k + len(needle)
-		if end == len(body) || body[end] < '0' || body[end] > '9' {
+		at, end := i+k, i+k+len(needle)
+		if (at == 0 || strings.IndexByte(" \t\n\r\f\v`([", body[at-1]) >= 0) && (end == len(body) || strings.IndexByte(" \t\n\r\f\v`.,;:!?)]", body[end]) >= 0) {
 			return true
 		}
-		i += k + 1
+		i = at + 1
 	}
 }
 

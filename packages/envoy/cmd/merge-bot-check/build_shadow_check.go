@@ -152,7 +152,11 @@ func checkShadowPosts(out *result, r *buildShadowRecord, stagings []shadowStagin
 	for _, s := range stagings {
 		for _, m := range s.Members {
 			runs, read := r.Checks[m.Head]
-			if !read || runs == nil {
+			switch {
+			case r.ChecksErrors[m.Head] != "":
+				out.unread("GitHub's %s check runs at #%d's head %s were not read: %s", checknames.MergeBotCheck, m.Number, m.Head, r.ChecksErrors[m.Head])
+				continue
+			case !read || runs == nil:
 				out.unread("GitHub's %s check runs at #%d's head %s were not read", checknames.MergeBotCheck, m.Number, m.Head)
 				continue
 			}
@@ -253,7 +257,19 @@ func checkShadowRuns(out *result, r *buildShadowRecord, stagings []shadowStaging
 			}
 		}
 	}
-	if err == nil {
+	earliest := r.ReadAt
+	for _, s := range stagings {
+		if s.StartedAt.Before(earliest) {
+			earliest = s.StartedAt
+		}
+	}
+	window := fmt.Sprintf("GitHub's Actions runs created from %s to %s were not read", earliest.UTC().Format(time.RFC3339), r.ReadAt.UTC().Format(time.RFC3339))
+	switch {
+	case r.WindowActionsError != "":
+		out.unread("%s: %s", window, r.WindowActionsError)
+	case r.WindowActionsRuns == nil:
+		out.unread("%s", window)
+	case err == nil:
 		checkWindowActions(out, prefix, r.WindowActionsRuns, judged)
 	}
 	if len(caches) > 1 {
@@ -403,8 +419,8 @@ func attempted(parts []buildPartRead) []buildPartRead {
 // shadowBase is what the check reads at a staging's base, as the bot reads it: the failed-targets
 // entries of the one accepted run of main there, by label, and the status its BEPs give each
 // label. With no such run, or two or more, it holds none. known is false when the runs of main at
-// the base, or that one run, were not read, or when the run has no readable part or a part that
-// tested another commit.
+// the base, or that one run, were not read, or when the run has no readable part, a part Job with
+// no read result, or a part that tested another commit.
 type shadowBase struct {
 	commit  string
 	runs    int
@@ -437,7 +453,8 @@ func (r *buildShadowRecord) baseCommitGap(base string) (gap string, read bool) {
 
 // readShadowBase reads a staging's base from the record, saying an unread run once for each commit.
 func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map[string]bool) shadowBase {
-	b := shadowBase{commit: s.BaseSHA, runs: len(acceptedMainRuns(r.MainRuns, s.BaseSHA)), known: true, entries: map[string][]shadowFailedTarget{}, status: map[string]string{}}
+	mains := acceptedMainRuns(r.MainRuns, s.BaseSHA)
+	b := shadowBase{commit: s.BaseSHA, runs: len(mains), known: true, entries: map[string][]shadowFailedTarget{}, status: map[string]string{}}
 	if gap, read := r.baseCommitGap(s.BaseSHA); !read {
 		b.known = false
 		switch {
@@ -478,7 +495,24 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 	if len(run.Parts) == 0 {
 		gap = fmt.Sprintf("main's run at base %s has no readable part, so the base's failure records are unknown", s.BaseSHA)
 	}
+	readParts := map[string]bool{}
 	for _, part := range run.Parts {
+		readParts[part.Job] = true
+	}
+	for _, job := range mains[0].Build.Jobs {
+		if gap != "" || job.Role != "part" || readParts[job.Name] {
+			continue
+		}
+		if job.End != "" && job.End != "complete" {
+			gap = fmt.Sprintf("main's run at base %s: part %s ended %s with no result, so the base's failure records are unknown", s.BaseSHA, job.Name, job.End)
+		} else {
+			gap = fmt.Sprintf("main's run at base %s: part %s has no result, so the base's failure records are unknown", s.BaseSHA, job.Name)
+		}
+	}
+	for _, part := range run.Parts {
+		if gap != "" {
+			break
+		}
 		if part.BEP == nil || part.BEP.Commit != s.BaseSHA {
 			tested := "no commit"
 			if part.BEP != nil {

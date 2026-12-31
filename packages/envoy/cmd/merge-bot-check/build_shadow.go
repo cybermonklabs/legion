@@ -16,9 +16,9 @@ import (
 
 const buildShadowDescription = `Checks the bot's rehearsal on the build service: in stage mode, the group of the largest size (--group) gives the verdict of the train's full run of the same pull requests, and the group with the planted break (--planted) is refused, with the bot naming the failed test.
 Evidence: Dispatch's stagings of the 14 UTC days that end on the day of the read, kept at the --group and --planted staging commits; for each kept staging's base, GitHub's committer date of the base commit, and the runs of main at the base that any staging of those days lists, or any staging that ended on a UTC day from that date's through the read's (the staging that landed the base ends at or after its merge); Dispatch's groups of each staging's start day and the day before, with each group's mode, size, members and left-out pull requests; the merge journal from the day before the earlier start through the day of the read; the cluster's audit log of the Job creates of each push; the group.exit, part.json, bep.json, test.xml and failed-targets.json objects of each accepted run under --objects, and of the one accepted run of main at each base; the base commit's files in the checkout; the bazel query of //... at each staging commit, the --group commit's too, in --query-dir; Dispatch's target reports at each staging commit; GitHub's Actions runs on each push's branch, every Actions run created from the earlier start to the read, and the merge-bot check runs at each member's head; each run-record.json that --train-run names (one for each part of the train's full run), with the artifacts archive its evidence names, whose ordinary/bep.json gives the part's results and whose test.log of each failed test gives its failure records; and the comments of --issue (default INFRA-7964).
-Rules: for both stagings, 1. The build service tested it (tester build), and Dispatch's groups give its group stage mode. 2. No merge journal entry and no merge-bot post names its group; an audit row shows --principal created each Job; each accepted run's parts tested the staging commit on its base, with one shared remote cache across both groups; the first run covers each target of //...; each member has a result for each test target the run owed; no Actions run ran on a test branch. 3. The first run is the first push with an accepted result that names no target and whose reason is not second_run. Its failed tests (a status other than PASSED and FLAKY, or a target Bazel did not build) form the target set, less each test whose failure matches the failure records of the one accepted run of main at the base: the test FAILED in both runs' BEPs, each entry of the test in the base's failed-targets.json files is FAILED with the same records, and the first run's records are not empty and each one among the base's. A failed-targets.json entry whose status differs from its part's BEP is unread, and the BEP's status counts. With no such run of main, or two or more (the bot takes exactly one), every failed test stays in the set. When that one run has no readable part, or a part that tested another commit, the base's failure records are unknown, and so are the target set and the train's new failures. 4. A failed first run with a target set gets a second run: a push, whatever its reason, that names targets (named) of the first run (named_of). Every such push names each target once, and the same targets of the same push; the targets are exactly the target set; exactly one such push has an accepted result (the bot runs the failed tests once more), and it tested exactly them, each with a result. A second run with an empty target set is a fault, and so is a push with reason second_run that names no target after a first run that left an empty set; after a first run that left a target set, or an unread one, such a push is unread. 5. The bot's verdict is the staging's: passed or lands is passed, leaves or splits is failed. A staging that has not ended, or that ended with another verdict, has no verdict to compare and is unread; one that ended with no accepted result is a fault.
+Rules: for both stagings, 1. The build service tested it (tester build), and Dispatch's groups give its group stage mode. 2. No merge journal entry and no merge-bot post names its group; an audit row shows --principal created each Job; each accepted run's parts tested the staging commit on its base, with one shared remote cache across both groups; the first run covers each target of //...; each member has a result for each test target the run owed; no Actions run ran on a test branch. 3. The first run is the first push with an accepted result that names no target and whose reason is not second_run. Its failed tests (a status other than PASSED and FLAKY, or a target Bazel did not build) form the target set, less each test whose failure matches the failure records of the one accepted run of main at the base: the test FAILED in both runs' BEPs, each entry of the test in the base's failed-targets.json files is FAILED with the same records, and the first run's records are not empty and each one among the base's. A failed-targets.json entry whose status differs from its part's BEP is unread, and the BEP's status counts. With no such run of main, or two or more (the bot takes exactly one), every failed test stays in the set. When that one run has no readable part, a part Job with no read result, or a part that tested another commit, the base's failure records are unknown, and so are the target set and the train's new failures. 4. A failed first run with a target set gets a second run: a push, whatever its reason, that names targets (named) of the first run (named_of). Every such push names each target once, and the same targets of the same push; the targets are exactly the target set; exactly one such push has an accepted result (the bot runs the failed tests once more), and it tested exactly them, each with a result. A second run with an empty target set is a fault, and so is a push with reason second_run that names no target after a first run that left an empty set; after a first run that left a target set, or an unread one, such a push is unread. 5. The bot's verdict is the staging's: passed or lands is passed, leaves or splits is failed. A staging that has not ended, or that ended with another verdict, has no verdict to compare and is unread; one that ended with no accepted result is a fault.
 For --group: 6. It holds as many members as its group's size, or fewer when every ready pull request is in it: no left-out pull request beyond its size and no member of the group outside the staging. 7. Each part of the train's full run tested the --group staging commit and names only tests of //... at it (the runner takes exact test labels), each part's BEP gives a result for each test it names and for no other label, and together the parts give each test of //... a result, each in one part. A part's exit 0 is passed and 1 or 3 failed, and must agree with its BEP; any other exit, or a BEP that is not whole, is no result. A test with status FAILED has the failure records of the test.log of each of its results whose status is FAILED, of any shard, run or attempt (an earlier attempt's log under test_attempts/ too), as its BEP's testActionOutput names them, joined: the logs the bot's failed-targets.json takes. A result of another status adds no record, and a FAILED result with no log in the archive is unread. The train's new failures are its failed tests less those that match the base's failure records; the train's verdict is passed when there are none. The bot's verdict equals the train's, and the tests left failed after the second run equal the train's new failures.
-For --planted: 8. The bot failed the group, with exactly one member that left for its own failure, a member of the staging at its head, and that member's failed test as a full label, a test that failed in the second run. 9. A comment on --issue (its issue key), written before the planted group started, not deleted and not edited at or after the start, names that member as #N and that test as a whole label. A Bazel target name can hold most punctuation, so a label starts only at the start of the text, after whitespace or after a backtick, and ends only at the end of the text, whitespace or a backtick; one full stop just before whitespace or the end is the sentence's own.
+For --planted: 8. The bot failed the group, with exactly one member that left for its own failure, a member of the staging at its head, and that member's failed test as a full label, a test that failed in the second run. 9. A comment on --issue (its issue key), written before the planted group started, not deleted and not edited at or after the start, names that member as #N and that test as a whole label. #N starts at the start of the text, after whitespace, a backtick, '(' or '[', and ends at the end of the text, whitespace, a backtick or one of . , ; : ! ? ) ]; a digit or a letter after it makes another token. A Bazel target name can hold most punctuation, so a label starts only at the start of the text, after whitespace or after a backtick, and ends only at the end of the text, whitespace or a backtick; one full stop just before whitespace or the end is the sentence's own.
 FAIL is a fault in any rule. UNKNOWN is a staging commit that is not listed exactly once in the 14 UTC days, or evidence a rule needs that was not read.`
 
 var dispatchIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
@@ -263,13 +263,17 @@ type buildShadowRecord struct {
 	BaseCommits []shadowBaseCommitRead `json:"base_commits"`
 	// MainRuns are the runs of main at a kept staging's base that a staging of StagingDays lists,
 	// or a staging that ended on a day of the base's BaseCommits read.
-	MainRuns          []shadowMainRun             `json:"main_runs"`
-	Groups            []shadowGroup               `json:"groups"`
-	Journal           []dispatchJournalEntry      `json:"journal"`
-	Checks            map[string][]shadowCheckRun `json:"merge_bot_checks"`
-	Pushes            []shadowPushRead            `json:"pushes"`
-	BaseRuns          []shadowBaseRead            `json:"base_runs"`
-	WindowActionsRuns []shadowWindowRun           `json:"window_actions_runs"`
+	MainRuns []shadowMainRun             `json:"main_runs"`
+	Groups   []shadowGroup               `json:"groups"`
+	Journal  []dispatchJournalEntry      `json:"journal"`
+	Checks   map[string][]shadowCheckRun `json:"merge_bot_checks"`
+	// ChecksErrors names, by member head, why GitHub's merge-bot check runs there were not read.
+	ChecksErrors      map[string]string `json:"merge_bot_checks_errors,omitempty"`
+	Pushes            []shadowPushRead  `json:"pushes"`
+	BaseRuns          []shadowBaseRead  `json:"base_runs"`
+	WindowActionsRuns []shadowWindowRun `json:"window_actions_runs"`
+	// WindowActionsError names why the Actions runs from the earlier start to the read were not read.
+	WindowActionsError string `json:"window_actions_error,omitempty"`
 	// GroupQuery is the list of //... at the --group commit from --query-dir; nil where it has none.
 	GroupQuery    []queryTarget     `json:"group_query"`
 	Train         []shadowTrainPart `json:"train"`
@@ -324,16 +328,21 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 	if r.Journal, err = c.shadowJournal(ctx, r.Repo, utcDay(earliest).AddDate(0, 0, -1), utcDay(r.ReadAt)); err != nil {
 		return err
 	}
-	r.Checks, r.Pushes = map[string][]shadowCheckRun{}, []shadowPushRead{}
+	r.Checks, r.ChecksErrors, r.Pushes = map[string][]shadowCheckRun{}, map[string]string{}, []shadowPushRead{}
 	reports := map[string][]targetReportBatch{}
 	for _, s := range stagings {
 		for _, m := range s.Members {
 			if _, read := r.Checks[m.Head]; read {
 				continue
 			}
-			if r.Checks[m.Head], err = c.mergeBotRuns(ctx, r.Repo, m.Head); err != nil {
-				return err
+			// A GitHub read that fails is recorded with its error, and the other rules still run.
+			runs, err := c.mergeBotRuns(ctx, r.Repo, m.Head)
+			if err != nil {
+				r.ChecksErrors[m.Head], runs = err.Error(), nil
+			} else if runs == nil {
+				runs = []shadowCheckRun{}
 			}
+			r.Checks[m.Head] = runs
 		}
 		for _, p := range s.Pushes {
 			if p.Build == nil {
@@ -349,7 +358,9 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 	}
 	r.BaseRuns = readShadowBases(ctx, cmd, o, r, stagings)
 	if r.WindowActionsRuns, err = c.windowActionsRuns(ctx, r.Repo, earliest, r.ReadAt); err != nil {
-		return err
+		r.WindowActionsError, r.WindowActionsRuns = err.Error(), nil
+	} else if r.WindowActionsRuns == nil {
+		r.WindowActionsRuns = []shadowWindowRun{}
 	}
 	if r.GroupQuery, _, err = readShadowQuery(o.queryDir, r.Group); err != nil {
 		return err
