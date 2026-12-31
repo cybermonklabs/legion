@@ -2,6 +2,7 @@
 # Scratch runner for the joined core: the typecheck, the orders of the gap rule, and the scripts and planted faults of
 # the shared part. Never merged. Each row names the colour that it has to have, and each step counts the wrong rows.
 # Steps: types moves orders oldlog shared own rowtime named recovered lossvalue. Without a step it runs "types".
+# "trace:START:STEP:SEED:STEPS[:PROPERTY,...[:MODULE]]" is a step too: it prints one counterexample whole.
 set -uo pipefail
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/quint.XXXXXX")
 get() { curl -fsSL --retry 3 --max-time 180 -o "$2" "$1" && echo "$3  $2" | sha256sum -c - || exit 70; }
@@ -106,6 +107,16 @@ moves_rows() { local f green red
   want none.single-own.two wayAMovesRuns all $(runs "$m" wayAMovesRuns 'CaseTest$') bucketShortGapCounterexample || return 1
   want none.single-own.two wayAMovesRuns no bucketGapUntoldTest rowLacksNoteTest rowLacksNoteAfterLossTest takeoverByNewestListTest placeBeforeListRowTest moveNoteFromOldLogTest || return 1
   while read -r f green red; do want "$f.single-own.two" wayAMovesRuns "$green" ${green//,/ } ${red//,/ } || return 1; done <<< "$MOVEFAULTS"; }
+# A search that broke nothing says something only of the samples that it looked at. "samples" is their number in the
+# tool's own words, and a row with fewer than FULL, or without that number, is not judged as right.
+export FULL=20000
+samples() { local n; n=$(grep -oE 'trace\(s\) out of [0-9]+' "$1" | grep -oE '[0-9]+$' | tail -1); echo "${n:-none}"; }
+# count WITNESS FILE: the samples in which the witness was seen.
+count() { grep -oE "$1 was [a-z]+ in [0-9]+" "$2" | grep -oE '[0-9]+$' | tail -1; }
+export -f samples count
+# full FILE: names each row without a break that has too few samples.
+full() { awk -v full="$FULL" '/^SEARCH / && / exit=0 / {n = "none"; for (i = 1; i <= NF; i++) if ($i ~ /^samples=/) n = substr($i, 9)
+    if (n !~ /^[0-9]+$/ || n + 0 < full) {print "NOT JUDGED", $0; bad = 1}} END {exit bad + 0}' "$1"; }
 # FAULT:MODULE:INIT:STEPS:PROPERTIES:SEED: one random search. "early" counts the samples that made a copy of mail from
 # before its topic's follow. Where that is 0, the row says nothing about "NoEarlyFollowMail". Each search has one
 # thread: the tool takes one for each processor of the host, and "P" searches run at a time. A property counts as broken
@@ -116,7 +127,7 @@ moves_one() { local f mod st n inv s out e bad="" w; IFS=: read -r f mod st n in
   timeout -k 10 "$LIMIT" "$q" run "$work/v/$f.single-own.two/way_a.qnt" --main "$mod" --init "$st" --step step --invariants $inv --witnesses earlyMailSeen --max-steps "$n" --max-samples "${SAMPLES:-20000}" --seed "$s" --n-threads 1 --verbosity 2 > "$out" 2>&1; e=$?
   if [ $e = 1 ] && grep -qF '[violation]' "$out"; then
     bad=$(grep -F '❌' "$out" | grep -oE "${MOVED// /|}" | sort -u | tr '\n' ','); [ -n "$bad" ] || [[ $inv == *' '* ]] || bad=$inv; fi
-  w=$(grep -oE 'earlyMailSeen was observed in [0-9]+' "$out" | grep -oE '[0-9]+$' | tail -1)
+  w=$(count earlyMailSeen "$out"); n+=" samples=$(samples "$out")"
   echo "SEARCH $f $mod $st steps=$n seed=$s exit=$e broken=[${bad%,}] early=${w:-none}"
   [ $e -le 1 ] && { [ $e = 0 ] || [ -n "$bad" ]; } || tail -4 "$out" | cut -c1-300; }
 export -f moves_one
@@ -135,6 +146,7 @@ moves_search() { local s x o="$work/moves.search" bad=0; for s in 0x91 0x5e1707 
     grep -qE "^SEARCH none wayAMovesNearSim $x .* early=[1-9]" "$o" || { echo "WRONG no search from $x reached such a copy"; bad=1; }
     grep -qE "^SEARCH bucket-loss-excuses-none wayAMovesNearSim $x .*NoEarlyFollowMail" "$o" || { echo "WRONG the control from $x broke nothing"; bad=1; }; done
   grep -qE '^SEARCH bucket-gap-untold .*BucketGapFirst' "$o" || { echo "WRONG the control of the gap broke nothing"; bad=1; }
+  full "$o" || bad=1
   return $bad; }
 moves() { local f bad=0; moves_rows > "$work/moves.want" || return 1
   for f in $(cut -f1 "$work/moves.want" | sort -u); do copy "${f%%.*}" off false single-own two "$f" || return 1; done
@@ -177,7 +189,9 @@ HARMLESS=rsLateOldLogCopyNoStopOrder,rsLateAgedCopyNoStopOrder,rsLimitNoLossNoSt
 RECOVERED=rsLimitOldCopySignedOrder,rsLimitNextOwnerSignedOrder,rsLimitRunningSignedOrder,rsLimitAfterPlaceSignedOrder,rsLimitFromPlaceSignedOrder,rsLimitBelowPlaceSignedOrder,rsLimitStartLostSignedOrder,rsLimitLedRunningSignedOrder,rsLimitLedNewOwnerSignedOrder
 # The slice's place is lost too: each mailbox's newest entry is compared, and an older copy is a limit.
 PLACELESS=rsPlaceLossNamedSignedOrder,rsPlaceLossOlderCopyLimitOrder
-NEW=$LED,$LATE,$HARMLESS,$RECOVERED,$PLACELESS,rsNamedLossSignedOrder,rsLostAtPlaceTakeoverOrder
+# The log loses its end twice: delivery stands while the sign stands, and the operator's recovery tells the rest.
+SECOND=rsSecondLossSignStandsOrder,rsSecondLossRecoveredToldOrder
+NEW=$LED,$LATE,$HARMLESS,$RECOVERED,$PLACELESS,$SECOND,rsNamedLossSignedOrder,rsLostAtPlaceTakeoverOrder
 NEARFORM=$NEARFORM,$LIMIT_FORM,$LOOKED,$NAMED,$BOTH_LOST,$NEW,$GAPS,rsLostCopyUnderRowSignedOrder,rsLostCopyTakenOverNeedlessOrder,rsLostUnderRowSignedOrder,rsCopyWithoutRowSignedOrder,rsUnreadCopySignedOrder,rsPlacePastCopySignedOrder,rsMailboxPlaceKeptOrder
 FORM=$SW,$SIGNED,$TOLD,$BOUND,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereOnceGapOrder
 # swap LIST NAME... : each name is the start of a run; its colour goes from "Signed" to "Unseen", or back with "+NAME".
@@ -245,6 +259,9 @@ order_rows() { local f s g n l few="rsTakeoverNoLostCopyUnseenSwitch ${SIGNED//,
   f=$(swap "$NEARFORM" rsLimitOldCopy rsLimitNextOwner rsLimitRunning rsLimitAfterPlace rsLimitBelowPlace rsLimitLedRunning rsLimitLedNewOwner) || return 1; want place-above-limit-skipped wayALossNearOrders "$f" $n || return 1
   f=$(swap "$NEARFORM" rsLimitOldCopy rsLimitNextOwner) || return 1; want limit-only-at-first-place wayALossNearOrders "$f" $n || return 1
   f=$(swap "$NEARFORM" rsLimitRunning) || return 1; want limit-not-read wayALossNearOrders "$f" $n || return 1
+  # The excuse for a number that the log lost, by the last loss alone, and a recovery that goes by the last loss alone.
+  want second-loss-not-counted wayALossNearOrders "${NEARFORM/rsSecondLossSignStandsOrder,/}" $n || return 1
+  want through-from-last-loss wayALossNearOrders "${NEARFORM/rsSecondLossRecoveredToldOrder/rsSecondLossRecoveredUnseenOrder}" $n || return 1
   # A look before the first place that still counts once the lead has changed. Only the orders after a recovery have one.
   f=$(swap "$RECOVERED" rsLimitLedRunning rsLimitLedNewOwner) || return 1
   want first-place-keeps-comparison wayALossNearOrders "$f,rsLimitNoLossNoStopOrder,rsLimitAgedNoStopOrder" $(runs "$near" wayALossNearOrders '^rsLimit[A-Za-z]*Order$') || return 1
@@ -376,27 +393,31 @@ rowtime() { local c; c=$(runs "$m" wayAReadService '^rs.*CaseTest$')
 # from four scripted starts. FAULT:START:PROPERTIES:SEED. "signed" counts the samples in which a takeover raised the sign.
 # A property counts as broken as in "moves_one". The search after a recovery has its own step, properties and number of
 # steps, and its "signed" counts the samples in which a sign stands after a loss at or below the limit. From
-# "startUsedAgain" it counts those with a number given again before the draw. In the search near a loss value it counts
-# the samples that went past the order of their start.
+# "startUsedAgain" it counts those in which the slice has passed the number that was given again. There "second" counts
+# the samples in which the log has lost its end twice. In the search near a loss value "signed" counts the samples that
+# went past the order of their start. Each count begins after the script, so it is the work of the random steps.
 NAMEDLOSS="NamedLossSigned NamedLossNotPassed SignOnlyAfterLoss"
 RECOVEREDLOSS="AtLeastOnce RestoredLossNotPassed StoredReadLossTold $NAMEDLOSS"
 VALUELOSS="AtLeastOnce LostAboveThrough OldSignEnds StoredReadLossTold SignOnlyAfterLoss"
-BUCKETLOSS="AtLeastOnce GapOnce NoGapWithoutLogLoss NoNeedlessValue SignOnlyAfterLoss"
-TABLELOSS="AtLeastOnce LostKeyTold NoNeedlessValue RestoredLossNotPassed SignOnlyAfterLoss"
+BUCKETLOSS="AtLeastOnce StoredReadLossTold NoGapWithoutLogLoss NoNeedlessValue SignOnlyAfterLoss"
+AFTERLOSS="AtLeastOnce StoredReadLossTold NoNeedlessValue RestoredLossNotPassed SignOnlyAfterLoss"
+TABLELOSS="AtLeastOnceFromEnd LostKeyTold LostKeyNew StoredReadLossTold NoNeedlessValue RestoredLossNotPassed SignOnlyAfterLoss"
 LISTLOSS="NoListRecoveryTold RSGapStart RSRecoveryStart SignOnlyAfterLoss"
-export NAMEDLOSS RECOVEREDLOSS VALUELOSS BUCKETLOSS TABLELOSS LISTLOSS
-named_one() { local f st inv s out e bad="" w all=$NAMEDLOSS mod=wayALossNearNamed go=stepNamed seen=takeoverSignSeen len=60; IFS=: read -r f st inv s <<< "$1"
-  case $st in startRecovers|startBelowLimit) all=$RECOVEREDLOSS go=stepRecovered seen=limitSignSeen len=80 ;;
-    startUsedAgain) all=$RECOVEREDLOSS go=stepRecovered seen=usedAgainSeen len=80 ;;
+export NAMEDLOSS RECOVEREDLOSS VALUELOSS BUCKETLOSS AFTERLOSS TABLELOSS LISTLOSS
+named_one() { local f st inv s out e bad="" w more="" two=- all=$NAMEDLOSS mod=wayALossNearNamed go=stepNamed seen=takeoverSignSeen len=60; IFS=: read -r f st inv s <<< "$1"
+  case $st in startRecovers|startBelowLimit) all=$RECOVEREDLOSS go=stepRecovered seen=limitSignSeen more=secondLossSeen len=80 ;;
+    startUsedAgain) all=$RECOVEREDLOSS go=stepRecovered seen=usedAgainSeen more=secondLossSeen len=80 ;;
     startValue*) mod=wayALossNearValue go=stepValue seen=valueSeen len=80
-      case $st in startValueBucket) all=$BUCKETLOSS ;; startValueTable) all=$TABLELOSS ;; startValueNoList) all=$LISTLOSS ;; *) all=$VALUELOSS ;; esac ;; esac
+      # After these two scripts the owner has some twenty steps to go before a kept value shows as a silent loss.
+      case $st in startValueAfter|startValueTable) len=100 ;; esac
+      case $st in startValueBucket) all=$BUCKETLOSS ;; startValueAfter) all=$AFTERLOSS ;; startValueTable) all=$TABLELOSS ;; startValueNoList) all=$LISTLOSS ;; *) all=$VALUELOSS ;; esac ;; esac
   [ "$inv" = all ] && inv=$all
   out="$work/out/named.$f.$st.$s"; local t=$SECONDS
-  timeout -k 10 "$LIMIT" "$q" run "$work/v/$f/way_a_loss_near.qnt" --main $mod --init "$st" --step $go --invariants $inv --witnesses $seen --max-steps $len --max-samples "${SAMPLES:-20000}" --seed "$s" --n-threads 1 --verbosity 2 > "$out" 2>&1; e=$?
+  timeout -k 10 "$LIMIT" "$q" run "$work/v/$f/way_a_loss_near.qnt" --main $mod --init "$st" --step $go --invariants $inv --witnesses $seen $more --max-steps $len --max-samples "${SAMPLES:-20000}" --seed "$s" --n-threads 1 --verbosity 2 > "$out" 2>&1; e=$?
   if [ $e = 1 ] && grep -qF '[violation]' "$out"; then
     bad=$(grep -F '❌' "$out" | grep -oE "${all// /|}" | sort -u | tr '\n' ','); [ -n "$bad" ] || [[ $inv == *' '* ]] || bad=$inv; fi
-  w=$(grep -oE "$seen was observed in [0-9]+" "$out" | grep -oE '[0-9]+$' | tail -1)
-  echo "SEARCH $f $st seed=$s exit=$e broken=[${bad%,}] signed=${w:-none} seconds=$((SECONDS-t))"
+  w=$(count $seen "$out"); [ -z "$more" ] || { two=$(count $more "$out"); two=${two:-none}; }
+  echo "SEARCH $f $st seed=$s exit=$e broken=[${bad%,}] signed=${w:-none} second=$two samples=$(samples "$out") seconds=$((SECONDS-t))"
   if [ -n "$bad" ] && [ "$f" = none ]; then tail -"${TRACE:-400}" "$out" | cut -c1-600
   elif [ $e -gt 1 ] || { [ $e = 1 ] && [ -z "$bad" ]; }; then tail -4 "$out" | cut -c1-300; fi; }
 export -f named_one
@@ -414,7 +435,7 @@ limit-not-read startBelowLimit RestoredLossNotPassed
 draw-from-standing-entry startUsedAgain StoredReadLossTold'
 # searches NAME FAULTS: three seeds of the form from each start, and three of each control.
 searches() { local s f st inv want o="$work/$1.search" rows="$work/out/$1.row" bad=0
-  for f in none $(cut -d' ' -f1 <<< "$2"); do copy $f gap-copy true single-own two $f || return 1; done
+  for f in none $(cut -d' ' -f1 <<< "$2" | sort -u); do copy $f gap-copy true single-own two $f || return 1; done
   for s in 0x91 0x5e1707 0xc0ffee; do { cut -d' ' -f2 <<< "$2" | sort -u | sed 's/.*/none:&:all/'; tr ' ' : <<< "$2"; } | sed "s/\$/:$s/"; done > "$work/$1.items"
   want=$(wc -l < "$work/$1.items"); export rows
   xargs -d '\n' -P "${P:-6}" -I{} bash -c 'named_one "$1" > "$rows.$(tr -c "A-Za-z0-9\n" - <<< "$1")" 2>&1' _ {} < "$work/$1.items"
@@ -424,42 +445,51 @@ searches() { local s f st inv want o="$work/$1.search" rows="$work/out/$1.row" b
   grep '^SEARCH ' "$o" | grep -vE ' exit=0 broken=\[\] | exit=1 broken=\[[A-Za-z,]+\] ' && { echo "WRONG a search gave no result of its own"; bad=1; }
   while read -r f st inv; do
     grep -qE "^SEARCH none $st .* signed=[1-9]" "$o" || { echo "WRONG no search from $st reached the sign"; bad=1; }
-    grep -qE "^SEARCH $f $st .*$inv" "$o" || { echo "WRONG $f broke nothing from $st"; bad=1; }; done <<< "$2"
+    grep -qE "^SEARCH $f $st .*broken=\[([A-Za-z]+,)*$inv[],]" "$o" || { echo "WRONG $f did not break $inv from $st"; bad=1; }; done <<< "$2"
+  grep -E '^SEARCH none .* second=(0|none) ' "$o" && { echo "WRONG a search of the form saw no second loss"; bad=1; }
+  full "$o" || bad=1
   echo "searches=$want"; return $bad; }
 named() { searches named "$NAMEDFAULTS"; }
 recovered() { searches recovered "$RECOVEREDFAULTS"; }
 
-# ---- The orders of a loss value: the scripts with their planted faults, and a search from five starts.
-VALUEFORM=valueBeforeToldOrder,valueBeforeZeroToldOrder,valueSignedGoesOnOrder,valueUsedAgainToldOrder
+# ---- The orders of a loss value: the scripts with their planted faults, and a search from six starts.
+VALUEFORM=valueBeforeToldOrder,valueBeforeZeroToldOrder,valueSignedGoesOnOrder,valueSignedHourToldOrder,valueUsedAgainToldOrder
 # Fan-out's bucket has gone back, without a loss in the log and with one. The last but one shows a known limit.
-VALUEFORM=$VALUEFORM,valueCarriedNoGapOrder,valueCarriedMovedNoGapOrder,valuePlaceOnlyNoGapOrder,valueEndedKeepsOrder,valueNoCopyNewValueOrder,valueReusedGapOrder,valueNumberNoStopOrder,valueOwedToldOrder,valueOwedEmptyToldOrder,valueKeyStaysOrder,valueAbovePlaceCounterexample,valueAtPlaceToldOrder
+VALUEFORM=$VALUEFORM,valueCarriedNoGapOrder,valueCarriedMovedNoGapOrder,valueTimeNoGapOrder,valuePlaceOnlyNoGapOrder,valueEndedKeepsOrder,valueUnplacedKeepsOrder,valueNoCopyNewValueOrder,valueReusedGapOrder,valueNumberNoStopOrder
+VALUEFORM=$VALUEFORM,valueOwedToldOrder,valueOwedEmptyToldOrder,valueOwedStartToldOrder,valueKeyStaysOrder,valueLaterLossSignedOrder,valueReturnedSignedOrder,valueAbovePlaceCounterexample,valueAtPlaceToldOrder
 # The recovery takes each list of a session, or the newest one alone.
 NOLISTS=valueNoListsToldOrder,valueNoListsLateToldOrder,valueNoListsYoungToldOrder,valueOneListToldOrder
-VALUEFORM=$VALUEFORM,$NOLISTS,valueRenewedOpenOrder,valueKeptClosedOrder
-# FAULT GREEN RED: the runs that the fault turns, and those of the same order that keep their colour.
-VALUEROWS="through-from-store-last valueBeforeUnseenOrder,valueSignedUnseenOrder valueBeforeToldOrder,valueBeforeZeroToldOrder,valueSignedGoesOnOrder
+VALUEFORM=$VALUEFORM,$NOLISTS,valueRenewedOpenOrder,valueKeptClosedOrder,valueOlderMissedOpenOrder,valueRenewedTwiceClosedOrder
+# FAULT GREEN RED: the runs that the fault turns, and those of the same order that keep their colour. The fault
+# "key-without-comparison" ends in a needless stop, and each other fault of the key in silence or a needless word.
+VALUEROWS="through-from-store-last valueBeforeUnseenOrder,valueSignedUnseenOrder,valueSignedHourUnseenOrder valueBeforeToldOrder,valueBeforeZeroToldOrder,valueSignedGoesOnOrder,valueSignedHourToldOrder
 old-sign-counts valueSignedStaysOrder,valueBeforeToldOrder valueSignedGoesOnOrder
 draw-from-standing-entry valueUsedAgainUntoldOrder valueUsedAgainToldOrder
-earlier-copy-settles-nothing valueCarriedNeedlessGapOrder valueCarriedNoGapOrder,valueCarriedMovedNoGapOrder
+served-copy-settles-nothing valueCarriedNeedlessGapOrder,valueTimeNoGapOrder valueCarriedNoGapOrder,valueCarriedMovedNoGapOrder
+earlier-time-settles-nothing valueTimeNeedlessGapOrder,valueCarriedNoGapOrder,valueCarriedMovedNoGapOrder valueTimeNoGapOrder
 key-draws-always valueCarriedNeedlessValueOrder valueCarriedNoGapOrder
-ended-draws-value valueEndedDrawsOrder valueEndedKeepsOrder
+ended-draws-value valueEndedDrawsOrder,valueUnplacedDrawsOrder valueEndedKeepsOrder,valueUnplacedKeepsOrder
 earlier-copy-by-number valueReusedUnseenOrder valueReusedGapOrder
 earlier-number-is-sign valueNumberStopOrder valueNumberNoStopOrder
-key-without-comparison valueOwedUnseenOrder,valueOwedEmptyUnseenOrder valueOwedToldOrder,valueOwedEmptyToldOrder,valueAtPlaceToldOrder
-copy-value-though-gone valueOwedEmptyUnseenOrder,valueOwedToldOrder valueOwedEmptyToldOrder
+key-without-comparison valueOwedSignedOrder,valueOwedEmptySignedOrder valueOwedToldOrder,valueOwedEmptyToldOrder
+copy-value-though-gone valueOwedUnseenOrder,valueOwedEmptyUnseenOrder valueOwedToldOrder,valueOwedEmptyToldOrder
+young-place-ended valueOwedStartKeptOrder valueOwedStartToldOrder
 copy-value-wins valueCopyWinsOrder valueKeyStaysOrder
+place-without-look valueLaterLossUnseenOrder,valueReturnedUnseenOrder valueLaterLossSignedOrder,valueReturnedSignedOrder
 no-list-no-loss-gap valueNoListsSilentOrder,valueOneListSilentOrder $NOLISTS
-open-start-missing valueRenewedClosedOrder,valueKeptClosedOrder valueRenewedOpenOrder
-open-start-by-first-writing valueRenewedClosedOrder,valueKeptClosedOrder valueRenewedOpenOrder
-open-start-always valueKeptOpenOrder,valueRenewedOpenOrder valueKeptClosedOrder"
+open-start-missing valueRenewedClosedOrder,valueKeptClosedOrder,valueRenewedTwiceClosedOrder,valueOlderMissedLateOrder valueRenewedOpenOrder,valueOlderMissedOpenOrder
+open-start-by-first-writing valueRenewedClosedOrder,valueKeptClosedOrder,valueRenewedTwiceClosedOrder,valueOlderMissedLateOrder valueRenewedOpenOrder,valueOlderMissedOpenOrder
+open-start-always valueKeptOpenOrder,valueRenewedOpenOrder,valueOlderMissedOpenOrder valueKeptClosedOrder,valueRenewedTwiceClosedOrder"
 # FAULT START PROPERTY, as in "named".
 VALUEFAULTS='through-from-store-last startValueBefore LostAboveThrough
 through-from-store-last startValueSigned LostAboveThrough
 old-sign-counts startValueSigned OldSignEnds
-earlier-copy-settles-nothing startValueBucket GapOnce
+served-copy-settles-nothing startValueBucket NoGapWithoutLogLoss
+look-without-later-copies startValueBucket StoredReadLossTold
 key-draws-always startValueBucket NoNeedlessValue
-key-without-comparison startValueTable LostKeyTold
-copy-value-though-gone startValueTable LostKeyTold
+look-without-later-copies startValueAfter StoredReadLossTold
+key-without-comparison startValueTable LostKeyNew
+copy-value-though-gone startValueTable StoredReadLossTold
 no-list-no-loss-gap startValueNoList NoListRecoveryTold'
 value_rows() { local f green red mod=wayALossNearValueOrders
   want none $mod "$VALUEFORM" $(runs "$near" $mod '(Order|Counterexample)$') || return 1
@@ -468,10 +498,23 @@ lossvalue() { local f bad=0; value_rows > "$work/lossvalue.want" || return 1
   for f in $(cut -f1 "$work/lossvalue.want" | sort -u); do copy $f gap-copy true single-own two $f || return 1; done
   judge lossvalue strict || bad=1; searches lossvalue "$VALUEFAULTS" || bad=1; return $bad; }
 
+# ---- trace:START:STEP:SEED:STEPS[:PROPERTY,...[:MODULE]]: one counterexample whole, each state of it, for a seed that a
+# search named. It reads the two files that the other steps read, on the form, so another version of the model goes there
+# first. It ends well only if the property broke. Nothing cuts what it prints.
+trace() { local st go s n inv mod rest out="$work/trace.log" e t=$SECONDS; IFS=: read -r _ st go s n inv mod rest <<< "$1"
+  inv=${inv:-AtLeastOnce}; [ -n "$mod" ] || { mod=wayALossNearNamed; [[ $st == startValue* ]] && mod=wayALossNearValue; }
+  [[ $st =~ ^[A-Za-z]+$ && $go =~ ^[A-Za-z]+$ && $s =~ ^(0x[0-9a-fA-F]+|[0-9]+)$ && $n =~ ^[1-9][0-9]*$ && $inv =~ ^[A-Za-z]+(,[A-Za-z]+)*$ && $mod =~ ^[A-Za-z]+$ && -z $rest ]] ||
+    { echo "usage: trace:START:STEP:SEED:STEPS[:PROPERTY,...[:MODULE]], and not $1"; return 2; }
+  echo "=== $1"; copy none gap-copy true single-own two trace || return 1
+  timeout -k 10 "$LIMIT" "$q" run "$work/v/trace/way_a_loss_near.qnt" --main "$mod" --init "$st" --step "$go" --invariants ${inv//,/ } --max-steps "$n" --max-samples 1 --seed "$s" --n-threads 1 --backend=rust --verbosity 3 > "$out" 2>&1; e=$?
+  cat "$out"; echo "=== trace $st seed=$s steps=$n module=$mod exit=$e seconds=$((SECONDS-t)) lines=$(wc -l < "$out")"
+  [ $e = 1 ] && grep -qF '[violation]' "$out" && return 0; echo "WRONG this seed broke none of $inv"; return 1; }
+
 [ $# -gt 0 ] || set -- types
 for x in "$@"; do
-  case $x in types|moves|orders|oldlog|shared|own|rowtime|named|recovered|lossvalue) ;; *) echo "no step $x"; exit 2 ;; esac
+  case $x in types|moves|orders|oldlog|shared|own|rowtime|named|recovered|lossvalue|trace:*) ;; *) echo "no step $x"; exit 2 ;; esac
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $x exit=not-started seconds=0"; rc=1; continue; }
+  [[ $x == trace:* ]] && { trace "$x" || { [ $? = 2 ] && exit 2; rc=1; }; continue; }
   step "$x" "$x" || { rc=1; [ "$x" = types ] && break; }
 done
 exit $rc
