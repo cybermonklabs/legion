@@ -5,6 +5,7 @@ package going_test
 import (
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -87,23 +88,23 @@ func TestACreateOfAPlanThatAnInstallOvertakesIsCheckedAgainAsOneOfThePlansIssues
 	add := agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
 		"project": apitest.CommandWitnessProject, "parent": parent, "title": title,
 	})}
-	path, client := w.Propose(t, "Create a beacon test for each pier", add, add)
-	plan := w.ReadPlan(t, path)
-	apitest.RequireCommandStatus(t, "approve both creates",
-		w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
-	checks := 0
+	var checks atomic.Int32
 	w.Server.NearCopyGateRun = func() {
-		if checks++; checks == 2 {
+		if checks.Add(1) == 2 {
 			if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, 1, "note")); err != nil {
 				t.Errorf("install a schema after the second create's duplicate check: %v", err)
 			}
 		}
 	}
+	path, client := w.Propose(t, "Create a beacon test for each pier", add, add)
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve both creates",
+		w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
 
 	apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
 
-	if checks != 3 {
-		t.Errorf("the two creates ran %d duplicate checks, want one for the first and two for the second", checks)
+	if ran := checks.Load(); ran != 3 {
+		t.Errorf("the two creates ran %d duplicate checks, want one for the first and two for the second", ran)
 	}
 	landings, err := goingplan.Landings(t.Context(), w.Db.Pool, plan.Run)
 	if err != nil || len(landings) != 2 || landings[0].Effect == nil || landings[1].Effect == nil {
