@@ -22,7 +22,7 @@ export function dispatch_comment() {
       "When the result lists an audience, Dispatch calculates it at reply time and recalculates it on replay. " +
       "This list is not a delivery receipt. Unknown or missing does not mean nobody. " +
       "Use --issue for an issue, --project with --artifact for a project document, or --ref to name the issue or document. " +
-      "If you omit all three selectors, the command uses LEGION_ISSUE. Explicit selectors must agree. " +
+      "If you omit all three selectors, the command uses the issue --under names, else LEGION_ISSUE. Explicit selectors must agree. " +
       "With none of them, --reply-to <id> with a whole comment ID posts in that comment's conversation instead, including a direct conversation. " +
       "An answer in a direct conversation reaches that conversation alone: its links notify nobody, and it takes no mentions. " +
       WRITE_REFUSAL_RETRY,
@@ -34,6 +34,24 @@ export function dispatch_comment() {
         .describe("Document ID, slug, or filename. A quote needs a document named here or in ref.")
         .optional(),
       ref: z.string().describe("Optional dispatch:// issue or document reference.").optional(),
+      under: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
+        )
+        .optional(),
+      after: z
+        .string()
+        .describe(
+          "With --under, pass the dispatch:// address of the node right above the comment's place among the nodes right under that node, or the --under address itself for the first place. A reply to a message takes none."
+        )
+        .optional(),
+      responds_to: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the earlier ask or comment of the issue that the comment responds to, one that stands right under the same node: without --under the comment goes under that node too, and without --after right after that row and the rows that respond to it. A reply to a message takes none."
+        )
+        .optional(),
       quote: z
         .string()
         .describe("Optional exact passage. Dispatch marks the quoted text.")

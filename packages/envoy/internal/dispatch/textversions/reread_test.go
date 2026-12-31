@@ -55,8 +55,8 @@ func TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites(t *testing.T) {
 
 	createIssue(t, database, broker, 1, "Rotate the signing keys", "The brown fox jumps")
 	retitle := textversionstest.Project + "-1"
-	textversionstest.CommitEvents(t, database, broker, model.Event{IssueKey: &retitle, Type: "issue.updated",
-		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"key": retitle, "title": "Rotate the signing keys, then audit"}})
+	textversionstest.CommitEvents(t, database, broker, model.IssueUpdated.New(model.Event{IssueKey: &retitle},
+		model.Actor{Kind: "user", ID: "alice"}, model.IssueEventPayload{Issue: model.Issue{Key: retitle, Title: "Rotate the signing keys, then audit"}}))
 	long := longCommentBody()
 	comment := writePost(t, database, broker, kindComment, long)
 	correctPost(t, database, broker, kindComment, comment.id, "The rotation moved to the spec.", false)

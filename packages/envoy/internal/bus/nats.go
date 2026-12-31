@@ -31,11 +31,12 @@ import (
 
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
-// WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait,
-// WithRedialWait, WithRefusedSubscriptions, WithConnectionChanges, and First and After of a StartTries. Dial's name
-// and environment are its parameters, so WithName and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// DialOption is a ConnectOption Dial honours too: WithProcessCredential, WithCredential,
+// WithConnectInBackground, WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect,
+// WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock,
+// WithReconnectWait, WithRedialWait, WithRefusedSubscriptions, WithConnectionChanges, and First and
+// After of a StartTries. Dial's name and environment are its parameters, so WithName and
+// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -522,16 +523,18 @@ type Client struct {
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
 // infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user
-// environment names (credential), or as WithCredential's credential, through the SOCKS5 proxy
-// environment names (socks5Proxy). A caller
+// environment names (credential), or as the credential WithProcessCredential or WithCredential
+// gives, through the SOCKS5 proxy environment names (socks5Proxy). A caller
 // that needs core pub/sub on a connection of its own uses it: nats.go re-subscribes core
 // subscriptions on reconnect by itself, so it needs none of Client's recovery, and it touches no
 // stream. It refuses a NATS server that is not this machine's on the same terms as Connect,
 // reading ENVOY_ALLOW_REMOTE_NATS from environment too, which answers as os.LookupEnv does
 // (WithEnvironment), and a server URL nats.go would read other than as written (checkedNATSURLs).
 //
-// It takes the DialOptions: WithCredential, which presents a credential the caller holds in place
-// of the one environment names and reads no credential variable, WithConnectInBackground, which
+// It takes the DialOptions: WithProcessCredential, which presents the process's credential as its
+// settings gave it, and WithCredential, which presents one the caller holds, such as a broker
+// session's, each in place of the one environment names, so that neither reads a credential
+// variable, WithConnectInBackground, which
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
 // WithRedialWait, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithRefusedSubscriptions,
