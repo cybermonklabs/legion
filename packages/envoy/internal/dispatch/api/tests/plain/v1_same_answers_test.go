@@ -281,7 +281,7 @@ func seedV1DeploysAndResults(t *testing.T, w *testserver.DriveWorld, i int) {
 		count = apitest.V1SampleSize
 	}
 	for j := range count {
-		w.As(t, "alice", http.MethodPost, "/api/v1/deploys", map[string]string{
+		w.As(t, "alice", http.MethodPost, "/api/v2/deploys", map[string]string{
 			"repo": name, "program": fmt.Sprintf("program-%02d", j), "commit": commit,
 		}, http.StatusCreated)
 	}
