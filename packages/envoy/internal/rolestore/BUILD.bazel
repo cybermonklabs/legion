@@ -7,6 +7,7 @@ _PARTS = {
     "rolestore_copy_test": "TestTheCopyOfTheLeasesLeavesNoneOut",
     "rolestore_groups_test": "TestTheGroupsWithTwoStores",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
+    "rolestore_member_test": "TestTheStoresWorkBesideAMemberThatKnowsNoLeader",
     "rolestore_records_test": "TestRecordsOfOthers",
     "rolestore_reread_test": "TestTheCopyOfTheLeasesIsReadAgain",
     "rolestore_silent_test": "TestTheFirstStoreOfTheGroupsDoesNotAnswer",

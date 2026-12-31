@@ -342,7 +342,9 @@ func TestAMemberThatIsStillStartingDoesNotEmptyAMailbox(t *testing.T) {
 	}
 }
 
-// Such a member had a write error, and answers until its server is restarted.
+// Such a member had a write error, and answers the first asking of each question until its server is restarted.
+// Where no answer of the leader comes, a call ends after the second for which the leader is asked, and not after
+// five. It then says that nobody knows, and stores nothing.
 func TestTheMailWorksBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	t.Parallel()
 	const subject = mailboxAB + ".1"
@@ -358,6 +360,47 @@ func TestTheMailWorksBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	}
 	if got := store.Parts(testwait.Context(t))[ofAB]; got.Err != nil || !slices.Equal(got.Subjects, []string{subject}) {
 		t.Errorf("list the mail: %+v", got)
+	}
+
+	const absent, limit = mailboxAB + ".2", 3 * time.Second
+	for name, how := range map[string]testnats.Answering{
+		"it answers each question":                  testnats.AnswersAlone,
+		"it answers once, and nobody does later":    testnats.AnswersOnce,
+		"it says late that JetStream has no leader": testnats.AnswersLate,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			testnats.CreateStreamOn(t, connect(t, url), streamConfig(ofAB, 1))
+			direct := jsstore.New(connect(t, url))
+			if err := direct.Put(testwait.Context(t), subject, nil, []byte("mail")); err != nil {
+				t.Fatalf("store the mail: %v", err)
+			}
+			member := testnats.StartLeaderlessMember(t, url, ofAB.Name())
+			store := jsstore.New(connect(t, member.URL()))
+			for call, answered := range map[string]func(ctx context.Context) (any, error){
+				"read the mail":              func(ctx context.Context) (any, error) { return store.Read(ctx, subject) },
+				"read a copy that is absent": func(ctx context.Context) (any, error) { return store.Read(ctx, absent) },
+				"list the mailbox":           func(ctx context.Context) (any, error) { return store.Subjects(ctx, mailboxAB) },
+				"list the stream":            func(ctx context.Context) (any, error) { part := store.Parts(ctx)[ofAB]; return part, part.Err },
+				"read the identity":          func(ctx context.Context) (any, error) { return store.Identity(ctx, mailboxAB) },
+				"write a copy":               func(ctx context.Context) (any, error) { return nil, store.Put(ctx, absent, nil, []byte("more")) },
+				"write the mail again":       func(ctx context.Context) (any, error) { return nil, store.Put(ctx, subject, nil, []byte("more")) },
+			} {
+				member.Answers(how, how)
+				began := time.Now()
+				got, err := answered(testwait.Context(t))
+				if took := time.Since(began); !errors.Is(err, rolemailbox.ErrTryAgain) || errors.Is(err, context.DeadlineExceeded) || took > limit {
+					t.Errorf("%s: %v, %v after %s, want %v within %s", call, got, err, took, rolemailbox.ErrTryAgain, limit)
+				}
+			}
+			if got, err := direct.Subjects(testwait.Context(t), mailboxAB); err != nil || !slices.Equal(got, []string{subject}) {
+				t.Errorf("the mailbox after it: %v, %v", got, err)
+			}
+			if stored, err := direct.Read(testwait.Context(t), subject); err != nil || string(stored.Body) != "mail" {
+				t.Errorf("the mail after it: %+v, %v", stored, err)
+			}
+		})
 	}
 }
 
