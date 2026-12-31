@@ -74,10 +74,7 @@ export function CreateIssueDialog({
   const mutation = useKeyedWrite({
     inline: true,
     label: (input: CreateIssueInput) => `New issue “${input.title}”`,
-    onSettled: () => {
-      submitGuard.release();
-      setOwed(false);
-    },
+    onSettled: () => submitGuard.release(),
     method: "POST",
     write: create,
     onSuccess: (issue) => {
@@ -142,8 +139,8 @@ export function CreateIssueDialog({
     if (!held && refusal === null) send(force);
   };
   const sendOwed = useEffectEvent(() => {
+    setOwed(false);
     if (refusal === null) send(false);
-    else setOwed(false);
   });
   const projectsRead = !projects.isPending;
   useEffect(() => {
