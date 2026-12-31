@@ -24,13 +24,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
-import {
-  AskReaches,
-  AskRecipients,
-  type AskRecipientsProps,
-  reachLabel,
-  reachRows,
-} from "./AskRecipients";
+import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 function agent(sessionId: string, title: string): Agent {
@@ -944,20 +938,24 @@ test("the card's closed Reaches reads the subscribers only for an ask the reader
   const card = (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <AskReaches
-          ask={{ artifact_id: null, id: "ask-1", issue_key: "CORE-1" }}
-          thread={undefined}
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          disclosure
+          followers={followers}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
         />
       </QueryClientProvider>
     </MemoryRouter>
   );
   try {
     const passed = render(card);
-    expect(
-      passed.container.querySelector("[data-ask-reaches]"),
-      "the closed Reaches of the card passed over"
-    ).not.toBeNull();
+    const drawn = passed.container.querySelector("[data-ask-reaches]");
     passed.unmount();
+    expect(drawn, "the closed Reaches of the card passed over").not.toBeNull();
     await afterFrameAndTasks();
     expect(
       getIssueSubscribers,
@@ -969,7 +967,7 @@ test("the card's closed Reaches reads the subscribers only for an ask the reader
       expect(
         await within(stayed.container).findByRole("button", {
           expanded: false,
-          name: "Reaches 1",
+          name: "Reaches 3",
         })
       ).toBeTruthy();
       await afterFrameAndTasks();
