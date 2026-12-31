@@ -68,7 +68,7 @@ why() { cat "$work"/out/"$1".* 2>/dev/null | awk '/^ +[0-9]+ (passing|failed)/{n
 # a version of the model that has none.
 export OLD_AT=${OLD_AT:-young-start}
 case $OLD_AT in free|young-start|stored-start|stored-sum|own-place|served-start|own-copy|by-start) ;; *) echo "no position $OLD_AT"; exit 2 ;; esac
-PART=${PART:-3/3}
+PART=${PART:-1/1}
 [[ $PART =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] || { echo "no part $PART, it is k/n"; exit 2; }
 copy() { local dir="$work/v/$6" s='Set("s1", "s2")' at=${7:-by-start} x; [ "$5" = one ] && s='Set("s1")'
   mkdir -p "$dir" && cp "$near" "$dir/" && sed "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$1\"/
@@ -469,8 +469,9 @@ named_one() { local f st inv s out e bad="" w more="" two=- all=$NAMEDLOSS mod=w
     startUsedAgain) all=$RECOVEREDLOSS go=stepRecovered seen=usedAgainSeen more=secondLossSeen len=80 ;;
     startNearRestored) all=$BEHINDLOSS go=stepNearRestored seen=nearRestoredSeen more=secondLossSeen len=80 ;;
     startBehind*) all=$BEHINDLOSS go=stepBehind seen=behindSignSeen more=secondTakeoverSeen len=80
-      # These scripts take 31 and 50 steps, and a third owner has to serve both sessions after them.
-      case $st in startBehindOwed|startBehindAged) len=100 ;; esac ;;
+      # These scripts take 31 and 50 steps, and a third owner has to serve both sessions after them. From the second one
+      # each gap without a number takes three steps, and a lost answer one more.
+      case $st in startBehindOwed) len=100 ;; startBehindAged) len=110 ;; esac ;;
     startValueBetween) mod=wayALossNearValue all=$BETWEENLOSS go=stepBetween seen=valueSeen more=staleKeySeen len=100 ;;
     startValue*) mod=wayALossNearValue go=stepValue seen=valueSeen len=80
       # After these two scripts the owner has some twenty steps to go before a kept value shows as a silent loss.
@@ -532,7 +533,7 @@ searches() { local s f st inv want o="$work/$1.search" rows="$work/out/$1.row" b
 # was written then. Each position has rows of its own, and so has each fault, at the position where nothing else finds the
 # same loss. "none.by-start" is the rule. The orders of the own position, of the judgement by each message's own copy and
 # of what the stored start decides (STARTNEW) have rows from "stored-sum" on.
-STARTNEW='^rs(Owed|GapNumber|TwoDays|LateLands|ShortCut|LaterPass|Floor|WalkPastGap|SignLate|LimitStart|SlowRecovery|SecondRead|StartGone|NoteStart|NoteThird|NoteOlder|NoteNewer|UndatedSign|LateOwed|AgedPass|AgedPlace|Ended|MarkAgain|SinceAgain|OlderGap|MarkStandsIn|StartEnded)[A-Z]'
+STARTNEW='^rs(Owed|GapNumber|TwoDays|LateLands|ShortCut|LaterPass|Floor|WalkPastGap|SignLate|LimitStart|SlowRecovery|SecondRead|StartGone|NoteStart|NoteThird|NoteOlder|NoteNewer|UndatedSign|LateOwed|AgedPass|AgedPlace|Ended|MarkAgain|SinceAgain|OlderGap|MarkStandsIn|StartEnded|SinceUnsent|SinceUnanswered|SinceReadBack|SinceBoth)[A-Z]'
 START_ALWAYS=rsUntoldReadNoStopOrder,rsOldReadNoLossOrder,rsRowBetweenToldOrder,rsPlaceCheckedSignedOrder,rsPlaceConfirmedSignedOrder,rsPassRunningSignedOrder,rsPassReceivedSignedOrder,rsOldReadLowerSignedOrder,rsOldReadComparedSignedOrder,rsOldReadDueSignedOrder
 START_UNSEEN=rsPassOldOwnerUnseenOrder,rsPassMarkMovedUnseenOrder,rsPassTwoOwnersUnseenOrder
 START_TOLD=rsPassOldOwnerToldOrder,rsPassMarkMovedToldOrder,rsPassTwoOwnersToldOrder
@@ -562,7 +563,9 @@ ENDED_UNTOLD=rsOlderGapUntoldOrder,rsMarkStandsInUntoldOrder
 # The log has aged past what a session, or the slice, still has to get.
 AGED_OLD=rsAgedPassUnseenOrder,rsAgedPlaceRowOrder
 AGED_TOLD=rsAgedPassToldOrder,rsAgedPlaceToldOrder
-START_RULE=$NOTE_SIGNED,$AGED_TOLD,rsLateOwedToldOrder,rsSlowRecoveryToldOrder,rsEndedToldOrder,rsMarkAgainSparedOrder,rsSinceAgainToldOrder,$ENDED_UNTOLD
+# The gap without a number counts once it is answered or read back.
+SENT_TOLD=rsSinceUnsentToldOrder,rsSinceUnansweredStaysOrder,rsSinceReadBackOrder,rsSinceBothOnceOrder
+START_RULE=$NOTE_SIGNED,$AGED_TOLD,$SENT_TOLD,rsLateOwedToldOrder,rsSlowRecoveryToldOrder,rsEndedToldOrder,rsMarkAgainSparedOrder,rsSinceAgainToldOrder,$ENDED_UNTOLD
 # FAULT POSITION GREEN RED.
 STARTROWS="takeover-from-place stored-start rsPassNextOwnerUnseenOrder,$START_UNSEEN rsPassNextOwnerSignedOrder,$START_TOLD
 start-in-first-minute stored-start rsPassNextOwnerUnseenOrder,rsPassRunningUnseenOrder,rsPassReceivedUnseenOrder,$START_UNSEEN rsPassNextOwnerSignedOrder,rsPassRunningSignedOrder,rsPassReceivedSignedOrder,$START_TOLD
@@ -602,6 +605,8 @@ ended-sum-never-done by-start rsEndedStaysOrder,rsAgedPassToldOrder rsEndedToldO
 gap-forgotten by-start rsEndedTwiceOrder,rsAgedPassToldOrder rsEndedToldOrder
 open-gap-not-sought by-start rsSinceAgainTwiceOrder,rsAgedPassToldOrder rsSinceAgainToldOrder
 numbered-gap-spares by-start rsEndedUntoldOrder,rsAgedPassToldOrder rsEndedToldOrder
+sent-gap-counts by-start rsSinceUnsentUntoldOrder,rsSinceUnansweredPassedOrder,rsSinceReadBackOrder rsSinceUnsentToldOrder,rsSinceUnansweredStaysOrder
+no-condition by-start rsSinceBothTwiceOrder,rsSinceReadBackOrder rsSinceBothOnceOrder
 sum-ignored by-start rsStartEndedUntoldOrder rsStartEndedSignedOrder"
 start_rows() { local mod=wayALossNearStartOrders all one two f at green red
   all=$(runs "$near" $mod 'Order$'); one=$(grep -vE "^rsSum|$STARTNEW" <<< "$all"); two=$(grep -v '^rsUntoldTwice' <<< "$one")

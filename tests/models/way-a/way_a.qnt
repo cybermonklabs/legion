@@ -678,6 +678,8 @@ module wayA {
   }
   pure val NOREC: MRec = { logId: 0, seq: 0, t: 0, at: -1 }
 
+  pure def rsOpenItem(it: Item): bool = it.gapTo > 0 and it.gapLog == 0 and it.reason == "stood_still"
+
 
   pure def cLog(c: Copy): int = if (c.gapTo > 0) c.gapLog else c.logId
   pure def cSeq(c: Copy): int = if (c.gapTo > 0) c.gapTo else c.seq
@@ -875,7 +877,8 @@ module wayA {
 
 
     else if (p == "agedPass")
-      Map("publish" -> 4, "rewrite" -> 4, "pause" -> 3, "takeover" -> 3, "cut" -> 2, "ageLog" -> 4, "behind" -> 1)
+      Map("publish" -> 4, "rewrite" -> 4, "pause" -> 3, "takeover" -> 3, "cut" -> 2, "ageLog" -> 4, "behind" -> 1,
+        "lost" -> 1)
 
 
     else if (p == "valueCases")
@@ -3009,7 +3012,7 @@ module wayA {
   def rsSettledTo(me: Rep, s: str): int =
     val passedTo = bkt.marks.get(s)
     val sent = me.pend.get(s).items
-    val counts = sent.indices().exists(i =>
+    val counts = sent.indices().exists(i => not(rsOpenItem(sent[i])) and
       FAULT == (if (sent[i].reason == RSNOCOPY) "unanswered-gap-counts" else "unanswered-copy-counts"))
     val nextAt = me.sc.get(s) + (if (counts) 1 else 0)
     if (passedTo < 0) nextAt - 1
@@ -3119,23 +3122,53 @@ module wayA {
 
 
 
+
   def rsSinceStands(me: Rep, s: str): bool = copiesOf(s).exists(c => rsOpenGap(c) and c.forLog == log.id
     and c.forUid == bkt.look._2 and c.at >= mbox.first and not(hidden(c))
-    and (rsg.wrote.contains((me.rev, c.at))
+    and ((rsg.wrote.contains((me.rev, c.at)) and c.at <= me.key.get(s).num)
       or (FAULT != "open-gap-not-sought" and copiesOf(s).forall(x => x.gapTo > 0 or x.at < c.at))))
     or (FAULT == "numbered-gap-spares" and rsGapHolds(me, s, log.first - 1))
   def rsSinceDue(me: Rep, s: str): bool = rsListEnded(me)
     and not(Set("ended-sum-tells-nobody", "ended-sum-never-done").contains(FAULT)) and not(rsSinceStands(me, s))
 
-  action rsTellsSince(r: str, s: str): bool = all {
-    rsSinceDue(nodes.get(r), s), bkt.plog == log.id,
-    if (compared(nodes.get(r), s).owe.contains(s)) missingRowGap(r, s)
-    else rsFanoutStores(r, s, { ...rsEntryWith(r, s, "stood_still", max2(1, bkt.look._1)),
-      forLog: log.id, forUid: bkt.look._2 }),
-  }
+  def rsSinceOut(me: Rep, s: str): bool =
+    val sent = me.pend.get(s).items
+    sent.indices().exists(i => rsOpenItem(sent[i]))
+  def rsSinceNext(me: Rep, s: str): bool = rsSinceDue(me, s) and me.pend.get(s).st == "idle"
+
+
+
+  def rsSinceTold(me: Rep, s: str): bool =
+    if (rsSinceOut(me, s)) FAULT == "sent-gap-counts" else not(rsSinceDue(me, s))
+
+
+
+  action rsTellsSince(r: str, s: str): bool =
+    val me = compared(nodes.get(r), s)
+    val num = me.key.get(s).num
+    val items = [{
+      logId: 0, seq: 0, uid: 0, gapLog: 0, gapFrom: 0, gapTo: max2(1, bkt.look._1), topic: "", reason: "stood_still",
+      forLog: log.id, forUid: bkt.look._2,
+    }]
+    all {
+      rsSinceNext(nodes.get(r), s), bkt.plog == log.id, active(me), me.role == "owner", bkt.rev == me.rev,
+      if (me.owe.contains(s)) missingRowGap(r, s)
+      else all {
+        rsCompared(me), fanoutMayWrite,
+        nodes' = nodes.set(r, { ...me, pend: me.pend.set(s, {
+          st: "out", wid: env.wid + 1, items: items, cond: num, prev: num, gen: ses.get(s).gen, cend: me.end, named: 0,
+          since: -1, mfl: me.mseen,
+        }) }),
+        wire' = wire.union(Set({
+          wid: env.wid + 1, rep: r, conn: me.conn, sess: s, items: items, gen: ses.get(s).gen, cond: num, prev: num,
+          sentAt: -1, stage: "client",
+        })),
+        env' = { ...env, wid: env.wid + 1 },
+        log' = log, mbox' = mbox, bkt' = bkt, ghost' = ghost, keepRest,
+      },
+    }
   def rsSumDue(me: Rep): bool =
-    if (rsListEnded(me)) FAULT != "ended-sum-never-done"
-      and SESSIONS.forall(s => not(rsSinceDue(me, s)) or rsIsBehind(s))
+    if (rsListEnded(me)) FAULT != "ended-sum-never-done" and SESSIONS.forall(s => rsSinceTold(me, s) or rsIsBehind(s))
     else rsSumRead(me) and (rsSumStands(me)
       or (not(rsYoungLead) and SESSIONS.forall(s => me.pend.get(s).st == "idle")))
   action rsSumCompared(r: str): bool =
@@ -3957,7 +3990,9 @@ module wayA {
           ...me,
           key: me.key.set(s, rsKeepsTime(markKey(me.key.get(s), base + n, lastIt.gapTo > 0, itLog(lastIt),
             itSeq(lastIt), itUid(lastIt)), lastIt.forUid)),
-          sc: me.sc.set(s, itSeq(lastIt) + 1), pend: me.pend.set(s, IDLE), dirty: me.dirty.union(Set(s)),
+
+          sc: if (rsOpenItem(lastIt)) me.sc else me.sc.set(s, itSeq(lastIt) + 1),
+          pend: me.pend.set(s, IDLE), dirty: me.dirty.union(Set(s)),
           mseen: max2(me.mseen, base + n),
         })
         else if (ok or idxErr) nodes.set(w.rep, onNoNumber(me, w, ok))
@@ -7793,8 +7828,14 @@ module wayARuns {
   action mOr(r: str): bool = if (owns(r) and mPos(nodes.get(r)) > bkt.m) writeM(r) else unchangedAll
   action placeOr(r: str): bool =
     if (owns(r) and rsPlaceMoves(nodes.get(r)) and nodes.get(r).stretch == Set()) writePlace(r) else unchangedAll
+
+  action rsSinceSent(r: str, s: str): bool =
+    if (owns(r) and rsSinceNext(nodes.get(r), s) and not(bkt.sign)) rsTellsSince(r, s) else unchangedAll
+
   action rsSinceOr(r: str, s: str): bool =
-    if (owns(r) and rsSinceDue(nodes.get(r), s) and not(bkt.sign)) rsTellsSince(r, s) else unchangedAll
+    if (owns(r) and rsSinceNext(nodes.get(r), s) and not(bkt.sign)) rsTellsSince(r, s).then(
+      if (wire.exists(w => w.rep == r and w.stage == "client")) pushFrom(r).then(storeFrom(r)) else unchangedAll)
+    else unchangedAll
 
   action rsSumOr(r: str): bool = rsSinceOr(r, "s1").then(rsSinceOr(r, "s1")).then(rsSinceOr(r, "s2"))
     .then(rsSinceOr(r, "s2")).then(

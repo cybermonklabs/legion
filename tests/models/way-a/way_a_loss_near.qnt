@@ -836,7 +836,14 @@ module wayALossNearNamed {
 
 
   action tellsSince(r: str): bool =
-    all { SESSIONS.exists(s => rsSinceDue(nodes.get(r), s)), nondet s = SESSIONS.oneOf() rsTellsSince(r, s) }
+    all { SESSIONS.exists(s => rsSinceNext(nodes.get(r), s)), nondet s = SESSIONS.oneOf() rsTellsSince(r, s) }
+
+  def sinceUnheard(me: Rep): Set[str] = SESSIONS.filter(s => rsSinceOut(me, s) and me.pend.get(s).st != "check")
+  action hearsSince(r: str): bool = all {
+    sinceUnheard(nodes.get(r)) != Set(),
+    nondet s = sinceUnheard(nodes.get(r)).oneOf()
+    if (nodes.get(r).pend.get(s).st == "retry") resend(r, s) else resolve(r, s),
+  }
 
 
   action goesOn: bool =
@@ -849,8 +856,9 @@ module wayALossNearNamed {
     else if (wire.exists(w => w.rep == r and w.stage == "client")) nearPush(r)
     else if (wire.exists(w => w.rep == r)) nearStore(r)
     else if (refused != Set()) all { refused != Set(), nondet s = refused.oneOf() check(r, s) }
+    else if (sinceUnheard(me) != Set()) hearsSince(r)
     else if (low != Set()) all { low != Set(), nondet s = low.oneOf() handle(r, s, false) }
-    else if (SESSIONS.exists(s => rsSinceDue(me, s))) tellsSince(r)
+    else if (SESSIONS.exists(s => rsSinceNext(me, s))) tellsSince(r)
     else if (rsSumDue(me)) rsSumCompared(r)
     else if (lookDue(me)) rsLookAgain(r)
     else if (me.dirty != Set()) all { me.dirty != Set(), nondet s = me.dirty.oneOf() writeRow(r, s) }
@@ -1014,7 +1022,7 @@ module wayALossNearNamed {
   action mainReads: bool = nondet s = SESSIONS.oneOf() all { not(rsIsBehind(s)), handle(bkt.owner, s, false) }
   action minuteGoesOn: bool =
     val me = nodes.get(bkt.owner)
-    if (SESSIONS.exists(s => rsSinceDue(me, s))) tellsSince(bkt.owner)
+    if (SESSIONS.exists(s => rsSinceNext(me, s))) tellsSince(bkt.owner)
     else if (rsSumDue(me)) rsSumCompared(bkt.owner)
     else if (lookDue(me)) rsLookAgain(bkt.owner)
     else writePlace(bkt.owner)
@@ -1542,6 +1550,47 @@ module wayALossNearStartOrders {
     and rsOpenGapsOf("s2").size() == 2 and bkt.pseq == 8)
   run rsSinceAgainTwiceOrder =
     rsSinceAgain.expect(rsNoStop and not(GapOnce) and rsOpenGapsOf("s1").size() == 2 and bkt.pseq == 8)
+
+
+
+
+  action rsSinceOnWay: bool =
+    rsEndedTaken.then(ownerReadsBoth("r2")).then(ownerReadsBoth("r2"))
+      .then(if (bkt.sign) unchangedAll else rowOr("r2", "s2").then(ownerEndsMark("r2", "s2")))
+      .then(rsSinceOr("r2", "s1")).then(rsSinceSent("r2", "s2"))
+  action rsPushOr(r: str): bool =
+    if (wire.exists(w => w.rep == r and w.stage == "client")) pushFrom(r) else unchangedAll
+  action rsStoreOr(r: str): bool =
+    if (wire.exists(w => w.rep == r and w.stage != "client")) storeFrom(r) else unchangedAll
+
+
+  action rsSinceUnsent: bool =
+    rsSinceOnWay.then(ownerWrites("r2")).then(if (bkt.sign) unchangedAll else rsEndedNext)
+  run rsSinceUnsentToldOrder =
+    rsSinceUnsent.expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8 and bkt.look._1 == 8)
+  run rsSinceUnsentUntoldOrder =
+    rsSinceUnsent.expect(rsNoStop and not(PlaceReadLossTold) and rsOpenGapsOf("s2") == Set() and bkt.pseq == 8)
+
+  action rsSinceUnanswered: bool =
+    rsSinceOnWay.then(rsPushOr("r2")).then(if (wire.exists(w => w.rep == "r2" and w.stage != "client")) storeLost
+      else unchangedAll).then(ownerWrites("r2"))
+  run rsSinceUnansweredStaysOrder =
+    rsSinceUnanswered.expect(rsAgedGood and rsOpenEach and bkt.pseq == 6 and bkt.look._1 == 3)
+  run rsSinceUnansweredPassedOrder = rsSinceUnanswered.expect(rsAgedGood and rsOpenEach and bkt.pseq == 8)
+  run rsSinceReadBackOrder =
+    rsSinceUnanswered.then(if (nodes.get("r2").pend.get("s2").st == "out") resolve("r2", "s2") else unchangedAll)
+      .then(ownerWrites("r2")).expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8)
+
+
+  action rsSinceBoth: bool =
+    rsSinceOnWay.then(rsPushOr("r2")).then(if (bkt.sign) unchangedAll else secondTakeover.then(rsOldRows("r1")))
+      .then(ownerReadsBoth("r1")).then(ownerReadsBoth("r1")).then(rsSinceSent("r1", "s2")).then(rsPushOr("r1"))
+      .then(rsStoreOr("r2")).then(rsStoreOr("r1"))
+      .then(if (nodes.get("r1").pend.get("s2").st == "check") check("r1", "s2") else unchangedAll)
+      .then(ownerWrites("r1"))
+  run rsSinceBothOnceOrder = rsSinceBoth.expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8)
+  run rsSinceBothTwiceOrder =
+    rsSinceBoth.expect(rsNoStop and not(GapOnce) and rsOpenGapsOf("s2").size() == 2 and bkt.pseq == 8)
 
 
   action rsEndedDone(r: str): bool =
