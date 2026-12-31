@@ -1489,6 +1489,8 @@ Bound that wait alone and not the round trip that opens the transaction, because
 The first helper locks every relation that the search's statements read, so name each table that an arm reads in its `relations`.
 Where its transaction ends before the queue's last read, as when its session is lost, a move of a project's vectors can commit under a later read, which then finds none of the project and does not fail.
 So once the page is read, such a search compares the partitions of its snapshot's catalog with those of now, and is marked `graph_missing` where one moved.
+The look compares those two moments alone, so it can miss a move that was undone between them.
+It waits for a lock at most `meaningArmsLockWait` (50 ms), as the search's other reads do, and where it fails the page is marked `reach_failed`.
 A statement whose wait for a lock ends on another connection runs on that helper: an exclusive request queued behind one connection of the search, such as a plain `REINDEX`, would otherwise hold another connection of the same search behind it, a cycle that PostgreSQL cannot see.
 Send a statement's `statement_timeout` and savepoint in a round trip before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
 Roll back to a savepoint and release it in two statements, because in one batch PostgreSQL refuses the release before the rollback runs.
