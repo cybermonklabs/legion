@@ -330,7 +330,7 @@ want_changed_blocks() {
 }
 
 want_comments() {
-  get "/api/v1/artifacts/$plan_id/comments"
+  get "/api/v1/issues/$kept/comments?artifact=$plan_id"
   want_status 200 kept-file "the comments of plan.md"
   expect kept-file "$1" "$kept_comments" "$plan_comments"
 }
@@ -385,7 +385,7 @@ plan_id="$(jq -er '.[] | select(.name == "plan.md") | .id' "$work/body")" ||
   fail kept-file "read the id of plan.md" "$(body)"
 readonly plan_id
 
-get "/api/v1/artifacts/$plan_id/comments"
+get "/api/v1/issues/$kept/comments?artifact=$plan_id"
 want_status 200 kept-file "the comments of plan.md"
 expect kept-file "each of the three comments stands on its paragraph" true \
   --slurpfile blocks "$work/blocks-0" \
@@ -460,7 +460,7 @@ wait_until kept-file "Dispatch answers the save" save_held
 [[ -s "$work/held" && "$(<"$work/held")" == 201 ]] ||
   fail kept-file "Dispatch takes the save" "$(<"$work/held-out") $(<"$work/relay-log")"
 ((kept_version += 1))
-person_send POST "/api/v1/artifacts/$plan_id/edits" \
+person_send POST "/api/v1/issues/$kept/artifacts/plan-md/edits" \
   "$(jq -cn --arg text "$persons" '{ops: [{op: "insert", after: "end", markdown: $text}]}')"
 want_status 200 kept-file "$dev_login writes in plan.md before the save gets its answer"
 : >"$work/release"
