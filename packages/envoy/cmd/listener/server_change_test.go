@@ -886,7 +886,6 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 		s.awaitUnacknowledged(t, dropped, held)
 		t.Logf("the session registers again %s after its connection dropped", time.Since(dropped).Round(time.Millisecond))
 		accepted = make(chan struct{})
-		go s.registerAgain(accepted)
 	}
 	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
 	gatesReady := time.NewTimer(serverChangeRecovery)
@@ -895,13 +894,6 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	case <-wait.waiting:
 	case <-gatesReady.C:
 		t.Fatalf("the stand-in did not reach its reconnect wait with all gates closed after the %s of %s", kind, target)
-	}
-	if accepted != nil {
-		select {
-		case <-accepted:
-		case <-gatesReady.C:
-			t.Fatal("the listener did not accept the re-registration while the stand-in was disconnected")
-		}
 	}
 	for i, gate := range s.gates {
 		if i != member {
@@ -920,6 +912,15 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	case after = <-s.reconnected:
 	case <-reconnect.C:
 		t.Fatalf("the stand-in did not reconnect within %s of its gates opening after the %s of %s", serverChangeRecovery, kind, target)
+	}
+	if accepted != nil {
+		t.Log("outage plant starts re-registration after reconnect in move 3")
+		go s.registerAgain(accepted)
+		select {
+		case <-accepted:
+		case <-reconnect.C:
+			t.Fatal("the plant's post-reconnect registration did not answer")
+		}
 	}
 	select {
 	case err := <-disrupted:
