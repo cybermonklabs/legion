@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -64,7 +65,7 @@ func (f *recipientFixture) observeRecipientDeadline(t *testing.T) *recipientDead
 		d.request, d.envoy, d.earliest = ctx, envoy, time.Now()
 	}
 	f.mu.Unlock()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		if d.deadline.IsZero() {
