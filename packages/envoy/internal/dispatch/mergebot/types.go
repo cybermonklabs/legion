@@ -73,14 +73,13 @@ type Group struct {
 }
 
 // WindowVerdict is the merge window's evidence for one pull request of its read at the head it
-// read. Where the window judged it, whatever the verdict and queued or not, Line is its rendered
-// verdict (mergewindow.PullRequestVerdict.Line), the line the window's check run at that head
-// shows, and Fact is empty. Where the window gave it no verdict, Fact is the snapshot fact that
-// kept it from judging it (WindowFactOtherTrunk, with the trunk in Trunk and the default branch in
-// DefaultBranch; WindowFactUnjudged; or, in a group the release before recorded,
-// WindowFactDraft), and Line is empty: the cause that names
-// it is written when a drop is (StagingDrop), so the evidence holds nothing that differs from one
-// pass to the next.
+// read. Line is its rendered verdict (mergewindow.PullRequestVerdict.Line), whatever the verdict
+// and queued or not, the line the window's check run at that head shows, and Fact is empty. In a
+// group that an earlier release recorded, where the window gave the pull request no verdict, Fact
+// is the snapshot fact that kept it from judging it (WindowFactOtherTrunk, with the trunk in Trunk
+// and the default branch in DefaultBranch; WindowFactUnjudged; or WindowFactDraft), and Line is
+// empty: the cause that names it is written when a drop is (StagingDrop), so the evidence holds
+// nothing that differs from one pass to the next.
 type WindowVerdict struct {
 	Number        int
 	Head          string
@@ -91,11 +90,11 @@ type WindowVerdict struct {
 	Named         []int
 }
 
-// The snapshot facts for which the merge window gives a pull request of its read no verdict.
+// The snapshot facts for which the merge window gave a pull request of its read no verdict, in a
+// group that an earlier release recorded. With the bot on, this release's window judges every pull
+// request of its snapshot, so it writes none of these facts and reads them only in such a group.
 const (
-	// WindowFactDraft is a draft that is not in the merge queue, as the release before recorded
-	// it. This release judges every draft, so it writes this fact no more and reads it only in
-	// a group recorded before it.
+	// WindowFactDraft is a draft that is not in the merge queue.
 	WindowFactDraft = "draft"
 	// WindowFactOtherTrunk is a pull request whose trunk, read, is not the default branch.
 	WindowFactOtherTrunk = "other_trunk"

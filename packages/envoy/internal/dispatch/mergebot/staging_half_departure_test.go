@@ -406,15 +406,16 @@ func TestStagingHalfOfASplitAfterTheGroupTellsTheVerdict(t *testing.T) {
 	requireHalfDeparture(t, r, split.ID, 2, "head-2", line)
 }
 
-func TestStagingGroupUnjudgedFactRecordsOneRow(t *testing.T) {
+func TestStagingGroupOmittedVerdictRecordsOneRow(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
-	in := r.readiness
-	in.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(in.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number == 2 })
-	in.Evaluation.Heads = nil
+	in := omitTwo(r, mergewindow.NotJudged, notJudgedLine("the checks of #2"))
 	if !recordBuiltGroup(t, r, in) {
 		t.Fatal("the group without #2 was not recorded")
+	}
+	if len(r.group.Verdicts) != 1 || r.group.Verdicts[0].Number != 2 || r.group.Verdicts[0].Line == "" {
+		t.Fatalf("the group's evidence is %+v, want the window's line for #2", r.group.Verdicts)
 	}
 	first := r.group.ID
 	if recordBuiltGroup(t, r, in) {
@@ -422,32 +423,16 @@ func TestStagingGroupUnjudgedFactRecordsOneRow(t *testing.T) {
 	}
 }
 
-func TestMergeBotSameGroupIgnoresTheGroupIDInUnjudgedEvidence(t *testing.T) {
+func TestStagingHalfTellsAMemberTheReleaseBeforeRecordedOnAnotherTrunk(t *testing.T) {
 	t.Parallel()
 	in := botInput(readyPulls(2), 4)
-	in.EvidenceFor = []int{in.Snapshot.PullRequests[1].Number}
-	in.Evaluation.Admissions = in.Evaluation.Admissions[:1]
-	in.Evaluation.Heads = nil
-	first := mergebot.Build(in)
-	in.ID = uuid.Must(uuid.NewV7())
-	second := mergebot.Build(in)
-	if len(first.Verdicts) != 1 || first.Verdicts[0].Fact != mergebot.WindowFactUnjudged {
-		t.Fatalf("the group's evidence is %+v, want one unjudged fact for #%d", first.Verdicts, in.EvidenceFor[0])
-	}
-	if first.ID == second.ID || !mergebot.SameGroup(first, second) {
-		t.Fatalf("two builds of one pass differ: %+v and %+v", first.Verdicts, second.Verdicts)
-	}
-}
-
-func TestStagingHalfMemberOnAnotherTrunkNamesBothBranches(t *testing.T) {
-	t.Parallel()
-	in := botInput(readyPulls(2), 4)
-	other := &in.Snapshot.PullRequests[1]
-	other.BaseRef, other.StackKnown = "release/#42", true
+	other := in.Snapshot.PullRequests[1]
 	in.EvidenceFor = []int{other.Number}
 	in.Evaluation.Admissions = in.Evaluation.Admissions[:1]
 	in.Evaluation.Heads = nil
 	g := mergebot.Build(in)
+	g.Verdicts = []mergebot.WindowVerdict{{Number: other.Number, Head: other.Head, Fact: mergebot.WindowFactOtherTrunk,
+		Trunk: "release/#42", DefaultBranch: in.Snapshot.DefaultBranch}}
 	selected := mergebot.SelectStagingCandidates([]mergebot.Member{{Number: other.Number, Head: other.Head}}, g, nil, nil)
 	want := fmt.Sprintf("the merge window did not judge #%d: it lands on release/#42, not %s", other.Number, in.Snapshot.DefaultBranch)
 	if len(selected.Drops) != 1 || selected.Drops[0].Cause != want || selected.Drops[0].Named != nil {

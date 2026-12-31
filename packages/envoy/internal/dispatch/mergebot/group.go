@@ -147,11 +147,14 @@ func Build(in Input) Group {
 		}
 		place(unit)
 	}
-	group.Verdicts = omittedVerdicts(in, group, trunks)
+	group.Verdicts = omittedVerdicts(in, group)
 	return group
 }
 
-func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []WindowVerdict {
+// omittedVerdicts is the window's line at its head for each pull request of in.EvidenceFor that g
+// neither holds nor leaves out. With the bot on, the window judges every pull request of its
+// snapshot (mergewindow.Snapshot.Bot), so each such pull request has a verdict.
+func omittedVerdicts(in Input, g Group) []WindowVerdict {
 	wanted := make(map[int]bool, len(in.EvidenceFor))
 	for _, number := range in.EvidenceFor {
 		wanted[number] = true
@@ -163,28 +166,12 @@ func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []Wind
 		delete(wanted, l.Number)
 	}
 	var out []WindowVerdict
-	judged := map[int]bool{}
 	for _, h := range in.Evaluation.Heads {
 		for _, v := range h.PullRequests {
-			if v.Kind == mergewindow.MergeGroup {
-				continue
-			}
-			judged[v.Number] = true
-			if v.Line != "" && wanted[v.Number] {
+			if v.Kind != mergewindow.MergeGroup && v.Line != "" && wanted[v.Number] {
 				out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line, Named: v.Named})
 			}
 		}
-	}
-	for _, p := range in.Snapshot.PullRequests {
-		if judged[p.Number] || !wanted[p.Number] {
-			continue
-		}
-		v := WindowVerdict{Number: p.Number, Head: p.Head, Fact: WindowFactUnjudged}
-		t := trunks[p.Number]
-		if t.Known && in.Snapshot.DefaultBranch != "" && t.Branch != in.Snapshot.DefaultBranch {
-			v.Fact, v.Trunk, v.DefaultBranch = WindowFactOtherTrunk, t.Branch, in.Snapshot.DefaultBranch
-		}
-		out = append(out, v)
 	}
 	slices.SortFunc(out, func(a, b WindowVerdict) int {
 		return cmp.Or(cmp.Compare(a.Number, b.Number), strings.Compare(a.Head, b.Head))
