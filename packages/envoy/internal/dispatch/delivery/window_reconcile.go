@@ -693,6 +693,9 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			}
 		}
 	}
+	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
+		return whole, err
+	}
 	retrying := unknownReads > 0 && unknownBase != nil && *unknownBase == queue.base
 	stage = "branch rules"
 	rules, err := r.readRules(ctx, repo, queue.branch)
