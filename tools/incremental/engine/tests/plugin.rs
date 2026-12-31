@@ -635,6 +635,35 @@ fn a_file_is_read_again_only_when_its_stamp_changed() {
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the older record holds");
 }
 
+/// An earlier engine asked less before it kept a digest for a stamp, so its digests can be wrong. It wrote them under an earlier number.
+#[test]
+fn the_digests_that_an_earlier_engine_kept_for_stamps_do_not_count() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    std::thread::sleep(Duration::from_millis(60));
+    let run = |name: &str| done(name, vec![Asked::Alone(file("in"))]);
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let mut stamps = scratch.store().stamps().unwrap();
+    stamps.files.get_mut(&scratch.path("in")).expect("the file is among the stamps").content =
+        Some(incremental::world::digest(b"2"));
+    scratch.store().keep_stamps(&stamps).unwrap();
+    let path = scratch.store_dir().join("stamps");
+    let kept = fs::read(&path).unwrap();
+    let end = kept.iter().position(|byte| *byte == b'\n').unwrap();
+    let (first, rest) = (std::str::from_utf8(&kept[..end]).unwrap(), &kept[end..]);
+    let (_, content) = first.rsplit_once(' ').unwrap();
+    for earlier in ["1", "2"] {
+        fs::write(&path, [format!("incremental stamps {earlier} {content}").as_bytes(), rest].concat()).unwrap();
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the file holds what the unit read, and it is read again");
+    }
+    fs::write(&path, &kept).unwrap();
+    assert!(
+        matches!(scratch.drive(&mut plugin)["u"], End::Ran(Why::Changed { .. }, _)),
+        "the same with the number of now"
+    );
+}
+
 /// Settles all units with a new engine whose store keeps its stamps in this file of the host's ([`Store::keep_stamps_in`]).
 fn drive_with_stamps_in(scratch: &Scratch, plugin: &mut Closures, stamps: &std::path::Path) -> BTreeMap<String, End> {
     plugin.root = Some(scratch.path(""));

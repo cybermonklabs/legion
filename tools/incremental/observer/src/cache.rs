@@ -2,6 +2,7 @@
 //! short test pays for the digest of its whole runtime each time.
 
 use crate::answer::Stamp;
+use crate::nobody::AGAIN_MS;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,10 @@ pub struct Cache {
     /// What the client gave.
     given: Arc<HashMap<Stamp, String>>,
     known: HashMap<Stamp, String>,
+    /// The digests that stand for their stamps only once a later read gives the same: what the client gave of them, and what came since.
+    /// Each with the time at which the first read was over, in milliseconds since 1970.
+    given_once: Arc<HashMap<Stamp, (String, i64)>>,
+    once: HashMap<Stamp, (String, i64)>,
     /// Lines for the file: what this run had to read.
     new: String,
 }
@@ -31,7 +36,31 @@ impl Cache {
             let sum = words.next().filter(|sum| sum.len() == 64)?;
             Some((Stamp { dev, ino, size, mtime, ctime }, sum.to_owned()))
         });
-        Self { path: path.map(Path::to_owned), given, known: known.collect(), new: String::new() }
+        Self { path: path.map(Path::to_owned), given, known: known.collect(), ..Self::default() }
+    }
+
+    /// The same, with what the client has from one read alone.
+    pub fn with_once(self, given_once: Arc<HashMap<Stamp, (String, i64)>>) -> Self {
+        Self { given_once, ..self }
+    }
+
+    /// Takes a digest from a read that was over at `at`, of a file for which one read is not enough. Gives whether that is the first
+    /// read of what it holds.
+    pub fn note_once(&mut self, stamp: Stamp, sum: &str, at: i64) -> bool {
+        let is_first = self.first(&stamp).is_none_or(|(before, then)| before != sum || *then > at);
+        if is_first {
+            self.once.insert(stamp, (sum.to_owned(), at));
+        }
+        is_first
+    }
+
+    /// Whether a read long enough before this one, which began at `began`, gave the same digest.
+    pub fn is_the_same_again(&self, stamp: &Stamp, sum: &str, began: i64) -> bool {
+        self.first(stamp).is_some_and(|(before, then)| before == sum && began - then >= AGAIN_MS)
+    }
+
+    fn first(&self, stamp: &Stamp) -> Option<&(String, i64)> {
+        self.once.get(stamp).or_else(|| self.given_once.get(stamp))
     }
 
     /// The digest of the file that has this stamp.

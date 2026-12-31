@@ -13,7 +13,7 @@ use incremental::message::{
 };
 use incremental::plugin::{Event, Plugin, Program, ReadInRun};
 use incremental::store::{LOOKED_AT, Maker, Record, Store, Withdrawal};
-use incremental::world::{Known, Moment, Since, Stamp, Stamps, World, digest};
+use incremental::world::{Known, Moment, ReadOnce, Since, Stamp, Stamps, World, digest};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -2277,8 +2277,13 @@ fn many_stamps_come_back_as_they_were_kept() {
         0 => PathBuf::from(OsString::from_vec(b"/a name \xff\n of bytes".to_vec())),
         _ => PathBuf::from(format!("/a/{}/file {number}", number % 7)),
     };
-    let stamps =
-        Stamps { files: (0..500).map(|number| (path(number), known(number))).collect(), whose: "me".to_owned() };
+    let once =
+        |number: u64| ReadOnce { stamp: known(number).stamp, content: digest(&number.to_le_bytes()), at: number << 40 };
+    let stamps = Stamps {
+        files: (0..500).map(|number| (path(number), known(number))).collect(),
+        whose: "me".to_owned(),
+        once: (400..700).map(|number| (path(number), once(number))).collect(),
+    };
     scratch.store().keep_stamps(&stamps).unwrap();
     assert_eq!(scratch.store().stamps().unwrap(), stamps);
 }
@@ -2407,7 +2412,7 @@ fn the_digests_of_a_run_go_only_to_a_plug_in_that_asks() {
         let scratch = Scratch::new();
         let read = HashMap::from([(scratch.path("elsewhere"), Known { stamp, content: Some(digest(b"1")), may: 0 })]);
         let inner = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
-        let read = Stamps { files: read, whose: String::new() };
+        let read = Stamps { files: read, ..Stamps::default() };
         let mut plugin = Reads { inner, asks, read, handed: Arc::default(), events: VecDeque::new() };
         let mut run = || {
             let engine =
@@ -2434,7 +2439,7 @@ fn the_list_of_digests_is_empty_again_as_the_next_run_of_the_same_engine_begins(
     let scratch = Scratch::new();
     let read = HashMap::from([(scratch.path("elsewhere"), Known { stamp, content: Some(digest(b"1")), may: 0 })]);
     let inner = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
-    let read = Stamps { files: read, whose: String::new() };
+    let read = Stamps { files: read, ..Stamps::default() };
     let handed: Arc<Mutex<Vec<ReadInRun>>> = Arc::default();
     let mut plugin = Reads { inner, asks: true, read, handed: handed.clone(), events: VecDeque::new() };
     let world = World::new(scratch.path(""));

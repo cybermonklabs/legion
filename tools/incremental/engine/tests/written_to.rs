@@ -20,6 +20,14 @@ fn later() {
     sleep(Duration::from_millis(60));
 }
 
+/// Whether this is on a layered file system, which does not say that somebody has the file mapped who closed it.
+fn is_layered(path: &Path) -> bool {
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    let mut of: libc::statfs = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::statfs(path.as_ptr(), &raw mut of) }, 0);
+    of.f_type == libc::OVERLAYFS_SUPER_MAGIC
+}
+
 fn first(path: &Path) -> String {
     char::from(fs::read(path).unwrap()[0]).to_string()
 }
@@ -30,20 +38,26 @@ fn ran(end: &End) -> bool {
 
 /// Plays a scene until the time of its file stays the same when a page of a map is written to once more. The kernel can write
 /// the pages out to the disk at any moment. The first write to a page after that moves the time, and the scene shows nothing.
-fn until_the_time_stays(scene: fn() -> bool) {
+fn until_the_time_stays(scene: impl Fn() -> bool) {
     let shown = (0..10).any(|_| scene());
     assert!(shown, "the write moved the time in each of ten scenes, so this shows nothing");
 }
+
+/// In memory the time stays for good. The other place is on the file system that this machine has its temporary files on.
+const PLACES: [fn() -> Scratch; 2] = [Scratch::in_memory, Scratch::new];
 
 /// Somebody has the input mapped and writes to it between two runs. Its time stays the same, so a digest that the first run
 /// took for it would hold in the second one.
 #[test]
 fn an_input_that_is_written_to_through_a_map_makes_its_unit_run() {
-    until_the_time_stays(an_input_is_written_to_through_a_map);
+    for place in PLACES {
+        for map in [Map::new, Map::held] {
+            until_the_time_stays(|| an_input_is_written_to_through_a_map(&place(), map));
+        }
+    }
 }
 
-fn an_input_is_written_to_through_a_map() -> bool {
-    let scratch = Scratch::in_memory();
+fn an_input_is_written_to_through_a_map(scratch: &Scratch, map: fn(&Path) -> Map) -> bool {
     scratch.write("in", &"a".repeat(PAGE));
     let (input, out) = (scratch.path("in"), scratch.path("out"));
     let run = |_: &str| {
@@ -55,7 +69,7 @@ fn an_input_is_written_to_through_a_map() -> bool {
         _ => yes(asked),
     };
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
-    let map = Map::new(&input);
+    let map = map(&input);
     map.put(b'b');
     later();
     assert!(ran(&scratch.drive(&mut plugin)["u"]));
@@ -74,15 +88,85 @@ fn an_input_is_written_to_through_a_map() -> bool {
     true
 }
 
+/// The same where the unit reads the file itself, and the engine sees that: it takes the digest that the recorder worked out.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn what_a_unit_read_and_somebody_writes_to_through_a_map_makes_it_run() {
+    for place in PLACES {
+        for map in [Map::new, Map::held] {
+            until_the_time_stays(|| what_a_unit_read_is_written_to(&place(), map));
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn what_a_unit_read_is_written_to(scratch: &Scratch, map: fn(&Path) -> Map) -> bool {
+    scratch.write("in", &"a".repeat(PAGE));
+    let input = scratch.path("in");
+    let run = || {
+        let mut engine = engine_program();
+        engine.args(["run", "--watch", "--store"]).arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+        let done = engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin"), "u=read:in"]).output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned();
+        assert!(done.status.success(), "{said}{}", String::from_utf8_lossy(&done.stderr));
+        said
+    };
+    let map = map(&input);
+    map.put(b'b');
+    later();
+    let said = run();
+    assert!(said.starts_with("ran "), "{said}");
+    let before = time(&input);
+    map.put(b'c');
+    if time(&input) != before {
+        return false;
+    }
+    let said = run();
+    assert!(said.starts_with("ran "), "a result of the old bytes was kept: {said}");
+    // Once nobody can write to it any more, it is as any other file.
+    drop(map);
+    run();
+    let said = run();
+    assert!(said.starts_with("kept "), "nothing changed: {said}");
+    true
+}
+
+/// The scenes of this file about a map on a layered file system, with the layer that takes the writes on a disk and in memory. There the
+/// kernel says that nobody has a file open for writing where somebody closed it and has it mapped.
+#[test]
+#[ignore = "it mounts a file system, which few machines allow"]
+fn a_map_of_a_file_counts_on_a_layered_file_system_too() {
+    let scenes = [
+        "an_input_that_is_written_to_through_a_map_makes_its_unit_run",
+        "an_output_that_is_written_to_through_a_map_after_its_unit_ended_is_not_kept",
+        "what_a_unit_read_and_somebody_writes_to_through_a_map_makes_it_run",
+    ];
+    for below in [std::env::temp_dir(), "/dev/shm".into()] {
+        let at = below.join(format!("incremental-layers-{}", std::process::id()));
+        ["lower", "upper", "work", "all"].iter().for_each(|dir| fs::create_dir_all(at.join(dir)).unwrap());
+        let mount = r#"at=$0; mount -t overlay overlay -o "lowerdir=$at/lower,upperdir=$at/upper,workdir=$at/work" "$at/all" &&
+            TMPDIR=$at/all exec "$@""#;
+        let mut again = std::process::Command::new("/usr/bin/unshare");
+        again.args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c", mount]).arg(&at);
+        let done = again.arg(std::env::current_exe().unwrap()).arg("--exact").args(scenes).output().unwrap();
+        // The kernel leaves a directory there that nobody may open.
+        fs::set_permissions(at.join("work/work"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&at).unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success() && said.contains("3 passed"), "above {}: {said}", below.display());
+    }
+}
+
 /// The unit leaves its output mapped, and what it left behind writes to it after the store took a copy. The time of the
 /// output stays the same, so nothing would show that the output is not what the store has.
 #[test]
 fn an_output_that_is_written_to_through_a_map_after_its_unit_ended_is_not_kept() {
-    until_the_time_stays(an_output_is_written_to_through_a_map_after_its_unit_ended);
+    for place in PLACES {
+        until_the_time_stays(|| an_output_is_written_to_through_a_map_after_its_unit_ended(&place()));
+    }
 }
 
-fn an_output_is_written_to_through_a_map_after_its_unit_ended() -> bool {
-    let scratch = Scratch::in_memory();
+fn an_output_is_written_to_through_a_map_after_its_unit_ended(scratch: &Scratch) -> bool {
     scratch.write("in", "a");
     scratch.write("out", &"a".repeat(PAGE));
     let out = scratch.path("out");
@@ -105,6 +189,11 @@ fn an_output_is_written_to_through_a_map_after_its_unit_ended() -> bool {
     }
     let ends = scratch.drive(&mut plugin);
     assert_eq!(first(&out), "b", "the output is not what the unit made: {:?}", ends["u"]);
+    if is_layered(&out) {
+        // Nobody says that somebody has it mapped, so only what it holds tells, and the store has what the unit made.
+        assert!(matches!(ends["u"], End::Restored(..)), "{:?}", ends["u"]);
+        return true;
+    }
     assert!(ran_without(&ends["u"], "incomplete/output_open", "its output text"), "{:?}", ends["u"]);
     assert!(ran_without(&ends["u"], "incomplete/output_open", "open for writing"), "{:?}", ends["u"]);
     true
@@ -347,10 +436,16 @@ fn a_write_through_a_map_while_the_unit_runs_is_seen_at_its_end() {
 }
 
 /// A run reads such a file once for all units that it keeps, however many ask, and once more after a unit that reads it ended. The
-/// run after it was closed reads it too, and no later one.
+/// run after it was closed reads it too, and no later one. On a layered file system "nobody has it open" is not enough for a file
+/// that was written a moment ago, so there the later ones read it until it is older.
 #[test]
 fn a_file_that_somebody_holds_open_is_read_once_in_each_run_until_nobody_does() {
-    let scratch = Scratch::new();
+    for place in PLACES {
+        a_file_that_somebody_holds_open_is_read_once_in_each_run(&place());
+    }
+}
+
+fn a_file_that_somebody_holds_open_is_read_once_in_each_run(scratch: &Scratch) {
     scratch.write("in", "a");
     scratch.write("own", "1");
     let holder = File::options().write(true).open(scratch.path("in")).unwrap();
@@ -381,7 +476,8 @@ fn a_file_that_somebody_holds_open_is_read_once_in_each_run_until_nobody_does() 
     assert_eq!(reads(), (false, 2), "once for the units, and once after `one` ended");
     drop(holder);
     assert_eq!(reads(), (true, 1), "nobody has it open, and what was read before that is not enough");
-    assert_eq!(reads(), (true, 0), "nobody has it open");
+    let again = usize::from(is_layered(&scratch.path("in")));
+    assert_eq!(reads(), (true, again), "nobody has it open");
 }
 
 /// Who asks which files are open for writing hears of those alone that somebody had open when they were read last.

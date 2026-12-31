@@ -12,8 +12,11 @@ use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places, lexical};
 use crate::profile::{self, Class, Span};
-use crate::start::{ACCEPTED, arguments, environment, host, is_open_for_writing, may, read_link, variables};
+use crate::start::{
+    ACCEPTED, arguments, environment, host, is_open_for_writing, may, nobody_stands_after, read_link, variables,
+};
 use crate::stays::Stays;
+use crate::store::millis;
 use crate::{Error, On, Result};
 use memchr::memmem;
 use sha2::{Digest, Sha256};
@@ -70,6 +73,9 @@ pub fn link_target(content: &str) -> Option<Vec<u8>> {
 /// How long ago a file must have changed before its times can show a later change. A file system gives the same time to
 /// all that happens within one tick of the kernel, which is at most 10 ms.
 const TICK: Duration = Duration::from_millis(50);
+
+/// So long lies between two reads of a file that say together what it holds where nobody can tell who writes to it, in milliseconds.
+const AGAIN_MS: u64 = 60_000;
 
 /// The places in which the work is done, with the environment of this process.
 pub struct World {
@@ -596,6 +602,56 @@ pub struct Stamps {
     pub files: HashMap<PathBuf, Known>,
     /// For whom and under which mounts each [`Known::may`] holds ([`whose_rights`]), or nothing where none is known.
     pub whose: String,
+    /// By path, what was read of a file for which one read is not enough.
+    pub once: HashMap<PathBuf, ReadOnce>,
+}
+
+/// What one read gave of a file on a file system that can't tell who writes to it. It holds for the stamp once a later read gives the
+/// same, and until then nothing rests on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadOnce {
+    /// The stamp that the file had.
+    pub stamp: Stamp,
+    /// Its content.
+    pub content: String,
+    /// When that read was over, in milliseconds since 1970.
+    pub at: u64,
+}
+
+impl Stamps {
+    /// Takes what somebody else found later.
+    pub fn take(&mut self, later: Self) {
+        if !self.once.is_empty() {
+            let is_open = |path: &PathBuf, once: &mut ReadOnce| {
+                later.files.get(path).is_none_or(|known| known.stamp != once.stamp || known.content.is_none())
+            };
+            self.once.retain(is_open);
+        }
+        // A store knows many files, and to put each into another map takes longer than to read them.
+        if self.files.is_empty() {
+            self.files = later.files;
+        } else {
+            self.files.extend(later.files);
+        }
+        if !later.whose.is_empty() {
+            self.whose = later.whose;
+        }
+        for (path, once) in later.once {
+            self.take_once(path, once);
+        }
+    }
+
+    /// Takes what one read gave, unless more is known of the file with this stamp. Gives whether it did.
+    fn take_once(&mut self, path: PathBuf, once: ReadOnce) -> bool {
+        let is_known = |known: &Known| known.stamp == once.stamp && known.content.is_some();
+        // A clock that was put back can give a time that is still to come, and that one says nothing.
+        let is_earlier = |had: &ReadOnce| had.stamp == once.stamp && had.content == once.content && had.at <= once.at;
+        if self.files.get(&path).is_some_and(is_known) || self.once.get(&path).is_some_and(is_earlier) {
+            return false;
+        }
+        self.once.insert(path, once);
+        true
+    }
 }
 
 /// What was found out about what is at a path.
@@ -1416,24 +1472,26 @@ impl World {
 
     /// Takes what an earlier engine saw, as the store has it.
     pub fn remember(&self, stamps: Stamps) {
-        let mut seen = self.seen.borrow_mut();
-        // A store knows many files, and to put each into another map takes longer than to read them.
-        if seen.files.is_empty() {
-            seen.files = stamps.files;
-        } else {
-            seen.files.extend(stamps.files);
-        }
-        if !stamps.whose.is_empty() {
-            seen.whose = stamps.whose;
-        }
+        self.seen.borrow_mut().take(stamps);
     }
 
     /// Notes the content of the output file at `path`, which the store has just read whole to keep it, for the stamp of this look
     /// at it, which the caller found had not changed since before the unit's line ([`crate::clock::Said::is_before`]): the read
-    /// came after that line, so it is one of this stamp, and the next run needs none.
+    /// came after that line, so it is one of this stamp, and the next run needs none. Where one read of a file that has just been
+    /// written is not enough ([`nobody_stands_after`]), the next run reads it too.
     pub fn kept(&self, path: &Path, there: &Metadata, content: &str) {
-        let known = Known::content(Stamp::of(there), content.to_owned());
-        self.seen.borrow_mut().files.insert(path.to_owned(), known);
+        let (stamp, content) = (Stamp::of(there), content.to_owned());
+        let mut seen = self.seen.borrow_mut();
+        match nobody_stands_after(path) {
+            Some(0) => drop(seen.files.insert(path.to_owned(), Known::content(stamp, content))),
+            Some(_) => return,
+            None => {
+                let once = ReadOnce { stamp, content, at: millis(SystemTime::now()) };
+                if !seen.take_once(path.to_owned(), once) {
+                    return;
+                }
+            }
+        }
         self.learned.set(true);
     }
 
@@ -1447,13 +1505,14 @@ impl World {
     /// where the rules of its own reads let it keep what was read for that stamp ([`World::known`]). The stamp was the same
     /// before and after the read; nobody had the file open for writing; it changed long enough before the moment of the read
     /// that a later write moves the stamp ([`crate::clock::is_young`]); it is no file that the host keeps open and never reads;
-    /// and it is on no file system that the kernel makes up. Each other one it reads itself, where a question asks about it.
+    /// it is on no file system that the kernel makes up; and that nobody had it open says enough there ([`nobody_stands_after`]).
+    /// Each other one it reads itself, where a question asks about it. Where only two reads say enough, this was the first.
     /// Only a look of its own says whether a file still has that stamp, and what is taken here is never one. Where this one knows
     /// another content for the same stamp, it forgets both and reads the file again. A part that is not as the engine writes it
     /// fails, naming the file.
     pub fn learn_read(&self, read: &[crate::message::Read]) -> std::result::Result<(), String> {
         let now = SystemTime::now();
-        let mut files = HashMap::with_capacity(read.len());
+        let (mut files, mut once) = (HashMap::with_capacity(read.len()), HashMap::new());
         for one in read {
             let digest = one.content.strip_suffix(" x").unwrap_or(&one.content);
             if digest.len() != 64 || !digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
@@ -1479,7 +1538,18 @@ impl World {
             {
                 continue;
             }
-            files.insert(path, Known::content(before, one.content.clone()));
+            let content = one.content.clone();
+            match nobody_stands_after(&path) {
+                Some(age) => {
+                    let is_enough = age == 0
+                        || !crate::clock::is_since(before.changed, at - Duration::from_millis(age.unsigned_abs()));
+                    if is_enough {
+                        files.insert(path, Known::content(before, content));
+                    }
+                }
+                // Nobody says when that read was over. It was by now.
+                None => drop(once.insert(path, ReadOnce { stamp: before, content, at: millis(now) })),
+            }
         }
         let mut differ = Vec::new();
         let seen = self.seen.borrow();
@@ -1496,8 +1566,8 @@ impl World {
             self.seen.borrow_mut().files.remove(path);
             self.learned.set(true);
         }
-        if !files.is_empty() {
-            self.learn(Stamps { files, whose: String::new() });
+        if !files.is_empty() || !once.is_empty() {
+            self.learn(Stamps { files, once, ..Stamps::default() });
         }
         Ok(())
     }
@@ -2358,7 +2428,8 @@ impl World {
             return Ok(content);
         }
         let moves = self.moves.get();
-        let is_unsure = may_be_in_a_write(path, there, looked);
+        let holds = holds(path, there, looked);
+        let began = millis(SystemTime::now());
         let (found, tells) = stamp.read_for(path, read);
         let (content, is_held) = found?;
         let is_steady = stamp == Stamp::of(&fs::metadata(path)?) && tells;
@@ -2368,10 +2439,25 @@ impl World {
             return Ok(content);
         }
         self.held.borrow_mut().remove(path);
-        if is_steady && !is_unsure && !is_made_up() {
+        if holds == Holds::No || !is_steady || is_made_up() {
+            return Ok(content);
+        }
+        let mut seen = self.seen.borrow_mut();
+        let is_the_same_again = |once: &ReadOnce| {
+            once.stamp == stamp
+                && once.content == content
+                && began.checked_sub(once.at).is_some_and(|it| it >= AGAIN_MS)
+        };
+        if holds == Holds::Yes || holds == Holds::Again && seen.once.get(path).is_some_and(is_the_same_again) {
             let known = Known { may, ..Known::content(stamp, content.clone()) };
-            self.seen.borrow_mut().files.insert(path.to_owned(), known);
+            seen.once.remove(path);
+            seen.files.insert(path.to_owned(), known);
             self.learned.set(true);
+        } else {
+            let once = ReadOnce { stamp, content: content.clone(), at: millis(SystemTime::now()) };
+            if seen.take_once(path.to_owned(), once) {
+                self.learned.set(true);
+            }
         }
         Ok(content)
     }
@@ -2622,8 +2708,12 @@ pub fn files_read() -> Vec<PathBuf> {
     std::mem::take(&mut READ.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-/// Why nobody can tell whether a file is written to, where that was found first.
+/// Where nobody can tell whether a file is written to, and why, as it was found first.
 static CANNOT_TELL: OnceLock<String> = OnceLock::new();
+
+fn cannot_tell(path: &Path, error: i32) {
+    CANNOT_TELL.get_or_init(|| format!("{}: {}", path.display(), io::Error::from_raw_os_error(error)));
+}
 
 /// How long to wait between looks, in milliseconds, where a program that is just being started may still have what the process
 /// that starts it has open.
@@ -2639,8 +2729,7 @@ const HELD_AT_LENGTH: usize = 4;
 fn is_written_to(path: &Path, file: &File) -> bool {
     is_open_for_writing(file).unwrap_or_else(|error| {
         if error != libc::EACCES {
-            let error = io::Error::from_raw_os_error(error);
-            CANNOT_TELL.get_or_init(|| format!("{}: {error}", path.display()));
+            cannot_tell(path, error);
         }
         false
     })
@@ -2692,6 +2781,48 @@ pub fn may_be_in_a_write(path: &Path, there: &Metadata, looked: SystemTime) -> b
 /// its stamp: who has it mapped can change it later, and the stamp stays.
 pub fn digest_and_held(path: &Path) -> io::Result<(String, bool)> {
     Object::File(path).read()
+}
+
+/// Whether what is read of a file from now on holds for as long as its stamp stays.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Yes,
+    /// Somebody can be in the middle of a write to it.
+    No,
+    /// Nobody can tell. It does once a second read gives the same ([`AGAIN_MS`]).
+    Again,
+    /// The same, and the write that gave the file its time can still go on, so this read can only be the first of the two.
+    AsFirst,
+}
+
+/// Whether what is read of a file from now on holds for as long as its stamp stays. `looked` is from before the look that found it
+/// `there`.
+///
+/// Where the kernel does not say who has the file open because it is somebody else's, only a file that has just changed counts as
+/// written to. What the answer "nobody" is worth is another thing on each file system ([`nobody_stands_after`]).
+fn holds(path: &Path, there: &Metadata, looked: SystemTime) -> Holds {
+    let changed = (there.ctime(), there.ctime_nsec());
+    let is = |holds| if holds { Holds::Yes } else { Holds::No };
+    let goes_on = crate::clock::can_go_on(changed, there.size(), looked);
+    let stands_after = nobody_stands_after(path);
+    // Who reads the file asks once more who has it open.
+    if stands_after == Some(0) && !goes_on || is_never_opened(path) {
+        return is(!goes_on);
+    }
+    let untold = |error| {
+        cannot_tell(path, error);
+        if goes_on { Holds::AsFirst } else { Holds::Again }
+    };
+    match apart(path, || File::open(path).map(|file| is_open_for_writing(&file))) {
+        Err(_) | Ok(Ok(true)) => Holds::No,
+        Ok(Err(libc::EACCES)) => is(!goes_on),
+        Ok(Err(error)) => untold(error),
+        Ok(Ok(false)) => match stands_after {
+            Some(0) => Holds::Yes,
+            Some(age) => is(!crate::clock::is_since(changed, looked - Duration::from_millis(age.unsigned_abs()))),
+            None => untold(libc::EOPNOTSUPP),
+        },
+    }
 }
 
 /// Runs `read`, which opens the file and closes it again, as [`apart`] does. Fails for a file that this process may not open
@@ -3014,7 +3145,7 @@ fn whose_rights() -> Option<String> {
 mod tests {
     use super::*;
     use crate::apart::{Opens, set};
-    use crate::start::tests::NOBODY_TELLS;
+    use crate::start::tests::{NOBODY_STANDS, NOBODY_TELLS};
     use std::os::fd::AsRawFd as _;
 
     /// A write can go on behind the time that the file got when it began. The kernel tells who writes only to the owner of a
@@ -3057,6 +3188,140 @@ mod tests {
         assert_eq!(unsafe { libc::munmap(map, 1) }, 0);
         fs::remove_dir_all(&root).unwrap();
         is_shown
+    }
+
+    /// What a plug-in read whole, and what the store read of an output to keep it, stands for the stamp by the same rule as what the
+    /// engine read: at once, once the file is old enough, or after one more read.
+    #[test]
+    fn what_another_one_read_of_a_file_holds_for_its_stamp_only_where_one_read_is_enough() {
+        use crate::message::{Read, Stamped};
+        let root = std::env::temp_dir().join(format!("incremental-read-by-another-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("file");
+        fs::write(&path, "a").unwrap();
+        std::thread::sleep(6 * TICK);
+        let there = fs::metadata(&path).unwrap();
+        let Stamp { file: (device, inode), size, mode, changed, modified } = Stamp::of(&there);
+        let stamped = Stamped { device, inode, size, mode, changed, modified };
+        let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let content = content(&path, &mut |object| object.digest()).unwrap();
+        let read = Read {
+            path: "file".to_owned(),
+            before: stamped,
+            after: stamped,
+            at: u64::try_from(at).unwrap(),
+            written_to: false,
+            content: content.clone(),
+        };
+        // Whether it holds now, and whether it is kept as the first of two reads.
+        let taken = |by: &dyn Fn(&World)| {
+            let world = World::new(&root);
+            by(&world);
+            let seen = world.seen().clone();
+            assert!(seen.files.values().all(|known| known.content.as_ref() == Some(&content)), "{seen:?}");
+            assert!(seen.once.values().all(|once| once.content == content && u128::from(once.at) >= at / 1_000_000));
+            let is = (seen.files.contains_key(&path), seen.once.contains_key(&path));
+            assert_eq!(world.learned(), is.0 || is.1);
+            is
+        };
+        let by_plug_in = |world: &World| world.learn_read(std::slice::from_ref(&read)).unwrap();
+        let by_store = |world: &World| world.kept(&path, &there, &content);
+        for (stands_after, plug_in, store) in [
+            (Some(0), (true, false), (true, false)),
+            (Some(1), (true, false), (false, false)),
+            (Some(60_000), (false, false), (false, false)),
+            (None, (false, true), (false, true)),
+        ] {
+            NOBODY_STANDS.set(Some(stands_after));
+            assert_eq!((taken(&by_plug_in), taken(&by_store)), (plug_in, store), "{stands_after:?}");
+        }
+        NOBODY_STANDS.set(None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Where nobody can tell who writes to a file, what one read gave holds for its stamp once a later read gives the same, and until
+    /// then each run reads the file. Where the file only has to be old enough, one read is enough then.
+    #[test]
+    fn a_content_holds_for_its_stamp_after_a_second_read_or_once_the_file_is_old_where_that_is_enough() {
+        let root = std::env::temp_dir().join(format!("incremental-again-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("file");
+        fs::write(&path, "a").unwrap();
+        std::thread::sleep(6 * TICK);
+        set(Opens::Here);
+        // What a run has that begins with these stamps and reads the file so many seconds from now: how often it read the file, what it
+        // keeps, and whether that is news.
+        let look = |stamps: &Stamps, later: u64| {
+            let world = World::new(&root);
+            world.remember(stamps.clone());
+            let mut reads = 0;
+            let read = || {
+                reads += 1;
+                content(&path, &mut |object| object.digest()).map(|content| (content, false))
+            };
+            let looked = SystemTime::now() + Duration::from_secs(later);
+            let found = world.known(&path, &fs::metadata(&path).unwrap(), looked, read, || false).unwrap();
+            assert_eq!(found, digest(b"a"));
+            let seen = world.seen().clone();
+            (seen, reads, world.learned())
+        };
+        let nothing = Stamps::default();
+        let holds = |stamps: &Stamps| stamps.once.is_empty() && stamps.files.contains_key(&path);
+        let is_open = |stamps: &Stamps| stamps.files.is_empty() && stamps.once.contains_key(&path);
+        // The first read as if it had been this much earlier.
+        let earlier = |stamps: &Stamps, ms: u64| {
+            let mut stamps = stamps.clone();
+            stamps.once.values_mut().for_each(|once| once.at -= ms);
+            stamps
+        };
+        NOBODY_STANDS.set(Some(None));
+        let (first, reads, is_news) = look(&nothing, 0);
+        assert_eq!((reads, is_news, is_open(&first)), (1, true, true), "{first:?}");
+        assert_eq!(look(&first, 100), (first.clone(), 1, false), "too soon after the first read");
+        let early = earlier(&first, AGAIN_MS / 2);
+        assert_eq!(look(&early, 100), (early.clone(), 1, false), "too soon after the first read");
+        let early = earlier(&first, AGAIN_MS);
+        assert_eq!(look(&early, 0), (early.clone(), 1, false), "the write of the file can still go on");
+        let (known, reads, is_news) = look(&early, 100);
+        assert_eq!((reads, is_news, holds(&known)), (1, true, true), "{known:?}");
+        assert_eq!(look(&known, 0), (known.clone(), 0, false), "nothing is read any more");
+        let mut other = early.clone();
+        other.once.values_mut().for_each(|once| once.content = digest(b"b"));
+        let (anew, reads, is_news) = look(&other, 100);
+        assert_eq!((reads, is_news, is_open(&anew)), (1, true, true), "it held something else at the first read");
+        assert_eq!(anew.once[&path].content, digest(b"a"));
+        assert!(anew.once[&path].at >= first.once[&path].at);
+        let mut ahead = first.clone();
+        ahead.once.values_mut().for_each(|once| once.at += 60 * AGAIN_MS);
+        let (anew, ..) = look(&ahead, 100);
+        assert!(anew.once[&path].at < ahead.once[&path].at, "the clock was put back since the first read");
+        // One run takes what another one found: a first read stays the first, and ends once the content holds.
+        let mut taken = early.clone();
+        taken.take(first.clone());
+        assert_eq!(taken, early);
+        taken.take(known.clone());
+        assert_eq!(taken, known);
+        taken.take(first.clone());
+        assert_eq!(taken, known);
+
+        NOBODY_STANDS.set(Some(Some(60_000)));
+        assert_eq!(look(&nothing, 50), (nothing.clone(), 1, false), "the file is young");
+        let (known, reads, is_news) = look(&nothing, 70);
+        assert_eq!((reads, is_news, holds(&known)), (1, true, true), "{known:?}");
+
+        // Of a file of somebody else the kernel says nothing.
+        NOBODY_TELLS.set(true);
+        for stands_after in [None, Some(60_000)] {
+            NOBODY_STANDS.set(Some(stands_after));
+            assert_eq!(look(&nothing, 0), (nothing.clone(), 1, false), "the write of the file can still go on");
+            assert!(holds(&look(&nothing, 20).0));
+        }
+        NOBODY_TELLS.set(false);
+        NOBODY_STANDS.set(Some(Some(0)));
+        assert!(holds(&look(&nothing, 0).0));
+        NOBODY_STANDS.set(None);
+        set(Opens::Apart);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// Whatever kind of look it was, and whether looks were kept then or not, what is another thing now is found: a run in
@@ -3462,7 +3727,11 @@ mod tests {
             std::thread::sleep(2 * TICK);
             change();
             let world = World::new(&root);
-            world.remember(Stamps { files: HashMap::from([(at.clone(), known)]), whose: whose.to_owned() });
+            world.remember(Stamps {
+                files: HashMap::from([(at.clone(), known)]),
+                whose: whose.to_owned(),
+                ..Stamps::default()
+            });
             if keeps_looks {
                 world.share_looks();
                 world.begin_looks(Moment::now(SystemTime::now()));
@@ -3545,8 +3814,12 @@ mod tests {
             let known = |(path, may): &(&str, u8)| (path.into(), Known { stamp, content: None, may: *may });
             all.iter().map(known).collect()
         };
-        world.remember(Stamps { files: files(&[("old", 1), ("both", 1)]), whose: "mine".to_owned() });
-        world.learn(Stamps { files: files(&[("both", 2), ("new", 2)]), whose: String::new() });
+        world.remember(Stamps {
+            files: files(&[("old", 1), ("both", 1)]),
+            whose: "mine".to_owned(),
+            ..Stamps::default()
+        });
+        world.learn(Stamps { files: files(&[("both", 2), ("new", 2)]), ..Stamps::default() });
         let seen = world.seen();
         let mut all: Vec<(&Path, u8)> = seen.files.iter().map(|(path, known)| (path.as_path(), known.may)).collect();
         all.sort_unstable();

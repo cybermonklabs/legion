@@ -41,23 +41,30 @@ pub fn engine_program() -> Command {
     program(env!("CARGO_BIN_EXE_incremental-engine"))
 }
 
-/// The first bytes of a file, mapped for reading and writing. The file itself is closed.
+/// The first bytes of a file, mapped for reading and writing, and the file where it is open beside that.
 #[cfg(target_os = "linux")]
-pub struct Map(*mut u8);
+pub struct Map(*mut u8, Option<fs::File>);
 
 #[cfg(target_os = "linux")]
 pub const PAGE: usize = 4096;
 
 #[cfg(target_os = "linux")]
 impl Map {
+    /// The file itself is closed. A layered file system does not count such a map where it says who has the file open.
     pub fn new(path: &Path) -> Self {
+        let mut map = Self::held(path);
+        map.1 = None;
+        map
+    }
+
+    pub fn held(path: &Path) -> Self {
         let file = fs::File::options().read(true).write(true).open(path).unwrap();
         let rights = libc::PROT_READ | libc::PROT_WRITE;
         let at = unsafe {
             libc::mmap(std::ptr::null_mut(), PAGE, rights, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&file), 0)
         };
         assert_ne!(at, libc::MAP_FAILED);
-        Self(at.cast())
+        Self(at.cast(), Some(file))
     }
 
     pub fn put(&self, letter: u8) {
