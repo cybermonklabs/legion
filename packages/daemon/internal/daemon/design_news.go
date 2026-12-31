@@ -408,7 +408,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			if err != nil {
 				return err
 			}
-			waits, err := r.newsWaits(ctx, tx, facts, start, named)
+			waits, err := r.newsWaits(ctx, tx, start.Issue.Key, start.Token)
 			if err != nil {
 				return err
 			}
@@ -452,6 +452,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 }
 
 type startNews struct {
+	own        string
 	task       string
 	news       []byte
 	says       bool
@@ -475,7 +476,7 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 
 func (r *outbox) newsOfStart(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, issue record.Issue, payload record.SuperviseRequest,
 	token claim.Token) (startNews, error) {
-	carried, words := record.DeliveryNews{Task: payload.Task}, startNews{task: payload.Task, roundNamed: payload.RoundNamed}
+	carried, words := record.DeliveryNews{Task: payload.Task}, startNews{own: payload.Task, task: payload.Task, roundNamed: payload.RoundNamed}
 	var err error
 	if carried.Items, carried.Openings, err = r.owedToClaim(ctx, tx, facts, issue, payload.Role, token); err != nil || carried.Empty() {
 		return words, err

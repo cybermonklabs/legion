@@ -279,8 +279,9 @@ type OutboxRow struct {
 	FirstPublish   *FirstPublish
 }
 
-// FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role
-// that it is meant for, or 0 where any holder may take it.
+// FirstPublish is a row's first publication, which each later attempt sends again. A start's words keep their last one
+// here instead, and a later attempt sends it again while the words are the same. Launch is the launch of the role that
+// it is meant for, or 0 where any holder may take it.
 type FirstPublish struct {
 	Message   string `json:"message"`
 	Payload   string `json:"payload"`
