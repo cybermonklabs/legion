@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"syscall"
 	"testing"
 	"time"
 
@@ -36,12 +35,7 @@ func provisionNATS(t *testing.T, url string) {
 	t.Helper()
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
-	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatalf("provision private-projects bucket: %v", err)
-	}
-	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatalf("provision CI evidence streams: %v", err)
-	}
+	provisionStreamsBesideNotifications(t, js)
 	durable := envoybustest.ClickHouseDurableConfig()
 	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
@@ -138,37 +132,12 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 
 func stop(t *testing.T, processes ...*dispatchProcess) {
 	t.Helper()
-	signalled := make([]time.Time, len(processes))
-	for i, p := range processes {
-		signalled[i] = p.Terminate(t)
+	for _, p := range processes {
+		p.Terminate(t)
 	}
-	for i, p := range processes {
-		p.awaitStop(t, signalled[i])
+	for _, p := range processes {
+		p.WaitExit(t, "SIGTERM")
 	}
-}
-
-func (p *dispatchProcess) awaitStop(t *testing.T, signalled time.Time) {
-	t.Helper()
-	exited := false
-	defer func() {
-		if !exited {
-			p.logWhereItStands(t, signalled)
-		}
-	}()
-	p.WaitExit(t, "SIGTERM")
-	exited = true
-}
-
-func (p *dispatchProcess) logWhereItStands(t *testing.T, signalled time.Time) {
-	t.Helper()
-	waited := time.Since(signalled)
-	quitErr := p.Cmd.Process.Signal(syscall.SIGQUIT)
-	end := "still running"
-	if _, ended := testwait.Within(p.Exited, testwait.CleanupShare()); ended {
-		end = p.Cmd.ProcessState.String()
-	}
-	t.Logf("pid %d got SIGTERM at %s and had not exited after %s; SIGQUIT, sent for its goroutines (error %v), left it: %s; its whole output:\n%s",
-		p.Cmd.Process.Pid, signalled.UTC().Format(time.RFC3339Nano), waited, quitErr, end, p.Output)
 }
 
 func uniqueProjectKey(t *testing.T, prefix string) string {

@@ -127,7 +127,7 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 			case wakeKindFollowed:
 				now := time.Now()
 				report.At = now.UnixMilli()
-				key = followedWakeID(report.Session, report.Topic, now)
+				key = followedWakeID(report.Session, report.Topic, 0, now)
 				stored = wakeStore{}.storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
 				return
 			case wakeKindAgent:
@@ -583,7 +583,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		item := listenerTestEnvelope(topic, "wake-row-refused-"+topic)
 		sentBackUntilStored(t, cfg, follower, item, wakeKindFollowed, follower)
 		requireOneWakeOnEachSubject(t, "the followed-topic wake sent back once", storedWakeCopies(t, client, wakeKindFollowed, follower),
-			wakeRaised{kind: wakeKindFollowed, name: follower, key: followedWakeID(follower, topic, at)}, wakeRowProjectSubject)
+			wakeRaised{kind: wakeKindFollowed, name: follower, key: followedWakeID(follower, topic, 0, at)}, wakeRowProjectSubject)
 	})
 
 	t.Run("role_keep_sweep.go raiseKeptRoleWake: the sweep raises its report again at its next pass until its project copy is stored", func(t *testing.T) {

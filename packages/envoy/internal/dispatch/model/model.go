@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -121,8 +122,9 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
-// tests rely on.
+// only read. LostProjects is a broker token that listed projects and may reach none of them any
+// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
+// this package's callers and its tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -141,6 +143,7 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
+	LostProjects         bool
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -454,12 +457,7 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 }
 
 // AnchorInput selects document text by quote or identifies a browser-owned mark.
-type AnchorInput struct {
-	Artifact   string  `json:"artifact" required:"true"`
-	Quote      *string `json:"quote,omitempty"`
-	Occurrence *int    `json:"occurrence,omitempty"`
-	MarkID     *string `json:"mark_id,omitempty"`
-}
+type AnchorInput = posts.AnchorInput
 
 //carry:part projects_model.go
 

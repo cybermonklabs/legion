@@ -3,7 +3,7 @@
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `claude-plugin-layout-kind.sh`, `answers-cursor.sh`, `verification-results.sh`, `typed-block-parity.sh`, `architecture-kinds.sh`, `check-states-publish.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh`, `dispatch-unreadable-rows.sh`, [`lib/dispatch-live-test.sh`](./dispatch-live-test.md#libdispatch-live-testsh) and `write-counts.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `claude-plugin-layout-kind.sh`, `hub-file-restart-kind.sh`, `answers-cursor.sh`, `verification-results.sh`, `typed-block-parity.sh`, `architecture-kinds.sh`, `check-states-publish.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh`, `dispatch-unreadable-rows.sh`, [`lib/dispatch-live-test.sh`](./dispatch-live-test.md#libdispatch-live-testsh) and `write-counts.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -37,6 +37,11 @@ Its `EXIT` trap ignores `HUP` once it starts, so a second signal does not cut it
 Unlike those body-level traps, [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) installs INT and TERM handlers only after EXIT cleanup begins.
 During proof work it leaves both signals untrapped.
 During cleanup, it records a signal without skipping either cleanup attempt; an existing proof failure keeps its original status.
+The kind proofs that source [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh) and set no body-level trap also set an empty trap for INT and TERM as their cleanup's second step, so that bash ignores a second signal and it does not cut their cleanup short.
+A second TERM that comes before that step can still end the proof with no cleanup, since bash 5.2 ends a shell at once on a second terminating signal it does not trap while it runs the `EXIT` trap of the first.
+Two TERMs sent back to back, as `timeout` sends them, did so in 2 of 150 runs when the first came during a builtin, and in none of 150 during a call of `lib/kind-sandbox.sh`;
+[that library's page](./kind-sandbox.md#libkind-sandboxsh) gives the numbers before this change and for a burst.
+These proofs accept that loss rather than a body-level trap that would hold a killed proof behind its driver.
 
 Each item below names a function, then what it does.
 

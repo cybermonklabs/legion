@@ -66,7 +66,7 @@ func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 		return nil
 	}
 	counter := registry.NewCounter("envoy_unreadable_subject_total",
-		"Reads of a value that the stream's leader lists and does not return, or that the reader cannot decode, by stream and writer")
+		"Reads of a value that the stream's leader lists and does not return, by stream and writer")
 	registry.NewGaugeSetFunc("envoy_unreadable_subjects",
 		"Each series of envoy_unreadable_subject_total at its count, read at each scrape",
 		counter.Samples)
@@ -78,11 +78,15 @@ type Requester interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
 }
 
-// JetStreamAPI supplies the leader reads and counter of the expected-empty guard.
+// JetStreamAPI supplies the leader reads and counter of the expected-empty guard. Indexed, where set,
+// is given the store and last number of each index in which LastValue or ReadSubject looks a subject up,
+// since their answer that the subject holds nothing is true of that store at that number alone. The ID
+// is empty where the stream names none.
 type JetStreamAPI struct {
 	Requests   Requester
 	Prefix     string
 	Unreadable *metrics.Counter
+	Indexed    func(StreamInfo)
 }
 
 func (api JetStreamAPI) subject(kind, stream string) string {
@@ -95,11 +99,6 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 
 func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
 	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
-}
-
-// CountUnreadable counts one value of stream that writer read and could not use.
-func (api JetStreamAPI) CountUnreadable(stream, writer string) {
-	api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 }
 
 func unreadableLabels(stream, writer string) [][2]string {
@@ -155,11 +154,12 @@ type SubjectRead struct {
 	// FromServer says that the server can have written the value: its header block is none that a client
 	// writes (WrittenByClient). A value without a header says nothing of it.
 	FromServer bool
+	Value      string
 }
 
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
 	stored, err := listedValue(ctx, api, stream, subject, writer)
-	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker, FromServer: stored.FromServer}, err
+	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker, FromServer: stored.FromServer, Value: string(stored.Data)}, err
 }
 
 func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
@@ -175,7 +175,7 @@ func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	}
 	stored, err = reads.once(ctx)
 	if LeaderReturnedNoMessage(err) {
-		api.CountUnreadable(stream, writer)
+		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 		return StreamValue{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
 	return stored, err
@@ -223,11 +223,14 @@ func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 	for r.left > 0 {
 		r.left--
 		info, err := subjectsInfo(ctx, r.api, r.stream, r.subject, 0)
-		if errors.Is(err, errNotLeader) {
+		if errors.Is(err, ErrNotFromLeader) || errors.Is(err, ErrOtherAnswer) {
 			continue
 		}
 		if err != nil {
 			return false, fmt.Errorf("bus: read stream %s's index of %s: %w", r.stream, r.subject, err)
+		}
+		if r.api.Indexed != nil {
+			r.api.Indexed(StreamInfo{ID: info.Config.Metadata[StreamIDMetadataKey], Config: info.Config, State: info.State})
 		}
 		return len(info.State.Subjects) > 0, nil
 	}

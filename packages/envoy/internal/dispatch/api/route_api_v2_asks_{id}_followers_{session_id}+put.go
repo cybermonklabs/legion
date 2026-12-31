@@ -28,8 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, SessionPath: "session_id",
 		IDs: v2AskIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal, followOfAnotherSessionRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal, followerSessionLongRefusal, followOfAnotherSessionRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })
