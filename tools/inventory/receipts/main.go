@@ -768,6 +768,8 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 				result.ObservedCurrentFailures = observedFailures(terminals)
 				if ancestor, ok := found[0].selectedAncestorTerminal(target); ok {
 					result.ObservedCurrentVerdict = ancestor.Verdict
+				}
+				if result.ObservedCurrentVerdict != "" {
 					result.ObservedCurrentTerminals = terminals
 				}
 			}
@@ -788,10 +790,9 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 				}
 				if observation.Verdict != "PASS" {
 					evidence := observedTerminals([]*packageRun{run}, target)
-					if !run.invocation.coversTree(target.name) || len(evidence) == 0 ||
-						negative != nil && !slices.EqualFunc(negative, evidence, func(a, b observedTerminal) bool {
-							return a.Test == b.Test && a.Verdict == b.Verdict
-						}) {
+					if len(evidence) == 0 || negative != nil && !slices.EqualFunc(negative, evidence, func(a, b observedTerminal) bool {
+						return a.Test == b.Test && a.Verdict == b.Verdict
+					}) {
 						consistent = false
 					}
 					negative = evidence
@@ -851,7 +852,10 @@ func currentRunOutcome(r *packageRun, target testID, historical []string, approv
 			result.CurrentStatus = "missing-historical-subtest"
 		}
 	}
-	if result.Verdict == "PASS" && !renamed && !r.invocation.coversTree(target.name) {
+	if result.Verdict != "UNKNOWN" && (!renamed || result.Verdict != "PASS") && !r.invocation.coversTree(target.name) {
+		if result.Verdict != "PASS" {
+			result.ObservedCurrentVerdict = result.Verdict
+		}
 		result.Verdict, result.CurrentStatus = "UNKNOWN", "filtered-current-test"
 	}
 }
@@ -1102,9 +1106,10 @@ can identify unresolved observations.
 Every credited case needs the selected package start, an untagged package
 terminal, and matching named result frames. The output lists each
 historical fail or skip root once in terminal line order.
-A pass requires agreement across complete authenticated invocations. If an
-invocation selects a known current test that never starts, the receipt names
-that test in missing_current_tests and includes the invocation's source file.
+When complete invocations disagree, the row stays UNKNOWN. Agreeing failures
+or skips require full selection and matching named terminals. If an invocation
+selects a known current test that never starts, the receipt names that test in
+missing_current_tests and includes the invocation's source file.
 When a required historical child is missing, the row stays UNKNOWN and
 names the child. An observed current failure or skip remains visible in
 observed_current_verdict.

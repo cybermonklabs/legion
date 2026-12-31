@@ -1132,7 +1132,7 @@ func TestReceiptRetainsPartialNegativeObservationWithoutCredit(t *testing.T) {
 			})
 			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
 			wantOutcomes(t, rows, "UNKNOWN", "filtered-current-test", "PASS", "passed")
-			terminals := []any{map[string]any{"test": failedCase, "file": files[0], "line": float64(5), "verdict": verdict}}
+			terminals := []any{map[string]any{"test": failedCase, "file": files[0], "line": float64(4), "verdict": verdict}}
 			if rows[0]["observed_current_verdict"] != verdict || !reflect.DeepEqual(rows[0]["observed_current_terminals"], terminals) {
 				t.Fatalf("the filtered %s lost its observed terminal: %v", action, rows[0])
 			}
