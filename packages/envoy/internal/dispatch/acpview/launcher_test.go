@@ -574,6 +574,7 @@ func (s *screen) startsAgain(replay replayFrame) *screen {
 			delete(s.results, result)
 		}
 	}
+	delete(s.state, "subagents")
 	return s.apply(replay.Frames)
 }
 

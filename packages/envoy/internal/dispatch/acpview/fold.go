@@ -865,7 +865,7 @@ func (f *fold) subagents(number int64) {
 		return true
 	})
 	kept = kept[max(0, more):]
-	frame := subagentsFrame{head: f.head("subagents", number), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
+	frame := subagentsFrame{head: f.head("subagents", max(number, f.log.takenBack)), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
 	for _, kid := range kept {
 		frame.Subagents = append(frame.Subagents, subagentRow{
 			startedSubagent: f.started(kid), Activity: kid.activity, StartedAt: kid.startedAt, EndedAt: kid.endedAt, ToolCallID: kid.call,

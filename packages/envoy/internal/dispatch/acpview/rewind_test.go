@@ -158,6 +158,32 @@ func (s *screen) kid() map[string]any {
 	return kids[0].(map[string]any)
 }
 
+func TestASubagentThatRunsStaysOnThePageAfterATakingBack(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	firstTurn(l)
+	kidRuns(l)
+	source := newSource(t, l, agentstream.NewMemory())
+	open, away := watch(t, source), watch(t, source)
+	opens, aways := newScreen(t).apply(open.replay().Frames), newScreen(t).apply(away.replay().Frames)
+	for _, from := range []int{7, 14, 6} {
+		secondTurn(l)
+		open.waitFor("the second turn", opens, func() bool { return opens.results["c-2"].Kind != "" })
+		away.stop()
+		l.takesBack(from)
+		open.waitForTheEnd()
+		open.stop()
+		open, away = watch(t, source), watch(t, source)
+		opens.startsAgain(open.replay())
+		aways.startsAgain(away.replay())
+		for name, page := range map[string]*screen{"the open page": opens, "the page that was away": aways} {
+			if kid := page.kid(); kid["state"] != "running" || kid["toolCallId"] != "subagent:kid" {
+				t.Errorf("after the taking back from line %d %s has the subagent as %v, want one that runs", from, name, kid)
+			}
+		}
+	}
+}
+
 func TestATakingBackLeavesTheConversationOfASubagentAsItIs(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)

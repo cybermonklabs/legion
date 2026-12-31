@@ -743,6 +743,41 @@ test("a conversation that starts anew after a taking back shows only what its re
   expect(shown()).toEqual(["first", "third"]);
 });
 
+test("a subagent that runs keeps its line after a taking back, from the list with the number of the taking back", () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  const listed = (seq: number) => ({
+    kind: "subagents",
+    seq,
+    subagents: [{ id: "Scout", state: "running", title: "Map the relay", toolCallId: "c1" }],
+    v: 1,
+  });
+  const remembered = () =>
+    result.current.conversation.rememberedSubagents?.get("c1")?.children.get("Scout")?.subagent
+      .state;
+  replay(socket, PLANNER, {
+    conversation: chain("log:a", 100),
+    earlier: null,
+    frames: [turn("first", 1, 101)],
+  });
+  liveFrame(socket, PLANNER, listed(102));
+  expect(remembered()).toBe("running");
+
+  for (const [log, takenBack] of [
+    ["log:a~4", 104],
+    ["log:a~6", 106],
+  ] as const) {
+    replay(socket, PLANNER, {
+      conversation: chain(log, takenBack),
+      earlier: null,
+      frames: [turn("first", 1, 101)],
+    });
+    liveFrame(socket, PLANNER, listed(takenBack));
+    expect(remembered()).toBe("running");
+  }
+});
+
 test("an expired history cursor falls back to the newer replay on the next press", async () => {
   const read = spyOn(api, "getAgentStreamHistory")
     .mockResolvedValueOnce({
