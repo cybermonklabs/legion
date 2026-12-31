@@ -2486,29 +2486,35 @@ func checkThree(t *testing.T, e mergewindow.Evaluation, want mergewindow.Verdict
 // #2's stack and queue place are unread. If the queue holds #2, #1 lands with #2's rank and holds
 // #3, so #3 is Not judged on the queue of #2, names #1, and the bot may not take it. Rows: #2 has
 // no approval, so only the queue can land it, and no answer of the bot changes an outcome, so the
-// replay does not try one; #2 is approved and already in flight, where the bot has nothing to
-// answer. Control: #2 with no approval and its queue place read, so nothing lands #2 and #3 is
-// Free. Without the fix the replay tries no queue place for a layer whose trunk is unknown, and #3
-// is Free in each row.
+// replay does not try one; the same with #1's reviews unread too, where an answer of the bot that
+// the replay tried for #2 would put its outcomes past the sixteen it tries, and #3 would list that
+// answer; #2 is approved and already in flight, where the bot has nothing to answer. Control: #2
+// with no approval and its queue place read, so nothing lands #2 and #3 is Free. Without the fix
+// the replay tries no queue place for a layer whose trunk is unknown, and #3 is Free in each row.
 func TestTheReplayTriesTheQueuePlaceOfALayerWhoseStackIsUnread(t *testing.T) {
 	t.Parallel()
 	unapproved := func(p *mergewindow.PullRequest) { p.Approvals = nil }
 	queueUnread := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
 	for _, row := range []struct {
-		name     string
-		edit     []func(*mergewindow.PullRequest)
-		inFlight bool
-		want     mergewindow.VerdictKind
+		name         string
+		edit         []func(*mergewindow.PullRequest)
+		inFlight     bool
+		reviewsOfOne bool
+		want         mergewindow.VerdictKind
 	}{
-		{"no approval", []func(*mergewindow.PullRequest){unapproved, queueUnread}, false, mergewindow.NotJudged},
-		{"approved and in flight", []func(*mergewindow.PullRequest){queueUnread}, true, mergewindow.NotJudged},
-		{"control: no approval, its queue place read", []func(*mergewindow.PullRequest){unapproved}, false, mergewindow.Free},
+		{"no approval", []func(*mergewindow.PullRequest){unapproved, queueUnread}, false, false, mergewindow.NotJudged},
+		{"no approval, #1's reviews unread", []func(*mergewindow.PullRequest){unapproved, queueUnread}, false, true, mergewindow.NotJudged},
+		{"approved and in flight", []func(*mergewindow.PullRequest){queueUnread}, true, false, mergewindow.NotJudged},
+		{"control: no approval, its queue place read", []func(*mergewindow.PullRequest){unapproved}, false, false, mergewindow.Free},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := stackOverLayerOne(row.edit...)
 			if row.inFlight {
 				s.Bot.InFlight = []mergewindow.HeadRef{{Number: 2, Head: headOf(2)}}
+			}
+			if row.reviewsOfOne {
+				s.PullRequests[0].Unread = []string{mergewindow.UnreadReviews}
 			}
 			checkThree(t, mergewindow.Evaluate(s, answer(s, edge{"h3", "h1"})), row.want, "the queue of #2", 1, "whether the merge bot takes #2")
 		})
