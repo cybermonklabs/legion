@@ -270,6 +270,13 @@ func (v *claimChanges) refreshes() {
 	markRefreshReads(t, store)
 	refreshTimeline(t, store)
 	t.Logf("the refresh of the 20 issues: %d bytes at its peak", refreshPeak(t, store))
+	// DIAGNOSTIC (P3d): the old P3's fault alone, its row computed at the refresh's own time.
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.issue_timeline_rows "+
+		"SELECT * REPLACE (arrayFilter(x -> 0, segments) AS segments) FROM events.issue_timeline_rows FINAL "+
+		"WHERE project = 'CLM' AND notEmpty(segments) ORDER BY issue_key DESC LIMIT 1"); err != nil {
+		t.Fatalf("plant: empty one CLM issue's segments: %v", err)
+	}
+	t.Logf("plant: CLM holds %s stored rows in all parts and %s with empty segments by FINAL", store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.issue_timeline_rows WHERE project = 'CLM'"), store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.issue_timeline_rows FINAL WHERE project = 'CLM' AND empty(segments)"))
 	if got := count(t, store, "SELECT count() FROM events.issue_timeline_rows FINAL WHERE project = 'CLM' AND notEmpty(segments)"); got != 20 {
 		t.Errorf("the refresh stored segments of %d issues of CLM, want 20", got)
 	}
