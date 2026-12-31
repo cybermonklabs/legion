@@ -2,13 +2,26 @@ package projectaccess
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 )
 
 // uncounted stands for a count that could not be read. No loss ever makes a count this one.
 const uncounted = -1
+
+var errUncounted = errors.New("projectaccess: how often access was lost could not be read before the question")
+
+// unstored is err, how the write of an answer stamped with counts ended. The store answers
+// accesscount.ErrMoved for uncounted too, where no loss need have come: that write failed.
+func unstored(err error, counts accesscount.Counts) error {
+	if errors.Is(err, accesscount.ErrMoved) && slices.Contains(slices.Collect(maps.Values(counts)), uncounted) {
+		return errUncounted
+	}
+	return err
+}
 
 // counts answers what an answer of Dispatch to a question that is asked now is stamped with: the counts
 // of names from before the question. In a decision they are those that it first read.

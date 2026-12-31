@@ -74,9 +74,11 @@ var (
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
 	ErrUnchecked         = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
 	ErrKeptLimited       = errors.New("projectaccess: dispatch gave no usable answer, and last answered that the person is a restricted member")
-	ErrNoHeldField       = errors.New("projectaccess: dispatch's answer for a person names no held")
-	errUnavailable       = errors.New("projectaccess: dispatch is unavailable")
-	errStillAsking       = errors.New("projectaccess: dispatch has not answered a call already in flight")
+	// ErrKeptUnread is no ErrUnchecked: the person can be a restricted member.
+	ErrKeptUnread  = errors.New("projectaccess: the member kind kept for the person cannot be read")
+	ErrNoHeldField = errors.New("projectaccess: dispatch's answer for a person names no held")
+	errUnavailable = errors.New("projectaccess: dispatch is unavailable")
+	errStillAsking = errors.New("projectaccess: dispatch has not answered a call already in flight")
 )
 
 var outageCodes = []string{"DATABASE_UNAVAILABLE", "OIDC_ISSUER_UNAVAILABLE"}
@@ -243,13 +245,7 @@ type cachedAnswer struct {
 	counts          accesscount.Counts
 }
 
-func (key accessKey) names() []accesscount.Name {
-	names := []accesscount.Name{accesscount.Project(key.project)}
-	if key.person != "" {
-		names = append(names, accesscount.Person(key.person))
-	}
-	return names
-}
+func (key accessKey) names() []accesscount.Name { return accesscount.Question(key.project, key.person) }
 
 func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return NewOn(nil, baseURL, account, httpClient)
@@ -504,7 +500,7 @@ func ListAllowed(ctx context.Context, a Access, person string, projects []string
 	}
 	kind, err := a.MemberKind(AskedNow(ctx), person)
 	switch {
-	case errors.Is(err, dispatchread.ErrBrokerRefused), errors.Is(err, ErrUnknownMemberKind), errors.Is(err, ErrKeptLimited):
+	case errors.Is(err, dispatchread.ErrBrokerRefused), errors.Is(err, ErrUnknownMemberKind), errors.Is(err, ErrKeptLimited), errors.Is(err, ErrKeptUnread):
 		return err
 	case err != nil:
 		return fmt.Errorf("%w: %w", ErrUnchecked, err)
