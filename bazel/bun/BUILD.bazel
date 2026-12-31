@@ -71,6 +71,14 @@ tool_harness_test(
     tools = ["bun"],
 )
 
+harness_test(
+    name = "ci_fault_proxy_test",
+    size = "small",
+    src = "ci-fault-proxy.test.sh",
+    data = ["ci-fault-proxy.py"],
+    tags = ["block-network"],
+)
+
 tool_harness_test(
     name = "proof_sdk_offline_bad_archive_test",
     size = "small",
