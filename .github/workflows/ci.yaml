@@ -612,6 +612,9 @@ jobs:
             echo 'The previous step checked the test inventory.'
             exit 0
           fi
+          echo 'probe: the inventory runs beside Build and test at the lowest CPU and disk priority (experiment, do not merge)'
+          renice -n 19 -p $$ > /dev/null
+          ionice -c 2 -n 7 -p $$
           # The previous step's pull request inventory without the comparison server: check-inventory.sh
           # then queries the base's rules itself, as it does there when the comparison does not match. The
           # checkout is this step's own, so Build and test cannot change it, and holds the base's checkers.
