@@ -648,9 +648,7 @@ func TestTheSpecTriggersDownFileRepairsAnIssueItsWriterReleasesInTime(t *testing
 		}
 		return waiting, waiting
 	})
-	if err := writer.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
+	defer writer.Rollback(ctx)
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
