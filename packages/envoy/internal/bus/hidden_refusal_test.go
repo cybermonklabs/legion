@@ -275,7 +275,7 @@ func TestAResentCoreSubscriptionKeepsTheMarkOfARefusalHandledAfterItsJudgement(t
 	if _, err := client.SubscribeCore(hiddenSubject, func(*nats.Msg) {}, hiddenSubQueue); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	testwait.Eventually(t, "the client to mark the refused core subscription", func() bool { return !client.CoreSubOK() })
+	testwait.Eventually(t, "the client to mark the refused core subscription", func() bool { return !client.CoreSubOK(hiddenSubject) })
 	slowConsumer(t, conn)
 	release, handled := holdErrors(t, conn)
 
@@ -313,7 +313,7 @@ func TestAResentCoreSubscriptionKeepsTheMarkOfARefusalHandledAfterItsJudgement(t
 	if _, refused := readSubscriptionRefusal(testwait.Receive(t, "the client to handle the refusal of the resent subscription", handled)); !refused {
 		t.Fatal("the first error that the client handled after the resend is not the refusal of the subscription")
 	}
-	if client.CoreSubOK() {
+	if client.CoreSubOK(hiddenSubject) {
 		t.Fatal("CoreSubOK reads true for a core subscription that the server refused: the resend cleared the mark of a refusal handled after its judgement, so nothing sends the subscription again")
 	}
 }
