@@ -638,8 +638,11 @@ function childReleaseTransition(capture: Capture) {
       architectSessions(capture, "transition", enclosing).includes(session) &&
       session === entry.receipt.session &&
       request?.method === "PATCH" &&
-      request.route === "/api/v1/issues/{key}" &&
-      request.path === `/api/v1/issues/${adopted}` &&
+      ["v1", "v2"].some(
+        (version) =>
+          request.route === `/api/${version}/issues/{key}` &&
+          request.path === `/api/${version}/issues/${adopted}`
+      ) &&
       request.caller === session &&
       requestNumber(request.status) === 403 &&
       request.credential === "shared-token",

@@ -1274,10 +1274,10 @@ answer_body() { printf '%s' "${1%$'\n'*}"; }
 
 answer=$(dispatch_user POST /api/v1/projects '{"key":"LIVE","name":"Live delivery"}')
 answer_ok "$answer" || fail "Dispatch refused the project: $answer"
-answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"The followed issue"}')
+answer=$(dispatch_user POST /api/v2/issues '{"project":"LIVE","title":"The followed issue"}')
 answer_ok "$answer" || fail "Dispatch refused the followed issue: $answer"
 followed_issue=$(answer_body "$answer" | jq -r .key)
-answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"Direct messages"}')
+answer=$(dispatch_user POST /api/v2/issues '{"project":"LIVE","title":"Direct messages"}')
 answer_ok "$answer" || fail "Dispatch refused the messages issue: $answer"
 message_issue=$(answer_body "$answer" | jq -r .key)
 issue_topic_of() {
@@ -1292,7 +1292,7 @@ note "Dispatch issues: ${followed_issue} (followed, ${issue_topic}) and ${messag
 second_topic=""
 second_issue=""
 if [[ -n "$second_followed_issue" ]]; then
-  answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"The second followed issue","force":true}')
+  answer=$(dispatch_user POST /api/v2/issues '{"project":"LIVE","title":"The second followed issue","force":true}')
   answer_ok "$answer" || fail "Dispatch refused the second followed issue: $answer"
   second_issue=$(answer_body "$answer" | jq -r .key)
   second_topic=$(issue_topic_of "$second_issue")
