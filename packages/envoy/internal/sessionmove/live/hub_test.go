@@ -293,7 +293,6 @@ func asText(t *testing.T, state sessionmove.OldState) string {
 
 const staleInfo = "stale.info"
 
-// behind is the hub where the server of the session's consumer does not know of a message that waits.
 func behind(t *testing.T, s *livetest.Hub) string {
 	t.Helper()
 	info := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + livetest.FixedName(t)

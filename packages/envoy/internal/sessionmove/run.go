@@ -36,10 +36,8 @@ type Command struct {
 }
 
 const (
-	pollLogins  = 15 * time.Second
-	pollOldSide = 5 * time.Second
-	// A restart of a delivery deletes the consumer and makes it anew, and the create takes at most 10
-	// seconds, so a consumer that is still gone after this long is gone.
+	pollLogins   = 15 * time.Second
+	pollOldSide  = 5 * time.Second
 	consumerBack = 15 * time.Second
 	retry        = 5 * time.Second
 	longestRetry = time.Minute
@@ -706,9 +704,6 @@ func (r *run) write(ctx context.Context, record native.Transfer) *Result {
 	}
 }
 
-// writeOnce writes record, and gives its revision or, where the write has no answer or the record
-// changed, the one that stands now. The end of the run does not end it, since a write that was sent
-// can land.
 func (r *run) writeOnce(ctx context.Context, record native.Transfer) (uint64, Entry, error) {
 	ctx, cancel := r.Clock.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()

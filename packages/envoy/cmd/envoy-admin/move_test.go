@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/sessionmove"
 	"github.com/sjawhar/envoy/internal/sessionmove/live/livetest"
 	"github.com/sjawhar/envoy/internal/sessionmove/sessionmovetest"
@@ -32,20 +33,19 @@ import (
 )
 
 const (
-	earlierMove = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-	onlyOldPath = "notifications.github.example.app.ci.>"
-	refusedHere = "notifications.example.a..b"
-	legacyStays = "refused: legacy serves ses_moved. Nothing was written.\n"
-	unreadStays = "refused: the sign-in service says legacy, the record of ses_moved cannot be read. Nothing was written.\n"
-	handedOver  = "handed over: native serves ses_moved after 480, change 1\n"
-	neverMoved  = "ses_moved has never moved. End each run for it, "
+	earlierMove  = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	onlyOldPath  = "notifications.github.example.app.ci.>"
+	refusedHere  = "notifications.example.a..b"
+	noticeLane   = contracts.LegionNoticeTopicPrefix + "example" + contracts.ControllerNoticeSuffix
+	legacyStays  = "refused: legacy serves ses_moved. Nothing was written.\n"
+	unreadStays  = "refused: the sign-in service says legacy, the record of ses_moved cannot be read. Nothing was written.\n"
+	handedOver   = "handed over: native serves ses_moved after 480, change 1\n"
+	readsRecords = "$JS.API.STREAM.MSG.GET.KV_" + native.TransfersBucket
+	neverMoved   = "ses_moved has never moved. End each run for it, "
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// moveStand is the built program, a hub that holds a session on the old path with a note of its place
-// and no consumer, since no listener runs here, and a stand-in of the sign-in service. Everything that
-// no output may hold has livetest.Words in it.
 type moveStand struct {
 	*livetest.Hub
 	signIn  *sessionmovetest.SignIn
@@ -55,9 +55,9 @@ type moveStand struct {
 	log     string
 }
 
-func newMoveStand(t *testing.T, also ...string) *moveStand {
+func newMoveStand(t *testing.T, without string, also ...string) *moveStand {
 	t.Helper()
-	hub := livetest.Start(t, "", also...)
+	hub := livetest.Start(t, without, also...)
 	s := &moveStand{Hub: hub, servers: hub.URL, log: "log-one", token: filepath.Join(t.TempDir(), "token"), signIn: sessionmovetest.NewSignIn(time.Now, 0)}
 	s.signIn.Session, s.signIn.Token, s.signIn.Words = livetest.Session, livetest.Token, livetest.Words
 	server := httptest.NewServer(s.signIn)
@@ -86,7 +86,6 @@ func (s *moveStand) record(t *testing.T, record native.Transfer) {
 	s.Put(t, native.TransfersBucket, raw)
 }
 
-// closed is the record of an earlier move whose change to side the sign-in service knows, if known.
 func (s *moveStand) closed(t *testing.T, side native.Side, known bool) {
 	t.Helper()
 	s.signIn.Move(earlierMove, side)
@@ -170,7 +169,6 @@ func (s *moveStand) ends(t *testing.T, what string, want string, code int, args 
 	return progress
 }
 
-// numbers are the last numbers of the log and of the records, 0 for a bucket that is not there.
 func (s *moveStand) numbers(t *testing.T) (numbers [2]uint64) {
 	t.Helper()
 	for i, stream := range []string{bus.Stream, "KV_" + native.TransfersBucket} {
@@ -206,7 +204,6 @@ func (s *moveStand) refuses(code string) {
 	s.signIn.Answers = func(*sessionmove.Request) error { return &sessionmove.Refused{Code: code} }
 }
 
-// atTheRequest calls do before the sign-in service judges the first request of a move.
 func (s *moveStand) atTheRequest(do func()) {
 	s.signIn.Answers = func(request *sessionmove.Request) error {
 		if request != nil && do != nil {
@@ -223,13 +220,15 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	unknown := native.Transfer{State: native.TransferUnknown, SessionID: livetest.Session}
 	unknownText := "refused: the sign-in service says legacy, the record of ses_moved does not say who serves it. Nothing was written.\n  unknown_record: a recovery wrote that nobody can tell the side. The record waits for the command after a restore\n"
 	notReturned := unreadStays + "  record_not_returned: the store lists the record and does not return it. That is damage in the store: recover the store first\n"
+	namesChange := unreadStays + "  damaged_record: the record names a change that the sign-in service does not know. The record waits for the command after a restore\n"
 	rewrite := []string{"--rewrite-record"}
 
 	for _, tc := range []struct {
-		name string
-		set  func(t *testing.T, s *moveStand)
-		args []string
-		want string
+		name    string
+		set     func(t *testing.T, s *moveStand)
+		args    []string
+		want    string
+		without string
 	}{
 		{name: "not offered", set: func(_ *testing.T, s *moveStand) { s.signIn.Offered = false }, want: legacyStays + "  not_offered: the stack does not offer native to it\n"},
 		{name: "a program that is too old", set: func(_ *testing.T, s *moveStand) { s.signIn.Programs = nil }, want: legacyStays + "  program_too_old: its program has not said that it can run native. Start or update the program\n"},
@@ -239,6 +238,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		{name: "a login without the right at the sign-in", set: func(_ *testing.T, s *moveStand) { s.refuses("not_operator") }, want: "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  not_operator: the login of this command may not move a session. Give it the right\n"},
 		{name: "a pod that has been ended", set: func(_ *testing.T, s *moveStand) { s.refuses("service_ended") }, want: "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  service_ended: an operator has ended this pod, or the tokens of its account up to this one. Start the same command in another pod, or with a token made since\n"},
 		{name: "a word from later", set: func(_ *testing.T, s *moveStand) { s.refuses("after_lunch") }, want: "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  after_lunch: the sign-in service refused the request with a word that this command does not know\n"},
+		{name: "a login without the right to the records", without: readsRecords, set: func(*testing.T, *moveStand) {}, want: unreadStays + "  no_right: the hub refused the call: " + readsRecords + "\n"},
 		{name: "no bucket", set: func(t *testing.T, s *moveStand) {
 			if err := s.JS.DeleteKeyValue(native.TransfersBucket); err != nil {
 				t.Fatal(err)
@@ -262,6 +262,10 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 			}
 			s.follows(t, topics...)
 		}, want: legacyStays + "  list_too_large: its topics take 64400 bytes, the limit is 64000\n"},
+		{name: "a notice lane that holds mail", set: func(t *testing.T, s *moveStand) {
+			s.Mail(t, noticeLane, noticeLane)
+			s.follows(t, noticeLane)
+		}, want: legacyStays + "  controller_lane: the log holds 2 messages on " + noticeLane + ". Upgrade the daemon that writes them, and wait until they have expired\n"},
 		{name: "a role that nobody named", set: func(t *testing.T, s *moveStand) { s.follows(t, roleA) }, want: legacyStays + "  holds_role: a. If the role service serves it, name it with --served-roles a\n"},
 		{name: "a role beside the named one", set: func(t *testing.T, s *moveStand) { s.follows(t, roleA) }, args: []string{"--served-roles", "b"}, want: legacyStays + "  holds_role: a. If the role service serves it, name it with --served-roles b,a\n"},
 
@@ -272,6 +276,8 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		{name: "a damaged record after a change, to be written anew", set: damagedAfterAChange, args: rewrite, want: unreadStays + "  damaged_record: ses_moved has moved: the sign-in service names change 1 to legacy. The record waits for the command after a restore\n"},
 		{name: "a damaged record of a session that began on native", set: damagedOnNative, want: "refused: the sign-in service says native, the record of ses_moved cannot be read. Nothing was written.\n  damaged_record: ses_moved began on native. The record waits for the command after a restore\n"},
 		{name: "a damaged record of a session that began on native, to be written anew", set: damagedOnNative, args: rewrite, want: "refused: the sign-in service says native, the record of ses_moved cannot be read. Nothing was written.\n  damaged_record: ses_moved began on native. The record waits for the command after a restore\n"},
+		{name: "a damaged record that names a change", set: damagedWithAChange, want: namesChange},
+		{name: "a damaged record that names a change, to be written anew", set: damagedWithAChange, args: rewrite, want: namesChange},
 		{name: "a record that says unknown", set: func(t *testing.T, s *moveStand) { s.record(t, unknown); s.signIn.Offered = false }, want: unknownText},
 		{name: "a record that says unknown, to be written anew", set: func(t *testing.T, s *moveStand) { s.record(t, unknown); s.signIn.Offered = false }, args: rewrite, want: unknownText},
 		{name: "a record of a later version", set: ofALaterVersion, want: unreadStays + "  later_version: a later version of this command wrote the record. Use that version\n"},
@@ -281,7 +287,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := newMoveStand(t)
+			s := newMoveStand(t, tc.without)
 			tc.set(t, s)
 			s.changesNothing(t, "the command", tc.want, sessionmove.ExitRefused, tc.args...)
 			s.changesNothing(t, "the dry run", tc.want, sessionmove.ExitRefused, append([]string{"--check"}, tc.args...)...)
@@ -290,7 +296,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 
 	t.Run("handed over, and the same again", func(t *testing.T) {
 		t.Parallel()
-		s := newMoveStand(t)
+		s := newMoveStand(t, "")
 		s.changesNothing(t, "the dry run", "could start: legacy serves ses_moved. Nothing was written.\n  topics: 1 taken along, 1 refused: "+refusedHere+"\n", sessionmove.ExitDone, "--check")
 		progress := s.ends(t, "the move", handedOver, sessionmove.ExitDone)
 		if want := "TIME opened   move ID. Nobody serves ses_moved now. Its mail is kept.\n" +
@@ -306,13 +312,13 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	})
 	t.Run("given up", func(t *testing.T) {
 		t.Parallel()
-		s := newMoveStand(t)
+		s := newMoveStand(t, "")
 		s.atTheRequest(func() { s.signIn.Offered = false })
 		s.ends(t, "the move", "given up: legacy serves ses_moved. The record of move ID is closed.\n  not_offered: the stack does not offer native to it\n", sessionmove.ExitRefused)
 	})
 	t.Run("went back", func(t *testing.T) {
 		t.Parallel()
-		s := newMoveStand(t)
+		s := newMoveStand(t, "")
 		s.Consumer(t, livetest.FixedName(t), 0, 0)
 		s.atTheRequest(func() {
 			if _, err := s.JS.UpdateStream(s.LogConfig("log-two")); err != nil {
@@ -324,7 +330,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	for _, code := range []string{"not_operator", "service_ended", "after_lunch"} {
 		t.Run("still open after "+code, func(t *testing.T) {
 			t.Parallel()
-			s := newMoveStand(t)
+			s := newMoveStand(t, "")
 			s.signIn.Answers = func(request *sessionmove.Request) error {
 				if request == nil {
 					return nil
@@ -343,7 +349,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run("stopped by "+signal.String(), func(t *testing.T) {
 			t.Parallel()
-			s := newMoveStand(t)
+			s := newMoveStand(t, "")
 			asked, release := s.holds()
 			m := s.start(t)
 			testwait.Receive(t, "the first request", asked)
@@ -358,7 +364,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	}
 	t.Run("taken over", func(t *testing.T) {
 		t.Parallel()
-		s := newMoveStand(t)
+		s := newMoveStand(t, "")
 		asked, release := s.holds()
 		first := s.start(t)
 		testwait.Receive(t, "the first run's request", asked)
@@ -373,7 +379,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	})
 	t.Run("a path that the sign-in cannot say for a while", func(t *testing.T) {
 		t.Parallel()
-		s := newMoveStand(t)
+		s := newMoveStand(t, "")
 		s.signIn.Path = sessionmove.PathUnknown
 		reads := 0
 		s.signIn.Answers = func(request *sessionmove.Request) error {
@@ -389,7 +395,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	})
 	t.Run("a record that appears before the first write and is not returned", func(t *testing.T) {
 		t.Parallel()
-		s := newMoveStand(t, damagedCreate)
+		s := newMoveStand(t, "", damagedCreate)
 		s.unreadableFromTheLook(t)
 		s.ends(t, "the move", notReturned, sessionmove.ExitRefused)
 		if entry, err := s.Bucket(t, native.TransfersBucket).Get(livetest.Session); err != nil || string(entry.Value()) != livetest.Words || s.sent() != 0 {
@@ -398,7 +404,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	})
 	t.Run("a damaged record is written anew", func(t *testing.T) {
 		t.Parallel()
-		s := newMoveStand(t)
+		s := newMoveStand(t, "")
 		s.damage(t)
 		s.signIn.Offered = false
 		s.changesNothing(t, "the dry run", "could write the record of ses_moved anew: legacy serves it. Nothing was written.\n", sessionmove.ExitDone, "--rewrite-record", "--check")
@@ -413,7 +419,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	})
 	t.Run("an open record is not written anew, and goes on", func(t *testing.T) {
 		t.Parallel()
-		s := newMoveStand(t)
+		s := newMoveStand(t, "")
 		s.open(t)
 		s.changesNothing(t, "the rewrite", "still open: move ID waits for a person, since TIME.\n  record_readable: the record is not damaged. The same command without --rewrite-record goes on with the move\n  The sign-in service says legacy. Nobody serves ses_moved now. Run the same command again.\n", sessionmove.ExitOpen, rewrite...)
 		s.ends(t, "the move", handedOver, sessionmove.ExitDone)
@@ -426,7 +432,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 	} {
 		t.Run("with --served-roles "+tc.served+" and then "+tc.comes, func(t *testing.T) {
 			t.Parallel()
-			s := newMoveStand(t)
+			s := newMoveStand(t, "")
 			s.follows(t, roleA, livetest.Topic)
 			if tc.comes != "" {
 				s.atTheRequest(func() { s.follows(t, roleA, livetest.Topic, tc.comes) })
@@ -456,6 +462,11 @@ func damagedOnNative(t *testing.T, s *moveStand) {
 	s.signIn.Offered, s.signIn.Path = false, "native"
 }
 
+func damagedWithAChange(t *testing.T, s *moveStand) {
+	s.Put(t, native.TransfersBucket, []byte(`{"v": 1, "change": {"place": 4}, "note": "`+livetest.Words+`"}`))
+	s.signIn.Offered = false
+}
+
 func ofALaterVersion(t *testing.T, s *moveStand) {
 	s.Put(t, native.TransfersBucket, []byte(`{"v": 99, "note": "`+livetest.Words+`"}`))
 	s.signIn.Offered = false
@@ -466,8 +477,6 @@ func ofAnUnknownChange(t *testing.T, s *moveStand) {
 	s.signIn.Offered = false
 }
 
-// unreadable puts the program behind a relay that answers each read of the record with "no message
-// found", while the store lists the record.
 func (s *moveStand) unreadable(t *testing.T) {
 	t.Helper()
 	unread := bustest.StartUnreadableKeys(t, s.servers, native.TransfersBucket)
@@ -477,9 +486,6 @@ func (s *moveStand) unreadable(t *testing.T) {
 
 const damagedCreate = "example.damaged.create"
 
-// unreadableFromTheLook stores a record that no read returns while the program looks at the old side,
-// after it has found none. A server that cannot read the record takes a write that expects none, so
-// this one does too.
 func (s *moveStand) unreadableFromTheLook(t *testing.T) {
 	t.Helper()
 	subject := testnats.KVSubject(native.TransfersBucket, livetest.Session)
@@ -506,7 +512,6 @@ func (s *moveStand) unreadableFromTheLook(t *testing.T) {
 	s.unreadable(t)
 }
 
-// holds leaves each request for a path without an answer until release.
 func (s *moveStand) holds() (asked <-chan struct{}, release func()) {
 	first := make(chan struct{}, 1)
 	s.signIn.Answers = func(request *sessionmove.Request) error {

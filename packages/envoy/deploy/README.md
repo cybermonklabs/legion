@@ -8,6 +8,8 @@ with Google directly, and the native Dispatch API.
 
 [Session mail](session-mail.md) gives the operator's report and give-again commands, the response to each session-mail alarm and the steps after a restore.
 
+[Session move](session-move.md) gives the operator's command that moves a session to the native path, each way it can end and what to do then.
+
 ## Host configuration lives in `compose/.env`
 
 Docker Compose reads `compose/.env` next to the compose files on every

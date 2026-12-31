@@ -278,8 +278,6 @@ func (s story) world(t testing.TB) *world {
 	return w
 }
 
-// finish runs the command until the move has ended, and gives the last output. A run that begins after
-// the time to read the place is over turns back.
 func (s *story) finish(t testing.TB, w *world, gap time.Duration) output {
 	t.Helper()
 	acted := false
@@ -351,8 +349,6 @@ func (s story) requireOneSide(t testing.TB, w *world, out output) {
 	}
 }
 
-// cutsOf is the first two calls of each kind and the last one, since the calls between them are a poll
-// that finds nothing new.
 func cutsOf(trace []string) []int {
 	var cuts []int
 	seen, last := map[string]int{}, map[string]int{}

@@ -1,6 +1,7 @@
 package sessionmove
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,7 +23,7 @@ func ReadRoles(text string) (Roles, error) {
 	}
 	names := strings.Split(text, ",")
 	if slices.Contains(names, "") || slices.Contains(names, "all") {
-		return Roles{}, fmt.Errorf("role names stand with commas between them, or the word all stands alone")
+		return Roles{}, errors.New("role names stand with commas between them, or the word all stands alone")
 	}
 	return Roles{Names: names}, nil
 }

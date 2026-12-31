@@ -26,30 +26,28 @@ var (
 	ErrRevision = errors.New("the record changed since it was read")
 )
 
-// Records is the store of the sessions' records.
+// Records is the store of the sessions' records. Read answers an Entry with the revision 0 where the
+// store lists none for the session, and Write stores a record in place of the one at revision, 0 for
+// none.
 type Records interface {
-	// Read answers an Entry with the revision 0 where the store lists no record of the session.
 	Read(ctx context.Context, sessionID string) (Entry, error)
-	// Write stores record in place of the one at revision, 0 for none, and answers its revision.
 	Write(ctx context.Context, record native.Transfer, revision uint64) (uint64, error)
 }
 
-// OldState is what the listener's path holds of a session.
+// OldState is what the listener's path holds of a session. Log is the identity of the log, and First
+// the number of its first message. Place is nil where neither the session's consumer nor a note of its
+// place in this log stands, and Lost says why. PlaceErr and ListErr are why the place and the topics
+// could not be read. Changing is an operation on the session's consumer that has not ended, and Lanes
+// holds each of Topics that is a controller's notice lane.
 type OldState struct {
-	// Log is the identity of the log, and First the number of its first message.
-	Log   string
-	First uint64
-	// Place is nil where neither the session's consumer nor a note of its place in this log stands, and
-	// Lost says why.
-	Place *Place
-	Lost  native.FloorUnknownReason
-	// PlaceErr is why the place could not be read, and ListErr why the topics could not.
+	Log               string
+	First             uint64
+	Place             *Place
+	Lost              native.FloorUnknownReason
 	PlaceErr, ListErr error
-	// Changing is an operation on the session's consumer that has not ended.
-	Changing bool
-	Topics   []string
-	// Lanes holds each of Topics that is a controller's notice lane.
-	Lanes map[string]Lane
+	Changing          bool
+	Topics            []string
+	Lanes             map[string]Lane
 }
 
 // Place is the last number of the log that the old side has settled.
@@ -64,11 +62,10 @@ type Lane struct {
 	Err  error
 }
 
-// OldSide reads what the listener's path holds of a session. It changes nothing.
+// OldSide reads what the listener's path holds of a session, and changes nothing. Look fails where the
+// log itself could not be read, and Gone says whether the session has no consumer any more.
 type OldSide interface {
-	// Look fails where the log itself could not be read.
 	Look(ctx context.Context, sessionID string) (OldState, error)
-	// Gone reports whether the session has no consumer any more.
 	Gone(ctx context.Context, sessionID string) (bool, error)
 }
 

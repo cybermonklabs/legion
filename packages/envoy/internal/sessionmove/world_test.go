@@ -43,8 +43,6 @@ func (m cutMode) String() string {
 
 type died struct{}
 
-// world is what a run can reach: the sign-in service as its document says, the records, the old side
-// and a listener that deletes the old consumer when the record permits it.
 type world struct {
 	t     testing.TB
 	clock *ownTime
@@ -80,7 +78,6 @@ type world struct {
 	late    []func()
 }
 
-// ownTime is a clock that a sleep moves on, so a run waits for nothing.
 type ownTime struct{ *clocktest.Fake }
 
 func (c *ownTime) Sleep(ctx context.Context, d time.Duration) error {

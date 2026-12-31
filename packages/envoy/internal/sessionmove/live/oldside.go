@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The log keeps a message for 72 hours, and a message that ended by its age no longer counts as
-// owed. A known-session record can name a time up to two hours too late, and one hour is a reserve.
 const seenWithin = 69 * time.Hour
 
 const readsOfTheEnd = 3
@@ -152,8 +150,6 @@ func (o oldSide) place(ctx context.Context, sessionID string, names []string, lo
 	}
 }
 
-// holdsNewer reports whether the log holds a message for the consumer above what it has delivered.
-// The consumer's own count comes from its server's copy of the log, which can be behind the leader's.
 func (o oldSide) holdsNewer(ctx context.Context, info *jetstream.ConsumerInfo) (bool, error) {
 	seen := info.Delivered.Stream
 	if info.Config.OptStartSeq > 0 {

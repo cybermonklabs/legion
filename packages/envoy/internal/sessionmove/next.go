@@ -63,17 +63,15 @@ type Outcome struct {
 	Refused *Refused
 }
 
-// Taken is the record after an answer, and what follows for the run.
+// Taken is the record after an answer, and what follows for the run. Again says that the same request
+// has to be sent once more, Person why the record stays open until a person has acted, Forward that the
+// old path has ended, so there is no way back any more, and Why why the session ends on the old side.
 type Taken struct {
-	Record native.Transfer
-	// Again says that the same request has to be sent once more.
-	Again bool
-	// Person is why the record stays open until a person has acted.
-	Person *Reason
-	// Forward says that the old path has ended, so there is no way back any more.
+	Record  native.Transfer
+	Again   bool
+	Person  *Reason
 	Forward bool
-	// Why is why the session ends on the old side.
-	Why *Reason
+	Why     *Reason
 }
 
 // Take gives the record after an answer of the sign-in service. The link of the path changes only
