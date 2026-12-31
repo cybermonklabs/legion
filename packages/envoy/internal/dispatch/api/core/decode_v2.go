@@ -60,6 +60,7 @@ type UploadFile struct {
 	Name        string
 	ContentType string
 	Content     []byte
+	FilePicker  bool
 }
 
 type V2Request struct {
