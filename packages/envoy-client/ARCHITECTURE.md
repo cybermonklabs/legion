@@ -403,6 +403,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.
   A presence that had no answer when the end began can still be written after that end, so the end goes once more when it is answered or its time for an answer is over.
+  That end, too, goes no sooner than 250 milliseconds after the last one, but for the first on a new connection.
 
 - A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
   A host's `never` supplies no arbitrary reason: it becomes `host_refused`, or `agent_input_refused` with the instruction's refusal case.
@@ -546,6 +547,8 @@ The modes of delivery that count are those of the presence last written, which t
 A live copy of another log asks for a sign-in and leaves the reading of the mailbox as it is, as a heartbeat that names that log does: a new reading would have to drop the copies that the host put off.
 A place that no receipt has named yet goes out at once, also in the pause before an older place is repeated.
 The pause of a refused read ends where a `list` hears `no_list`, because the read of that recovery goes as soon as its sign-in is stored, or as soon as the newest read before it is answered; a read that is refused after a `stored` keeps its growing pauses, or list and read would run in a loop.
+A read's `no_list` asks for one sign-in, and where one was owed before it, the `stored` to that one is enough (`refusedRead`).
+A list that others overtake goes again at once after its first `changed`, and then with growing pauses; the `changed` to a question about another list number counts for nothing there, since that question does not go again.
 Only a place that goes again waits, since a service that came back from a copy can answer lower than it was told before.
 Such a lower answer is progress of the receipts, and of nothing else: the silence of that lane begins anew while its pauses go on growing, and a read that stands still is told all the same.
 A page is progress of the reads where it moves the place of any session that its read named, and not only the own one.

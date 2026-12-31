@@ -200,10 +200,11 @@ function taken(
 
 function settled(state: Heartbeat, presences: readonly Sent[], now: number): Heartbeat {
   const isEndDue = state.ending === "yes" && presences.length < state.presences.length;
+  const againAt = Math.max(now, (state.open?.at ?? -Infinity) + END_AGAIN_MS);
   return {
     ...state,
     presences,
-    ...(isEndDue ? { endsFrom: state.beats + 1, againAt: now } : {}),
+    ...(isEndDue ? { endsFrom: state.beats + 1, againAt } : {}),
   };
 }
 
