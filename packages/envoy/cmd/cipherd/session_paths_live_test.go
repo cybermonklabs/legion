@@ -126,6 +126,7 @@ type pathAsked struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	Place    int    `json:"place,omitempty"`
+	After    string `json:"after,omitempty"`
 }
 
 func moveID(move int) string { return fmt.Sprintf("%032x", move) }
@@ -142,6 +143,7 @@ func (s *pathStand) askOf(t *testing.T, broker *brokerProcess, session string, a
 
 func (s *pathStand) askAs(t *testing.T, broker *brokerProcess, bearer, session string, asked pathAsked) (int, map[string]any) {
 	t.Helper()
+	asked = s.asRead(t, broker, session, asked)
 	body, err := json.Marshal(asked)
 	if err != nil {
 		t.Fatal(err)
@@ -159,6 +161,7 @@ const pathAskEvery = 250 * time.Millisecond
 
 func (s *pathStand) moved(t *testing.T, session string, asked pathAsked) {
 	t.Helper()
+	asked = s.asRead(t, s.brokers[0], session, asked)
 	testwait.UntilPolling(t, pathAskEvery, "the end of the path before the change", func() (map[string]any, bool) {
 		status, answer := s.ask(t, session, asked)
 		if status != http.StatusOK || answer["path"] != asked.To {
@@ -175,6 +178,7 @@ func (s *pathStand) move(t *testing.T, session string, asked pathAsked) {
 
 func (s *pathStand) moveAs(t *testing.T, bearer, session string, asked pathAsked) {
 	t.Helper()
+	asked = s.asRead(t, s.brokers[0], session, asked)
 	testwait.UntilPolling(t, pathAskEvery, "the change of "+session+" to "+asked.To, func() (map[string]any, bool) {
 		status, answer := s.askAs(t, s.brokers[0], bearer, session, asked)
 		if status == http.StatusConflict && answer["error"] == "change_open" {
@@ -199,11 +203,11 @@ func (s *pathStand) stored(t *testing.T, session string) string {
 
 type storedPathAnswer struct{ path, problem, install, differs string }
 
-func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string) storedPathAnswer {
+func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string, serves ...string) storedPathAnswer {
 	t.Helper()
 	live := newPlainBroker(broker.Addr)
 	status, answer := live.post(t, live.plain, "/v1/oauth/introspect",
-		url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}}, accountToken(t, s.cluster, s.key, listenerAccount))
+		url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}, oauthwire.FormServes: serves}, accountToken(t, s.cluster, s.key, listenerAccount))
 	if status != http.StatusOK || answer["active"] != true {
 		t.Fatalf("the listener's introspection = %d %v, want 200 with a live token", status, answer)
 	}

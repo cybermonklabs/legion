@@ -430,6 +430,62 @@ func TestTaskWorkflowImportDistinguishesServedAndQueuedEarlierRuns(t *testing.T)
 	}
 }
 
+// R20: one in-place upgrade preserves the wait deadlines of live sessions. The import of a wait that the serving
+// session declared and that has not ended keeps its deadline, its session and what it waits on under the run's
+// original attempt. R54: a wait that already ended cannot wake work, and R20 does not let migration readmit it, so the
+// import carries none. The fixture's wait has the fields that record.RunWait always writes, and an open wait has no
+// endedAt key.
+func TestTaskWorkflowImportKeepsTheDeadlineOfTheServingSessionsWait(t *testing.T) {
+	t.Parallel()
+	const (
+		issue  = "LEGION-209"
+		team   = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		live   = "1816ef6e-6fec-404e-a875-0676e003dfb2"
+		worker = "legion-legion-legion-209-implementer"
+		waitID = "waiting-for-builder"
+	)
+	stage := store.TaskWorkflowImportStage{ID: team, Generation: 2, Tasks: json.RawMessage(`[
+		{"id":"work","block_id":"work-id","role":"implementer","generation":2,"legacy_task":"work","legacy_place":1}
+	]`)}
+	var source legacyTaskWorkflow
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+		"tasks":[{"task":"work","generation":1,"block_id":"work-id","state":"running"}],
+		"claims":[{"token":%q,"role":"implementer","session":"original-session","generation":3,"serving_generation":1,"served_entry":7}],
+		"runs":[{"task":"work","block_id":"work-id","kind":"step","place":1,"starts":1,"generation":1,
+			"entry":7,"claim":%q,"role":"implementer","run":"open","record":{"id":%q},
+			"declared_wait":{"id":%q,"waitingOn":"the builder","wakeAt":"2026-12-31T09:30:00Z",
+				"declaredAt":"2026-12-30T09:30:00Z","session":"original-session","takenEntry":7}}]
+	}`, worker, worker, live, waitID)), &source); err != nil {
+		t.Fatal(err)
+	}
+	input, err := convertTaskWorkflow(issue, stage, team, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serving := findImportAttempt(input.Attempts, live); serving == nil || !serving.Current {
+		t.Fatalf("the serving session lost its original attempt: %+v", input.Attempts)
+	}
+	wakeAt := time.Date(2026, time.December, 31, 9, 30, 0, 0, time.UTC)
+	if len(input.Waits) != 1 || input.Waits[0].ID != waitID || input.Waits[0].Attempt != live ||
+		input.Waits[0].Session != "original-session" || input.Waits[0].WaitingOn != "the builder" || !input.Waits[0].WakeAt.Equal(wakeAt) {
+		t.Fatalf("the import's waits = %+v, want the open wait %s of attempt %s, session original-session, on the builder, waking at %s",
+			input.Waits, waitID, live, wakeAt.Format(time.RFC3339))
+	}
+
+	ended := time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC)
+	source.Runs[0].Wait.EndedAt = &ended
+	input, err = convertTaskWorkflow(issue, stage, team, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serving := findImportAttempt(input.Attempts, live); serving == nil || !serving.Current {
+		t.Fatalf("the serving session lost its original attempt when its wait had ended: %+v", input.Attempts)
+	}
+	if len(input.Waits) != 0 {
+		t.Fatalf("the import carried the waits %+v of a wait that ended at %s, want none", input.Waits, ended.Format(time.RFC3339))
+	}
+}
+
 func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	t.Parallel()
 	const (
@@ -573,6 +629,7 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
+			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
 			_ = json.NewEncoder(w).Encode(report.Receipt{ID: receipt, Issue: issue, Run: attempt, Launch: 3,
 				Session: session, Status: report.Accepted, Facts: facts})
 		default:
@@ -998,6 +1055,7 @@ func continueEarlierTester(t *testing.T, verdict string) {
 				t.Errorf("wrong original tester report: %+v, %v", got, err)
 			}
 			reports++
+			w.Header().Set(dispatch.IdempotencyKeyHeader, r.Header.Get(dispatch.IdempotencyKeyHeader))
 			_ = json.NewEncoder(w).Encode(report.Receipt{ID: "df8c2618-bb97-419a-a437-19a0e137701f", Issue: issue, Run: id, Session: session, Launch: 3, Facts: facts, Status: report.Accepted})
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
@@ -75,6 +76,7 @@ type RouteDecl struct {
 	Method      string
 	Pattern     string
 	Sight       SightClassForAPI
+	OwnerRules  []store.OwnerRule
 	Description string
 	Handler     func(*Server, http.ResponseWriter, *http.Request)
 
@@ -128,14 +130,14 @@ type RouteDecl struct {
 	Reread            keyedReread
 	AnswerHoldsSecret bool
 
-	StatusChangeForm    bool
-	AnswersLatency      bool
-	RefusesClosedOwner  bool
-	AbsentFields        []asof.AbsentField
-	Freshness           Freshness
-	Deadline            Deadline
-	DecisionBlockExempt string
-	GoingExempt         string
+	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) bool
+
+	StatusChangeForm   bool
+	RefusesClosedOwner bool
+	AbsentFields       []asof.AbsentField
+	Freshness          Freshness
+	Deadline           Deadline
+	GoingExempt        string
 }
 
 var RouteDescriptionNumbers = message.NewPrinter(language.English)

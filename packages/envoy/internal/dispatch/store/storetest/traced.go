@@ -19,8 +19,12 @@ import (
 
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) (*store.Pool, *pgxpool.Pool) {
 	t.Helper()
+	if pool.IsRequest() {
+		t.Fatal("storetest: open a second system pool and a request pool beside it")
+	}
 	config := pool.Config()
 	configure(config)
+	config.ConnConfig.Tracer = tracesCallersStatement(config.ConnConfig.Tracer)
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a second pool on the same database: %v", err)
@@ -42,7 +46,9 @@ func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Confi
 func ReopenedWithPool(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) (*store.Store, *pgxpool.Pool) {
 	t.Helper()
 	reopened, opened := reopenedPool(t, database.Pool, configure)
-	return withTestDeadline(t, &store.Store{Pool: reopened}), opened
+	second := &store.Store{Pool: reopened}
+	second.FileSearch = database.FileSearch
+	return withTestDeadline(t, second), opened
 }
 
 func SingleConnection(t testing.TB, database *store.Store) *store.Store {
@@ -154,9 +160,10 @@ func (r *StatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, da
 	if data.Batch == nil {
 		return ctx
 	}
+	queued, _ := store.CallersStatements(data.Batch)
 	r.mu.Lock()
-	for _, queued := range data.Batch.QueuedQueries {
-		r.sql = append(r.sql, queued.SQL)
+	for _, statement := range queued {
+		r.sql = append(r.sql, statement.SQL)
 	}
 	r.mu.Unlock()
 	return ctx

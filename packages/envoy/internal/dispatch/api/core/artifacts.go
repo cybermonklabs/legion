@@ -20,7 +20,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,6 +88,20 @@ func (target ArtifactTarget) RefPrefix() string {
 		return *target.IssueKey
 	}
 	return target.Project
+}
+
+// Owned is the condition, with owner as its $1, that an artifact is the target's. A project's also
+// says that issue_key is null, because an issue's artifacts hold their project's key too, and that
+// session_id is null, because the planner reads artifacts_project_documents only for a condition
+// that states its whole predicate.
+func (target ArtifactTarget) Owned() (where, owner string) {
+	switch {
+	case target.Session != "":
+		return `session_id = $1`, target.Session
+	case target.IssueKey != nil:
+		return `issue_key = $1`, *target.IssueKey
+	}
+	return `project_key = $1 and issue_key is null and session_id is null`, target.Project
 }
 
 func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
@@ -439,8 +452,7 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 			s.WriteHandlerError(w, r, readErr)
 			return
 		}
-		body, status := uploadPreconditionBody(r, stale, version)
-		WriteJSON(w, status, body)
+		writeEditPrecondition(w, r, uploadPreconditionBody(stale, version))
 		return
 	}
 	if errors.Is(err, docs.ErrPreconditionUnavailable) {
@@ -450,24 +462,24 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 	s.WriteHandlerError(w, r, err)
 }
 
-func uploadPreconditionBody(r *http.Request, stale *docs.ErrPreconditionFailed, version int) (EditPreconditionError, int) {
-	body, status := editPreconditionBody(r, stale)
+func uploadPreconditionBody(stale *docs.ErrPreconditionFailed, version int) EditPreconditionError {
+	body := editPreconditionBody(stale)
 	body.Current.Version = &version
 	body.Error += "; " + uploadAdvice("document")
-	return body, status
+	return body
 }
 
-func fileUploadPreconditionBody(r *http.Request, kind, name, named string, standing model.Version) (EditPreconditionError, int) {
+func fileUploadPreconditionBody(kind, name, named string, standing model.Version) EditPreconditionError {
 	what := "file"
 	if kind == "image" {
 		what = "picture"
 	}
 	token := *standing.Token
-	body, status := preconditionBody(r, token, []model.EditPreconditionMismatch{{Scope: "document", Expected: named, Current: &token}},
+	body := preconditionBody(token, []model.EditPreconditionMismatch{{Scope: "document", Expected: named, Current: &token}},
 		fmt.Sprintf("%s upload precondition failed: %q stands at version %d, whose token is not the one this upload names; %s",
 			what, name, standing.Number, uploadAdvice(what)))
 	body.Current.Version = &standing.Number
-	return body, status
+	return body
 }
 
 func fileBaseRefusal(kind, name string, base *model.EditPrecondition, standing model.Version) error {
@@ -580,6 +592,12 @@ func (s *Server) storeArtifact(
 	target ArtifactTarget,
 	answer uploadAnswer,
 ) {
+	if target.IssueKey != nil {
+		if err := s.refuseOwnerBeforeResolving(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
 	if !s.putUploadedFile(w, r, kind, sha, input, target) {
@@ -594,12 +612,6 @@ func (s *Server) storeArtifact(
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	if kind == "doc" {
 		s.pauseUploadWrite(r.Context(), target, input.name)
-	}
-	if target.IssueKey != nil {
-		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {
@@ -769,12 +781,13 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	eventType := "artifact.version"
-	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges)
+	written := OwnerForArtifact(artifact).Event("", actor, nil)
 	if created {
-		eventType = "artifact.created"
 		artifact.Versions = []model.Version{version}
-		payload = docs.ArtifactCreatedEventPayload(artifact, documentChanges)
+		written = model.ArtifactCreated.New(written, actor, docs.ArtifactCreatedEventPayload(artifact, documentChanges))
+	} else {
+		written = model.ArtifactVersion.New(written, actor,
+			docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges))
 	}
 	var published []*model.Event
 	blockCause := graphstore.NoEvent
@@ -783,7 +796,7 @@ func (s *Server) storeArtifact(
 		if kind == "doc" {
 			stampKind = "artifact"
 		}
-		event, err := s.QueueStampedEvent(ledger, OwnerForArtifact(artifact).Event(eventType, actor, payload), stampKind, artifact.ID)
+		event, err := s.QueueStampedEvent(ledger, written, stampKind, artifact.ID)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -1037,8 +1050,9 @@ func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, notFound(err))
 		return
 	}
-	code, status := RefusalPair(r, apicode.DocSchema)
-	WriteJSON(w, status, OutsideSchemaText{Code: code, DeleteCount: deletes, Error: outside.Error()})
+	WriteBody(w, r, apicode.DocSchema, 0, func(name string) any {
+		return OutsideSchemaText{Code: name, DeleteCount: deletes, Error: outside.Error()}
+	})
 	s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside)
 }
 
@@ -1079,9 +1093,6 @@ func (s *Server) documentText(ctx context.Context, artifactID string, withBlocks
 		}
 		var err error
 		if text, err = read(ctx, artifactID, withBlocks); err != nil {
-			return ArtifactText{}, err
-		}
-		if text, err = s.visibleLiveDocumentText(ctx, text); err != nil {
 			return ArtifactText{}, err
 		}
 		if withBlocks {
@@ -1131,10 +1142,6 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs []string, withBl
 		read = s.Deps.Docs.KeptTexts
 	}
 	asked, askErr := read(ctx, artifactIDs, withBlocks)
-	asked, err := s.visibleLiveDocumentTexts(ctx, asked)
-	if err != nil {
-		return nil, err
-	}
 	texts, err := s.describedTexts(ctx, artifactIDs[:len(asked)], asked, withBlocks)
 	if err != nil {
 		return nil, err
@@ -1232,15 +1239,10 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) documentBlocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
-	markdown, blocks, err := s.Deps.Docs.TextWithBlocks(ctx, artifactID)
+	blocks, err := s.Deps.Docs.Blocks(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
-	text, err := s.visibleLiveDocumentText(ctx, docs.AskedText{Markdown: markdown, Blocks: blocks})
-	if err != nil {
-		return nil, err
-	}
-	blocks = text.Blocks
 	if err := s.describeBlocks(ctx, artifactID, blocks); err != nil {
 		return nil, err
 	}
@@ -1368,279 +1370,6 @@ type ArtifactVersionOptions struct {
 	TaskIdentities bool `json:"-" dispatch:"private"`
 }
 
-type savedPlanOpening struct {
-	from, to int
-	blockID  string
-	prefix   string
-	attrs    pmdoc.BlockValues
-}
-
-type planMarkdownEdit struct {
-	opening   savedPlanOpening
-	byteShift int
-}
-
-type planMarkdownProjection struct {
-	markdown string
-	edits    []planMarkdownEdit
-}
-
-const savedPlanTaskOpener = ":::plan_task{"
-
-func (s *Server) visiblePlanMarkdown(ctx context.Context, q store.Queryer, markdown string) (string, error) {
-	if !strings.Contains(markdown, savedPlanTaskOpener) {
-		return markdown, nil
-	}
-	texts, err := s.visiblePlanMarkdowns(ctx, q, []string{markdown})
-	if err != nil {
-		return "", err
-	}
-	return texts[0], nil
-}
-
-func (s *Server) visiblePlanMarkdowns(ctx context.Context, q store.Queryer, texts []string) ([]string, error) {
-	projections, err := s.visiblePlanProjections(ctx, q, texts)
-	if err != nil {
-		return nil, err
-	}
-	if projections == nil {
-		return texts, nil
-	}
-	projected := make([]string, len(projections))
-	for i := range projections {
-		projected[i] = projections[i].markdown
-	}
-	return projected, nil
-}
-
-func (s *Server) visiblePlanProjections(ctx context.Context, q store.Queryer, texts []string) ([]planMarkdownProjection, error) {
-	if !slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, savedPlanTaskOpener) }) {
-		return nil, nil
-	}
-	ctx = asof.WithoutCut(ctx)
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if access.SeesEveryRow(viewer) {
-		return nil, nil
-	}
-	openings := make([][]savedPlanOpening, len(texts))
-	var issues []string
-	for i, markdown := range texts {
-		openings[i], issues, err = savedPlanOpenings(markdown, issues)
-		if err != nil {
-			return nil, err
-		}
-	}
-	seen, err := SeenIssueKeys(WithHeldViewer(ctx, viewer), q, issues)
-	if err != nil {
-		return nil, err
-	}
-	if len(seen) == len(issues) {
-		return nil, nil
-	}
-	visible := make(map[string]bool, len(seen))
-	for _, issue := range seen {
-		visible[issue] = true
-	}
-	projected := make([]planMarkdownProjection, len(texts))
-	for i, markdown := range texts {
-		projected[i] = renderVisiblePlanMarkdown(markdown, openings[i], visible)
-	}
-	return projected, nil
-}
-
-func savedPlanOpenings(markdown string, issues []string) ([]savedPlanOpening, []string, error) {
-	if !strings.Contains(markdown, savedPlanTaskOpener) {
-		return nil, issues, nil
-	}
-	blocks, err := pmdoc.VersionSource(markdown)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read saved plan bindings: %w", err)
-	}
-	var openings []savedPlanOpening
-	for _, block := range blocks {
-		if block.Type != "plan_task" || block.Typed == nil {
-			continue
-		}
-		from, to := block.Typed.From, block.Typed.To
-		if from < 0 || from >= to || to > len(markdown) {
-			return nil, nil, errors.New("saved plan binding has a source range outside its text")
-		}
-		if newline := strings.IndexAny(markdown[from:to], "\r\n"); newline >= 0 {
-			to = from + newline
-		}
-		to = from + len(strings.TrimRight(markdown[from:to], " \t"))
-		opening := markdown[from:to]
-		if !strings.Contains(opening, "{") {
-			continue
-		}
-		_, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opening)
-		if !ok {
-			return nil, nil, errors.New("cannot read the opening line of a saved plan task")
-		}
-		start := len(issues)
-		for _, name := range []string{"needs", "issue"} {
-			value, _ := attrs[name].(string)
-			for _, ref := range strings.Fields(value) {
-				if issue := savedPlanBindingIssue(ref); issue != "" {
-					issues = append(issues, issue)
-				}
-			}
-		}
-		if start != len(issues) {
-			prefix, _, _ := strings.Cut(opening, "{")
-			openings = append(openings, savedPlanOpening{from: from, to: to, blockID: block.SavedID, prefix: prefix, attrs: attrs})
-		}
-	}
-	return openings, issues, nil
-}
-
-func renderVisiblePlanMarkdown(markdown string, openings []savedPlanOpening, visible map[string]bool) planMarkdownProjection {
-	slices.SortFunc(openings, func(a, b savedPlanOpening) int { return cmp.Compare(a.from, b.from) })
-	var rendered strings.Builder
-	var edits []planMarkdownEdit
-	last := 0
-	for _, opening := range openings {
-		if !opening.filter(visible) {
-			continue
-		}
-		rendered.WriteString(markdown[last:opening.from])
-		rendered.WriteString(opening.prefix)
-		rendered.WriteByte('{')
-		rendered.WriteString(pmdoc.RenderTypedDirectiveAttributes("plan_task", opening.attrs))
-		rendered.WriteByte('}')
-		last = opening.to
-		edits = append(edits, planMarkdownEdit{opening: opening, byteShift: rendered.Len() - last})
-	}
-	if last == 0 {
-		return planMarkdownProjection{markdown: markdown}
-	}
-	rendered.WriteString(markdown[last:])
-	return planMarkdownProjection{markdown: rendered.String(), edits: edits}
-}
-
-func (s *Server) visibleLiveDocumentText(ctx context.Context, text docs.AskedText) (docs.AskedText, error) {
-	projected, err := s.visibleLiveDocumentTexts(ctx, []docs.AskedText{text})
-	if err != nil {
-		return docs.AskedText{}, err
-	}
-	return projected[0], nil
-}
-
-func (s *Server) visibleLiveDocumentTexts(ctx context.Context, texts []docs.AskedText) ([]docs.AskedText, error) {
-	markdown := make([]string, len(texts))
-	for i := range texts {
-		markdown[i] = texts[i].Markdown
-	}
-	projections, err := s.visiblePlanProjections(ctx, s.Deps.Store.Pool, markdown)
-	if err != nil {
-		return nil, err
-	}
-	if projections == nil {
-		return texts, nil
-	}
-	projected := slices.Clone(texts)
-	for i, projection := range projections {
-		if len(projection.edits) == 0 {
-			continue
-		}
-		projected[i].Markdown = projection.markdown
-		projected[i].Blocks, err = projection.projectBlocks(texts[i].Blocks)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return projected, nil
-}
-
-func (projection planMarkdownProjection) projectBlocks(blocks []model.ArtifactBlock) ([]model.ArtifactBlock, error) {
-	if len(blocks) == 0 {
-		return blocks, nil
-	}
-	changed := make(map[string]savedPlanOpening, len(projection.edits))
-	for _, edit := range projection.edits {
-		changed[edit.opening.blockID] = edit.opening
-	}
-	projected := slices.Clone(blocks)
-	matched := 0
-	for i := range projected {
-		block := &projected[i]
-		if opening, ok := changed[block.ID]; ok && block.Type == "plan_task" {
-			if opening.from < block.From || opening.to > block.To {
-				return nil, errors.New("plan task opening does not match the live block range")
-			}
-			matched++
-			attributes := slices.Clone(block.Attributes)
-			block.Attributes = attributes[:0]
-			for _, attribute := range attributes {
-				if attribute.Name == "needs" || attribute.Name == "issue" {
-					value, kept := opening.attrs[attribute.Name].(string)
-					if !kept {
-						continue
-					}
-					attribute.Value = value
-				}
-				block.Attributes = append(block.Attributes, attribute)
-			}
-		}
-		block.From = projection.projectOffset(block.From)
-		block.To = projection.projectOffset(block.To)
-	}
-	if matched != len(projection.edits) {
-		return nil, errors.New("projected plan openings do not match the live blocks")
-	}
-	return projected, nil
-}
-
-func (projection planMarkdownProjection) projectOffset(offset int) int {
-	index, atEnd := slices.BinarySearchFunc(projection.edits, offset, func(edit planMarkdownEdit, offset int) int {
-		return cmp.Compare(edit.opening.to, offset)
-	})
-	if atEnd {
-		index++
-	}
-	if index != 0 {
-		offset += projection.edits[index-1].byteShift
-	}
-	return offset
-}
-
-func savedPlanBindingIssue(ref string) string {
-	address, qualified := strings.CutPrefix(ref, "dispatch://")
-	if !qualified {
-		return ""
-	}
-	issue, _, _ := strings.Cut(address, "/")
-	if text.IsIssueKey(issue) {
-		return issue
-	}
-	return ""
-}
-
-func (opening savedPlanOpening) filter(visible map[string]bool) bool {
-	changed := false
-	for _, name := range []string{"needs", "issue"} {
-		value, _ := opening.attrs[name].(string)
-		refs := strings.Fields(value)
-		kept := slices.DeleteFunc(refs, func(ref string) bool {
-			issue := savedPlanBindingIssue(ref)
-			return issue != "" && !visible[issue]
-		})
-		if len(kept) == len(refs) {
-			continue
-		}
-		if len(kept) == 0 {
-			delete(opening.attrs, name)
-		} else {
-			opening.attrs[name] = strings.Join(kept, " ")
-		}
-		changed = true
-	}
-	return changed
-}
-
 func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options ArtifactVersionOptions, missing error) {
 	ctx, pool := r.Context(), s.Deps.Store.Pool
 	refuse := func(err error) {
@@ -1671,11 +1400,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 	}
 	if stored != nil {
-		markdown, err := s.visiblePlanMarkdown(ctx, pool, stored.Text)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+		markdown := stored.Text
 		if options.Download {
 			filename, err := s.versionName(ctx, artifact, number)
 			if err != nil {
@@ -1700,9 +1425,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 		var blocks *[]model.ArtifactBlock
 		if options.Blocks {
-			projected := *stored
-			projected.Text = markdown
-			rendered, listed, err := docs.VersionBlocks(projected)
+			rendered, listed, err := docs.VersionBlocks(artifact.ID, *stored)
 			if err == nil && options.TaskIdentities {
 				err = docs.AddVersionTaskIdentities(ctx, q, artifact.ID, artifact.RefKey, number, listed)
 			}
@@ -1714,8 +1437,6 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 				listed = []model.ArtifactBlock{}
 			}
 			markdown, blocks = rendered, &listed
-		}
-		if options.Blocks || markdown != stored.Text {
 			size := len(markdown)
 			version.Size = &size
 		}
@@ -1733,6 +1454,14 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		answer := ArtifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.Text(&answer.MarkdownTree, markdown)
 		reader.Resolve()
+		if answer.MarkdownTree != nil {
+			stamped, err := pmdoc.VersionDisplayTree(artifact.ID, answer.MarkdownTree)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			answer.MarkdownTree = stamped
+		}
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
@@ -1784,9 +1513,8 @@ func (s *Server) CommitArtifactVersionEvent(
 	written docs.VersionResult,
 	diff *string,
 ) (*model.Event, error) {
-	event, err := s.QueueStampedEvent(ledger, eventOwner.Event(
-		"artifact.version",
-		actor,
+	event, err := s.QueueStampedEvent(ledger, model.ArtifactVersion.New(
+		eventOwner.Event("", actor, nil), actor,
 		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {
@@ -1999,14 +1727,15 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
 	release := func() {}
-	if input.Precondition != nil {
-		acquired, err := s.Deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
+	if len(input.Ops) != 0 || input.Precondition != nil {
+		loaded, acquired, err := s.Deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, input.Precondition != nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		release = sync.OnceFunc(acquired)
+		release = acquired
 		defer release()
+		r = r.WithContext(loaded)
 	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {
@@ -2286,7 +2015,7 @@ var latestArtifactVersionsStatement = `
 	select ` + VersionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts
 	join lateral (
-		select number from artifact_versions where artifact_id = artifacts.id order by number desc limit 1
+		` + newestListedVersionNumber + `
 	) newest on true
 	left join lateral (
 		select version from artifact_reviews where artifact_id = artifacts.id order by ` + docs.ReviewOrder + ` limit 1
@@ -2466,7 +2195,7 @@ func (s *Server) artifactForRequest(
 		return s.loadAgentArtifact(ctx, q, r, bySlug)
 	}
 	var owner documentOwnerKind
-	if route, mounted := mountedRoute(r.Context()); mounted {
+	if route, mounted := MountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
 	}
 	return s.documentOfPath(ctx, q, r, owner, r.Pattern, bySlug, byID, onMatch)
@@ -2802,14 +2531,6 @@ func LoadLiveArtifactRowByID(ctx context.Context, q Queryer, id string) (model.A
 	return LiveArtifact(LoadArtifactRowByID(ctx, q, id))
 }
 
-const ArtifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
-
-const (
-	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where ` + ArtifactOwnerKey +
-		` = $1 and $2 in (name, slug) order by slug = $2 desc limit 1`
-	artifactSlugTakenSQL = `select exists(select 1 from artifacts where ` + ArtifactOwnerKey + ` = $1 and slug = $2)`
-)
-
 func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
 	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
 	if err != nil {
@@ -2825,18 +2546,22 @@ func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target
 }
 
 func LookupArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
-	if target.Session != "" {
-		return docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
-	}
-	return docs.ScanArtifact(q.QueryRow(ctx, artifactByNameOrSlugSQL, target.RefPrefix(), name))
+	where, owner := target.Owned()
+	return docs.ScanArtifact(q.QueryRow(ctx, `select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+` where `+where+` and $2 in (name, slug)
+		order by slug = $2 desc, created_at, id limit 1`, owner, name))
 }
 
 var VersionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
 
-var artifactVersionsStatement = `
-		select ` + VersionColumns + `, v.artifact_id::text
-		from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
-	`
+func selectListedVersions(columns, artifactID string) string {
+	return `select ` + columns + ` from artifact_versions v where v.artifact_id = ` + artifactID
+}
+
+var (
+	artifactVersionsStatement = selectListedVersions(VersionColumns+`, v.artifact_id::text`, `any($1::uuid[])`) +
+		` order by v.artifact_id, v.number`
+	newestListedVersionNumber = selectListedVersions(`v.number`, `artifacts.id`) + ` order by v.number desc limit 1`
+)
 
 type VersionAuthors map[string][]model.Actor
 
@@ -3114,17 +2839,11 @@ func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target Artifac
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
 		}
-		var taken pgx.Row
-		if target.Session != "" {
-			taken = q.QueryRow(ctx, agentArtifactSlugTakenSQL, target.Session, candidate)
-		} else {
-			taken = q.QueryRow(ctx, artifactSlugTakenSQL, target.RefPrefix(), candidate)
-		}
-		var inUse bool
-		if err := taken.Scan(&inUse); err != nil {
+		var taken bool
+		if err := q.QueryRow(ctx, `select exists(select 1 from artifacts where ref_key = $1)`, target.RefPrefix()+"/"+candidate).Scan(&taken); err != nil {
 			return "", err
 		}
-		if !inUse {
+		if !taken {
 			return candidate, nil
 		}
 	}

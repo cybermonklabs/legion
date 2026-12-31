@@ -197,7 +197,9 @@ const (
 	// ReasonRequestersMalformed: the requesters tag holds a comma, names nobody, names a person
 	// by anything but their lowercase sign-in email, or names a service the deployment does not
 	// register (ParseRequesters).
-	ReasonRequestersMalformed = "requesters-malformed"
+	ReasonRequestersMalformed    = "requesters-malformed"
+	ReasonRequesterRoleMalformed = "requester-role-malformed"
+	ReasonRequesterRoleSource    = "requester-role-source"
 	// ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
 	// anthropic-federation one sets no max-grant, or one longer than an hour (TagRules). Each
 	// releases a credential whose grant is reviewed while it is live, so it lasts an hour at most.
@@ -894,14 +896,14 @@ func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing,
 // kinds (the profiles file's, Loader.Profiles), after every other tag, so the type and max-grant
 // they weigh are read, and before the value, which only a fault no tag can fix is checked after:
 // proxy-narrowed, whose one value is "true" (ReasonProxyNarrowedMalformed); and proxy, which names
-// a kind the file declares (Profiles.Kinds, ReasonProxyKindUnknown), never a kind a file of no
-// kinds serves a proxy block behind (readsBlocks), whose ways hold the way the secret's type
-// takes (WayOf, ReasonProxyWay) and whose max_grant the secret's max-grant is within
+// a kind the file declares (Profiles.Kinds, ReasonProxyKindUnknown), whose ways hold the way the
+// secret's type takes (WayOf, ReasonProxyWay) and whose max_grant the secret's max-grant is within
 // (kindMaxGrant, ReasonProxyMaxGrant). A secret behind a kind takes that kind, its way, and the
 // fingerprint of its proxy tags, its kind's allow and its scopes tag (proxyDigest), which ends the
 // grants of its name when either tag, that allow or its scopes change, and is then held to the
-// kind rule (nameKindFault); a secret behind no kind takes the fingerprint of its scopes tag alone
-// (scopesDigest), "" for none, and no kind rule. It answers the reason and detail of the first
+// kind rule (nameKindFault); a secret behind no kind takes the fingerprint of its scopes tag
+// (scopesDigest) and no kind rule. Either fingerprint also holds the secret's requester role
+// where it has one (requesterRoleDigest). It answers the reason and detail of the first
 // refusal, or "" for a secret its tags serve. A secret that carries a proxy tag and no kinds
 // rollback guard in its requesters tag (KindsRollbackGuard) is served all the same, as one that
 // carries a project tag without the project tags' guard is: the guard keeps an older broker from
@@ -915,7 +917,7 @@ func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail
 	}
 	raw, tagged := tags[TagProxy]
 	if !tagged {
-		s.ProfileDigest = scopesDigest(s.Scopes)
+		s.ProfileDigest = requesterRoleDigest(scopesDigest(s.Scopes), s.RequesterRole)
 		return "", ""
 	}
 	kind := proxyrules.Rules{Kinds: file.Kinds()}.Kind(raw)
@@ -930,7 +932,7 @@ func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail
 		return ReasonProxyMaxGrant, why
 	}
 	s.Proxy, s.Way = kind.Name, way
-	s.ProfileDigest = proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), s.Scopes)
+	s.ProfileDigest = requesterRoleDigest(proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), s.Scopes), s.RequesterRole)
 	return nameKindFault(*s)
 }
 
@@ -957,19 +959,16 @@ func nameKindFault(s Secret) (reason, detail string) {
 // ReasonOwnerTagMissing as the load refuses it, and an owner is held to its name's namespace under
 // p's (namespaceFault); its max-grant, default-grant and type tags, the type with
 // the old kind tag beside it, frozen into its Source (grantAndType); its one-live-token tag
-// against its type, tier and proxy tags (oneLiveTokenTag); and its proxy-narrowed and
+// against its type, tier and proxy tags (oneLiveTokenTag); its requester-role tag against
+// its type, tier and ownership (requesterRoleTag); and its proxy-narrowed and
 // proxy tags against p's kinds (proxyTags), which give it its kind, its way and its fingerprint,
 // and hold its name to that kind (nameKindFault). It answers the reason and detail the load
-// refuses the secret for by one of those, and "" for none, except where the tier tag decides: the
-// load reads the tier tag right after the owner tag, before every other rule here, and refuses a
-// missing or malformed one ReasonTierTagMissing or ReasonTierTagMalformed, while this reads the
-// tier tag only in oneLiveTokenTag, for a secret that carries one-live-token, where any tier but
-// human is ReasonOneLiveTokenTier. So for a secret whose tier tag is missing or malformed it
-// answers the first fault of its own rules after the owner tag, ReasonOneLiveTokenTier for a
-// google-service-account secret tagged one-live-token "true" that fails no earlier one, or "" for
-// none, where the load answers the tier's reason. It reads no other tag, so a secret it answers no
-// reason for may still be refused for its tier or the rest; and it writes no line where the load
-// writes LegacyTypeTagMessage. The one-live-token account rules read the configured bindings, so
+// refuses the secret for by one of those, and "" for none. The load reads the tier tag right
+// after the owner tag and refuses a missing or malformed tier before these rules. This check
+// reads the tier only for one-live-token and requester-role, so it can report a tag-specific
+// refusal or no fault where the load would refuse the tier. It reads no other tag and writes
+// no line where the load writes LegacyTypeTagMessage.
+// The one-live-token account rules read the configured bindings, so
 // the check holds a source to them apart (OneLiveTokenAccountFaults), and the minting-source rule
 // reads BROKER_SERVICE_ACCOUNT_MINT_SOURCES (OneLiveTokenMintSourceFaults). The check lists
 // no registered service, so an owner of no other form is read as a service, which is no person,
@@ -991,6 +990,9 @@ func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string)
 	}
 	if reason = oneLiveTokenTag(&s, tags); reason != "" {
 		return Secret{}, reason, ""
+	}
+	if reason, detail = requesterRoleTag(&s, tags); reason != "" {
+		return Secret{}, reason, detail
 	}
 	if reason, detail = proxyTags(p, &s, tags); reason != "" {
 		return Secret{}, reason, detail
@@ -1133,6 +1135,21 @@ func ownershipOf(owner string) ownerKind {
 	return ownerService
 }
 
+func requesterRoleTag(s *Secret, tags map[string]string) (reason, detail string) {
+	role, tagged := tags[TagRequesterRole]
+	if !tagged {
+		return "", ""
+	}
+	if !ValidRequesterRole(role) {
+		return ReasonRequesterRoleMalformed, "requester-role must be one lowercase role label"
+	}
+	if s.Type() != TypeGoogleServiceAccount || tags[TagTier] != TierAgent || s.ownership != ownerGroup {
+		return ReasonRequesterRoleSource, "requester-role requires a group-owned agent-tier google-service-account source"
+	}
+	s.RequesterRole = role
+	return "", ""
+}
+
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
 // proxy and proxy-narrowed, whose presence alone it reads, for the one-live-token rule
 // (oneLiveTokenTag), answering the reason it is refused when it is, and the detail for a
@@ -1183,6 +1200,9 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 		} else if err != nil {
 			return Secret{}, ReasonGitHubOwnersMalformed, "", nil
 		}
+	}
+	if reason, detail := requesterRoleTag(&s, ls.Tags); reason != "" {
+		return Secret{}, reason, detail, nil
 	}
 	// Read after max-grant and type, both of which the tag rules weigh: Secret.Type reads the type
 	// back off the Source grantAndType froze it into. The admin and scopes tags are

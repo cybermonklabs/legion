@@ -4,7 +4,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 
 	"sync/atomic"
 	"time"
@@ -40,9 +39,42 @@ var ChangedAfterCursorForTest = changedAfterCursor
 
 const ChangedAfterSinceWaitForTest = changedAfterSinceWait
 
+type ClaimAnswerForTest = ClaimAnswer
+
 var ClaimBlockedByForTest = ClaimBlockedBy
 
 var CloneActorForTest = cloneActor
+
+// CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
+type CloseDeploySampleForTest struct {
+	Held, Implicit bool
+	Deploys        []model.Deploy
+}
+
+func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
+	read, held := reads[repo]
+	return CloseDeploySampleForTest{Held: held, Implicit: read.implicit, Deploys: read.before}
+}
+
+func CloseDeploysForTest(read *CloseCheckRead, repo string) CloseDeploySampleForTest {
+	return closeDeploySampleForTest(read.comparisons.deploys, repo)
+}
+
+// CloseReadOfDeploysForTest is a passing close check read that holds samples by repository, where a
+// sample that is not implicit names the program of each of its deploys.
+func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *CloseCheckRead {
+	deploys := make(closeDeployReads, len(samples))
+	for repo, sample := range samples {
+		read := closeDeployRead{implicit: sample.Implicit, before: sample.Deploys}
+		if !sample.Implicit {
+			for _, deploy := range sample.Deploys {
+				read.programs = append(read.programs, deploy.Program)
+			}
+		}
+		deploys[repo] = read
+	}
+	return &CloseCheckRead{comparisons: closeCheckComparisons{deploys: deploys}}
+}
 
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
 
@@ -59,8 +91,6 @@ type CreateAgentTokenResponseForTest = CreateAgentTokenResponse
 type CreateIssueInputForTest = CreateIssueInput
 
 func CreateIssueInputWaitsForTest(v *CreateIssueInput) IssueWaitsInput { return v.waits }
-
-var DecodeIssueWaitsForTest = DecodeIssueWaits
 
 var DedupeTrimmedKeysForTest = dedupeTrimmedKeys
 
@@ -120,11 +150,6 @@ var IssueComponentsTermsAtCutForTest = IssueComponentsTermsAtCut
 
 var IssueCrossParentSQLForTest = issueCrossParentSQL
 
-type IssueDependencyMembersFieldsForTest struct {
-	BlockedBy json.RawMessage
-	Owner     string
-}
-
 type IssueDetailForTest = IssueDetail
 
 const IssueExternalLinksStatementForTest = IssueExternalLinksStatement
@@ -148,6 +173,8 @@ func IssueListRowV2LastEventIDForTest(v *issueListRowV2) **int64 { return &v.las
 var IssueListRowV2ResolveForTest = (*issueListRowV2).resolve
 
 var IssueMovedJoinForTest = IssueMovedJoin
+
+type IssuePatchAnswerForTest = IssuePatchAnswer
 
 var IssueProgressLateralAtCutForTest = IssueProgressLateralAtCut
 
@@ -203,6 +230,8 @@ type JudgementFieldsForTest struct {
 
 type JudgementForTest = Judgement
 
+const KeptRefusalTextForTest = keptRefusalText
+
 var LabelFilterLimitForTest = LabelFilterLimit
 
 var LabelFoldMapForTest = LabelFoldMap
@@ -226,18 +255,12 @@ type LogPageForTest[T any] = LogPage[T]
 
 var NameTreeKindsForTest = nameTreeKinds
 
-var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
-
 func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
 	return &holderLiveness{fetched: f.Fetched, holder: f.Holder}
 }
 
 func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
-}
-
-func NewIssueDependencyMembersForTest(f IssueDependencyMembersFieldsForTest) *IssueDependencyMembers {
-	return &IssueDependencyMembers{BlockedBy: f.BlockedBy, Owner: f.Owner}
 }
 
 type NewIssueSettingsForTest = NewIssueSettings
@@ -436,15 +459,11 @@ var SettingsScopeForTest = SettingsScope
 
 type StatusChangeMoveForTest = StatusChangeMove
 
-type StatusChangeRecoveryForTest = StatusChangeRecovery
-
 const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 
 var StatusGroupForTest = StatusGroup
 
 var StopCauseOfForTest = stopCauseOf
-
-type StopNoticeForTest = stopNotice
 
 const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 
@@ -533,3 +552,11 @@ var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 var V2PersonScopeForTest = V2PersonScope
 
 var WriteIssueComponentsForTest = writeIssueComponents
+
+func VerifiedCloseDeploysForTest(read *verifiedCloseCheckRead, repo string) CloseDeploySampleForTest {
+	return closeDeploySampleForTest(read.comparisons.deploys, repo)
+}
+
+func VerifiedCloseReadsExactBranchesForTest(read *verifiedCloseCheckRead) bool {
+	return read.readsExactBranches()
+}

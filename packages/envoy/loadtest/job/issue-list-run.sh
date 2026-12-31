@@ -403,7 +403,7 @@
 #                 all-visible share alone (the reading "start state skipped"), writes
 #                 start-state.json as that reading with skipped true, and exits 0; any other value
 #                 but empty exits 2.
-#   help          prints this header.
+#   help          prints this header, on standard output, and exits 0; so do -h and --help.
 #
 # Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 # `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
@@ -457,7 +457,7 @@
 #                           groups' warm-ups
 #   ISSUE_LIST_KIND_WRITES  heap-only alone: each kind's writes in the kinds phase, default 200
 #   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
-#                           the node's other pods (loadtest/README.md, "A quiet box before each step");
+#                           the node's other pods (`run-step.sh --help` says how it reads the box);
 #                           the step still records box_busy_before in meta.json
 #
 # The submitter renders the Job with yq (render reads the environment below and the mode's row of
@@ -519,7 +519,7 @@ heap_test=TestTheUnpagedListingsHeapDoesNotGrowWithTheProject
 first_row_test=TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast
 harness_tests=(
   TestAPriorityListAnswersWithinItsBoundOnEveryPlan
-  TestAPriorityListAnswersAsTheMergeBaseAnswers
+  TestAPriorityListAnswersEachFiltersTotalOrderAndPages
   TestNoListingRequestReadsMoreOnTheGenericPlan
   TestNoListingShapeReadsMoreThanMainsText
 )
@@ -1002,7 +1002,7 @@ EOF
 build_api_test() { build_test_binary "$1" "$api_test_rel" "$2" "$3"; }
 
 build_test_binary() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
+  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c $(nats_server_stamp .) -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
 }
 
 
@@ -1074,7 +1074,7 @@ run_of() {
 
 request_lines() {
   jq -R -r 'if startswith("{") then
-      fromjson? | objects | select(.message == "dispatch: request") | to_entries
+      fromjson? | objects | select((if has("severity") then .message else .msg end) == "dispatch: request") | to_entries
       | map(({message: "msg", severity: "level"}[.key] // .key) + "=" + (.value | tostring | if test("^[^ =\"]+$") then . else tojson end)) | join(" ")
     else select(contains("msg=\"dispatch: request\"")) end' "$1"
 }
@@ -3941,6 +3941,8 @@ v1_part_refusal "$mode" "$v1_part" "$side" || fail "$v1_part_refused"
 [[ $kind_writes =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_KIND_WRITES='$kind_writes' is not a whole number of writes above 0"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$src/scripts/e2e/lib/nats-server.sh"
 if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi
 command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
 

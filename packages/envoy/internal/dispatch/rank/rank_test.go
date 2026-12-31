@@ -2,6 +2,7 @@ package rank
 
 import (
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -149,5 +150,134 @@ func TestBetweenRandomizedInsertionsStayOrderedAndValid(t *testing.T) {
 				t.Fatalf("after insertion %d, key %q ends in the smallest alphabet digit", insertion, got)
 			}
 		}
+	}
+}
+
+// A key made elsewhere may end in '0': a time with an id (20 digits and 32 hex digits), or the
+// zero-padded row number migration 0015 wrote into issues.rank. Between takes such keys as bounds,
+// 50 keys in a row toward either bound, and a key that runs on from another in zeros alone, where
+// the zeros leave room for one key fewer than they number.
+func TestBetweenTakesKeysMadeOfTimesAndIdsOrRowNumbers(t *testing.T) {
+	const (
+		early = "20261229025303123456" + "0a1b2c3d4e5f60718293a4b5c6d7e8f0"
+		late  = "20261229025304000000" + "00000000000000000000000000000000"
+	)
+	for _, bound := range []struct {
+		name, prev, next       string
+		towardPrev, towardNext int
+	}{
+		{"two times", early, late, 50, 50},
+		{"before the first time", "", early, 50, 50},
+		{"a time and a rank right after it", early, early + "U", 50, 50},
+		{"a rank and a time it differs from", "202612290253032", late, 50, 50},
+		{"a rank and a time that runs on from it in zeros", late[:15], late, 36, 1},
+		{"a rank and a time that runs on from it in two zeros", late[:50], late, 1, 1},
+		{"a key and a row number that runs on from it in two zeros", "000000000000000001", "00000000000000000100", 1, 1},
+	} {
+		if !Fits(bound.prev, bound.next) {
+			t.Fatalf("%s: Fits(%q, %q) is false, want a key between them", bound.name, bound.prev, bound.next)
+		}
+		for toward, keys := range map[string]int{"prev": bound.towardPrev, "next": bound.towardNext} {
+			prev, next := bound.prev, bound.next
+			for range keys {
+				key := Between(prev, next)
+				if prev != "" && !(prev < key) || !(key < next) {
+					t.Fatalf("%s, toward %s: Between(%q, %q) is %q, not between them", bound.name, toward, prev, next, key)
+				}
+				for _, char := range key {
+					if !strings.ContainsRune(alphabet, char) {
+						t.Fatalf("%s: key %q holds %q, outside the alphabet", bound.name, key, char)
+					}
+				}
+				if toward == "prev" {
+					next = key
+				} else {
+					prev = key
+				}
+			}
+		}
+	}
+}
+
+// No key fits between a key and itself with one '0' more, nor between bounds out of order. For the
+// first Between keeps the answer it gave before Fits existed, prev followed by "0U", so a caller
+// that does not ask Fits gets that place, not a panic; for the second it panics.
+func TestNoKeyFitsBetweenAKeyAndItWithOneZeroMore(t *testing.T) {
+	for _, bound := range []struct{ prev, next, today string }{{"U", "U0", "U0U"}, {"", "0", "0U"}, {"V", "U", ""}, {"U", "U", ""}} {
+		if Fits(bound.prev, bound.next) {
+			t.Fatalf("Fits(%q, %q) is true, want false", bound.prev, bound.next)
+		}
+		if bound.today != "" {
+			if got := Between(bound.prev, bound.next); got != bound.today {
+				t.Fatalf("Between(%q, %q) = %q, want the answer it gave before Fits existed, %q", bound.prev, bound.next, got, bound.today)
+			}
+			continue
+		}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("Between(%q, %q) returned a key, want a panic", bound.prev, bound.next)
+				}
+			}()
+			Between(bound.prev, bound.next)
+		}()
+	}
+}
+
+// Spread fails only where next is prev followed by k '0's and n is more than k-1, or where the
+// bounds are out of order; anywhere else its keys are in order, strictly between the bounds and made
+// of the alphabet. Checked on every pair of keys of up to three characters of 0, 1, U and z.
+func TestSpreadMakesKeysInOrderWhereverThatManyFit(t *testing.T) {
+	keys := []string{""}
+	for _, last := range []int{0, 1, 2} {
+		for _, key := range keys {
+			if len(key) == last {
+				for _, char := range "01Uz" {
+					keys = append(keys, key+string(char))
+				}
+			}
+		}
+	}
+	for _, prev := range keys {
+		for _, next := range keys {
+			ordered := prev == "" || next == "" || prev < next
+			zeros, prefixed := strings.CutPrefix(next, prev)
+			room := 1_000
+			if next != "" && prefixed && strings.Trim(zeros, "0") == "" {
+				room = len(zeros) - 1
+			}
+			for n := 1; n <= 4; n++ {
+				spread, ok := Spread(prev, next, n)
+				if want := ordered && n <= room; ok != want {
+					t.Fatalf("Spread(%q, %q, %d) fits %t, want %t", prev, next, n, ok, want)
+				}
+				if ok != Fits(prev, next) && n == 1 {
+					t.Fatalf("Spread(%q, %q, 1) fits %t where Fits says %t", prev, next, ok, !ok)
+				}
+				if !ok {
+					continue
+				}
+				if len(spread) != n {
+					t.Fatalf("Spread(%q, %q, %d) made %d keys", prev, next, n, len(spread))
+				}
+				below := prev
+				for _, key := range spread {
+					if key == "" || below != "" && !(below < key) || strings.Trim(key, alphabet) != "" {
+						t.Fatalf("Spread(%q, %q, %d) made %q: not in order after %q, or outside the alphabet", prev, next, n, spread, prev)
+					}
+					below = key
+				}
+				if next != "" && !(below < next) {
+					t.Fatalf("Spread(%q, %q, %d) made %q: its last key is not before %q", prev, next, n, spread, next)
+				}
+			}
+		}
+	}
+}
+
+func TestSpreadTakesTheLongestKeysOfARunOfZeros(t *testing.T) {
+	spread, ok := Spread("K", "K0000", 2)
+	if want := []string{"K00", "K000"}; !ok || !slices.Equal(spread, want) {
+		t.Fatalf("Spread(K, K0000, 2) = %q, %t, want %q", spread, ok, want)
 	}
 }

@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -110,7 +109,7 @@ func TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes(t *testing.T) {
 				*kinds[kind] = model.SearchCoverageCounts{Lacking: counts.lacking, Failed: counts.failed, OldestLackingSeconds: counts.oldest}
 			}
 			var logs logtest.Buffer
-			ReportDeps{Window: row.window, Logger: slog.New(slog.NewTextHandler(&logs, nil))}.write(t.Context(), report)
+			ReportDeps{Window: row.window, Log: &logs}.write(t.Context(), report, nil)
 
 			logged := logs.String()
 			if over := kindsFound(overWindowRule, logged); !slices.Equal(over, row.over) {
@@ -139,6 +138,48 @@ func TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes(t *testing.T) {
 	}
 }
 
+type losingWriter struct {
+	kept         logtest.Buffer
+	lose, writes int
+}
+
+func (w *losingWriter) Write(lines []byte) (int, error) {
+	w.writes++
+	if w.writes == w.lose {
+		return len(lines), nil
+	}
+	return w.kept.Write(lines)
+}
+
+func TestAReportThatLosesAWriteNeverKeepsItsLastLineWithoutEveryKind(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		lacking int64
+		last    *regexp.Regexp
+	}{
+		{name: "a whole report", last: wholeRule},
+		{name: "a report with a kind that has no age", lacking: 1, last: refusedRule},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var report model.SearchCoverage
+			countsByKind(&report.Kinds)["ask_part"].Lacking = row.lacking
+			for lose := range len(coverageKinds) + 2 {
+				log := &losingWriter{lose: lose}
+				ReportDeps{Window: DefaultCoverageWindow, Log: log}.write(t.Context(), report, nil)
+				kinds, last := strings.Count(log.kept.String(), reportKindLine), linesFound(row.last, log.kept.String())
+				if lose == 0 && last != 1 {
+					t.Errorf("with no write lost, the log holds %d last lines, want 1:\n%s", last, log.kept.String())
+				}
+				if last != 0 && kinds != len(coverageKinds) {
+					t.Errorf("with write %d lost, the log holds the last line and %d of the %d kinds", lose, kinds, len(coverageKinds))
+				}
+			}
+		})
+	}
+}
+
 type reportWorker struct {
 	logs logtest.Buffer
 	stop func()
@@ -161,7 +202,7 @@ func startReport(t *testing.T, ticks *clocktest.Fake, leases, database *store.St
 	deps := ReportDeps{
 		Store: database, Leases: storetest.Leases(t, leases.Pool), Identity: configuredIdentity,
 		Window: DefaultCoverageWindow, Interval: ReportInterval, Clock: ticks,
-		Logger: slog.New(slog.NewTextHandler(&worker.logs, nil)),
+		Log: &worker.logs,
 	}
 	done := make(chan struct{})
 	go func() {
