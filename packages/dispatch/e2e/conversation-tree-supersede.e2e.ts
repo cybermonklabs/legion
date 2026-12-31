@@ -24,6 +24,7 @@ const WORDS = {
   corrected: "The backup runs once a day.",
   fact: "The backup runs every hour.",
   requirement: "The copy is written every hour.",
+  topic: "The report is sent each Monday.",
   unrelated: "The report has a dark theme.",
   wish: "Then write the copy as often as the backup runs.",
 } as const;
@@ -137,6 +138,7 @@ interface Story {
   readonly question: string;
   readonly requirement: string;
   readonly unrelated: string;
+  readonly topic: string | undefined;
   readonly branch: readonly string[];
 }
 
@@ -165,7 +167,12 @@ async function story(title: string, { flat }: { readonly flat: boolean }): Promi
   );
   const { address, revision } = proposed;
   await operate(key, { node: address, op: "settle", revision }, "alice");
-  const unrelated = `comment/${await comment(key, WORDS.unrelated, { under: issue }, "alice")}`;
+  const topic = flat
+    ? `comment/${await comment(key, WORDS.topic, { under: issue }, "session")}`
+    : undefined;
+  const unrelatedAt: Place =
+    topic === undefined ? { under: issue } : { responds_to: `${issue}/${topic}`, under: issue };
+  const unrelated = `comment/${await comment(key, WORDS.unrelated, unrelatedAt, "alice")}`;
   const requirement = address.replace(/^dispatch:\/\//, "");
   return {
     branch: [fact, wish, question, `${question}/answer`, requirement],
@@ -173,6 +180,7 @@ async function story(title: string, { flat }: { readonly flat: boolean }): Promi
     key,
     question,
     requirement,
+    topic,
     unrelated,
     wish,
   };
@@ -254,25 +262,36 @@ test("tree-supersede-at-once: a branch without a requirement is superseded witho
   await expect(rowOf(page, fact).locator("[data-tree-superseded-by]")).toBeVisible();
 });
 
-// SLOW(>=2s): eight writes, a page load and a mark that the page follows.
-test("tree-supersede-responses: a wish, its question and the answer that stand beside the fact go with it, and the unrelated post stays", async ({
+// SLOW(>=2s): nine writes, a page load and a mark that the page follows.
+test("tree-supersede-responses: a wish, its question and the answer that stand beside the fact go with it, and a post beside them that answers another post stays", async ({
   page,
 }) => {
-  const { branch, fact, key, unrelated } = await story("A fact with responses", { flat: true });
+  const { branch, fact, key, topic, unrelated, wish } = await story("A fact with responses", {
+    flat: true,
+  });
+  if (topic === undefined) throw new Error("a flat story writes the other post");
   await openTree(page, key);
   await supersede(key, `dispatch://${key}/${fact}`);
   await expect.poll(() => superseded(page)).toEqual(all("proposed", branch));
   await act(rowOf(page, fact), "Accept").click();
   await expect.poll(() => superseded(page)).toEqual(all("settled", branch));
+  await expect(rowOf(page, topic)).not.toHaveAttribute("data-tree-superseded");
+  await expect(rowOf(page, unrelated)).not.toHaveAttribute("data-tree-superseded");
   const colour = (id: string, words: string) =>
     rowOf(page, id)
       .getByText(words, { exact: true })
       .evaluate((element) => getComputedStyle(element).color);
-  expect(
-    await colour(fact, WORDS.fact),
-    "the fact is drawn quieter than the unrelated post"
-  ).not.toBe(await colour(unrelated, WORDS.unrelated));
-  await expect(rowOf(page, unrelated)).not.toHaveAttribute("data-tree-superseded");
+  const [factColour, wishColour, topicColour, unrelatedColour] = await Promise.all([
+    colour(fact, WORDS.fact),
+    colour(wish, WORDS.wish),
+    colour(topic, WORDS.topic),
+    colour(unrelated, WORDS.unrelated),
+  ]);
+  expect(wishColour, "the wish is quieter than a post by the same writer").not.toBe(
+    unrelatedColour
+  );
+  expect(factColour, "the fact is quieter than a post by the same writer").not.toBe(topicColour);
+  expect(factColour, "the branch has one colour, whoever wrote it").toBe(wishColour);
 });
 
 // SLOW(>=2s): two pages, a mark by mouse, a post typed in its place, and two undos.

@@ -37,6 +37,7 @@ import {
   READER,
   sampleAsks,
   samplePage,
+  supersessionOf,
   treeNode,
 } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
@@ -2645,13 +2646,15 @@ test("a superseded branch draws its rows in the quiet colour without a strike-th
   });
 });
 
-test("the head of a branch whose mark waits has Accept and Reject for whoever may settle and the word proposed for others, and keeps its own Edit in the menu", async () => {
+test("the head of a branch whose mark waits has Accept and Reject for whoever may settle and the word proposed for others, with no label beside them, and keeps its own Edit in the menu", async () => {
   await withTree(server(postMarked()), async ({ row, user }) => {
     const head = row(POST);
     expect(statusOf(head)).toBe(TREE_WORDS.waits);
     expect(button(head, TREE_WORDS.acts.accept)).toBeTruthy();
     expect(button(head, TREE_WORDS.acts.reject)).toBeTruthy();
     expect(within(head).queryByRole("button", { name: TREE_WORDS.acts.edit })).toBeNull();
+    expect(within(head).queryByText(TREE_WORDS.fields.status), "a post has no labels").toBeNull();
+    expect(within(row(R3)).queryByText(TREE_WORDS.fields.status)).not.toBeNull();
     expect(mapWaits(POST)).toBe(true);
     expect(await openMenu(head, user)).toContain("edit");
   });
@@ -2675,12 +2678,15 @@ test("a question keeps its answer form while the mark on it waits", async () => 
   });
 });
 
-test("Accept on the head settles the mark at its revision, then nothing in the branch waits, and Ctrl+Z makes it wait again", async () => {
+test("Accept on the head settles the mark at its revision, then nothing in the branch waits before the tree is read again, and Ctrl+Z makes it wait again", async () => {
   const given = server(postMarked());
   await withTree(given, async ({ row, user }) => {
     const before = drawnRows();
+    const read = Promise.withResolvers<void>();
+    given.readAfter = read.promise;
     await user.click(button(row(POST), TREE_WORDS.acts.accept));
     await waitFor(() => expect(marksShown()).toEqual(branchShown("settled")));
+    await act(async () => read.resolve());
     expect(given.sent).toEqual([[{ node: MARK_ADDRESS, op: "settle", revision: "61" }]]);
     expect(drawnRows(), "no row moved").toEqual(before);
     expect(row(POST).querySelector("[data-tree-act]")).toBeNull();
@@ -2772,6 +2778,12 @@ test("Mark as superseded is in the menu of a post, a question and an answer, for
     expect(await offered(samplePage(), id), id).toBe(false);
   }
   expect(await offered(samplePage({ may_write: false }), POST), "a reader").toBe(false);
+  const own = samplePage().nodes.map((node) =>
+    node.id === IDS.post ? { ...node, visibility: "author" as const } : node
+  );
+  expect(await offered(samplePage({ nodes: own }), POST), "a post only its writer sees").toBe(
+    false
+  );
   expect(await offered(postMarked(), POST), "the head").toBe(false);
   expect(await offered(postMarked(), `comment/${IDS.reply2}`), "a row of the branch").toBe(false);
   const removed = samplePage().nodes.map((node) =>
@@ -2791,9 +2803,14 @@ test("Mark as superseded sends one create for the row, of the answer for an answ
     ]);
     expect(document.querySelector("[data-tree-line]"), "an answer opens no row").toBeNull();
     expect(document.activeElement).toBe(row(`${Q1}/answer`));
+    await waitFor(() => expect(given.reads).toBe(2));
+    expect(row(`${Q1}/answer`).getAttribute("data-tree-superseded")).toBe("proposed");
+    expect(row(Q1).getAttribute("data-tree-superseded")).toBeNull();
     await user.keyboard("{Control>}z{/Control}");
     await waitFor(() => expect(given.sent).toHaveLength(2));
-    expect(given.sent[1]).toEqual([{ node: "dispatch://supersession/mark-1", op: "delete" }]);
+    expect(given.sent[1]).toEqual([
+      { node: "dispatch://supersession/mark-1", op: "delete", revision: "1010" },
+    ]);
   });
 });
 
@@ -2837,5 +2854,152 @@ test("Take back the mark is in the head's menu once the mark holds, for whoever 
       expect(given.sent).toEqual([[{ node: MARK_ADDRESS, op: "delete", revision: "61" }]])
     );
     expect(document.activeElement).toBe(row(POST));
+  });
+});
+
+const pickSupersede = async (row: HTMLElement, user: ReturnType<typeof userEvent.setup>) => {
+  await openMenu(row, user);
+  await user.click(screen.getByRole("menuitem", { name: TREE_WORDS.menu.supersede }));
+};
+
+test("Mark as superseded draws the mark on the head at once, before Dispatch answers, and the menu offers it no second time", async () => {
+  const answer = Promise.withResolvers<void>();
+  const given = server();
+  given.answerAfter = answer.promise;
+  await withTree(given, async ({ row, user }) => {
+    await pickSupersede(row(POST), user);
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(row(POST).getAttribute("data-tree-superseded"), "a requirement is in the branch").toBe(
+      "proposed"
+    );
+    expect(supersededBy(row(POST))).toMatch(
+      new RegExp(`^${TREE_WORDS.superseded} ${TREE_WORDS.by} \\S`, "u")
+    );
+    expect(row(POST).querySelector("[data-tree-words] .text-page-quiet")).not.toBeNull();
+    expect(await openMenu(row(POST), user)).not.toContain("supersede");
+    await user.keyboard("{Escape}");
+    await pickSupersede(row(`${Q1}/answer`), user);
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(row(`${Q1}/answer`).getAttribute("data-tree-superseded")).toBe("proposed");
+    expect(row(Q1).getAttribute("data-tree-superseded")).toBeNull();
+    expect(await openMenu(row(`${Q1}/answer`), user)).not.toContain("supersede");
+    await user.keyboard("{Escape}");
+    await pickSupersede(row(Q2), user);
+    await waitFor(() => expect(given.sent).toHaveLength(3));
+    expect(row(Q2).getAttribute("data-tree-superseded"), "nothing in it waits").toBe("settled");
+    const onQ2 = await openMenu(row(Q2), user);
+    expect(
+      onQ2.filter((each) => each?.includes("supersede")),
+      "until Dispatch answers"
+    ).toEqual([]);
+    await user.keyboard("{Escape}");
+    await act(async () => answer.resolve());
+    await waitFor(() =>
+      expect(marksShown()).toMatchObject({ ...branchShown("proposed"), [Q2]: "settled" })
+    );
+    expect(given.sent).toHaveLength(3);
+  });
+});
+
+test("Ctrl+Z before Dispatch answers a mark takes the mark back at once and nothing older, and deletes the mark once Dispatch has made it", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.accept));
+    await waitFor(() => expect(stateOf(row(R1))).toBe("settled"));
+    const answer = Promise.withResolvers<void>();
+    given.answerAfter = answer.promise;
+    await pickSupersede(row(POST), user);
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(row(POST)));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(row(POST).getAttribute("data-tree-superseded")).toBeNull());
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(given.sent).toHaveLength(3));
+    expect(given.sent[2]).toEqual([
+      { node: "dispatch://supersession/mark-1", op: "delete", revision: "1020" },
+    ]);
+    await waitFor(() => expect(given.reads).toBeGreaterThanOrEqual(4));
+    await waitFor(() => expect(marksShown()).toEqual({}));
+    expect(stateOf(row(R1))).toBe("settled");
+    expect(given.sent.flat().map((op): string => op.op)).toEqual(["settle", "create", "delete"]);
+  });
+});
+
+test("a mark that Dispatch refuses goes from the head with its empty row before the tree is read again, and the caret goes back to the head", async () => {
+  const answer = Promise.withResolvers<void>();
+  const given = server();
+  given.answerAfter = answer.promise;
+  const refusal = "Every reader must see the head.";
+  given.refuse = (ops) =>
+    ops.some((op) => "kind" in op)
+      ? new ApiError(400, { code: "NODE_NEEDS_SOURCE", error: refusal })
+      : undefined;
+  await withTree(given, async ({ row, user }) => {
+    await pickSupersede(row(POST), user);
+    await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
+    expect(row(POST).getAttribute("data-tree-superseded")).toBe("proposed");
+    const read = Promise.withResolvers<void>();
+    given.readAfter = read.promise;
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(document.querySelector("[data-tree-line]")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(row(POST)));
+    expect(
+      row(POST).getAttribute("data-tree-superseded"),
+      "before the tree is read again"
+    ).toBeNull();
+    expect(noteOf(row(POST))).toBe(refusal);
+    await act(async () => read.resolve());
+  });
+});
+
+test("Write in its place is not in the menu of a head that stands under a branch superseded by a mark that holds", async () => {
+  const outer = supersessionOf({ id: "mark-outer", state: "settled" });
+  const inner = supersessionOf({ id: "mark-inner", state: "settled" });
+  const held = { by: outer.id, state: "settled" as const };
+  const nodes = samplePage().nodes.map((node) => {
+    if (node.id === IDS.post) return { ...node, superseded: held, supersession: outer };
+    if (node.id === IDS.reply2) {
+      return { ...node, superseded: { by: inner.id, state: inner.state }, supersession: inner };
+    }
+    return node.id === IDS.r3 || node.id === IDS.c2 ? { ...node, superseded: held } : node;
+  });
+  for (const [id, offered] of [
+    [POST, true],
+    [`comment/${IDS.reply2}`, false],
+  ] as const) {
+    await withTree(server(samplePage({ nodes })), async ({ row, user }) => {
+      expect((await openMenu(row(id), user)).includes("replace"), id).toBe(offered);
+    });
+  }
+});
+
+test("Take back an outer mark gives the rows of an inner branch their inner mark at once, before the tree is read again", async () => {
+  const outer = supersessionOf({ id: "mark-outer", state: "settled" });
+  const inner = supersessionOf({ id: "mark-inner", state: "proposed" });
+  const held = { by: outer.id, state: "settled" as const };
+  const fact = treeNode({ id: "c-fact", kind: "comment", supersession: outer, text: "A fact." });
+  const wish = treeNode(
+    { id: "c-wish", kind: "comment", supersession: inner, text: "A wish on it." },
+    fact
+  );
+  const why = treeNode({ id: "c-why", kind: "comment", text: "Why the wish." }, wish);
+  const nodes = [fact, wish, why].map((node) => ({ ...node, superseded: held }));
+  const answer = Promise.withResolvers<void>();
+  const given = server(conversationPage(nodes));
+  given.answerAfter = answer.promise;
+  await withTree(given, async ({ row, user }) => {
+    expect(marksShown()).toEqual({
+      "comment/c-fact": "settled",
+      "comment/c-why": "settled",
+      "comment/c-wish": "settled",
+    });
+    await openMenu(row("comment/c-fact"), user);
+    await user.click(screen.getByRole("menuitem", { name: TREE_WORDS.menu.unsupersede }));
+    await waitFor(() =>
+      expect(marksShown()).toEqual({ "comment/c-why": "proposed", "comment/c-wish": "proposed" })
+    );
+    expect(given.reads).toBe(1);
+    await act(async () => answer.resolve());
   });
 });

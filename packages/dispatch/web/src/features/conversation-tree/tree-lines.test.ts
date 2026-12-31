@@ -403,11 +403,9 @@ test("a row in the place of another stands right above it, and so does what is w
     id: "line:instead",
     parent: POST,
   });
-  expect(idsOf(withoutLine([instead, next], "line:instead")).slice(0, 3)).toEqual([
-    POST,
-    "line:next",
-    Q1,
-  ]);
+  const atQ2 = line({ before: Q2, key: "line:instead", parent: POST });
+  const below = line({ after: "line:instead", key: "line:next", parent: POST });
+  expect(idsOf(withoutLine([atQ2, below], "line:instead")).slice(-2)).toEqual(["line:next", Q2]);
   const moved = placedFirst([instead], "line:instead", { after: Q1, parent: POST }, {});
   const ids = idsOf(moved);
   expect(ids.indexOf("line:instead")).toBeGreaterThan(ids.indexOf(Q1));
@@ -421,6 +419,11 @@ test("a row in the place of another is stored after the row that stands above th
   expect(afterAddress(KEY, first, under, tree, [first])).toBe(under);
   const second = line({ before: Q2, key: "line:second", parent: POST });
   expect(afterAddress(KEY, second, under, tree, [second])).toBe(`dispatch://${KEY}/ask/${IDS.q1}`);
+  const gone = line({ before: rowIdOf("comment", "c-gone"), key: "line:gone", parent: POST });
+  expect(afterAddress(KEY, gone, under, tree, [gone]), "its head left the read").toBe(under);
+  expect(drawnItems(tree, [gone], new Set())[1]?.id, "it is drawn first under its parent").toBe(
+    "line:gone"
+  );
 
   const requirement = treeNode({ id: IDS.r1, kind: "requirement", text: "Keep the order." });
   const why = treeNode({ id: IDS.reply1, kind: "comment", text: "Why?" }, requirement);

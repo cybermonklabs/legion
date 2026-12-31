@@ -178,10 +178,13 @@ function ReadersTree({
   const writeBack = useCallback((row: string, text: string) => wroteBack.current(row, text), []);
   const unsavedNow = useRef<(row: string) => LineWords | undefined>(() => undefined);
   const unsavedWords = useCallback((row: string) => unsavedNow.current(row), []);
+  const markRefused = useRef<(row: string) => void>(() => undefined);
+  const onMarkRefused = useCallback((row: string) => markRefused.current(row), []);
   const acts = useNodeActs({
     forget,
     issueKey,
     login: reader,
+    onMarkRefused,
     onUndone: setCameBack,
     treeNow,
     unsavedWords,
@@ -897,6 +900,7 @@ function ReadersTree({
     (row: TreeRow): boolean => {
       if (!mayWrite || row.kind === "answer" || row.id === zoom) return false;
       const above = row.parent === null ? undefined : tree.rows.get(row.parent);
+      if (above?.superseded !== undefined) return false;
       return above?.kind === "question"
         ? above.node.answer === undefined
         : kindsAt(row.parent).includes("post");
@@ -914,16 +918,30 @@ function ReadersTree({
         return;
       }
       const answers = row.node.responds_to;
+      const named = answers === undefined ? undefined : rowOfAddress(answers);
+      const standing = named !== undefined && tree.rows.get(named)?.superseded === undefined;
       setSelected(
         lines.open(
           { after: null, before: row.id, parent: row.parent },
           "post",
-          answers === undefined ? undefined : rowOfAddress(answers)
+          standing ? named : undefined
         )
       );
     },
-    [lines, writesInPlace]
+    [lines, tree.rows, writesInPlace]
   );
+
+  markRefused.current = (head) => {
+    const open = lines.lines.find(
+      (line) => line.before === head && line.stored === undefined && line.create === undefined
+    );
+    if (open === undefined || !holdsNoWords(open)) return;
+    const held = document.getElementById(rowDomId(open.key))?.contains(document.activeElement);
+    lines.remove(open.key);
+    if (held !== true && selected !== open.key) return;
+    setSelected(head);
+    focusRowSoon(head);
+  };
 
   const enter = useCallback(() => {
     if (selected === null) return;
@@ -1324,10 +1342,11 @@ function ReadersTree({
   const maySupersede = (row: TreeRow): boolean =>
     mayWrite &&
     (row.kind === "post" || row.kind === "question" || row.kind === "answer") &&
+    row.node.visibility === "project" &&
     row.superseded === undefined &&
     !isRemoved(row.state);
   const mayTakeBack = (row: TreeRow): boolean => {
-    if (row.mark === undefined) return false;
+    if (row.mark === undefined || acts.pending.has(row.id)) return false;
     if (maySettle) return !markWaits(row);
     return mayWrite && isViewer(row.mark.by, reader) && nobodySettled(tree, row.mark);
   };

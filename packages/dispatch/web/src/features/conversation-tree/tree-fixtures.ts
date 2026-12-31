@@ -144,11 +144,13 @@ export class MarkServer {
 
   #without(nodes: readonly ConversationNode[], id: string): ConversationNode[] {
     return nodes.map((node) => {
-      const { superseded, supersession, ...rest } = node;
+      const { superseded, superseded_answers: answers, supersession, ...rest } = node;
+      const kept = answers?.filter((each) => each.supersession.id !== id) ?? [];
       return {
         ...rest,
         ...(superseded === undefined || superseded.by === id ? {} : { superseded }),
         ...(supersession === undefined || supersession.id === id ? {} : { supersession }),
+        ...(kept.length === 0 ? {} : { superseded_answers: kept }),
       };
     });
   }
@@ -158,15 +160,41 @@ export class MarkServer {
     { head, mark }: Marked,
     state: NodeSupersession["state"]
   ): { readonly nodes: ConversationNode[]; readonly result: NodeOperationResult } {
+    const asked = mark.of === "answer" ? nodes.find((node) => node.id === head)?.answer : undefined;
     const branch = [head];
     for (const id of branch) {
       branch.push(...nodes.filter((node) => node.parent?.id === id).map((node) => node.id));
     }
-    const waits = nodes.some((node) => node.kind === "requirement" && branch.includes(node.id));
-    const read = waits ? state : "settled";
+    const members = asked === undefined ? branch : branch.slice(1);
+    const waits = nodes.some((node) => node.kind === "requirement" && members.includes(node.id));
+    const supersession = { ...mark, state: waits ? state : ("settled" as const) };
+    const result = {
+      address: `dispatch://supersession/${mark.id}`,
+      revision: mark.revision,
+      state,
+    };
+    if (asked === undefined)
+      return { nodes: branchSuperseded(nodes, branch, supersession), result };
+    const superseded = { by: supersession.id, state: supersession.state };
+    const at = asked.at ?? supersession.at;
+    const answer = {
+      at,
+      by: asked.by ?? READER,
+      first_at: asked.first_at ?? at,
+      selected: [...asked.selected],
+      supersession,
+      text: asked.text ?? null,
+    };
     return {
-      nodes: branchSuperseded(nodes, branch, { ...mark, state: read }),
-      result: { address: `dispatch://supersession/${mark.id}`, revision: mark.revision, state },
+      nodes: nodes.map((node) => {
+        if (members.includes(node.id)) return { ...node, superseded };
+        if (node.id !== head) return node;
+        const kept = (node.superseded_answers ?? []).filter(
+          (each) => each.supersession.id !== mark.id
+        );
+        return { ...node, superseded_answers: [...kept, answer], supersession };
+      }),
+      result,
     };
   }
 }

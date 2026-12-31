@@ -181,24 +181,28 @@ export const ROW_SPACE = "py-2 md:py-1.5";
 function Field({
   name,
   status = false,
+  bare = false,
   children,
 }: {
   readonly name: string;
   readonly status?: boolean;
+  readonly bare?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <div className="group/fit contents" data-tree-field={name}>
-      <span
-        className={`gap-2 text-xs whitespace-nowrap text-page-quiet ${status ? "hidden h-9 items-center md:h-7 xl:flex" : "flex items-start py-1"}`}
-      >
-        <span aria-hidden className="hidden h-4 shrink-0 items-center xl:flex">
-          <span className="size-1 bg-page-bullet" />
+      {bare ? null : (
+        <span
+          className={`gap-2 text-xs whitespace-nowrap text-page-quiet ${status ? "hidden h-9 items-center md:h-7 xl:flex" : "flex items-start py-1"}`}
+        >
+          <span aria-hidden className="hidden h-4 shrink-0 items-center xl:flex">
+            <span className="size-1 bg-page-bullet" />
+          </span>
+          {name}
         </span>
-        {name}
-      </span>
+      )}
       <span
-        className={`min-w-0 text-xs text-page-muted ${status ? "@container/status col-span-full xl:col-span-1" : "py-1"}`}
+        className={`min-w-0 text-xs text-page-muted ${status ? `@container/status col-span-full ${bare ? "" : "xl:col-span-1"}` : "py-1"}`}
       >
         {children}
       </span>
@@ -541,6 +545,7 @@ function StatusLine({
   unsaved,
   note,
   hands,
+  bare = false,
 }: {
   readonly row: Row;
   readonly maySettle: boolean;
@@ -549,6 +554,7 @@ function StatusLine({
   readonly unsaved: boolean;
   readonly note: string | undefined;
   readonly hands: RowHands;
+  readonly bare?: boolean;
 }): ReactNode {
   const waits = rowWaits(row, maySettle);
   const ofMark = markWaits(row);
@@ -556,7 +562,7 @@ function StatusLine({
   const line = useRef<HTMLSpanElement | null>(null);
   useFitSteps(line, `${state}|${waits}|${mayWrite}|${unsaved}|${note ?? ""}`);
   return (
-    <Field name={TREE_WORDS.fields.status} status>
+    <Field bare={bare} name={TREE_WORDS.fields.status} status>
       <span
         className="flex h-9 min-w-0 flex-nowrap items-center gap-2 whitespace-nowrap md:h-7 group-data-[fit-tight]/fit:gap-1"
         ref={line}
@@ -973,6 +979,7 @@ function TreeRowView({
           )}
           {markWaits(row) ? (
             <StatusLine
+              bare
               hands={hands}
               maySettle={maySettle}
               mayWrite={false}

@@ -138,6 +138,16 @@ export function supersessionAddress({ id }: Pick<NodeSupersession, "id">): strin
   return nodeAddress({ id, kind: "supersession" });
 }
 
+const DRAWN_MARK = "drawn-";
+
+export function drawnMarkId(): string {
+  return `${DRAWN_MARK}${crypto.randomUUID()}`;
+}
+
+export function isStoredMark({ id }: Pick<NodeSupersession, "id">): boolean {
+  return !id.startsWith(DRAWN_MARK);
+}
+
 export function readConversationPage(
   issueKey: string,
   cursor: string | null,

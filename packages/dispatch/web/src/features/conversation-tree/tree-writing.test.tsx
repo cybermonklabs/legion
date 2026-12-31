@@ -80,6 +80,8 @@ interface Store {
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
   readonly marks?: MarkServer;
+  holdMark?: Promise<void>;
+  refuseMark?: ApiError;
 }
 
 function addressOf(node: ConversationNode): string {
@@ -227,6 +229,10 @@ async function withTree(
       store.sent.push({ body: request.body as Sent["body"] });
       if (store.refuseWrite !== undefined) throw store.refuseWrite;
       await store.held;
+      if (ops[0]?.kind === "supersession") {
+        await store.holdMark;
+        if (store.refuseMark !== undefined) throw store.refuseMark;
+      }
       const marked = store.marks?.answer(
         store.nodes,
         ops[0] as SupersedeOperation,
@@ -1851,5 +1857,197 @@ test("a superseded answer's row takes no writing and no change, and its words ar
     await user.keyboard("{Escape}");
     await user.keyboard("{Enter}");
     expect(document.querySelector("[data-tree-line]")).toBeNull();
+  });
+});
+
+const REPLY2 = `comment/${IDS.reply2}`;
+const ISSUE_ADDRESS = `dispatch://${KEY}`;
+
+const posted = (store: Store) => store.sent.filter(({ body }) => body.ops === undefined);
+
+const keyOf = (line: HTMLElement) => line.getAttribute("data-tree-row") ?? "";
+
+test("words typed in the row in its place before Dispatch answers the mark stay there unsaved when the mark is refused, and are stored before the head once a mark is made", async () => {
+  const store = markable();
+  const answer = Promise.withResolvers<void>();
+  store.holdMark = answer.promise;
+  store.refuseMark = new ApiError(400, {
+    code: "NODE_NEEDS_SOURCE",
+    error: "Every reader must see the head.",
+  });
+  await withTree(store, async ({ row, user }) => {
+    await pickInMenu(row(POST), TREE_WORDS.menu.supersede, user);
+    const key = keyOf(await lineWithCaret());
+    await user.keyboard("The fact as it is.{Escape}");
+    await act(async () => answer.resolve());
+    await waitFor(() =>
+      expect(row(key).querySelector("[data-tree-unsaved]")?.textContent).toBe(
+        TREE_WORDS.notes.unmarked
+      )
+    );
+    expect(row(POST).getAttribute("data-tree-superseded")).toBeNull();
+    expect(posted(store)).toEqual([]);
+    expect(readLines(READER.id, KEY).map(({ text }) => text)).toEqual(["The fact as it is."]);
+    const place = drawnRows();
+    expect(place.indexOf(key)).toBe(place.indexOf(POST) - 1);
+
+    store.refuseMark = undefined;
+    await pickInMenu(row(POST), TREE_WORDS.menu.supersede, user);
+    expect(keyOf(await lineWithCaret()), "the same row opens again").toBe(key);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(posted(store)).toHaveLength(1));
+    expect(posted(store)[0]?.body).toEqual({
+      after: `${ISSUE_ADDRESS}/ask/${IDS.q2}`,
+      body: "The fact as it is.",
+      under: ISSUE_ADDRESS,
+    });
+    expect(store.sent.map(({ body }) => (body.ops === undefined ? "post" : "mark"))).toEqual([
+      "mark",
+      "mark",
+      "post",
+    ]);
+    await waitFor(() => expect(document.querySelectorAll(MARKED)).toHaveLength(4));
+  });
+});
+
+test("words left in the row in its place before Dispatch makes the mark wait for it, and are stored before the head once it is made", async () => {
+  const store = markable();
+  const answer = Promise.withResolvers<void>();
+  store.holdMark = answer.promise;
+  await withTree(store, async ({ row, user }) => {
+    await pickInMenu(row(POST), TREE_WORDS.menu.supersede, user);
+    const key = keyOf(await lineWithCaret());
+    await user.keyboard("Written while it waits.{Escape}");
+    await act(() => Bun.sleep(50));
+    expect(posted(store)).toEqual([]);
+    expect(row(key).querySelector("[data-tree-unsaved]")).toBeNull();
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(posted(store)).toHaveLength(1));
+    expect(posted(store)[0]?.body).toEqual({
+      after: `${ISSUE_ADDRESS}/ask/${IDS.q2}`,
+      body: "Written while it waits.",
+      under: ISSUE_ADDRESS,
+    });
+    expect(store.sent.map(({ body }) => (body.ops === undefined ? "post" : "mark"))).toEqual([
+      "mark",
+      "post",
+    ]);
+  });
+});
+
+test("a row in the place of a head that another page moved is stored at the head's new place", async () => {
+  const store = markable();
+  await withTree(store, async ({ client, row, user }) => {
+    await pickInMenu(row(REPLY2), TREE_WORDS.menu.supersede, user);
+    const key = keyOf(await lineWithCaret());
+    await user.keyboard("Said again at the top.");
+    const head = await waitFor(() => {
+      const marked = store.nodes.find((node) => node.id === IDS.reply2);
+      expect(marked?.supersession).toBeDefined();
+      return marked as ConversationNode;
+    });
+    store.nodes = [
+      ...store.nodes.filter((node) => node.id !== IDS.reply2),
+      { ...head, parent: null },
+    ];
+    await act(() => client.invalidateQueries({ queryKey: conversationTreeKey(KEY) }));
+    await waitFor(() => expect(levelOf(row(REPLY2))).toBe(levelOf(row(POST))));
+    const drawn = drawnRows();
+    expect(drawn.indexOf(key)).toBe(drawn.indexOf(REPLY2) - 1);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(posted(store)).toHaveLength(1));
+    expect(posted(store)[0]?.body).toEqual({
+      after: `dispatch://constraint/${IDS.constraint}`,
+      body: "Said again at the top.",
+      under: ISSUE_ADDRESS,
+    });
+  });
+});
+
+test("Tab and Shift+Tab take the row in a head's place away from it like any new row, and it is stored where it went", async () => {
+  const under = markable();
+  await withTree(under, async ({ row, user }) => {
+    await pickInMenu(row(Q2), TREE_WORDS.menu.supersede, user);
+    const key = keyOf(await lineWithCaret());
+    await user.keyboard("Under the first question.{Tab}");
+    await waitFor(() => expect(levelOf(row(key))).toBe(levelOf(row(Q1)) + 1));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(posted(under)).toHaveLength(1));
+    expect(posted(under)[0]?.body).toEqual({
+      after: Q1_ADDRESS,
+      body: "Under the first question.",
+      under: Q1_ADDRESS,
+    });
+  });
+  const out = markable();
+  await withTree(out, async ({ row, user }) => {
+    await pickInMenu(row(REPLY2), TREE_WORDS.menu.supersede, user);
+    const key = keyOf(await lineWithCaret());
+    await user.keyboard("Beside the post.{Shift>}{Tab}{/Shift}");
+    await waitFor(() => expect(levelOf(row(key))).toBe(levelOf(row(POST))));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(posted(out)).toHaveLength(1));
+    expect(posted(out)[0]?.body).toEqual({
+      after: POST_ADDRESS,
+      body: "Beside the post.",
+      under: ISSUE_ADDRESS,
+    });
+  });
+});
+
+test("a kept row in the place of a head stands right above it after a reload, and stays there when the head leaves the read", async () => {
+  const store = markable();
+  await withTree(store, async ({ row, user }) => {
+    await pickInMenu(row(POST), TREE_WORDS.menu.supersede, user);
+    await lineWithCaret();
+    await user.keyboard("Kept for later.");
+    await waitFor(() => expect(document.querySelectorAll(MARKED)).toHaveLength(4));
+  });
+  forgetTreeLineStores();
+  await withTree(store, async ({ client, row }) => {
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("the kept row is not drawn");
+      return found;
+    });
+    const key = keyOf(line);
+    const field = within(line).getByRole<HTMLTextAreaElement>("textbox", {
+      name: TREE_WORDS.fieldLabel,
+    });
+    expect(field.value).toBe("Kept for later.");
+    const drawn = drawnRows();
+    expect(drawn.indexOf(key)).toBe(drawn.indexOf(POST) - 1);
+    store.nodes = store.nodes.filter((node) => node.id !== IDS.post);
+    await act(() => client.invalidateQueries({ queryKey: conversationTreeKey(KEY) }));
+    await waitFor(() => expect(row(POST).getAttribute("data-tree-state")).toBe("withdrawn"));
+    const after = drawnRows();
+    expect(after.indexOf(key)).toBe(after.indexOf(POST) - 1);
+  });
+});
+
+test("a row written in the place of a head does not answer a row whose mark holds", async () => {
+  const held = (id: string) => {
+    const supersession = supersessionOf({ id, state: "settled" });
+    return { superseded: { by: id, state: supersession.state }, supersession };
+  };
+  const fact = treeNode({ id: "c-fact", kind: "comment", text: "It runs hourly.", ...held("m-f") });
+  const wish = treeNode({
+    id: "c-wish",
+    kind: "comment",
+    responds_to: `${ISSUE_ADDRESS}/comment/c-fact`,
+    text: "Then copy it hourly.",
+    ...held("m-w"),
+  });
+  const store = markable([fact, wish]);
+  await withTree(store, async ({ row, user }) => {
+    await pickInMenu(row("comment/c-wish"), TREE_WORDS.menu.replace, user);
+    await lineWithCaret();
+    await user.keyboard("Copy it once a day.{Escape}");
+    await waitFor(() => expect(posted(store)).toHaveLength(1));
+    expect(posted(store)[0]?.body).toEqual({
+      after: `${ISSUE_ADDRESS}/comment/c-fact`,
+      body: "Copy it once a day.",
+      under: ISSUE_ADDRESS,
+    });
   });
 });
