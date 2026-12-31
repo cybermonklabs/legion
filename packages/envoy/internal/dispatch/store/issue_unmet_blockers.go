@@ -38,8 +38,16 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 // A planned merge whose task passed with no commit and no pull request, on inputs that still
 // stand, changed nothing and needs no protected write (R40), as task readiness reads it
 // (workflowstore's issueDelivery): it is no planned merge here, so it neither fills nor holds the
-// wait, and a blocker whose planned merges all changed nothing takes a verified close. Where SQL
-// cannot see that the inputs stand (taskUnchangedOf), or until the task reports, the merge is owed.
+// wait, and a blocker whose planned merges all changed nothing takes a verified close. SQL sees
+// the inputs stand (workflowstore's attemptPassStands and attemptInputsStand) only for a result
+// that took no input and still takes none: the newest accepted or applied report decided pass at
+// no commit and names no pull request, no launch of the attempt and no binding names one, no
+// unmerged failure round failed the attempt, the attempt recorded no dependency inputs and no input
+// attempts, the issue holds no blocked_by (each blocker's delivery is an input of every task), the
+// task in the issue's newest plan names no need, attested task, qualified need, child issue or
+// pull request, and the issue's blocked_by basis has not moved since the report was accepted
+// (workflowstore's legacyReportBasis, which reads every result without dependency inputs). Any
+// other passed merge, and one whose task has not reported, is owed.
 //
 // A pull request is bound to a slot by its task's binding (workflow_task_pull_requests) or by
 // being the pull request the slot's selected result reports (taskBoundPullOf). One bound to a slot
@@ -121,16 +129,6 @@ func issueBlockerDeliveryJoin(target, enabled string) string {
 		) ` + target + `_delivery on true`
 }
 
-// taskUnchangedOf is the SQL of whether the slot alias slot's selected result changed nothing on
-// inputs that still stand (workflowstore's attemptPassStands and attemptInputsStand). It answers
-// true only for a result that took no input and still takes none: the newest accepted or applied
-// report decided pass at no commit and names no pull request, no launch of the attempt was placed
-// on one, no pull request is bound to the slot, no unmerged failure round failed the attempt, the
-// attempt recorded no dependency inputs and no input attempts, the issue holds no blocked_by (each
-// blocker's delivery is an input of every task), the newest plan's task names no need, attested
-// task, other issue's need, child issue or pull request, and the issue's blocked_by basis has not
-// moved since the report was accepted (workflowstore's legacyReportBasis, which reads every result
-// without dependency inputs).
 func taskUnchangedOf(slot string) string {
 	return `exists (
 		select from (` + taskAcceptedReportOf(slot) + `) unchanged_report
@@ -163,8 +161,6 @@ func jsonEmpty(value string) string {
 	return `coalesce(nullif(` + value + `, '[]'::jsonb), 'null'::jsonb) = 'null'::jsonb`
 }
 
-// newestPlanTaskOf selects the task of the slot alias slot from the issue's newest plan, the plan
-// workflowstore's NewestPlan answers (newestPlanOf there), as unchanged_task(body).
 func newestPlanTaskOf(slot string) string {
 	return `select from (
 		  select unchanged_plan_node.attributes from workflow_tuples unchanged_plan_link
@@ -181,9 +177,6 @@ func newestPlanTaskOf(slot string) string {
 		         'default/' || (unchanged_task.body->>'id')) = ` + slot + `.task_key`
 }
 
-// blockerBasisMovedOf is the SQL of whether the blocked_by basis of the report alias receipt moved,
-// as workflowstore's legacyReportBasis judges it: the issue held blockers when the report was
-// accepted, and since then its blocked_by changed or one of those blockers' closed_at did.
 func blockerBasisMovedOf(slot, receipt string) string {
 	return `exists (
 		select from events unchanged_accepted
