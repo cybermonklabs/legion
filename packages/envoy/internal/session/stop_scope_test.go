@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -180,8 +181,8 @@ func TestAClaimPausedAfterItsLookAtTheEntryLeavesTheScopeOfWhatCameNext(t *testi
 // and is about to look at the entry again. Another person's registration clears the record, before the
 // claim's check or after its write, and stores its entry between the claim's two looks. The claim
 // writes nothing more. So a cleared record still names the entry that was replaced, and the new one is
-// known as the later. The registration then records itself, unless the claim's first write came after
-// its clear.
+// known as the later. The registration then records itself. Where the claim's first write came after
+// its clear, that is refused, and the registration has to clear the record again.
 func TestAClaimsSecondLookLeavesTheRecordOfAnotherPerson(t *testing.T) {
 	t.Parallel()
 	const next = "person:grace@example.com"
@@ -263,7 +264,7 @@ func TestAClaimsSecondLookLeavesTheRecordOfAnotherPerson(t *testing.T) {
 				t.Errorf("the claim wrote on the other person's record: revision %d, want %d", now, left)
 			}
 			if !row.recorded {
-				unnamed, err := s.known.JudgeRegistration(ctx, stopScopeSession, stopScopePrincipal, nil)
+				_, unnamed, err := s.known.JudgeRegistration(ctx, stopScopeSession, stopScopePrincipal, nil)
 				if err != nil {
 					t.Fatalf("judge a registration while the other person's runs: %v", err)
 				}
@@ -272,9 +273,13 @@ func TestAClaimsSecondLookLeavesTheRecordOfAnotherPerson(t *testing.T) {
 				}
 			}
 			if row.clearedFirst {
-				return
+				if err := s.known.RecordRegistrationWithin(ctx, admitted, scoped(stopScopeSession, next, []string{"PUB"}), nil); !errors.Is(err, ErrPrincipalUnrecorded) {
+					t.Errorf("the other person's registration recorded itself over the claim's write: %v", err)
+				}
+				clears()
+				records()
 			}
-			if !row.recorded {
+			if !row.recorded && !row.clearedFirst {
 				records()
 			}
 			s.requireScope(t, "PUB")
@@ -345,9 +350,9 @@ func TestTheEarlierOfTwoClaimsInOneMillisecondLeavesTheLatersCredential(t *testi
 	if err != nil {
 		t.Fatalf("refresh the session for the earlier claim: %v", err)
 	}
-	s.claimsLive(t, "PRIV")
-	if holds, err := s.r.ClaimCredentialWithin(ctx, stopScopeSession, earlier, TokenProjects{Named: []string{"INFRA", "PRIV"}}, true); err != nil || holds {
-		t.Fatalf("the earlier claim recorded its credential: %t, %v; want the later one's kept", holds, err)
+	later := s.claimsLive(t, "PRIV")
+	if claimed, err := s.r.ClaimCredentialWithin(ctx, stopScopeSession, earlier, TokenProjects{Named: []string{"INFRA", "PRIV"}}, true); err != nil || claimed != (ClaimedCredential{LaterClaimAt: later.UpdatedAt}) {
+		t.Fatalf("the earlier claim's credential: %+v, %v; want the later one's of %d kept", claimed, err, later.UpdatedAt)
 	}
 	if entry, found, err := s.r.StoredByWriter(ctx, stopScopeSession); err != nil || !found || !slices.Equal(entry.Projects, []string{"PRIV"}) {
 		t.Fatalf("the entry names %v (found %t, %v), want the later claim's PRIV", entry.Projects, found, err)
