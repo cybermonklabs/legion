@@ -52,9 +52,12 @@ var repairSyntheticIssues = []repairIssue{
 	{Key: "ACME-941", Status: "todo", Parent: new("ZETA-2001")},
 	{Key: "ACME-951", Status: "done"},
 	{Key: "ZETA-2002", Status: "todo", Parent: new("ACME-951")},
+	{Key: "ACME-961", Status: "icebox"},
+	{Key: "ACME-962", Status: "done", Parent: new("ACME-961")},
+	{Key: "ACME-963", Status: "todo", Parent: new("ACME-962")},
 }
 
-var repairMoved = []string{"ACME-22", "ACME-901", "ACME-921", "ACME-922", "ACME-951", "ZETA-1407", "ZETA-1473", "ZETA-2001", "ZETA-60"}
+var repairMoved = []string{"ACME-22", "ACME-901", "ACME-921", "ACME-922", "ACME-951", "ACME-962", "ZETA-1407", "ZETA-1473", "ZETA-2001", "ZETA-60"}
 
 func repairMovedIn(projects ...string) []string {
 	var moved []string
