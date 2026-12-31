@@ -1102,7 +1102,7 @@ No comment list shows the author, so this leaves a list's mark and its ETag as t
 
 Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
-With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, the worker takes turns with the key fill.
+While nobody is a limited member, the worker takes turns with the key fill.
 It begins once the fill has reached `graph_tuples`, its last table, and goes on after the fill has ended.
 It reads `key_fill_control` before each step, so a pause stops it after the step that runs, and it keeps to the `duty` and the `wal_bytes_per_second` there.
 A `watched_until` that has passed stops it too while a fill is left to do; once every fill is done, it works off marks whatever `watched_until` says.
@@ -1110,7 +1110,7 @@ The fill writes no batch of `graph_tuples` while a mark is left, also one that i
 A step writes every tuple of its session again, and the fill then passes over a tuple that has its key, so together they write each tuple once.
 While it waits, the fill logs `dispatch: the key fill waits until no session tuple mark is left` each minute, with the number of marks and the session of the oldest.
 A mark whose step fails each time holds the fill there; the worker logs `dispatch: session tuple step failed` with the session and the error.
-In every other state the worker goes at once and without the pace, also while the key fill is paused.
+Beside a limited member the worker goes at once and without the pace, also while the key fill is paused.
 `KeyFillsDone` also answers false while any mark exists, so its answer can go from true back to false: a session that names more than 200 tuples gets a mark each time its keys change, also long after the fill.
 
 A session change counts up to 201 naming tuples under its row lock, then makes or resets its mark before it touches other tables, including its node.
