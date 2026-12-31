@@ -52,6 +52,7 @@ import {
   openDetails,
   openMenu,
   phase,
+  presetToggle,
   viewportAt,
 } from "./issue-page";
 import {
@@ -1020,7 +1021,10 @@ test("each control in Details saves and reads back", async ({ browser }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, three, two } = seeded.keys;
     const reopen = async (key: string) => {
-      await gotoIssue(page, `/issues/${key}/conversation`);
+      const path = `/issues/${key}/conversation`;
+      await page.goto(path, { waitUntil: "commit" });
+      await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
+      await issueRead(page, path);
       await openDetails(page);
     };
 
@@ -1127,7 +1131,8 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(marginShell(page), "Add's Assignee left Details open").toBeHidden();
     await page.keyboard.press("Escape");
     await expect(listOf(assignee)).toHaveCount(0);
-    await reopen(two);
+    await presetToggle(page, "conversation").focus();
+    await openDetails(page);
     await addControl(page).click();
     await openMenu(page)
       .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.parent })
@@ -1318,18 +1323,20 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     );
 
     await patchIssue(two, { status: "done" });
+    expect((await getIssue(two)).labels ?? []).toEqual([]);
     await reopen(two);
     await closeDetails(page);
     await page.keyboard.press("l");
     await nextFrames(page);
-    await expect(marginShell(page), "l opened Details on a closed issue").toBeHidden();
+    await expect(marginShell(page), "l opened Details on a Done issue with no labels").toBeHidden();
     await openDetails(page);
     await expect(
       detailsRow(page, PROPERTY_LABELS.labels).getByRole("button", {
-        name: labelsControlName(two, { labels: [], saving: false, words: CONTROL_NAME_WORDS }),
+        name: "Edit labels",
+        exact: true,
       }),
-      "a closed issue's labels can be edited"
-    ).toBeDisabled();
+      "a Done issue with no labels offers an active label picker"
+    ).toHaveAttribute("aria-disabled", "true");
     await expect(addControl(page), "a closed issue draws the add control").toHaveCount(0);
   });
 });

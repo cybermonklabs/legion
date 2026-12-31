@@ -66,11 +66,13 @@ func (s *sender) oldestSeconds() int64 {
 }
 
 func (s *sender) run(ctx context.Context) {
+	step := s.send
 	if s.broker == nil {
 		slog.Info("dispatch: no secrets broker is set, so none is told of lost access", "setting", "DISPATCH_AGENT_SECRETS_URL")
+		step = s.forget
 	}
 	for {
-		full, err := s.send(ctx)
+		full, err := step(ctx)
 		if err == nil {
 			s.failureLine = time.Time{}
 		} else if now := s.clock.Now(); ctx.Err() == nil && now.Sub(s.failureLine) >= failureLineEvery {
@@ -83,28 +85,23 @@ func (s *sender) run(ctx context.Context) {
 	}
 }
 
+// forget takes the place of send where no broker is set.
+func (s *sender) forget(ctx context.Context) (full bool, err error) {
+	deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
+	defer end()
+	if _, err := s.pool.Exec(deleting, `delete from access_losses where recorded_at < $1`, s.clock.Now().Add(-unsentKept)); err != nil {
+		return false, fmt.Errorf("delete the old notes of lost access: %w", err)
+	}
+	_, _, err = s.read(ctx)
+	return false, err
+}
+
 // send sends the oldest notes in one request and deletes exactly those once the broker has said yes. It
 // answers whether the request was full, since more can wait then.
 func (s *sender) send(ctx context.Context) (full bool, err error) {
-	if s.broker == nil {
-		deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
-		defer end()
-		if _, err := s.pool.Exec(deleting, `delete from access_losses where recorded_at < $1`, s.clock.Now().Add(-unsentKept)); err != nil {
-			return false, fmt.Errorf("delete the old notes of lost access: %w", err)
-		}
-	}
-	readAt := s.clock.Now()
-	losses, err := s.read(ctx)
-	if err != nil {
-		return false, fmt.Errorf("read the notes of lost access: %w", err)
-	}
-	if len(losses) == 0 {
-		s.since.Store(&readAt)
-		return false, nil
-	}
-	s.since.Store(&losses[0].RecordedAt)
-	if s.broker == nil {
-		return false, nil
+	losses, readAt, err := s.read(ctx)
+	if err != nil || len(losses) == 0 {
+		return false, err
 	}
 	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: losses}); err != nil {
 		return false, err
@@ -122,14 +119,24 @@ func (s *sender) send(ctx context.Context) (full bool, err error) {
 	return len(losses) == cipherwire.MaxAccessLosses, nil
 }
 
-func (s *sender) read(ctx context.Context) ([]cipherwire.AccessLoss, error) {
+// read reads the oldest notes and sets since by them. readAt is from just before.
+func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, readAt time.Time, err error) {
+	readAt = s.clock.Now()
 	reading, end := s.clock.WithTimeout(ctx, statementTimeout)
 	defer end()
 	rows, err := s.pool.Query(reading, `
 		select id::text, person, project, limited, recorded_at from access_losses order by recorded_at, id limit $1
 	`, cipherwire.MaxAccessLosses)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		losses, err = pgx.CollectRows(rows, pgx.RowToStructByPos[cipherwire.AccessLoss])
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[cipherwire.AccessLoss])
+	if err != nil {
+		return nil, readAt, fmt.Errorf("read the notes of lost access: %w", err)
+	}
+	if len(losses) == 0 {
+		s.since.Store(&readAt)
+	} else {
+		s.since.Store(&losses[0].RecordedAt)
+	}
+	return losses, readAt, nil
 }
