@@ -464,6 +464,33 @@ func TestTheArchitectHearsOnceOfARetriedStartThatIsNotOver(t *testing.T) {
 	}
 }
 
+// The failure of a worker that ended for good has a notice of its own, so its open start brings no second one.
+func TestTheArchitectHearsOnlyOfTheFailureOfAWorkerThatEnded(t *testing.T) {
+	t.Parallel()
+	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateExhausted} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r := newOutsideStart(t, state, 1)
+			if err := r.bind(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for range 4 {
+				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive, Detail: "the state of the start"})
+			}
+			told, last := r.passesOver(time.Now().UTC(), func(w *workflowRuntime, source dispatch.WorkflowSnapshot) error {
+				if err := taskPass(ctx)(w, source); err != nil {
+					t.Fatal(err)
+				}
+				return errors.New("the start still waits")
+			})
+			if want := []int{1, 1, 1}; !slices.Equal(told, want) {
+				t.Fatalf("the architect has %v notices short of ten minutes, after ten and after twenty, want %v; the last: %s", told, want, last)
+			}
+		})
+	}
+}
+
 func TestTheTimeOfAnUnprovedEndStartsAgainAfterTheAgentRan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
