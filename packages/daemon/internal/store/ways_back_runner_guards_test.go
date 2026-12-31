@@ -1070,7 +1070,8 @@ func TestTheRunnersOutcomeSaysWhetherAProcedureOnlyRunCommitted(t *testing.T) {
 }
 
 // TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt names a transaction whose session has
-// not ended, a transaction ID the store has not handed out, and a text that is no transaction ID.
+// not ended, a transaction ID the store has not handed out, a text that is no transaction ID, and a
+// store the run cannot reach.
 func TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -1085,16 +1086,21 @@ func TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, xid string
-		code      int
-		says      string
+		// dsn, where it is set, names the store the run reads instead of st.
+		dsn  string
+		code int
+		says string
 	}{
 		{name: "a transaction whose session has not ended", xid: xid, code: waysback.ExitOutcomeUnknown,
 			says: "transaction " + xid + " is still in progress: run legiond ways-back --outcome " + xid + " again"},
 		{name: "a transaction ID the store has not handed out", xid: future, code: waysback.ExitOutcomeUnknown,
 			says: "read whether transaction " + future + " committed"},
 		{name: "a text that is no transaction ID", xid: "7; drop table outbox", code: waysback.ExitUsage, says: "is no transaction ID"},
+		// Exit 1 says that the transaction did not commit, so a store the run cannot reach exits 4.
+		{name: "a store the run cannot reach", xid: xid, dsn: "host=127.0.0.1 port=1 dbname=none user=none sslmode=disable connect_timeout=5",
+			code: waysback.ExitOutcomeUnknown, says: "connect to the database"},
 	} {
-		result, out := runTheRunner(t, st, waysback.Options{Outcome: tc.xid})
+		result, out := runTheRunner(t, st, waysback.Options{DSN: tc.dsn, Outcome: tc.xid})
 		if result.Code != tc.code || !strings.Contains(out, tc.says) {
 			t.Errorf("%s: --outcome %q exited %d, want %d and %q", tc.name, tc.xid, result.Code, tc.code, tc.says)
 		}
