@@ -451,7 +451,7 @@ type commandHold struct {
 
 func (e roundEnd) holding() (unanswered []supervise.Claim, working []string, background backgroundHold) {
 	if e.past {
-		return nil, e.byCommand.working, e.byCommand.declared
+		return nil, nil, backgroundHold{}
 	}
 	return e.unanswered, e.working, e.background
 }
