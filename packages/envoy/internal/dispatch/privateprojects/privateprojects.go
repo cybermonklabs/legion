@@ -3,6 +3,8 @@
 // are private (Writer). Only a person's switch in the database takes a key out of the bucket. Where
 // the bucket names a private project and no switch says why the database does not, as after a
 // restore of the database from an older backup, the project is made private in the database again.
+// An entry that Dispatch did not write (envoybus.ForeignEntry) names no project: what the database
+// says takes its place.
 package privateprojects
 
 import (
@@ -152,6 +154,9 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 		}
 		return projects, nil
 	})
+	for _, entry := range result.Foreign {
+		w.logger().Warn("dispatch: the private-projects bucket held an entry that Dispatch did not write, and what the database says took its place", "key", entry.Key, "found", entry.Found)
+	}
 	for _, key := range result.Put {
 		w.logger().Info("dispatch: marked a private project in the private-projects bucket", "project", key)
 	}

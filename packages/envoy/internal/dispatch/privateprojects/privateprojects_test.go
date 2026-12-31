@@ -34,6 +34,7 @@ import (
 type rig struct {
 	database *store.Store
 	bucket   *envoybus.PrivateProjects
+	conn     *nats.Conn
 	admin    nats.JetStreamContext
 	logs     *logtest.Buffer
 	server   string
@@ -67,7 +68,7 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 	require.NoError(t, err, "the notification stream a bus client reads at connect")
-	r := &rig{database: database, admin: js, logs: &logtest.Buffer{}, server: server.URL(), seed: seed}
+	r := &rig{database: database, conn: admin, admin: js, logs: &logtest.Buffer{}, server: server.URL(), seed: seed}
 	r.bucket = r.connect(t, "writer")
 	return r
 }

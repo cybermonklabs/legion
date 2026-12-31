@@ -93,6 +93,62 @@ func ServerWritesKey(t testing.TB, conn *natsgo.Conn, bucket, key, request strin
 		conn, bucket, key, before)
 }
 
+type ServerWrite struct {
+	Name  string
+	Write func(t testing.TB, conn *natsgo.Conn, bucket, key, value string) uint64
+}
+
+func ServerWrites() []ServerWrite {
+	return []ServerWrite{
+		{"a JSON answer", func(t testing.TB, conn *natsgo.Conn, bucket, key, _ string) uint64 {
+			t.Helper()
+			return ServerWritesKey(t, conn, bucket, key, StreamInfo("KV_"+bucket), nil)
+		}},
+		{"an empty answer", func(t testing.TB, conn *natsgo.Conn, bucket, key, _ string) uint64 {
+			t.Helper()
+			request, data := NoWaitPull(t, conn, bucket)
+			return ServerWritesKey(t, conn, bucket, key, request, data)
+		}},
+		{"a stored message's text", func(t testing.TB, conn *natsgo.Conn, bucket, key, _ string) uint64 {
+			t.Helper()
+			return serverCopiesWrite(t, conn, bucket, key, func(kv natsgo.KeyValue, written string) error {
+				_, err := kv.Put(written, []byte("a stored message"))
+				return err
+			})
+		}},
+		{"the value that Dispatch would write", func(t testing.TB, conn *natsgo.Conn, bucket, key, value string) uint64 {
+			t.Helper()
+			return serverCopiesWrite(t, conn, bucket, key, func(kv natsgo.KeyValue, written string) error {
+				_, err := kv.Put(written, []byte(value))
+				return err
+			})
+		}},
+		{"a deletion", func(t testing.TB, conn *natsgo.Conn, bucket, key, _ string) uint64 {
+			t.Helper()
+			return serverCopiesWrite(t, conn, bucket, key, func(kv natsgo.KeyValue, written string) error {
+				return kv.Delete(written)
+			})
+		}},
+	}
+}
+
+func serverCopiesWrite(t testing.TB, conn *natsgo.Conn, bucket, key string, write func(kv natsgo.KeyValue, written string) error) uint64 {
+	t.Helper()
+	const source, written = "server-write-source", "written"
+	js, err := conn.JetStream(MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: source, Storage: natsgo.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create %s: %v", source, err)
+	}
+	if err := write(kv, written); err != nil {
+		t.Fatalf("write %s in %s: %v", written, source, err)
+	}
+	return ServerCopiesKey(t, conn, bucket, key, source, written)
+}
+
 func RepublishesKey(t testing.TB, conn *natsgo.Conn, bucket, key string, body []byte) uint64 {
 	t.Helper()
 	js, err := conn.JetStream(MaxWait(t))
