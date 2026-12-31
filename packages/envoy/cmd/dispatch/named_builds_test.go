@@ -27,7 +27,6 @@ import (
 const (
 	headVariable     = "HEAD_SHA"
 	evidenceVariable = "EVIDENCE_DIR"
-	shownDifferences = 20
 )
 
 type buildRole struct {
@@ -602,53 +601,6 @@ func (c sourceCheckout) holds(commit string) error {
 		return fmt.Errorf("names no commit the checkout %s holds (%v): fetch it, which a shallow clone may lack", c.root, err)
 	}
 	return nil
-}
-
-func (c sourceCheckout) requireTree(t *testing.T, commit, when string) {
-	t.Helper()
-	differences, err := c.differences(commit)
-	if err != nil {
-		couldNotRun(t, fmt.Sprintf("compare the checkout %s with %s=%s's tree %s: %v", c.root, headVariable, commit, when, err))
-	}
-	if len(differences) > 0 {
-		couldNotRun(t, fmt.Sprintf("the checkout %s is not %s=%s's tree %s, so its build would not be that commit's: %d file(s) differ, among them %s; "+
-			"run from a checkout whose files are that commit's", c.root, headVariable, commit, when, len(differences),
-			strings.Join(differences[:min(len(differences), shownDifferences)], "; ")))
-	}
-}
-
-func (c sourceCheckout) differences(commit string) ([]string, error) {
-	scratch, err := os.MkdirTemp(c.dir, "tree-")
-	if err != nil {
-		return nil, err
-	}
-	index := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
-	if _, err := c.read(index, "read-tree", commit); err != nil {
-		return nil, err
-	}
-	if _, err := c.read(index, "update-index", "-q", "--refresh"); err != nil {
-		return nil, err
-	}
-	changed, err := c.read(index, "diff-files", "--name-only", "-z")
-	if err != nil {
-		return nil, err
-	}
-	untracked, err := c.read(index, "ls-files", "-z", "--others", "--exclude-standard")
-	if err != nil {
-		return nil, err
-	}
-	var differences []string
-	for path := range strings.SplitSeq(strings.TrimSuffix(string(changed), "\x00"), "\x00") {
-		if path != "" {
-			differences = append(differences, path+" differs from the tree")
-		}
-	}
-	for path := range strings.SplitSeq(strings.TrimSuffix(string(untracked), "\x00"), "\x00") {
-		if path != "" {
-			differences = append(differences, path+" is no file of the tree")
-		}
-	}
-	return differences, nil
 }
 
 func (c sourceCheckout) archiveSHA256(commit string) (string, error) {

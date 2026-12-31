@@ -27,13 +27,10 @@ workspace_sources(
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
+# gazelle:build_tags repackcheck
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
 # gazelle:build_tags versionmeasure
-
-# gazelle:exclude proof_failover_test.go
-# gazelle:exclude version_size_test.go
-# gazelle:exclude versions_repack_check_test.go
 
 # keep
 _MEASUREMENTS = ["TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock"]
@@ -1129,6 +1126,7 @@ go_test(
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
+        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
@@ -1547,6 +1545,64 @@ go_tagged_test(
 )
 
 # keep
+go_tagged_test(
+    name = "dispatch_proof_failover_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    check = "//packages/envoy/scripts:require_each_go_test_pass",
+    data = [
+        ":dispatch",
+        ":dispatch_test_plain",
+    ],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+    local_test_tags = [
+        "failover",
+        "multiprocess",
+    ],
+    services = [],
+    tag = "failover",
+    tags = [
+        "cpu:4",
+        "no-test-services",
+        "resources:memory:2500",
+    ],
+    tools = [
+        "jq",
+        "postgresql_server",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "dispatch_versions_repack_check_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    check = "//packages/envoy/scripts:require_each_go_test_pass",
+    data = [
+        ":dispatch",
+        ":dispatch_test_plain",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+    },
+    local_tag = True,
+    tag = "repackcheck",
+    tags = [
+        "cpu:4",
+        "resources:memory:3000",
+    ],
+    tools = [
+        "jq",
+        "postgresql_server",
+    ],
+)
+
+# keep
 _EVENT_WAKES_LOAD = ["TestAHundredEventsReachEachActingReaderWithinASecond"]
 
 # keep
@@ -1910,6 +1966,77 @@ dispatch_build_test(
     tools = [
         "bun",
         "jq",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "standalone_version_readers_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestStandaloneVersionReadersRefuseStoredFiles"]),
+        "-test.parallel=5",
+    ],
+    check = "//packages/envoy/scripts:require_each_go_test_pass",
+    data = [
+        ":dispatch_test_basebuild_head",
+        "//:docs/research/internet-of-cognition/coordination/count.py",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/loadtest",
+        "//packages/envoy/loadtest:loadtest_without_attachment_check",
+        "//packages/envoy/loadtest:replay_fetch.go",
+        "//packages/envoy/loadtest:testdata/replay-fetch-without-attachment-check.patch",
+        "//packages/envoy/scripts:lib/dispatch-export.sh",
+        "//packages/envoy/scripts:near-copy-replay.sh",
+        "//scripts/dispatch:display-read-census.ts",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "binaries": [{
+                    "flags": [
+                        "-tags",
+                        SERVER_TAG,
+                        "-ldflags",
+                        "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
+                    ],
+                    "path": "$(rlocationpath :dispatch_test_basebuild_head)",
+                }],
+                "command": "envoy-dispatch",
+            },
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/loadtest)",
+                }],
+                "command": "standalone-loadgen",
+            },
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/loadtest:loadtest_without_attachment_check)",
+                }],
+                "command": "standalone-loadgen-without-attachment-check",
+            },
+        ]),
+    },
+    gotags = ["basebuild"],
+    local_test_tags = ["basebuild"],
+    services = ["postgres"],
+    tags = [
+        "cpu:4",
+        "resources:memory:3000",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "jq",
+        "source_tree",
     ],
 )
 

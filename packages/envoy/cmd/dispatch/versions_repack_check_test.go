@@ -1,4 +1,4 @@
-//go:build versionmeasure
+//go:build repackcheck
 
 package main
 
@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -31,15 +30,11 @@ var repackSourceLine = regexp.MustCompile(`(?m)^versions-repack-check: source_st
 
 func repackPgBin(t *testing.T) string {
 	t.Helper()
-	pgConfig, err := exec.LookPath("pg_config")
-	if err != nil {
-		testdb.SkipOutsideCI(t, "no pg_config on the PATH names PostgreSQL's binaries for the repack check's cluster: %v", err)
+	bin := os.Getenv("PGBIN")
+	if bin == "" {
+		t.Fatal("PGBIN is unset: name the bin directory of a PostgreSQL 18 server that holds pgvector and pg_textsearch")
 	}
-	bindir, err := exec.Command(pgConfig, "--bindir").Output()
-	if err != nil {
-		t.Fatalf("pg_config --bindir: %v", err)
-	}
-	return strings.TrimSpace(string(bindir))
+	return bin
 }
 
 func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {

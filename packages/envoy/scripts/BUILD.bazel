@@ -891,13 +891,17 @@ exports_files(
 )
 
 exports_files(
-    ["dispatch-build-test.sh"],
+    [
+        "dispatch-build-test.sh",
+        "lib/dispatch-export.sh",
+        "near-copy-replay.sh",
+    ],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 sh_binary(
-    name = "require_one_go_test_pass",
-    srcs = ["require-one-go-test-pass.sh"],
+    name = "require_each_go_test_pass",
+    srcs = ["require-each-go-test-pass.sh"],
     data = ["//bazel/go:test2json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

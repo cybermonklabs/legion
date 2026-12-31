@@ -1,3 +1,4 @@
+load("//bazel:go_patch.bzl", "go_patched_library")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
@@ -320,6 +321,32 @@ go_binary(
     name = "loadtest",
     embed = [":loadtest_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+go_patched_library(
+    name = "loadtest_without_attachment_check_lib",
+    testonly = True,
+    base = ":loadtest_lib",
+    patch = "testdata/replay-fetch-without-attachment-check.patch",
+    tags = ["manual"],
+)
+
+# keep
+go_binary(
+    name = "loadtest_without_attachment_check",
+    testonly = True,
+    embed = [":loadtest_without_attachment_check_lib"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
+        "replay_fetch.go",
+        "testdata/replay-fetch-without-attachment-check.patch",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # gazelle:exclude replay_due_date_test.go
