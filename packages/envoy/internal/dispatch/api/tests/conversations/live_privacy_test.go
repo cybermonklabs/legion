@@ -749,7 +749,7 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 	}
 	cited := []model.ChangedReference{{Kind: "ask", ID: "1f7b2c90-6a3e-4d18-8c55-7e2a9d0b4c63", ArtifactID: new("6c9d0e41-3b7a-4f25-9e10-2a8c5b7d1f34")}}
 	answer := model.MessageEventPayload{ReplyBody: "The quay floods.", ThreadTarget: "session:" + openAgent, ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: cited}, Message: model.Message{
-		ID: "8d0f3f1e-6b8e-4a53-9a5b-0d6b3c1f2a10", Body: "Not today.", Target: new("session:" + openAgent), InReplyTo: new("5d1c7a52-0b57-4a5e-8a43-5b8f6d1f7c20"), Deliveries: []model.MessageDelivery{},
+		Body: "Not today.", Target: new("session:" + openAgent), InReplyTo: new("5d1c7a52-0b57-4a5e-8a43-5b8f6d1f7c20"), Deliveries: []model.MessageDelivery{},
 	}}
 	for name, row := range map[string]struct {
 		open                                               func(*testing.T, pgx.QueryTracer, bool) *privacyRig
@@ -765,6 +765,8 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 			statements := &apitest.PoolStatements{}
 			rig := row.open(t, statements, false)
 			page := rig.open(t, carol)
+			answer := answer
+			answer.Message.ID = rig.storeParties(t, openAgent)
 			since := apitest.EventHead(t, rig.Database)
 			state := model.CheckStateChangedEventPayload{Issue: rig.public, PullRequests: []int{}, Checks: []string{}, Roles: []string{"tester"},
 				Results: []string{"3c7e1d64-2f0b-4d5c-8a19-6e4f0b7c9d21"}}
