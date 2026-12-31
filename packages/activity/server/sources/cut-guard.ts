@@ -265,12 +265,16 @@ export interface CutGuard {
  * A host refusal makes the whole read unproven: keep nothing of it. A session refusal makes that
  * session's part of it unproven; `refuseCut` throws `SessionCoverageError`, and the caller decides
  * whether it discards those sessions' rows or fails.
+ *
+ * With `wait`, a check that finds only open loads waits for them as `OpenLoadWait` says, and ends
+ * every wait by `waitEndsAt` (on `wait.now`'s clock) as well: a read with a budget names there the
+ * time by which its waits must end, so that a wait never takes the time its later work needs.
  */
 export function cutGuard(
   read: StoreReader,
-  cut: { observedAt: number; depends: CutDependencies; wait?: OpenLoadWait }
+  cut: { observedAt: number; depends: CutDependencies; wait?: OpenLoadWait; waitEndsAt?: number }
 ): CutGuard {
-  const { observedAt, depends, wait: openWait } = cut;
+  const { observedAt, depends, wait: openWait, waitEndsAt = Number.POSITIVE_INFINITY } = cut;
   if (!Number.isSafeInteger(observedAt)) throw new RangeError("Use an integer cut observation.");
   const checked = new Map<string, HostState>();
   const keys = new Map<string, SessionKey>();
@@ -291,7 +295,8 @@ export function cutGuard(
   const awaitCommits = async (states: ReadonlyMap<string, HostState>, signal: AbortSignal) => {
     if (openWait === undefined || waits >= openWait.waits) return null;
     const start = openWait.now();
-    const deadline = observedAt + openWait.cutAgeMs;
+    const aged = observedAt + openWait.cutAgeMs;
+    const deadline = Math.min(aged, waitEndsAt);
     if (deadline <= start) return null;
     const pending = new Map<string, number>();
     for (const [host, state] of states)
@@ -305,8 +310,12 @@ export function cutGuard(
       if (left <= 0) {
         const took = openWait.now() - start;
         waitedMs += took;
+        const why =
+          deadline === aged
+            ? `the cut is ${openWait.cutAgeMs / 60_000} minutes old`
+            : "the read has no time left to wait";
         openWait.log(
-          `Activity stopped waiting at the cut for the ${loads} to commit after ${Math.round(took / 1_000)} s: the cut is ${openWait.cutAgeMs / 60_000} minutes old.`
+          `Activity stopped waiting at the cut for the ${loads} to commit after ${Math.round(took / 1_000)} s: ${why}.`
         );
         return null;
       }

@@ -56,8 +56,10 @@ const executionSeconds = 60;
 export const timeSplitReadKeys = 64;
 const fillReserveMs = 20_000;
 /**
- * The part of the step budget that each admission read leaves for the rest of its batch (the cut
- * guard's second check, the assembly and the split) and for the step's write.
+ * The part of the step budget left after each admission read for the rest of its batch (the cut
+ * guard's second check, the assembly and the split) and for the step's write. The guard's waits for
+ * open loads end when the batch's admission reads must (`readBatch`), so its second check spends
+ * this reserve on its statements alone, not on waits.
  */
 export const admissionReserveMs = 10_000;
 /** The words that refuse an admission answer whose read does not fit in its share of the budget. */
@@ -430,7 +432,9 @@ type Plan = { member: Member; from: number; changed: boolean };
 /**
  * T1's reads for one batch of members over `window`, and their assembly, one assembly for each
  * Legion project of the batch's workers: the admission snapshots of one project are one sequence.
- * Each project's admission read ends by `admissionEndsAt` (`readAdmission`).
+ * Each project's admission read ends by `admissionEndsAt` (`readAdmission`), and so does each wait
+ * of the cut guard for open loads, at either check: a check that finds a load still open then
+ * refuses, so the guard's second check leaves the rest of the step to the split and the write.
  * A session whose transcript rows the cut guard does not prove at `observedAt` gets the guard's
  * words as its span: T1 then splits none of its time. `retry` names the sessions to read again.
  */
@@ -454,7 +458,7 @@ async function readBatch(
   const guard = cutGuard(store, {
     observedAt,
     depends: { messages: true, toolCalls: true, sessionsLatest: true },
-    ...(wait === null ? {} : { wait }),
+    ...(wait === null ? {} : { wait, waitEndsAt: admissionEndsAt }),
   });
   const before = await guard.before(keys, signal);
   // A read whose hosts the guard refused before it began cannot be proven, so it sends no statement.
@@ -698,7 +702,8 @@ async function readBatch(
  * T1's reads of the transcript store give a session's rows at the cut only where the cut guard
  * (`server/sources/cut-guard.ts`) proves them, so an unproven session's split is unknown with the
  * guard's words and is read again. A guard check that finds only open loads waits for them to
- * commit as `openLoadWait` says (`null`: refuse at once).
+ * commit as `openLoadWait` says (`null`: refuse at once), and never past the end of its batch's
+ * admission reads.
  */
 export function experimentTimeSplitRefresh(
   store: StoreReader,

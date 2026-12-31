@@ -419,6 +419,47 @@ test("a read whose cut is already 30 minutes old does not wait", async () => {
   expect(calls.length).toBe(1);
 });
 
+// Fails if a wait runs on past the end its read names: a read with a budget would then pass it.
+test("a wait ends by the end its read names, before the cut is 30 minutes old, and says why", async () => {
+  const clock = waitClock();
+  const { read, calls } = fakeStore([[committed("a", 3), open("a", 4)]]);
+  const waitEndsAt = observedAt + 67_000;
+  const guard = cutGuard(read, {
+    observedAt,
+    depends: { messages: true },
+    wait: clock.wait,
+    waitEndsAt,
+  });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+    waitedMs: 7_000,
+  });
+  // The check, then a poll after 5 s and one after the 2 s left.
+  expect(calls.length).toBe(3);
+  expect(clock.now()).toBe(waitEndsAt);
+  expect(clock.lines).toEqual([
+    "Activity stopped waiting at the cut for the load of a (batch 4) to commit after 7 s: the read has no time left to wait.",
+  ]);
+  // With no time left, the check refuses at once.
+  const late = waitClock(waitEndsAt);
+  const again = fakeStore([[committed("a", 3), open("a", 4)]]);
+  const lateGuard = cutGuard(again.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: late.wait,
+    waitEndsAt,
+  });
+  expect(await lateGuard.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+  });
+  expect(again.calls.length).toBe(1);
+  expect(late.lines).toEqual([]);
+});
+
 test("an aborted signal ends the wait", async () => {
   const clock = waitClock();
   const controller = new AbortController();
