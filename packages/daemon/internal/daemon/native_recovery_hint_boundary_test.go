@@ -178,7 +178,7 @@ func TestNativeRecoveryResumesOnTheAuthorizedTodoAcrossTheHintBoundary(t *testin
 			w := &workflowRuntime{bootStore: st, pool: pool, records: records, engine: engine, admission: admission,
 				handlers: []intake.Handler{engine, admission}, repositories: repos, defaultBranches: branches, dispatch: board,
 				dispatchProject: "LEGION", projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
-			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 				return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 			})
 			if err != nil {
@@ -342,6 +342,30 @@ func TestNativeChildRestoringItsParentReadsTheTodoEventOnce(t *testing.T) {
 			}
 			requireQueuedRootWake(t, queue, queued)
 		})
+	}
+}
+
+func TestNativeParentOnlyEditWakesQueuedRootWithoutReadingTheEventByID(t *testing.T) {
+	t.Parallel()
+	const queued, revision = "LEGION-214", 2
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	seedNativeParkTree(t, pool, records)
+	seedQueuedRootBelow(t, pool, records, queued, nativeParkChild)
+
+	hint := intake.IssueHint{Issue: nativeParkChild, Event: 1002, Revision: revision, Kind: "issue.updated", ParentChanged: true}
+	edit := nativeStatusMove(nativeParkChild, revision, dispatch.Actor{Kind: "user", ID: "smoke"}, "in_progress",
+		map[string]any{"parent": nativeParkRoot, "changed": []string{"parent"}})
+	board := &countedIssueEventBoard{Client: nativeParkBoard(map[int64]json.RawMessage{hint.Event: edit}), event: hint}
+	queue := nativeStopQueue(t, pool, records, board)
+	snapshot := nativeParkSnapshot("in_progress", revision)
+	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+
+	if err := queue.reconcile(t.Context(), hint); err != nil {
+		t.Fatalf("reconcile the parent-only edit: %v", err)
+	}
+	requireQueuedRootWake(t, queue, queued)
+	if board.reads != 0 {
+		t.Errorf("lookups by ID for the parent-only edit = %d, want 0", board.reads)
 	}
 }
 
