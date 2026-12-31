@@ -138,7 +138,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 			switch route.status {
 			case http.StatusOK:
-				if follower := apitest.DecodeBody[model.AskFollower](t, success); follower.SessionID != sessionB || strings.HasPrefix(route.name, "ask-") && follower.Since.IsZero() {
+				if follower := apitest.DecodeBody[model.AskFollower](t, success); follower.SessionID != sessionB || route.event == "ask.follower_added" && follower.Since.IsZero() {
 					t.Fatalf("the saved success = %+v, want the path's persisted follower", follower)
 				}
 			case http.StatusAccepted:

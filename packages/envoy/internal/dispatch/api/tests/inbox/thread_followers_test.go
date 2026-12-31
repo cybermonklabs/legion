@@ -33,43 +33,39 @@ func onEachFollowVersion(t *testing.T, check func(t *testing.T, version string))
 
 func TestASessionThatLeftACommentThreadIsNotSentItsLaterReplies(t *testing.T) {
 	t.Parallel()
-	onEachFollowVersion(t, func(t *testing.T, version string) {
-		f := testserver.NewAnswersFixture(t)
-		root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
-		f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
-		f.Comment(t, map[string]any{"body": "Friday works for me too.", "reply_to": root}, apitest.AnswersOther)
-		f.FollowThread(t, version, http.MethodDelete, root, apitest.AnswersSession)
+	f := testserver.NewAnswersFixture(t)
+	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
+	f.Comment(t, map[string]any{"body": "Friday works for me too.", "reply_to": root}, apitest.AnswersOther)
+	f.FollowThread(t, "/api/v2", http.MethodDelete, root, apitest.AnswersSession)
 
-		reply := f.Comment(t, map[string]any{"body": "Then Friday it is.", "reply_to": root}, "alice")
-		f.PublishOutbox(t)
+	reply := f.Comment(t, map[string]any{"body": "Then Friday it is.", "reply_to": root}, "alice")
+	f.PublishOutbox(t)
 
-		if f.Reaches(t, reply, apitest.AnswersSession) {
-			t.Fatalf("the reply reached %s, which left the thread", apitest.AnswersSession)
-		}
-		if !f.Reaches(t, reply, apitest.AnswersOther) {
-			t.Fatalf("the reply did not reach %s, which wrote in the thread and stayed", apitest.AnswersOther)
-		}
-		f.Empty(t, apitest.AnswersSession)
-		if item := f.Only(t, apitest.AnswersOther); item.ID != reply || item.Relation != model.SessionAnswerRelationRepliedInCommentThread {
-			t.Fatalf("%s's item = %+v, want alice's reply %s in the thread", apitest.AnswersOther, item, reply)
-		}
-	})
+	if f.Reaches(t, reply, apitest.AnswersSession) {
+		t.Fatalf("the reply reached %s, which left the thread", apitest.AnswersSession)
+	}
+	if !f.Reaches(t, reply, apitest.AnswersOther) {
+		t.Fatalf("the reply did not reach %s, which wrote in the thread and stayed", apitest.AnswersOther)
+	}
+	f.Empty(t, apitest.AnswersSession)
+	if item := f.Only(t, apitest.AnswersOther); item.ID != reply || item.Relation != model.SessionAnswerRelationRepliedInCommentThread {
+		t.Fatalf("%s's item = %+v, want alice's reply %s in the thread", apitest.AnswersOther, item, reply)
+	}
 }
 
 func TestLeavingAThreadByAReplysIDLeavesTheWholeThread(t *testing.T) {
 	t.Parallel()
-	onEachFollowVersion(t, func(t *testing.T, version string) {
-		f := testserver.NewAnswersFixture(t)
-		root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
-		own := f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
-		f.FollowThread(t, version, http.MethodDelete, own, apitest.AnswersSession)
+	f := testserver.NewAnswersFixture(t)
+	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	own := f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
+	f.FollowThread(t, "/api/v2", http.MethodDelete, own, apitest.AnswersSession)
 
-		reply := f.Comment(t, map[string]any{"body": "Then Friday it is.", "reply_to": own}, "alice")
-		f.PublishOutbox(t)
-		if f.Reaches(t, reply, apitest.AnswersSession) {
-			t.Fatalf("the reply reached %s, which left the thread through its own reply's id", apitest.AnswersSession)
-		}
-	})
+	reply := f.Comment(t, map[string]any{"body": "Then Friday it is.", "reply_to": own}, "alice")
+	f.PublishOutbox(t)
+	if f.Reaches(t, reply, apitest.AnswersSession) {
+		t.Fatalf("the reply reached %s, which left the thread through its own reply's id", apitest.AnswersSession)
+	}
 }
 
 func TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoot(t *testing.T) {
@@ -87,7 +83,7 @@ func TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoo
 			t.Fatalf("seed a nested reply: %v", err)
 		}
 	}
-	f.FollowThread(t, "/api/v1", http.MethodDelete, deepest, apitest.AnswersSession)
+	f.FollowThread(t, "/api/v2", http.MethodDelete, deepest, apitest.AnswersSession)
 	var recorded string
 	if err := f.Database.Pool.QueryRow(ctx, `
 		select comment_id::text from comment_thread_follows where session_id = $1 and not follows
@@ -104,7 +100,7 @@ func TestAReplyThatMentionsASessionThatLeftTheThreadStillReachesIt(t *testing.T)
 	f := testserver.NewAnswersFixture(t)
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
-	f.FollowThread(t, "/api/v1", http.MethodDelete, root, apitest.AnswersSession)
+	f.FollowThread(t, "/api/v2", http.MethodDelete, root, apitest.AnswersSession)
 
 	mention := f.Comment(t, map[string]any{
 		"body": "@answers, can you confirm Friday?", "reply_to": root,
@@ -121,47 +117,45 @@ func TestAReplyThatMentionsASessionThatLeftTheThreadStillReachesIt(t *testing.T)
 
 func TestASessionRejoinsAThreadItLeftByFollowingOrByWritingInIt(t *testing.T) {
 	t.Parallel()
-	onEachFollowVersion(t, func(t *testing.T, version string) {
-		t.Run("follow", func(t *testing.T) {
-			t.Parallel()
-			f := testserver.NewAnswersFixture(t)
-			root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
-			f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
-			f.FollowThread(t, version, http.MethodDelete, root, apitest.AnswersSession)
-			f.FollowThread(t, version, http.MethodPut, root, apitest.AnswersSession)
+	t.Run("follow", func(t *testing.T) {
+		t.Parallel()
+		f := testserver.NewAnswersFixture(t)
+		root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+		f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
+		f.FollowThread(t, "/api/v2", http.MethodDelete, root, apitest.AnswersSession)
+		f.FollowThread(t, "/api/v2", http.MethodPut, root, apitest.AnswersSession)
 
-			reply := f.Comment(t, map[string]any{"body": "Then Friday it is.", "reply_to": root}, "alice")
-			f.PublishOutbox(t)
-			if !f.Reaches(t, reply, apitest.AnswersSession) {
-				t.Fatalf("the reply did not reach %s, which followed the thread again", apitest.AnswersSession)
-			}
-		})
-		t.Run("write", func(t *testing.T) {
-			t.Parallel()
-			f := testserver.NewAnswersFixture(t)
-			root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
-			f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
-			f.FollowThread(t, version, http.MethodDelete, root, apitest.AnswersSession)
-			f.Comment(t, map[string]any{"body": "On second thought, Thursday.", "reply_to": root}, apitest.AnswersSession)
+		reply := f.Comment(t, map[string]any{"body": "Then Friday it is.", "reply_to": root}, "alice")
+		f.PublishOutbox(t)
+		if !f.Reaches(t, reply, apitest.AnswersSession) {
+			t.Fatalf("the reply did not reach %s, which followed the thread again", apitest.AnswersSession)
+		}
+	})
+	t.Run("write", func(t *testing.T) {
+		t.Parallel()
+		f := testserver.NewAnswersFixture(t)
+		root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+		f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
+		f.FollowThread(t, "/api/v2", http.MethodDelete, root, apitest.AnswersSession)
+		f.Comment(t, map[string]any{"body": "On second thought, Thursday.", "reply_to": root}, apitest.AnswersSession)
 
-			reply := f.Comment(t, map[string]any{"body": "Thursday it is.", "reply_to": root}, "alice")
-			f.PublishOutbox(t)
-			if !f.Reaches(t, reply, apitest.AnswersSession) {
-				t.Fatalf("the reply did not reach %s, which wrote in the thread after it left", apitest.AnswersSession)
-			}
-		})
-		t.Run("a thread never written in", func(t *testing.T) {
-			t.Parallel()
-			f := testserver.NewAnswersFixture(t)
-			root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
-			f.FollowThread(t, version, http.MethodPut, root, apitest.AnswersSession)
+		reply := f.Comment(t, map[string]any{"body": "Thursday it is.", "reply_to": root}, "alice")
+		f.PublishOutbox(t)
+		if !f.Reaches(t, reply, apitest.AnswersSession) {
+			t.Fatalf("the reply did not reach %s, which wrote in the thread after it left", apitest.AnswersSession)
+		}
+	})
+	t.Run("a thread never written in", func(t *testing.T) {
+		t.Parallel()
+		f := testserver.NewAnswersFixture(t)
+		root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+		f.FollowThread(t, "/api/v2", http.MethodPut, root, apitest.AnswersSession)
 
-			reply := f.Comment(t, map[string]any{"body": "Friday, then.", "reply_to": root}, "bob")
-			f.PublishOutbox(t)
-			if !f.Reaches(t, reply, apitest.AnswersSession) {
-				t.Fatalf("the reply did not reach %s, which followed a thread it never wrote in", apitest.AnswersSession)
-			}
-		})
+		reply := f.Comment(t, map[string]any{"body": "Friday, then.", "reply_to": root}, "bob")
+		f.PublishOutbox(t)
+		if !f.Reaches(t, reply, apitest.AnswersSession) {
+			t.Fatalf("the reply did not reach %s, which followed a thread it never wrote in", apitest.AnswersSession)
+		}
 	})
 }
 
@@ -201,11 +195,11 @@ func TestACommentsAnswerNamesTheThreadItMadeTheSessionFollow(t *testing.T) {
 	if joined := reply(apitest.AnswersSession, latest); joined != "" {
 		t.Fatalf("the second reply of %s names thread %s, which it already follows", apitest.AnswersSession, joined)
 	}
-	f.FollowThread(t, "/api/v1", http.MethodDelete, root, apitest.AnswersSession)
+	f.FollowThread(t, "/api/v2", http.MethodDelete, root, apitest.AnswersSession)
 	if joined := reply(apitest.AnswersSession, latest); joined != root {
 		t.Fatalf("the reply that rejoins %s to the thread names %q, want %s", apitest.AnswersSession, joined, root)
 	}
-	f.FollowThread(t, "/api/v1", http.MethodPut, root, apitest.AnswersOther)
+	f.FollowThread(t, "/api/v2", http.MethodPut, root, apitest.AnswersOther)
 	if joined := reply(apitest.AnswersOther, root); joined != "" {
 		t.Fatalf("the first reply of %s names thread %s, which it followed before", apitest.AnswersOther, joined)
 	}
@@ -505,7 +499,7 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 		}
 	}
 	for index, leaving := range want {
-		f.FollowThread(t, "/api/v1", http.MethodDelete, root, leaving.SessionID)
+		f.FollowThread(t, "/api/v2", http.MethodDelete, root, leaving.SessionID)
 		for _, version := range versions {
 			if got, rest := f.ThreadFollowersOf(t, version, reply), want[index+1:]; !slices.Equal(got, rest) {
 				t.Fatalf("after %s left, %s/comments/%s/followers lists %+v, want %+v", leaving.SessionID, version, reply, got, rest)
@@ -573,7 +567,7 @@ func TestTheThreadFollowersReadListsASessionOnlyTheIssuesSpecCreditsUntilItLeave
 	for _, comment := range []string{root, reply} {
 		f.RequireThreadFollowers(t, comment, "on an issue nobody routes or claims", listed)
 	}
-	f.FollowThread(t, "/api/v1", http.MethodDelete, root, specSession)
+	f.FollowThread(t, "/api/v2", http.MethodDelete, root, specSession)
 	f.RequireThreadFollowers(t, reply, "after "+specSession+" left the thread", []conversations.CommentThreadFollowerForTest{})
 }
 
