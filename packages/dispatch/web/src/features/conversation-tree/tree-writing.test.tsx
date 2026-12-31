@@ -13,18 +13,21 @@ import { readTextReferences } from "../refs/text-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
-import type { ConversationNode } from "./conversation-wire";
+import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import {
   askReadOf,
   conversationPage,
   IDS,
   KEY,
+  onShortWait,
   READER,
   sampleAsks,
   sampleNodes,
   treeNode,
+  withShortWait,
 } from "./tree-fixtures";
-import { readLines } from "./tree-lines";
+import { forgetTreeLineStores } from "./tree-line-store";
+import { keepLines, readLines } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 import { NEW_POST_PAUSE_MS, POST_PAUSE_MS } from "./useTreeLines";
 
@@ -61,6 +64,7 @@ interface Store {
   reworded?: { readonly id: string; readonly words: string }[];
   retracted?: string[];
   askedAt?: Record<string, unknown>[];
+  holdDelete?: Promise<void>;
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
   refuseReword?: Error;
@@ -111,6 +115,7 @@ function write(store: Store, body: Sent["body"]): { readonly id: string } {
 async function withTree(
   store: Store,
   body: (tree: {
+    readonly readAt: () => number | undefined;
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
   }) => Promise<void>
@@ -156,6 +161,7 @@ async function withTree(
     if (request.method === "DELETE" && deleting !== null) {
       const id = decodeURIComponent(deleting[1] ?? "");
       store.deleted = [...(store.deleted ?? []), id];
+      await store.holdDelete;
       if (store.refuseDelete !== undefined) throw store.refuseDelete;
       store.nodes = store.nodes.map((node) =>
         node.id === id
@@ -211,6 +217,7 @@ async function withTree(
       const ops = (request.body as { readonly ops: readonly { readonly kind?: string }[] }).ops;
       store.sent.push({ body: request.body as Sent["body"] });
       if (store.refuseWrite !== undefined) throw store.refuseWrite;
+      await store.held;
       return {
         nodes: ops.map((op, index) => ({
           address: `dispatch://${KEY}/${op.kind ?? "requirement"}/n-new-${index}`,
@@ -241,7 +248,8 @@ async function withTree(
   };
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
-    await body({ row, user });
+    const readAt = () => client.getQueryState(conversationTreeKey(KEY))?.dataUpdatedAt;
+    await body({ readAt, row, user });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -251,27 +259,8 @@ async function withTree(
 
 const SHORT_PAUSE_MS = 1_000;
 
-async function withShortPause(pause: number, body: () => Promise<void>): Promise<number> {
-  const original = window.setTimeout;
-  const realTimeout = original.bind(window);
-  let paused = 0;
-  window.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
-    if (delay !== pause) return realTimeout(handler, delay, ...rest);
-    paused += 1;
-    return realTimeout(handler, SHORT_PAUSE_MS, ...rest);
-  }) as typeof window.setTimeout;
-  try {
-    await body();
-  } finally {
-    window.setTimeout = original;
-  }
-  return paused;
-}
-
-async function onShortPause(body: () => Promise<void>): Promise<void> {
-  const paused = await withShortPause(NEW_POST_PAUSE_MS, body);
-  expect(paused, "the new line armed no pause").toBeGreaterThan(0);
-}
+const onShortPause = (body: () => Promise<void>) =>
+  onShortWait(NEW_POST_PAUSE_MS, SHORT_PAUSE_MS, body);
 
 async function openLineUnder(post: HTMLElement, user: ReturnType<typeof userEvent.setup>) {
   act(() => post.focus());
@@ -679,6 +668,166 @@ test("a refused edit of the reader's own post, or one whose send failed, closes 
   });
 });
 
+for (const [what, stored, request] of [
+  [
+    "post",
+    { id: IDS.post, kind: "comment" },
+    {
+      body: { body: "Alice's other words." },
+      method: "PATCH",
+      path: `/api/v1/comments/${IDS.post}`,
+    },
+  ],
+  [
+    "question",
+    { id: MY_QUESTION, kind: "ask" },
+    {
+      body: { question: "Alice's other words." },
+      method: "PATCH",
+      path: `/api/v2/asks/${MY_QUESTION}`,
+    },
+  ],
+] as const) {
+  test(`an edit of the reader's own ${what} that got no answer, found over newer words when the tree opens, is not sent: her words stand in the row's place and say the words changed meanwhile, also when she leaves the tree and opens it again, until she empties them and the newer words show`, async () => {
+    keepLines(READER.id, KEY, [
+      {
+        after: null,
+        edit: {
+          key: "edit-1",
+          over: [{ text: "The words this browser saved." }],
+          request,
+          text: "Alice's other words.",
+        },
+        key: "line:edit-1",
+        kind: what,
+        parent: null,
+        savedText: "The words this browser saved.",
+        stored,
+        text: "Alice's other words.",
+      },
+    ]);
+    const store: Store = { held: undefined, nodes: nodesWithMyQuestion(), sent: [] };
+    const newer = store.nodes.find((node) => node.id === stored.id)?.text ?? "";
+    const id = `${stored.kind}/${stored.id}`;
+    const standing = async (row: (id: string) => HTMLElement) => {
+      await waitFor(() =>
+        expect(row("line:edit-1").querySelector("[data-tree-unsaved]")?.textContent).toBe(
+          TREE_WORDS.notes.textChanged
+        )
+      );
+      expect(row("line:edit-1").textContent).toContain("Alice's other words.");
+      expect(within(row("line:edit-1")).queryByRole("textbox")).toBeNull();
+      expect(readLines(READER.id, KEY).map((line) => line.text)).toEqual(["Alice's other words."]);
+    };
+    await withTree(store, ({ row }) => standing(row));
+    forgetTreeLineStores();
+    await withTree(store, async ({ row, user }) => {
+      await standing(row);
+      act(() => row("line:edit-1").focus());
+      await user.keyboard("{Enter}");
+      const field = await waitFor(() =>
+        within(row("line:edit-1")).getByRole<HTMLTextAreaElement>("textbox", {
+          name: TREE_WORDS.fieldLabel,
+        })
+      );
+      expect(field.value).toBe("Alice's other words.");
+      await user.clear(field);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(row(id).textContent).toContain(newer));
+      await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+      expect(readLines(READER.id, KEY)).toEqual([]);
+      await act(() => Bun.sleep(50));
+      expect(store.reworded).toBeUndefined();
+    });
+  });
+}
+
+for (const [changed, kept, typed, other] of [
+  ["row words", "Fails when", "Alice's changed main words.", "Bob's newer condition."],
+  ["Fails when", "row words", "Alice's changed condition.", "Bob's newer words."],
+] as const) {
+  test(`after both fields of a check were refused as changed meanwhile, changing only its ${changed} sends that field alone, and the other writer's ${kept} stands`, async () => {
+    const isText = changed === "row words";
+    const check = { id: "check-both", kind: "check", revision: "88" } as const;
+    const changedMeanwhile = {
+      code: "NODE_CHANGED",
+      current_revision: check.revision,
+      error: "It changed.",
+    };
+    const stored = {
+      negative: isText ? other : "The old condition.",
+      text: isText ? "The old words." : other,
+    };
+    keepLines(READER.id, KEY, [
+      {
+        after: null,
+        key: "line:both",
+        kind: "check",
+        negative: "Alice's refused condition.",
+        parent: null,
+        savedNegative: "The old condition.",
+        savedText: "The old words.",
+        stored: { id: check.id, kind: "check", revision: "1" },
+        text: "Alice's refused words.",
+      },
+    ]);
+    const store: Store = {
+      held: undefined,
+      nodes: [
+        ...sampleNodes(),
+        treeNode({
+          ...check,
+          attributes: { negative_control: stored.negative },
+          text: stored.text,
+        }),
+      ],
+      refuseWrite: new ApiError(409, changedMeanwhile),
+      sent: [],
+    };
+    await withTree(store, async ({ row, user }) => {
+      const note = () => row("line:both").querySelector("[data-tree-unsaved]")?.textContent;
+      const words = () =>
+        within(row("line:both")).getByRole<HTMLTextAreaElement>("textbox", {
+          name: TREE_WORDS.fieldLabel,
+        });
+      const condition = () => {
+        const found = row("line:both").querySelector<HTMLTextAreaElement>("[data-tree-negative]");
+        if (found === null) throw new Error("a check line offers no Fails when field");
+        return found;
+      };
+      act(() => words().focus());
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(note()).toBe(TREE_WORDS.notes.textChanged));
+      expect(store.sent.map(({ body }) => body.ops?.map((op) => op.op))).toEqual([["text", "set"]]);
+      const drawn = document.querySelector("[role=tree]")?.textContent ?? "";
+      expect(drawn.includes(other), "a row of the tree shows the newer words").toBe(false);
+      store.refuseWrite = undefined;
+      act(() => row("line:both").focus());
+      await user.keyboard("{Enter}");
+      const field = await waitFor(() => (isText ? words() : condition()));
+      await user.clear(field);
+      await user.type(field, typed);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(store.sent).toHaveLength(2));
+      const node = { node: `dispatch://check/${check.id}`, revision: "88" };
+      expect(store.sent[1]?.body.ops).toEqual([
+        isText
+          ? { ...node, op: "text", text: typed }
+          : { ...node, fields: { negative_control: typed }, op: "set" },
+      ]);
+      await act(() => Bun.sleep(50));
+      expect(store.sent, "the refused field was sent again").toHaveLength(2);
+      expect(note()).toBe(TREE_WORDS.notes.textChanged);
+      act(() => row("line:both").focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(words()).toBeDefined());
+      expect([words().value, condition().value]).toEqual(
+        isText ? [typed, "Alice's refused condition."] : ["Alice's refused words.", typed]
+      );
+    });
+  });
+}
+
 test("a question a person already answered, and a row somebody else wrote, offer no edit", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
   await withTree(store, async ({ row, user }) => {
@@ -849,6 +998,25 @@ test("Delete in the menu takes away the reader's own question and requirement, a
   });
 });
 
+test("a change that an act makes in the page's own copy of the tree does not count as a read of the tree", async () => {
+  const answer = Promise.withResolvers<void>();
+  const store: Store = { held: answer.promise, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ readAt, row, user }) => {
+    const first = readAt();
+    expect(first).toBeGreaterThan(0);
+    await Bun.sleep(5);
+    const proposed = `requirement/${IDS.r1}`;
+    const reject = () =>
+      within(row(proposed)).queryAllByRole("button", { name: TREE_WORDS.acts.reject })[0];
+    await user.click(reject() ?? row(proposed));
+    await waitFor(() => expect(store.sent).toHaveLength(1));
+    await waitFor(() => expect(row(proposed).textContent).toContain("rejected"));
+    expect(readAt(), "the page's own change passed for a read").toBe(first);
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(readAt()).toBeGreaterThan(first ?? 0));
+  });
+});
+
 test("Delete and Ctrl+Z of the reader's own question opens it again with its options, several choices, its named person and its urgency", async () => {
   const store: Store = { held: undefined, nodes: nodesWithMyQuestion(), sent: [] };
   store.asks = sampleAsks(store.nodes).map((ask) =>
@@ -952,6 +1120,57 @@ test("Delete and Ctrl+Z of the reader's own post opens it again with its mention
   });
 });
 
+for (const outcome of ["lands", "is refused"] as const) {
+  test(`Delete says that the row is deleted only once its write lands: it ${outcome}`, async () => {
+    const nodes = sampleNodes();
+    const post = nodes.find((node) => node.id === IDS.post);
+    if (post === undefined) throw new Error("the sample holds no post");
+    let answer = () => {};
+    const store: Store = {
+      comments: { [MY_REPLY]: { body: "Mine.", id: MY_REPLY, mentions: [] } as unknown as Comment },
+      held: undefined,
+      holdDelete: new Promise((resolve) => {
+        answer = resolve;
+      }),
+      nodes: [
+        ...nodes,
+        {
+          ...post,
+          author: [READER],
+          child_count: 0,
+          id: MY_REPLY,
+          kind: "comment",
+          made_at: "2026-12-21T10:50:00Z",
+          text: "Mine.",
+        },
+      ],
+      ...(outcome === "lands"
+        ? {}
+        : {
+            refuseDelete: new ApiError(403, {
+              code: "NOT_AUTHOR",
+              error: "Only its author may delete it.",
+            }),
+          }),
+      sent: [],
+    };
+    await withTree(store, async ({ row, user }) => {
+      const words = () =>
+        row(`comment/${MY_REPLY}`).querySelector("[data-tree-note]")?.textContent ?? "";
+      await pressMenu(row(`comment/${MY_REPLY}`), "delete", user);
+      await waitFor(() => expect(store.deleted).toEqual([MY_REPLY]));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(words()).toBe("");
+      await act(async () => answer());
+      await waitFor(() =>
+        outcome === "lands"
+          ? expect(words()).toBe(TREE_WORDS.reports.deleted)
+          : expect(words()).toContain("Only its author may delete it.")
+      );
+    });
+  });
+}
+
 test("[[ in a tree row offers this tree's requirements and checks, and the picked row is stored as its address", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
   await withTree(store, async ({ row, user }) => {
@@ -984,7 +1203,7 @@ test("[[ in a tree row offers this tree's requirements and checks, and the picke
 
 test("ten seconds without a key in the middle of a new post send nothing, so nobody is told half of it, and Enter sends the whole text once", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
-  await withShortPause(POST_PAUSE_MS, () =>
+  await withShortWait(POST_PAUSE_MS, SHORT_PAUSE_MS, () =>
     withTree(store, async ({ row, user }) => {
       await openLineUnder(row(`comment/${IDS.post}`), user);
       await user.keyboard("@Architect Ship it only");
@@ -1003,7 +1222,7 @@ test("ten seconds without a key in the middle of a new post send nothing, so nob
 
 test("a new post that is left alone with the caret in it goes out whole after the longer pause, and words typed on are saved ten seconds after the last key", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
-  const edits = await withShortPause(POST_PAUSE_MS, () =>
+  await onShortWait(POST_PAUSE_MS, SHORT_PAUSE_MS, () =>
     onShortPause(() =>
       withTree(store, async ({ row, user }) => {
         await openLineUnder(row(`comment/${IDS.post}`), user);
@@ -1025,7 +1244,6 @@ test("a new post that is left alone with the caret in it goes out whole after th
       })
     )
   );
-  expect(edits, "the stored line armed no ten-second pause").toBeGreaterThan(0);
 });
 
 test("a line that saved itself while the caret stayed in it moves its stored row with Tab, through the server", async () => {
@@ -1167,6 +1385,31 @@ test("a check line is not sent until it says how its run could fail: Enter at th
   });
 });
 
+test("a new check that holds Fails-when words alone keeps them through Backspace, Escape and a press elsewhere, and its closed row shows them", async () => {
+  const store: Store = { held: undefined, nodes: nodesWithBareCheck(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const rule = row(`requirement/${IDS.r3}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
+    await user.keyboard("#check ");
+    const lineNow = () => document.querySelector<HTMLElement>("[data-tree-line]");
+    await waitFor(() => expect(lineNow()?.getAttribute("data-tree-kind")).toBe("check"));
+    const words = lineNow()?.querySelector("textarea");
+    const fails = lineNow()?.querySelector<HTMLTextAreaElement>("[data-tree-negative]");
+    if (words == null || fails == null) throw new Error("the check line holds one field only");
+    await user.type(fails, "A row is missing.");
+    await user.click(words);
+    await user.keyboard("{Backspace}");
+    expect(fails.isConnected, "Backspace in the empty words took the row away").toBe(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(lineNow()?.querySelector("textarea")).toBeNull());
+    expect(lineNow()?.textContent).toContain("A row is missing.");
+    expect(store.sent.length).toBe(0);
+  });
+});
+
 test("a refusal the tree shows gives the server's words without the op it counted", async () => {
   const store: Store = {
     held: undefined,
@@ -1271,7 +1514,8 @@ async function lineFrom(
   });
 }
 
-const respondsToOf = (key: string) => readLines(KEY).find((line) => line.key === key)?.respondsTo;
+const respondsToOf = (key: string) =>
+  readLines(READER.id, KEY).find((line) => line.key === key)?.respondsTo;
 
 test("Enter on a post opens the reply at the post's own level, right after it and what stands under it, and Tab moves a second reply one level under the post", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
