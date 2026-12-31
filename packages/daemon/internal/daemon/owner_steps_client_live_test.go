@@ -332,7 +332,7 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int) *ownerSt
 	}
 	home := t.TempDir()
 	r := newTasksPodRig(t, &proof, false)
-	options := scratchDispatchOptions{root: root, natsURL: proof.cfg.NatsURLs[0], github: r.githubURL}
+	options := scratchDispatchOptions{root: root, natsURL: proof.cfg.NatsURLs[0], github: r.githubURL, env: createsStaged}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}

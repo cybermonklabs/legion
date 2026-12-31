@@ -124,7 +124,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
 DAEMON_PROOFS = {
     "child-adoption.sh": "medium",
     "sub-architect.sh": "small",
-    "task-copies.sh": "medium",
+    "task-copies.sh": "small",
 }
 
 _DEADLINES = {"large": 840, "medium": 280, "small": 60}

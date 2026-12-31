@@ -1061,7 +1061,6 @@
 //scripts:nats_callout_sessions_test	medium	moderate	120
 //scripts:owner_steps_client_test	medium	moderate	280
 //scripts:stage1_skeleton_test	medium	moderate	-
-//scripts:task_copies_test	medium	moderate	280
 //tools/go-import-skeleton:go-import-skeleton_test	medium	moderate	-
 //tools/instruction-analysis:ledger_unittest_test	medium	moderate	-
 //tools/models/internal/runner:runner_buildgo_test	medium	moderate	180
