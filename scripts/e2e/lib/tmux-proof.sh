@@ -377,7 +377,6 @@ airlock_guard() {
 
 
 
-dispatch_steps() { dispatch_get "issues/$1/steps"; }
 
 
 dispatch_events() {

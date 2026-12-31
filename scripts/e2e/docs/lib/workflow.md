@@ -27,6 +27,9 @@ A child carries neither, since it runs under its root's tree.
 `issue_close_read ISSUE` prints Dispatch's close read of the issue (`GET /api/v2/issues/{key}/close`): its `state` and the `blockers` that refuse its verified close now, each `{rule, keys, count}`.
 The daemon serves no close wait, so a proof reads why an issue stays open from this read.
 
+`dispatch_steps ISSUE` prints `{issue, tasks}`: the issue's key and the items of Dispatch's `GET /api/v2/issues/<key>/step-tasks`.
+It fails for an issue of more than 200 tasks, which one page does not hold.
+
 `claims_list` reads `legion claims list --json` with the daemon's configuration and the operator bearer from `$work/operator-token`.
 
 `gh_bounded ARG…` runs the driver's `gh` with `ARG…` under a bound of `gh_seconds` (120 s), with its stderr in `$work/gh-bounded.err`, and `gh_said STATUS` prints what that call did: "gh gave no answer within 120s" for `timeout`'s 124, or `gh`'s exit status and stderr.
