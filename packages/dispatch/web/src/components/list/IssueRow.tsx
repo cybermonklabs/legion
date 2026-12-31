@@ -48,20 +48,19 @@ export function IssueRow<TItem extends IssueRowItem>({
         cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
         highlight={changed ? selectedCardBg : undefined}
         row={row}
-        trailing={
-          onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
-            <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
-              <Button
-                onClick={heldPress(busy, () => onStartNext(issue.key)).onClick}
-                pending={busy}
-                variant="secondary-small"
-              >
-                Start next
-              </Button>
-            </span>
-          ) : null
-        }
-      />
+      >
+        {onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
+          <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
+            <Button
+              onClick={heldPress(busy, () => onStartNext(issue.key)).onClick}
+              pending={busy}
+              variant="secondary-small"
+            >
+              Start next
+            </Button>
+          </span>
+        ) : null}
+      </DataTableCells>
     </tr>
   );
 }
