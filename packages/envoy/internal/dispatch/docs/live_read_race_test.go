@@ -167,6 +167,7 @@ const peeredDocumentSlug = "document-peered"
 
 func newPeeredService(t *testing.T, markdown string) (*Service, string, string) {
 	t.Helper()
+	started := time.Now()
 	database := storetest.OpenFilled(t, peeredDocument)
 	var artifactID string
 	if err := database.Pool.QueryRow(t.Context(), `select id::text from artifacts where slug = $1`, peeredDocumentSlug).Scan(&artifactID); err != nil {
@@ -175,6 +176,10 @@ func newPeeredService(t *testing.T, markdown string) (*Service, string, string) 
 	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, markdown)
+	seededPaths, seededAt := readRenderPaths(service), time.Now()
+	t.Cleanup(func() {
+		t.Logf("PROFILE %s: setup %s; since seed %s; render paths %+v", t.Name(), seededAt.Sub(started).Round(time.Millisecond), time.Since(seededAt).Round(time.Millisecond), readRenderPaths(service).minus(seededPaths))
+	})
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
 	return service, artifactID, server.URL
