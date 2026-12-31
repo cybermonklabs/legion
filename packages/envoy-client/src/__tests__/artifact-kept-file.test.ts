@@ -317,7 +317,7 @@ describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_fla
     expect(uploads).toHaveLength(1);
   });
 
-  test("with neither a token nor --force it is refused, and the refusal names the token before --force and dispatch doc-edit", async () => {
+  test("with neither a token nor --force it is refused, and the refusal names the token, then dispatch doc-edit, and not --force", async () => {
     const refused = await upload("plan.md", sourceOf(SECOND));
 
     expect(refused.code, refused.stdout).toBe(2);
@@ -325,8 +325,8 @@ describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_fla
     const problem = problemOf(refused.stdout);
     const token = problem.indexOf('--precondition-json \'{"document":"sha256:…"}\'');
     expect(token).toBeGreaterThan(-1);
-    expect(problem.indexOf("--force")).toBeGreaterThan(token);
-    expect(problem.indexOf("dispatch doc-edit")).toBeGreaterThan(token);
+    expect(problem.lastIndexOf("dispatch doc-edit")).toBeGreaterThan(token);
+    expect(problem).not.toContain("--force");
   });
 
   test("--force alone writes the next version and names no token", async () => {
@@ -337,7 +337,7 @@ describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_fla
     expect(documents.map(({ versions }) => versions)).toEqual([[FIRST, SECOND]]);
   });
 
-  test("a text only a replacement may hold is refused with no token and written with one", async () => {
+  test("the command has a text checked by the rules for a replacement where a token is given, and else by those for a new document", async () => {
     const source = sourceOf(TWO_BLOCKS_ONE_ID);
     for (const flags of [[], ["--dry-run"]]) {
       const refused = await upload("plan.md", source, flags);

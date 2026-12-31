@@ -453,7 +453,7 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 			s.WriteHandlerError(w, r, readErr)
 			return
 		}
-		writeEditPrecondition(w, r, uploadPreconditionBody(stale, version))
+		writeEditPrecondition(w, r, uploadPreconditionBody(name, stale, version))
 		return
 	}
 	if errors.Is(err, docs.ErrPreconditionUnavailable) {
@@ -463,10 +463,11 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 	s.WriteHandlerError(w, r, err)
 }
 
-func uploadPreconditionBody(stale *docs.ErrPreconditionFailed, version int) EditPreconditionError {
+func uploadPreconditionBody(name string, stale *docs.ErrPreconditionFailed, version int) EditPreconditionError {
 	body := editPreconditionBody(stale)
 	body.Current.Version = &version
-	body.Error += "; somebody changed it or commented on it after the token that this upload names, and " + uploadAdvice("document")
+	body.Error += fmt.Sprintf("; somebody changed %q or commented on it after the token that this upload names, and %s. "+
+		"If your file is another document, correct the name", name, uploadAdvice("document"))
 	return body
 }
 

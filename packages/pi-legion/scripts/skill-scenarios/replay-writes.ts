@@ -430,7 +430,7 @@ export class ReplayWrites {
           409,
           "PRECONDITION_FAILED",
           artifact.kind === "doc"
-            ? `document edit precondition failed: document changed; somebody changed it or commented on it after the token that this upload names, and ${advice}`
+            ? `document edit precondition failed: document changed; somebody changed ${goQuote(name)} or commented on it after the token that this upload names, and ${advice}. If your file is another document, correct the name`
             : `${what} upload precondition failed: ${goQuote(name)} stands at version ${version}, whose token is not the one this upload names; ${advice}`,
           {
             current: { blocks: [], document: holder.token, version },

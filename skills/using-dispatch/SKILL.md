@@ -95,10 +95,13 @@ To update your file:
 1. Read the document with `dispatch doc-read`.
    The lines from `Document token:` on are not part of its text.
 
-2. Compare it with the version that your file came from: your last read, or `dispatch doc-read --version <n>` where an upload printed version `<n>`.
+2. Compare it with the version that your file came from.
+   That is the read that you made your file from, or `dispatch doc-read --version <n>` where an upload printed version `<n>`.
+   If you have neither, `dispatch read --issue KEY` lists each version with its author: use the newest one that your session wrote.
 
 3. Put each difference in your file, deletions too.
-   If no text differs, a comment changed the token: leave your file as it is.
+   Only a version shows the state and the answer of an ask, so do not count those.
+   If no text differs, a comment or an answer changed the token: leave your file as it is.
 
 4. Save the file with the token of that read.
 

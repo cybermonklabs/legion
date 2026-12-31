@@ -259,7 +259,7 @@ function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E
           .string({ min: 1 })
           .describe(
             "`Document token:` of the version your file came from. The dispatch doc-read or the upload of that version printed it, for a document, a file or a picture. " +
-              "Do not use the token from a dispatch doc-edit. After a dispatch doc-edit, read the document and put its text in your file before you save the file."
+              "Do not use the token from a dispatch doc-edit. After a dispatch doc-edit, read the document and put each difference in your file before you save the file."
           ),
       },
       { strict: true }
