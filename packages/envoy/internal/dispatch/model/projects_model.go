@@ -118,19 +118,18 @@ type AccessAnswer struct {
 	Holder                 *bool      `json:"holder,omitempty"`
 }
 
-// PersonAnswer is one person's member kind as the membership answer spells it (access.PersonAnswer,
-// served by GET /api/v1/access/person), with Holder as AccessAnswer carries it. AsOf is the
-// database time of the read the answer rests on. Held is whether Dispatch holds the person's
-// personal tokens and broker credentials until they sign in again: the route answers false, since
-// this Dispatch holds no person's. NotHeldUntil, when an answer that is not held stops being
-// served under IAP identity, is left absent.
+// PersonAnswer reports a person's member kind on GET /api/v1/access/person and GET /api/v2/access/person.
+// MemberKindAsOf is the database time read with MemberKind. AsOf carries the same time for earlier brokers.
+// Holder has the same meaning as on AccessAnswer. Held and NotHeldUntil describe a hold.
+// This release supplies the member kind and its read time.
 type PersonAnswer struct {
-	Person       string     `json:"person"`
-	MemberKind   string     `json:"member_kind" enum:"full,restricted,none"`
-	Holder       *bool      `json:"holder,omitempty"`
-	Held         *bool      `json:"held,omitempty"`
-	AsOf         time.Time  `json:"as_of"`
-	NotHeldUntil *time.Time `json:"not_held_until,omitempty"`
+	Person         string     `json:"person"`
+	MemberKind     string     `json:"member_kind" enum:"full,restricted,none"`
+	MemberKindAsOf time.Time  `json:"member_kind_as_of"`
+	Holder         *bool      `json:"holder,omitempty"`
+	Held           *bool      `json:"held,omitempty"`
+	AsOf           time.Time  `json:"as_of"`
+	NotHeldUntil   *time.Time `json:"not_held_until,omitempty"`
 }
 
 // The member kinds the membership answer spells: MemberKind's two, and MemberAnswerNone for a

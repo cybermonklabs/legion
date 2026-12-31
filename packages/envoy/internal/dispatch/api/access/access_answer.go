@@ -48,7 +48,6 @@ func (s *Server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	held := false
-	answer.Held = &held
+	answer.MemberKindAsOf = answer.AsOf
 	core.WriteJSON(w, http.StatusOK, answer)
 }
