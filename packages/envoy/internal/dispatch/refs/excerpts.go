@@ -136,7 +136,9 @@ func excerptNeedsWrite(cut string) string {
 
 // recordRuleWrites holds its joins to a cost that grows with the references, whatever the planner
 // expects of a source it has no statistics for: a full join on equal keys runs as a hash or a merge
-// join only, and the update finds its rows by keys that cut brings, which refs_pkey answers whole.
+// join only, and the update finds its rows by keys that cut brings, which refs_pkey answers whole. The
+// target stands in bounds, as in isNamedLink: with a plain equality on it, Postgres can look each row up
+// by its target alone, and read every reference to it.
 var recordRuleWrites = `
 	cut as materialized (
 		select r.from_kind, r.from_id, r.to_kind, r.to_id, e.block_id, e.text,
@@ -153,7 +155,9 @@ var recordRuleWrites = `
 		update refs r
 		set excerpt_version = $2, excerpt_block_id = c.block_id, excerpt_text = c.text
 		from cut c
-		where r.from_kind = c.from_kind and r.from_id = c.from_id and r.to_kind = c.to_kind and r.to_id = c.to_id
+		where r.from_kind = c.from_kind and r.from_id = c.from_id
+		  and (r.to_kind, r.to_id) >= (c.to_kind, c.to_id) and (r.to_kind, r.to_id) <= (c.to_kind, c.to_id)
+		  and (r.to_id || '') = c.to_id
 		  and ` + excerptNeedsWrite("c") + `
 		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
 		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after

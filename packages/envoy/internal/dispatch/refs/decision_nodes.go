@@ -438,6 +438,9 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 // collation. placed is materialized: else Postgres can answer min and max by a walk of an index of every document.
 // Each link of a block repeats its address, and to compare two addresses costs more than to hash one, so the links are
 // grouped before min and max compare them.
+// Every block shares its node kind, so where no address stands beside it the kind is compared in a form that no index
+// serves: without statistics of a table, Postgres expects as few rows of the kind as of the document, and can pass the
+// rows of every document.
 // The three checks are one union: Postgres can answer an exists over one table by a hash of all its rows of the document.
 func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, version versionNodes, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
@@ -445,12 +448,12 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 	rows, err := q.Query(ctx, `
 		with placed as materialized (
 			select d.node_address as id from document_blocks d
-			where d.artifact_id = $1::uuid and d.node_kind = $3 and d.type = any($4::text[])
+			where d.artifact_id = $1::uuid and (d.node_kind || '') = $3 and d.type = any($4::text[])
 			union all
 			select t.from_id from graph_tuples t
-			where t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`' and t.from_kind = $3
+			where t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`' and (t.from_kind || '') = $3
 			union all
-			select r.node_address from block_refs r where r.artifact_id = $1::uuid and r.node_kind = $3 group by r.node_address
+			select r.node_address from block_refs r where r.artifact_id = $1::uuid and (r.node_kind || '') = $3 group by r.node_address
 		),
 		span as (
 			select min(p.id) as low, max(p.id) as high from placed p
@@ -490,7 +493,7 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 			where g.kind = $3 and g.id = part.from_id and g.state <> $5 and g.supertag = $8
 			offset 0
 		) node
-		where part.asserted and part.from_kind = $3
+		where part.asserted and (part.from_kind || '') = $3
 	`, artifactID, refKey, BlockNodeKind, []string{DecisionSupertag, ReadingSupertag}, graphstore.StateGone,
 		DecisionSupertag, graphstore.KindAsk, ReadingSupertag)
 	if err != nil {

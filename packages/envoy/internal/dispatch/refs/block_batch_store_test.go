@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -1051,6 +1052,115 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 						t.Errorf("%s left %d identity neighbors untouched, want 3: %v", operation.name, untouched, err)
 					}
 				})
+			}
+		})
+	}
+}
+
+// TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics holds the statements that name a value which rows of
+// every document share. Postgres has no statistics of a table that was just filled or restored, and then expects one
+// row of any value.
+func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
+	t.Parallel()
+	// The two indexes of refs cost the same without statistics until the table is of some size.
+	const others, sources, most = 400, 5000, 50
+	ctx := context.Background()
+	database := parentDatabase(t)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	decisions := func(document parentDocument, count int) {
+		var markdown strings.Builder
+		for index := range count {
+			fmt.Fprintf(&markdown, ":::decision{#d%d}\nWe chose it.\n:::\n\nParagraph %d cites dispatch://%s/artifact/notes#b-d0.\n\n", index, index, document.issue)
+		}
+		version := renderTypedVersion(t, markdown.String())
+		indexWhole(t, database, document, 1, version, document.writeVersion(t, 1, version.markdown, alice))
+	}
+	document := newParentDocument(t, database, "OWN", "notes")
+	decisions(document, 2)
+	decisions(newParentDocument(t, database, "OTHER", "notes"), others)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id)
+		select 'issue', 'SOURCE-' || n, 'issue', 'HOT-1' from generate_series(1, $2::int) n
+		union all
+		select 'artifact', $1::text, 'issue', target from unnest('{HOT-1,COLD-1,COLD-2}'::text[]) target
+	`, document.artifact, sources); err != nil {
+		t.Fatalf("store the references: %v", err)
+	}
+
+	recorder := &statementRecorder{Queryer: database.Pool}
+	if _, err := unheldTypedNodes(ctx, recorder, document.artifact, IndexedVersion{RefKey: document.refKey}, time.Now(), versionNodes{refKey: document.refKey}, nil); err != nil {
+		t.Fatalf("read the typed nodes: %v", err)
+	}
+	if len(recorder.statements) != 1 {
+		t.Fatalf("the read of the typed nodes sent %d statements, want one", len(recorder.statements))
+	}
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take a connection: %v", err)
+	}
+	defer connection.Release()
+
+	// A table this small is cheaper to read whole than by any index.
+	settings := []string{"set local enable_seqscan = off"}
+	for _, table := range []string{"asks", "block_refs", "document_blocks", "graph_nodes", "graph_tuples", "refs"} {
+		settings = append(settings,
+			"select pg_clear_relation_stats('public', '"+table+"')",
+			"select pg_clear_attribute_stats('public', '"+table+"', attname::text, false) from pg_attribute "+
+				"where attrelid = 'public."+table+"'::regclass and attnum > 0 and not attisdropped")
+	}
+	artifact, refKey := "'"+document.artifact+"'", "'"+document.refKey+"'"
+	for _, statement := range []struct {
+		name, sql            string
+		parameters, literals []string
+		equalities           [][2]string
+	}{
+		{
+			"the typed nodes", recorder.statements[0].sql,
+			[]string{"uuid", "text", "text", "text[]", "text", "text", "text", "text"},
+			[]string{artifact, refKey, "'block'", "'{decision,reading}'", "'gone'", "'decision'", "'ask'", "'reading'"},
+			[][2]string{
+				{"(d.node_kind || '') = $3", "d.node_kind = $3"},
+				{"(t.from_kind || '') = $3", "t.from_kind = $3"},
+				{"(r.node_kind || '') = $3", "r.node_kind = $3"},
+				{"(part.from_kind || '') = $3", "part.from_kind = $3"},
+			},
+		},
+		{
+			"the excerpts", queueRecordExcerptsStatement,
+			[]string{"text", "int", "text[]", "text[]", "text[]", "text[]"},
+			[]string{artifact, "2", "'{issue,issue,issue}'", "'{HOT-1,COLD-1,COLD-2}'", "'{b1,b2,b3}'", "'{one,two,three}'"},
+			[][2]string{{
+				`(r.to_kind, r.to_id) >= (c.to_kind, c.to_id) and (r.to_kind, r.to_id) <= (c.to_kind, c.to_id)
+		  and (r.to_id || '') = c.to_id`,
+				"r.to_kind = c.to_kind and r.to_id = c.to_id",
+			}},
+		},
+	} {
+		t.Run(statement.name, func(t *testing.T) {
+			planned := func(sql string) json.RawMessage {
+				return explaintest.AnalyzedGenericPlan(t, ctx, connection, "own_rows", sql, statement.parameters, statement.literals, settings...)
+			}
+			check := func(plan json.RawMessage) func(testing.TB) {
+				return func(t testing.TB) {
+					t.Helper()
+					for _, node := range explaintest.Nodes(t, plan) {
+						if node.Relation == "" && node.Index == "" {
+							continue
+						}
+						if read := (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops; read > most {
+							t.Errorf("%s reads %g rows, want at most %d:\n%s", node, read, most, explaintest.Outline(t, plan))
+						}
+					}
+				}
+			}
+			check(planned(statement.sql))(t)
+			for _, equality := range statement.equalities {
+				if strings.Count(statement.sql, equality[0]) != 1 {
+					t.Fatalf("the statement does not hold %q once", equality[0])
+				}
+				control := planned(strings.Replace(statement.sql, equality[0], equality[1], 1))
+				explaintest.RequireControlFails(t, "the statement of "+statement.name, "with "+equality[1],
+					"the rows of the document from those of others", control, check(control))
 			}
 		})
 	}
