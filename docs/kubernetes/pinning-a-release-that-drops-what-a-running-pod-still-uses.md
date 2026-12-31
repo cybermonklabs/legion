@@ -44,6 +44,7 @@ A role on Claude Code, whose plugin is its pod image's own and which no install 
 A needed cache that is not ready, a refused replacement, or an unreadable pod can hold a round past its role wait bound.
 The round can also wait while the daemon is still deciding a claim, no role has a process in the pod, or claims record two pods.
 The daemon queues one `update-stalled` notice for the owning architect when a blocker such as an unavailable cache or a refused replacement holds the round past its bound.
+A role's machine that is still deciding when the replacement tries to hold its process, and claims that record two pods, are waits that end by themselves, so they queue no notice.
 
 The daemon-launched controller's pod is in scope for the warning and in no round:
 it has no issue workspace and nothing to push, so `PodDrift` answers nothing for it (`internal/runtime/sandbox/drift.go`).

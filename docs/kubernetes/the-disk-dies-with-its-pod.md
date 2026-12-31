@@ -377,7 +377,9 @@ A replacement call is bounded by a sweep interval.
 What the last sweep decided under the two limits is one line of `legion claims list` ([Contract discipline](contract-discipline.md#contract-discipline)).
 
 When a blocker such as a refused replacement keeps the round open past its bound, the daemon queues one `update-stalled` notice for the owning architect (`tellLateRound`, `tellUpdateStalled`).
-What holds it is a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a role's machine that is deciding something when the replacement tries to hold its process a sweep interval or more after the bound (`holdRoundMembers`, `busyMemberReason`; at the bound itself the replacement waits one sweep for such a machine), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
+What holds it is a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a pod the runtime cannot read (`tellUnreadPod`), or no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`).
+Two waits end without an act, so they queue no notice: a role's machine that is deciding something when the replacement tries to hold its process (`holdRoundMembers`), and claims that record two pods while a replacement is in flight.
+The daemon logs each of these waits with its issue, round and pod, and tries again at the next sweep.
 The notice can name an unready repository cache when it holds back a replacement.
 If the daemon cannot read which repository the replacement needs, it logs the failure and keeps the round open.
 The notice names the blocker, issue, round, pod, and drift.
