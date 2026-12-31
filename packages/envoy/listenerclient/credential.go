@@ -44,9 +44,6 @@ func credentialTransport(ctx context.Context, o Options, record *credentialRecor
 	return cipherclient.NewTokenTransport(broker, recorded), session, true, nil
 }
 
-// tradedCredential trades a broker credential for the listener, naming owner, or the session
-// cipherclient chooses from get when owner is empty. It answers a nil client when get names no
-// broker identity.
 func tradedCredential(ctx context.Context, get func(string) string, owner, userAgent string, record *credentialRecord) (*cipherclient.Client, string, error) {
 	subject, err := cipherclient.MachineIdentity(get)
 	if err != nil {

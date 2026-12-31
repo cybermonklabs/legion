@@ -28,24 +28,22 @@ const (
 	AppliedConflict   = "conflict"
 )
 
-// Options names the listener and the credential its calls carry.
+// Options names the listener and the credential its calls carry. BaseURL is the listener's URL,
+// envoysettings.Settings.URL. UserAgent goes on every request, the broker trade's included. Bearer,
+// when set, is the credential, and no broker trade is made. Lookup reads the caller's environment
+// for the broker route; nil reads nothing. OwnerSession is the session the broker trade names (the
+// socket's session, or the detected session); when it is empty the broker client chooses the
+// trade's name from Lookup. Managed says the caller runs under a socket or the Go harness: with no
+// bearer it sends nothing unless a trade for OwnerSession succeeds. Transport carries the requests;
+// nil is http.DefaultTransport.
 type Options struct {
-	// BaseURL is the listener's URL, envoysettings.Settings.URL.
-	BaseURL string
-	// UserAgent goes on every request, the broker trade's included.
-	UserAgent string
-	// Bearer, when set, is the credential, and no broker trade is made.
-	Bearer string
-	// Lookup reads the caller's environment for the broker route; nil reads nothing.
-	Lookup func(string) string
-	// OwnerSession is the session the broker trade names (the socket's session, or the detected
-	// session). When it is empty the broker client chooses the trade's name from Lookup.
+	BaseURL      string
+	UserAgent    string
+	Bearer       string
+	Lookup       func(string) string
 	OwnerSession string
-	// Managed says the caller runs under a socket or the Go harness: with no bearer it sends
-	// nothing unless a trade for OwnerSession succeeds.
-	Managed bool
-	// Transport carries the requests; nil is http.DefaultTransport.
-	Transport http.RoundTripper
+	Managed      bool
+	Transport    http.RoundTripper
 }
 
 // String describes the options without credential data.
