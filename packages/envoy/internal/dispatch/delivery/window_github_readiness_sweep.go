@@ -617,7 +617,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	var held *mergewindow.GitHubReadiness
 	var fence *windowReadinessFence
-	var invalidated, settled *time.Time
+	var invalidated, settled, latestFence *time.Time
 	var settlement, view []byte
 	var checkVersion, viewVersion *int64
 	observed := ""
@@ -627,13 +627,14 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if err := tx.QueryRow(ctx, `
 		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version, e.settlement, e.version,
 			(select max(p.recorded_at) + $4::float8 * interval '1 second'
-				from merge_window_readiness_policy_fences p where p.repo = f.repo)
+				from merge_window_readiness_policy_fences p where p.repo = f.repo),
+			(select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
 		left join pull_request_event_window_checks e
 			on e.repo = f.repo and e.number = f.number and e.head_sha = $3 and not e.unread and (select serving from ci_lane_serving)
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, observed, mergewindow.RulesSettle.Seconds()).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &view, &viewVersion, &settled); err != nil {
+		repo.full, p.Number, observed, mergewindow.RulesSettle.Seconds()).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &view, &viewVersion, &settled, &latestFence); err != nil {
 		return false, err
 	}
 	// A read is as old as its oldest part. A pass reads a branch's rules once and keeps them for each
@@ -670,6 +671,20 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			return false, tx.Commit(ctx)
 		}
 		o = held
+	}
+	// The release before this reader takes stored rules as the ones in force only where they hold
+	// the time of the repository's latest fence (mergewindow.GitHubReadinessRules.PolicyAt). A write
+	// that reaches here read after that fence and its settle margin, so its rules are in force
+	// past it. The rules may be shared with other subjects of the pass, so the write copies them.
+	if o != nil && o.Rules != nil {
+		rules := *o.Rules
+		rules.PolicyAt = time.Time{}
+		if latestFence != nil {
+			rules.PolicyAt = *latestFence
+		}
+		stored := *o
+		stored.Rules = &rules
+		o = &stored
 	}
 	checkHead := ""
 	if o != nil && o.HeadChecks != nil {
