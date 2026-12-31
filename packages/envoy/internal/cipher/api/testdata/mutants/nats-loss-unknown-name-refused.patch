@@ -1,0 +1,21 @@
+# nats-loss-unknown-name-refused: a loss that names nobody is refused, and with it every other loss of its request.
+# package: ./internal/cipher/api/
+# must fail: TestAnOddNoteHoldsUpNoOther
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -89,10 +89,11 @@
+ // before ends nothing again. One that names nobody and nothing is left out: with an empty person it
+ // would read as everybody.
+ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
+-	losses = namedLosses(losses)
+-	if len(losses) == 0 {
+-		return nil
+-	}
++	named := namedLosses(losses)
++	if len(named) != len(losses) {
++		return fmt.Errorf("%d losses name nobody and nothing", len(losses)-len(named))
++	}
++	losses = named
+ 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+ 	if err != nil {
+ 		return fmt.Errorf("end what a loss names: %w", err)
