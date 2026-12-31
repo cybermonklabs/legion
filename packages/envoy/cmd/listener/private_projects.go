@@ -947,5 +947,6 @@ func privateProjectsUnknownRefusal() *edgeRefusal {
 	refusal := refuseEdge(http.StatusServiceUnavailable, privateProjectsUnknown,
 		"this listener has not read the list of private projects yet, or its last read is too old, so it acts for no project the access token does not name; try again shortly")
 	refusal.retryAfter = 1
+	refusal.body.Code = ""
 	return refusal
 }
