@@ -599,7 +599,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 			err = pgx.ErrNoRows
 		}
 	}
-	if err == nil {
+	if err == nil && !(agentOwned && core.ViewerHidesRows(ctx)) {
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)
 		}
