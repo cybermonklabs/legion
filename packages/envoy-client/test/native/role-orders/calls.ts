@@ -16,6 +16,8 @@ export interface Flight {
   isSettled: boolean;
   isPutOff: boolean;
   served: RoleAnswer | undefined;
+  servedAt?: number;
+  turn?: number;
 }
 
 const HOLDING: readonly Verb[] = ["claim", "read", "release"];
@@ -30,6 +32,7 @@ export const epochOf = ({ request }: Flight): bigint | undefined =>
 export class Calls {
   readonly all: Flight[] = [];
   connection = 0;
+  turns = 0;
 
   sent(
     request: RoleRequest,

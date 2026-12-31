@@ -659,7 +659,7 @@ describe("new rights while a call has no answer", () => {
 
   for (const [what, seen, calls, end] of [
     ["an epoch goes", 1n, ["claim hard if 1"], ["lost s2", "held"]],
-    ["no epoch is over", undefined, [], ["lost s2"]],
+    ["no epoch is over", undefined, ["read"], ["lost s2"]],
   ] as const) {
     test(`a claim by force that saw ${what} after the refusal of an earlier claim, also under new rights`, () => {
       const late = new Desk().someone("s2").silent("claim").start();
@@ -673,7 +673,7 @@ describe("new rights while a call has no answer", () => {
       rights.lease = take(rights.lease, rights.now, seen);
       rights.lease = rightsChanged(rights.lease, rights.now);
       rights.since();
-      expect(rights.silent().run().since()).toEqual(seen === undefined ? ["read"] : [...calls]);
+      expect(rights.silent().run().since()).toEqual([...calls]);
       expect(rights.told.at(-1)).toBe(end.at(-1));
     });
   }
@@ -884,13 +884,14 @@ describe("the host's request", () => {
   });
 
   test("a release of an epoch that is gone meanwhile does not go again", () => {
-    const desk = new Desk().start().silent("release");
+    const desk = new Desk().start().silent("release", "read");
     desk.lease = giveUp(desk.lease, desk.now, "release");
     desk
       .run()
       .take(superseded(desk.lease, desk.page(), desk.now, least))
       .run();
-    expect(nextOf(desk.lease, desk.now)).toEqual({});
+    expect(desk.since()).toEqual(["claim soft", "release 1", "read"]);
+    expect(desk.repeat().since()).toEqual(["read"]);
   });
 
   test("K10: a second word of the same loss does not start the growing waits again", () => {
@@ -980,11 +981,14 @@ describe("the host's request", () => {
   });
 
   test("a lease that is gone needs no release", () => {
-    for (const gone of [claimAgain, superseded]) {
-      const desk = new Desk().start();
+    for (const [gone, looks] of [
+      [claimAgain, []],
+      [superseded, ["read"]],
+    ] as const) {
+      const desk = new Desk().start().silent("read");
       desk.lease = giveUp(desk.lease, desk.now, "release");
       desk.take(gone(desk.lease, desk.page(), desk.now, least)).run();
-      expect(desk.since()).toEqual(["claim soft"]);
+      expect(desk.since()).toEqual(["claim soft", ...looks]);
     }
   });
 

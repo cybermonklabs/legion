@@ -65,7 +65,12 @@ interface Free {
 
 type Known =
   | { readonly kind: "ours"; readonly epoch: bigint }
-  | { readonly kind: "other"; readonly session: string | undefined }
+  | {
+      readonly kind: "other";
+      readonly session: string | undefined;
+      readonly keeps: boolean;
+      readonly isGivingBack: boolean;
+    }
   | { readonly kind: "nobody" | "unknown" };
 
 interface Knowledge {
@@ -81,6 +86,7 @@ interface Sent {
 
 export interface SentClaim extends Sent {
   readonly at: number;
+  readonly mode: RoleClaimMode;
   readonly isOpen: boolean;
   readonly isSettled: boolean;
   readonly isOld?: true;
@@ -119,6 +125,8 @@ interface Holding {
   readonly by: number;
 }
 
+type Source = "look" | "claim of the wish" | "older claim";
+
 interface LeftOver {
   readonly epoch: bigint;
   readonly after: number;
@@ -155,6 +163,7 @@ export interface Lease extends Knowledge {
   readonly letGoBy: RoleReleaseMode;
   readonly isRefused: boolean;
   readonly isRefusedSince: boolean;
+  readonly isUnproved: boolean;
   readonly previous: string | undefined;
   readonly wasHeld: boolean;
   readonly toldBy: number;
@@ -177,6 +186,8 @@ export interface Lease extends Knowledge {
   readonly looks: Readonly<Partial<Record<Reason, number>>>;
   readonly superseded: { readonly after: number; readonly until: number } | undefined;
   readonly toldLostBy: number | undefined;
+  readonly isLossUntold: boolean;
+  readonly stillSince: number | undefined;
   readonly claim: DueClaim | undefined;
   readonly streak: Row;
   readonly pendings: Row;
@@ -230,6 +241,7 @@ export function newLease(me: Lease["me"]): Lease {
     letGoBy: "release",
     isRefused: false,
     isRefusedSince: false,
+    isUnproved: false,
     previous: undefined,
     wasHeld: false,
     known: { kind: "nobody" },
@@ -253,6 +265,8 @@ export function newLease(me: Lease["me"]): Lease {
     looks: {},
     superseded: undefined,
     toldLostBy: undefined,
+    isLossUntold: false,
+    stillSince: undefined,
     claim: undefined,
     streak: NO_ROW,
     pendings: NO_ROW,
@@ -275,6 +289,11 @@ export function epochOf({ known }: Pick<Lease, "known">): bigint | undefined {
 
 export function epochInUse(lease: Lease): bigint | undefined {
   return lease.isRefused ? undefined : epochOf(lease);
+}
+
+export function isClaimPaused(lease: Lease, now: number): boolean {
+  const { rests } = lease;
+  return rests.claim > now || (isReleasing(lease) && rests.release > now);
 }
 
 export function isLeaving(lease: Lease): boolean {
@@ -356,8 +375,8 @@ export function giveUp(lease: Lease, now: number, mode: RoleReleaseMode): Lease 
     ...spoken(lease, "let-go", now),
     letGoBy: mode,
     isRefusedSince: false,
-    looks: { ...lease.looks, loss: undefined },
     toldLostBy: undefined,
+    isLossUntold: false,
   };
 }
 
@@ -386,6 +405,7 @@ function spoken(lease: Lease, kind: Word["kind"], now: number, seen?: bigint): L
     ...lease,
     letGoBy: isLeaving ? lease.letGoBy : "release",
     word,
+    stillSince: undefined,
     claim: undefined,
     pendings: isWanted(lease) ? lease.pendings : NO_ROW,
     waits: { ...lease.waits, claim: claim && recall(claim, now) },
@@ -574,7 +594,10 @@ export function sent(
       if (old !== undefined) claims.unshift({ ...old, isOpen: false, isOld: true });
       return {
         ...next,
-        claims: [...claims, { call: number, at: now, then, isOpen: true, isSettled: false }],
+        claims: [
+          ...claims,
+          { call: number, at: now, mode: call.mode, then, isOpen: true, isSettled: false },
+        ],
         lastClaim: number,
         finds,
         claim: claim && {
@@ -660,17 +683,31 @@ function judged(lease: Lease, { call, then }: Sent, answer: Answer): Judgement {
   }
   const isNewcomer = isRefusal && epoch === newest && (named < newest || !isSameHolder);
   const isLater = isOlder || epoch > newest || (epoch === newest && call > toldBy);
-  if (!isNewcomer && !isLater) return { says: "nothing" };
+  if (!isNewcomer && !isLater) {
+    const isAgreed = isSame(known, lease.known) && isKept(lease, lease.known);
+    const isOver = isAgreed && isKept(lease, known);
+    return { says: isRefusal && !isOver ? "claim-again" : "nothing" };
+  }
   return { says: "holder", known, epoch, by: isNewcomer ? lastCall : call };
 }
 
+function isKept({ me }: Lease, known: Known): boolean {
+  return known.kind === "other" && known.session !== me.session && known.keeps;
+}
+
+function isOfSession(known: Known, session: string): boolean {
+  return known.kind === "other" && known.session === session;
+}
+
 function saidBy(
-  me: Lease["me"],
+  lease: Lease,
   answer: Exclude<
     Definite<RoleClaimAnswer> | Definite<RoleLeaseRead>,
     { readonly result: "not_allowed" } | { readonly reason: "not_allowed" }
-  >
+  >,
+  mode?: RoleClaimMode
 ): Answer {
+  const { me } = lease;
   switch (answer.result) {
     case "held": {
       const { holder_epoch: epoch } = answer;
@@ -678,7 +715,9 @@ function saidBy(
     }
     case "refused": {
       const { holder } = answer;
-      const known: Known = isHeldBy(me, holder) ? { kind: "unknown" } : otherHolder(holder);
+      const known: Known = isHeldBy(me, holder)
+        ? { kind: "unknown" }
+        : otherHolder(lease, holder, mode);
       return { known, isClaim: true };
     }
     case "no_lease":
@@ -689,7 +728,7 @@ function saidBy(
       if (holder === null || (isOurs && holder.handed_back)) {
         return { known: { kind: "nobody" }, epoch, isClaim: false };
       }
-      const known: Known = isOurs ? { kind: "ours", epoch } : otherHolder(holder);
+      const known: Known = isOurs ? { kind: "ours", epoch } : otherHolder(lease, holder);
       return { known, epoch, isClaim: false };
     }
   }
@@ -701,11 +740,11 @@ function applied(
   judgement: Judgement,
   now: number,
   random: () => number,
-  isRefusal = false
+  source: Source
 ): LeaseChange {
   switch (judgement.says) {
     case "holder":
-      return heldBy(lease, judgement, now, random, isRefusal);
+      return heldBy(lease, judgement, now, random, source);
     case "superseded":
       return superseded(lease, call, now, random);
     case "left-over": {
@@ -716,7 +755,8 @@ function applied(
     }
     case "claim-again": {
       const isHold = epochOf(lease) !== undefined && lease.word.isAnswered;
-      return isHold ? concluded(lease, now, random) : claimsLater(lease, now, random);
+      if (isHold) return concluded(lease, now, random);
+      return claimsLater(lease, now, random, hasHeard(lease, "pending") ? claimPending : claimAnew);
     }
     case "in-doubt":
       return concluded(doubted(lease, call, now, random), now, random);
@@ -743,9 +783,14 @@ function isFirstOfWord({ word, lastClaim }: Lease): boolean {
   return !word.isAnswered && lastClaim <= word.after;
 }
 
-function claimsLater(lease: Lease, now: number, random: () => number): LeaseChange {
+function claimsLater(
+  lease: Lease,
+  now: number,
+  random: () => number,
+  claims = claimAnew
+): LeaseChange {
   const isPaused = isWanted(lease) && !isFirstOfWord(lease);
-  return concluded(isPaused ? claimAnew(lease, now, random) : lease, now, random);
+  return concluded(isPaused ? claims(lease, now, random) : lease, now, random);
 }
 
 function heldBy(
@@ -753,26 +798,46 @@ function heldBy(
   { known, epoch, by }: Holding,
   now: number,
   random: () => number,
-  isRefusal: boolean
+  source: Source
 ): LeaseChange {
-  const { word, isRefused } = lease;
+  const { word, isRefused, rests } = lease;
   const own = epochOf(lease);
   const isOurs = known.kind === "ours";
   const ended = ends(lease, isOurs ? epoch - 1n : epoch, isOurs);
-  const refusedBy = isRefusal ? lease.lastCall : lease.refusedBy;
-  const next: Lease = { ...hears(ended, by, epoch), known, refusedBy };
+  const isLook = source === "look";
+  const refusedBy = isLook || isOurs ? lease.refusedBy : lease.lastCall;
+  const isWaiting = rests.claim > now;
+  const stillSince = isAwaited(lease, known) ? now : lease.stillSince;
+  const next: Lease = { ...hears(ended, by, epoch), known, refusedBy, stillSince };
   if (known.kind === "ours") return concluded({ ...next, toldLostBy: undefined }, now, random);
   if (known.kind === "other") {
-    const isNews = by > word.after || !isSame(lease.known, known);
-    const isLeftToKnown = word.isLeftToKnown || (isBlind(lease) && isNews);
+    const isBeyond = word.seen === undefined || epoch > word.seen;
+    const decides = isBlind(lease) || (isWaiting && isBeyond && !isClaimOut(lease, now));
+    const isOfWord = isLook && by > Math.max(word.after, refusedBy) && !word.isAnswered;
+    const isLeftToKnown = word.isLeftToKnown || (isOfWord && decides);
     const taken: Lease = { ...next, word: { ...word, isLeftToKnown } };
-    return concluded(taken, now, random, "drop", isRefusal);
+    return concluded(taken, now, random, "drop", source);
   }
   const isTaken = own !== undefined && epoch > own;
   const hasShown = word.isAnswered || hasHeardHeld(lease);
   const isBetween = isTaken && isWanted(lease) && hasShown && !isRefused;
-  const free = isBetween ? { ...next, toldLostBy: now } : next;
+  const isLossUntold = isBetween || lease.isLossUntold;
+  const isTold = isLossUntold && (word.isAnswered || isWaiting);
+  const free = { ...next, isLossUntold, ...(isTold && { toldLostBy: now }) };
   return concluded(free, now, random, isTaken ? "lose" : undefined);
+}
+
+function isClaimOut({ word, claims, cutAfter }: Lease, now: number): boolean {
+  const after = Math.max(word.after, cutAfter);
+  return claims.some(({ call, at, isOpen }) => call > after && isOpen && now < at + PLACE_MS);
+}
+
+function isAwaited({ said, me, word }: Lease, known: Known): boolean {
+  if (said?.notice.kind !== "pending" || said.word !== word.number) return false;
+  if (known.kind !== "other") return false;
+  const { holder } = said.notice;
+  if (holder === undefined) return known.session === me.session;
+  return known.session === holder && known.isGivingBack;
 }
 
 export function claimAnswered(
@@ -794,23 +859,30 @@ export function claimAnswered(
     return notAllowed(settled, call, now, random);
   }
   const isRefusal = answer.result === "refused";
-  const judgement = judged(settled, claim, saidBy(before.me, answer));
-  if (isRefusal && call < before.lastClaim) return applied(settled, call, judgement, now, random);
+  const said = saidBy(settled, answer, claim.mode);
+  const judgement = judged(settled, claim, said);
+  const source = call > before.word.after ? "claim of the wish" : "older claim";
+  if (isRefusal && call < before.lastClaim) {
+    const refusedBy = said.known.kind === "other" ? settled.lastCall : settled.refusedBy;
+    return applied({ ...settled, refusedBy }, call, judgement, now, random, source);
+  }
   const { claim: due, word, tried, looks } = settled;
   const isKnown = judgement.says === "holder";
   const isOfWish = !word.isAnswered && call > word.after;
   const isLeftToKnown = isOfWish && (isKnown || judgement.says === "nothing");
   const isProved = isKnown && !isRefusal && tried !== undefined && call > tried.call;
   const isStillOut = judgement.says === "nothing" && call < before.lastClaim;
+  const kind = isOfWish && isRefusal && judgement.says === "claim-again" ? "want" : word.kind;
   const lease: Lease = {
     ...settled,
     claim: due !== undefined && call > due.after && !isStillOut ? undefined : due,
     wasHeld: before.wasHeld || !isRefusal,
-    word: { ...word, isLeftToKnown: word.isLeftToKnown || isLeftToKnown },
+    isUnproved: false,
+    word: { ...word, kind, isLeftToKnown: word.isLeftToKnown || isLeftToKnown },
     looks: isKnown ? { ...looks, loss: undefined, beat: undefined } : looks,
     tried: isProved ? undefined : tried,
   };
-  return applied(lease, call, judgement, now, random, isRefusal);
+  return applied(lease, call, judgement, now, random, source);
 }
 
 export function readAnswered(
@@ -838,10 +910,12 @@ export function readAnswered(
     claimedAt: read.at - claimedAt >= CLAIM_CAN_ARRIVE_MS ? NEVER : claimedAt,
   };
   if (answer.result === "not_allowed") return refused(without, read, now, random);
-  const said = saidBy(before.me, answer);
-  const lease = withoutOldRelease(without, call, said);
+  const said = saidBy(without, answer);
+  const isUnproved = without.isUnproved && said.known.kind === "ours";
+  const lease = { ...withoutOldRelease(without, call, said), isUnproved };
   const judgement = judged(lease, read, said);
-  const change = applied(foundBy(lease, read, judgement, now), call, judgement, now, random);
+  const found = foundBy(lease, read, judgement, now);
+  const change = applied(found, call, judgement, now, random, "look");
   if (!isBlind(change.lease) || call <= change.lease.word.after) return change;
   const isInDoubt = judgement.says === "in-doubt";
   return { ...change, lease: looked(change.lease, said, read, now, isInDoubt, before.waits.read) };
@@ -857,13 +931,15 @@ function withoutOldRelease(lease: Lease, call: number, { known, epoch }: Answer)
 function foundBy(lease: Lease, read: OpenRead, judgement: Judgement, now: number): Lease {
   if (judgement.says !== "holder" || judgement.known.kind !== "ours") return lease;
   const { epoch } = judgement;
-  const { word, releases, claims, lastCall, lastClaim } = lease;
-  const isOfWish = word.kind === "take" && !word.isAnswered && read.call > word.after;
-  const isFound = isOfWish && releases.length === 0;
+  const { word, claims, lastCall, lastClaim } = lease;
+  const isOfWish = isWanted(lease) && !word.isAnswered && read.call > word.after;
+  const isFound = isOfWish && !releasesOut(lease).some((release) => release.epoch === epoch);
   const isNew = epoch !== epochOf(lease);
   if (!isNew && !isFound) return lease;
   const isClaimed = isWanted(lease) && !lease.isRefused;
-  const claim = isClaimed ? { at: now, after: lastCall, isAfterLoss: false } : undefined;
+  const isPaused = !isNew && lease.claim?.isAfterLoss;
+  const follows = isPaused ? lease.claim : { at: now, after: lastCall, isAfterLoss: false };
+  const claim = isClaimed ? follows : undefined;
   const isLeftToKnown = word.isLeftToKnown || isFound;
   const named: Lease = { ...lease, word: { ...word, isLeftToKnown }, claim };
   if (!isNew) return named;
@@ -933,8 +1009,18 @@ function isHeldBy(
   return holder?.session === me.session && holder.client_instance_id === me.process;
 }
 
-function otherHolder(holder: RoleLeaseHolder | null | undefined): Known {
-  return { kind: "other", session: holder?.session };
+function otherHolder(
+  { me, previous, wasHeld }: Lease,
+  holder: RoleLeaseHolder | null | undefined,
+  mode?: RoleClaimMode
+): Known {
+  const session = holder?.session;
+  const isLive = holder?.holder_state === "live";
+  const isHandedBack = holder?.handed_back === true;
+  const isGivingBack = isLive && isHandedBack;
+  const isLast = !wasHeld && session === previous && holder?.client_instance_id === me.process;
+  const keeps = mode === "soft" ? !isGivingBack : isLive && !isHandedBack && !isLast;
+  return { kind: "other", session, keeps, isGivingBack };
 }
 
 function isSame(one: Known, other: Known): boolean {
@@ -972,6 +1058,7 @@ export function released(
   const ended = ends(answered(lease, call, "release"), release.epoch, true);
   const free = hears({ ...ended, overtaken: undefined }, call);
   if (own !== release.epoch && !isDone) return concluded(free, now, random);
+  if (answer.result === "superseded") return superseded(free, call, now, random);
   const known: Known = { kind: isDone ? "nobody" : "unknown" };
   return concluded({ ...free, known }, now, random, own === undefined ? undefined : "lose");
 }
@@ -997,14 +1084,14 @@ export function superseded(
   const isAsked = known.kind === "unknown" && looks.loss !== undefined;
   if (known.kind === "other" || isAsked) return concluded(lease, now, random);
   const until = now + HOLDER_BY_MS;
-  const canWin = canStillWin(lease.claims, lease.lookedAt, TAKEN_MARGIN_MS);
+  const isShown = isWanted(lease) && !lease.isRefused && !lease.isUnproved;
   const lost: Lease = {
     ...ends(lease, epochOf(lease) ?? 0n, false),
     known: { kind: "unknown" },
     superseded: { after, until },
-    looks: { ...looks, loss: isWanted(lease) || canWin ? after : undefined },
-    toldLostBy: isWanted(lease) && !lease.isRefused ? until : undefined,
-    claim: undefined,
+    looks: { ...looks, loss: after },
+    toldLostBy: isShown ? until : undefined,
+    claim: lease.word.isAnswered ? undefined : lease.claim,
   };
   return concluded(lost, now, random, "lose");
 }
@@ -1035,12 +1122,13 @@ function barredBy(lease: Lease): Lease {
     word: { ...lease.word, isAnswered: true, isLeftToKnown: false },
     claim: undefined,
     toldLostBy: undefined,
+    isLossUntold: false,
   };
 }
 
 export function heartbeat(lease: Lease, now: number): Lease {
   const isHeld = isStaying(lease);
-  const isWaiting = isWanted(lease) && !isBarred(lease) && isHeldBack(lease);
+  const isWaiting = isWanted(lease) && !isBarred(lease) && isClaimHeldBack(lease, now);
   const isClaiming = isHeld && lease.rightsAt !== NEVER && now >= lease.rests.claim;
   if (isClaiming && !isWaiting) return claimedNow(lease, now);
   const isGoing =
@@ -1054,9 +1142,16 @@ export function heartbeat(lease: Lease, now: number): Lease {
   return { ...lease, looks: { ...lease.looks, beat } };
 }
 
+function isClaimHeldBack(lease: Lease, now: number): boolean {
+  if (isHeldBack(lease)) return true;
+  const isOpen = !lease.word.isAnswered || epochOf(lease) === undefined;
+  return isOpen && isClaimPaused(lease, now);
+}
+
 function claimedNow(lease: Lease, now: number): Lease {
   const { claim, lastCall, word } = lease;
-  if (!word.isAnswered && !isBlind(lease)) return lease;
+  const isPending = claim !== undefined && hasHeard(lease, "pending");
+  if (!word.isAnswered && !isPending && !isBlind(lease)) return lease;
   return { ...lease, claim: { isAfterLoss: false, ...claim, at: now, after: lastCall } };
 }
 
@@ -1065,7 +1160,8 @@ export function cutOff(lease: Lease, now: number): Lease {
 }
 
 export function waitedFrom(lease: Lease, now: number): Lease {
-  return withWaits(lease, (wait) => startAgain(wait, now));
+  const stillSince = lease.stillSince === undefined ? undefined : now;
+  return { ...withWaits(lease, (wait) => startAgain(wait, now)), stillSince };
 }
 
 function withWaits(lease: Lease, change: (wait: Wait) => Wait): Lease {
@@ -1090,6 +1186,7 @@ export function rightsChanged(before: Lease, now: number): Lease {
     ...cutOff(before, now),
     isRefused: false,
     isRefusedSince: false,
+    isUnproved: before.isUnproved || before.isRefused,
     looks: { ...before.looks, refusal: undefined },
     rightsAt: now,
   };
@@ -1109,10 +1206,14 @@ function decided(lease: Lease, now: number): Lease {
   if (!word.isLeftToKnown) return lease;
   const isAsked = known.kind === "unknown" && looks.loss !== undefined;
   if (isAsked && now < toldLostBy) return lease;
-  const isFree = known.kind === "nobody" || (known.kind === "unknown" && !isAsked);
-  const next: Word = isFree ? { ...word, kind: "want" } : { ...word, isAnswered: true };
+  const isOver = known.kind === "ours" || isAsked || isKept(lease, known);
+  const next: Word = isOver ? { ...word, isAnswered: true } : { ...word, kind: "want" };
   const ended: Lease = { ...lease, word: { ...next, isLeftToKnown: false } };
   return isAsked ? { ...ended, toldLostBy } : ended;
+}
+
+function canWinFrom({ known, me }: Lease): boolean {
+  return known.kind === "other" && known.session !== me.session && !known.keeps;
 }
 
 export function concluded(
@@ -1120,30 +1221,55 @@ export function concluded(
   now: number,
   random: () => number,
   mail?: LeaseChange["mail"],
-  isRefusal = false
+  source: Source = "look"
 ): LeaseChange {
   const lease = decided(stillPending(awake(before), now), now);
   const { known, word, toldLostBy, isRefused } = lease;
   if (!isWanted(lease))
-    return change(lease, mail, word.kind === "away" ? renamed(lease) : undefined);
+    return change(lease, now, mail, word.kind === "away" ? renamed(lease) : undefined);
   if (isRefused) {
-    return change(lease, mail, word.isAnswered ? once(lease, { kind: "not-allowed" }) : undefined);
+    const notice = word.isAnswered ? once(lease, { kind: "not-allowed" }) : undefined;
+    return change(lease, now, mail, notice);
   }
-  if (known.kind === "ours") return change(lease, mail, heldNow(lease));
+  if (known.kind === "ours") return change(lease, now, mail, heldNow(lease));
   if (known.kind === "other") {
-    const isTold = word.isAnswered || toldLostBy !== undefined || isRefusal || hasHeardHeld(lease);
-    if (!isTold) return change(lease, mail, renamed(lease));
-    return known.session === lease.me.session
-      ? pending(lease, now, random, mail)
-      : lost(lease, known.session, mail);
+    const isNews = toldLostBy !== undefined || source !== "look";
+    const isOver = word.isAnswered || hasHeardHeld(lease);
+    const isTold = isOver || (isNews && !canWinFrom(lease));
+    if (isOfSession(known, lease.me.session)) {
+      const isDecided = word.isAnswered || (before.word.isLeftToKnown && !word.isLeftToKnown);
+      if (!isTold && !isDecided) return change(lease, now, mail);
+      if (isDecided) return pending(claimPending(lease, now, random), now, mail, true);
+      return pending(lease, now, mail, false);
+    }
+    const isGivingBack = known.isGivingBack && source === "claim of the wish" && !word.isAnswered;
+    const told = isTold
+      ? lost(lease, now, known.session, mail)
+      : change({ ...lease, toldLostBy: undefined }, now, mail, renamed(lease));
+    return isGivingBack ? givenBackSoon(told, now, random, known.session) : told;
   }
   if (toldLostBy === undefined) {
-    if (!word.isAnswered) return change(lease, mail);
-    const claims = hasHeard(lease, "pending") ? claimPending : claimSoon;
-    return change(claims(lease, now, random), mail);
+    const isPending = hasHeard(lease, "pending") && !isFirstOfWord(lease);
+    if (!word.isAnswered && !isPending) return change(lease, now, mail);
+    const claims = isPending ? claimPending : claimSoon;
+    return change(claims(lease, now, random), now, mail);
   }
   const isKnown = known.kind === "nobody" && word.isAnswered;
-  return isKnown || now >= toldLostBy ? lost(lease, undefined, mail) : change(lease, mail);
+  return isKnown || now >= toldLostBy
+    ? lost(lease, now, undefined, mail)
+    : change(lease, now, mail);
+}
+
+function givenBackSoon(
+  { lease, tell, mail }: LeaseChange,
+  now: number,
+  random: () => number,
+  holder: string | undefined
+): LeaseChange {
+  const pending = { kind: "pending", ...(holder === undefined ? {} : { holder }) } as const;
+  const notice = once(lease, pending, true);
+  const next = change(claimPending(lease, now, random), now, mail, notice);
+  return { ...next, tell: [...tell, ...next.tell] };
 }
 
 function stillPending(lease: Lease, now: number): Lease {
@@ -1158,59 +1284,89 @@ function awake(lease: Lease): Lease {
 }
 
 function heldNow(lease: Lease): HoldNotice | undefined {
-  const { word, tried, said } = lease;
-  if (isReleasing(lease)) return undefined;
+  const { word, tried, said, isUnproved } = lease;
+  if (isReleasing(lease) || isUnproved) return undefined;
   const isDue = hasHeardHeld(lease)
     ? word.isAnswered && !word.isTold && said?.word !== word.number
     : word.isAnswered || tried?.epoch !== epochOf(lease);
   return isDue ? { kind: "held" } : undefined;
 }
 
-function change(lease: Lease, mail: LeaseChange["mail"], notice?: HoldNotice): LeaseChange {
+function change(
+  lease: Lease,
+  now: number,
+  mail: LeaseChange["mail"],
+  notice?: HoldNotice
+): LeaseChange {
   const said = notice === undefined ? lease.said : { notice, word: lease.word.number };
+  const isLossUntold = lease.isLossUntold && notice === undefined;
+  const stands = isWanted(lease) && !lease.isRefused && epochOf(lease) === undefined;
+  const since = notice === undefined ? (lease.stillSince ?? now) : now;
+  const stillSince = stands ? since : undefined;
   return {
-    lease: { ...lease, said },
+    lease: { ...lease, said, isLossUntold, stillSince },
     tell: notice === undefined ? [] : [notice],
     ...(mail && { mail }),
   };
 }
 
-function once({ said, word }: Lease, notice: HoldNotice): HoldNotice | undefined {
+function once(
+  { said, word }: Lease,
+  notice: HoldNotice,
+  isAnswer = word.isAnswered
+): HoldNotice | undefined {
+  const isSameHolder =
+    said?.notice.kind !== "pending" || holderIn(said.notice) === holderIn(notice);
   const isSame =
-    said?.notice.kind === notice.kind && (said.word === word.number || !word.isAnswered);
+    said?.notice.kind === notice.kind && isSameHolder && (said.word === word.number || !isAnswer);
   return isSame ? undefined : notice;
 }
 
+function holderIn(notice: HoldNotice): string | undefined {
+  return "holder" in notice ? notice.holder : undefined;
+}
+
 function renamed(lease: Lease): HoldNotice | undefined {
-  const { me, known, said } = lease;
+  const { known, said } = lease;
   if (known.kind !== "other" || said?.notice.kind !== "lost") return undefined;
-  if (known.session === me.session && isWanted(lease)) return undefined;
+  if (isWanted(lease) && (canWinFrom(lease) || standsByForce(lease))) return undefined;
   const { holder } = said.notice;
   const isNews = holder !== undefined && known.session !== undefined && known.session !== holder;
   return isNews ? { kind: "lost", holder: known.session } : undefined;
 }
 
-function lost(lease: Lease, holder: string | undefined, mail: LeaseChange["mail"]): LeaseChange {
+function standsByForce({ word, newest }: Lease): boolean {
+  const isForced = word.kind === "take" && !word.isAnswered;
+  return isForced && word.seen !== undefined && newest <= word.seen;
+}
+
+function lost(
+  lease: Lease,
+  now: number,
+  holder: string | undefined,
+  mail: LeaseChange["mail"]
+): LeaseChange {
   const { word, said } = lease;
   const notice: HoldNotice = { kind: "lost", ...(holder === undefined ? {} : { holder }) };
   const claim = word.isAnswered ? undefined : lease.claim;
   const next: Lease = { ...lease, toldLostBy: undefined, claim };
   const wasNameless = said?.notice.kind === "lost" && said.notice.holder === undefined;
   const isNamed = word.isAnswered && holder !== undefined && wasNameless;
-  const changed = change(next, mail, isNamed ? notice : (once(lease, notice) ?? renamed(lease)));
+  const heard = isNamed ? notice : (once(lease, notice) ?? renamed(lease));
+  const changed = change(next, now, mail, heard);
   if (!word.isAnswered) return changed;
-  return { ...changed, lease: { ...changed.lease, word: { ...word, kind: "away" } } };
+  const ended: Lease = { ...changed.lease, word: { ...word, kind: "away" }, stillSince: undefined };
+  return { ...changed, lease: ended };
 }
 
 function pending(
   lease: Lease,
   now: number,
-  random: () => number,
-  mail: LeaseChange["mail"]
+  mail: LeaseChange["mail"],
+  isAnswer: boolean
 ): LeaseChange {
-  const next: Lease = { ...lease, toldLostBy: undefined };
-  const notice = once(lease, { kind: "pending" });
-  return change(lease.word.isAnswered ? claimPending(next, now, random) : next, mail, notice);
+  const notice = once(lease, { kind: "pending" }, isAnswer);
+  return change({ ...lease, toldLostBy: undefined }, now, mail, notice);
 }
 
 function claimPending(lease: Lease, now: number, random: () => number): Lease {
