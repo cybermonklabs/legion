@@ -112,7 +112,7 @@ func appendRollbackVersionEvent(t *testing.T, issue *restoreIssue, decisions str
 		tx, _ := txFromContext(ctx)
 		_, err := issue.service.events.Append(ctx, tx, model.Event{
 			IssueKey: &issue.key, Type: "artifact.version", Actor: agentOfTheReleaseBefore,
-			Payload: map[string]string{"artifact_id": decisions},
+			Payload: model.ArtifactVersionEventPayload{ArtifactID: decisions},
 		})
 		return err
 	}); err != nil {

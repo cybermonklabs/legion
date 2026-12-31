@@ -108,7 +108,7 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		EmbedderIdentity:   state.embedderIdentity(),
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
-	}, state.release.DashboardAssets, state.gate)
+	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
 }
 
 func (state *startupState) embedderIdentity() string {
@@ -162,8 +162,7 @@ func (state *startupState) prepareServer() {
 				if err := textversions.Run(ctx, textversions.Config{
 					Leases:         leases.keywordFill,
 					Horizon:        background.EventHorizon(),
-					LoadSignal:     textversions.NewLoadSignal(leases.keywordFill),
-					PauseBackends:  boot.TextFillPauseBackends,
+					Pause:          state.fillPause(leases.keywordFill, keywordPauseLines),
 					Serving:        serving,
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,

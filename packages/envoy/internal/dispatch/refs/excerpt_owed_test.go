@@ -300,10 +300,10 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		return slices.Sorted(maps.Keys(storedExcerptsOf(t, database.Pool, mains, target)))
 	}
 	if got := served(false, "CORE-1"); !slices.Equal(got, []string{settledRow.id}) {
-		t.Errorf("StoredExcerpts serves CORE-1 for %v, want only the document whose owed row is at its freshness (%s)", got, settledRow.id)
+		t.Errorf("StoredExcerptsOf serves CORE-1 for %v, want only the document whose owed row is at its freshness (%s)", got, settledRow.id)
 	}
 	if got := served(false, "CORE-2"); len(got) != 0 {
-		t.Errorf("StoredExcerpts serves CORE-2 for %v, a stamped row of a document owed whole; want none", got)
+		t.Errorf("StoredExcerptsOf serves CORE-2 for %v, a stamped row of a document owed whole; want none", got)
 	}
 	if got := served(true, "CORE-1"); !slices.Equal(got, []string{ours.id, previous.id, settledRow.id}) {
 		t.Errorf("the release before's read serves CORE-1 for %v, want each stamped row (%s, %s, %s): it reads no owed row, which is why a version owes the rows too while it lives",
@@ -374,7 +374,7 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 	}
 	requireFreshness(t, database.Pool, "the release before's record", previous.id, 2)
 	if got := served(false, "CORE-1"); !slices.Equal(got, []string{ours.id, previous.id, settledRow.id}) {
-		t.Errorf("after the records StoredExcerpts serves CORE-1 for %v, want %s and %s as well as %s", got, ours.id, previous.id, settledRow.id)
+		t.Errorf("after the records StoredExcerptsOf serves CORE-1 for %v, want %s and %s as well as %s", got, ours.id, previous.id, settledRow.id)
 	}
 	afterDue := due.Add(time.Second)
 	recordedListed := []ExcerptDrift{listed[0], listed[2], listed[4]}

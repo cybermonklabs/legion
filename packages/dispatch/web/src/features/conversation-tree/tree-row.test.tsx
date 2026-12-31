@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { quotableSelection } from "../threads/quote-reply";
 import { answerRowId, assembleTree, rowIdOf } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
 import { type RowHands, TreeRowItem } from "./TreeRow";
@@ -82,7 +83,12 @@ function drawn(
   }).finally(() => view.unmount());
 }
 
-function drawnRow(nodes: ConversationNode[], id: string, selected = false): RenderResult {
+function drawnRow(
+  nodes: ConversationNode[],
+  id: string,
+  selected = false,
+  mayWrite = false
+): RenderResult {
   const row = assembleTree(nodes).rows.get(id);
   if (row === undefined) throw new Error(`the tree holds no row ${id}`);
   return render(
@@ -101,7 +107,7 @@ function drawnRow(nodes: ConversationNode[], id: string, selected = false): Rend
           menuOpen={false}
           issueKey="CORE-1"
           maySettle={false}
-          mayWrite={false}
+          mayWrite={mayWrite}
           near={NO_NEAR_CARDS}
           note={undefined}
           parentNode={null}
@@ -303,3 +309,26 @@ test("an answer whose author has the wrong shape shows its time and words and no
     asks.mockRestore();
   }
 });
+
+const QUOTED = "Read this before the morning run.";
+
+for (const [what, node, offered] of [
+  ["a post", treeNode({ id: IDS.post, kind: "comment", text: QUOTED }), true],
+  ["an answered question", answered(treeNode({ id: IDS.q1, kind: "ask", text: QUOTED })), true],
+  ["a question with no answer", treeNode({ id: IDS.q1, kind: "ask", text: QUOTED }), false],
+  ["a message", treeNode({ id: "m-1", kind: "message", text: QUOTED }), false],
+] as const) {
+  test(`words selected in ${what} are ${offered ? "" : "not "}offered for a quote`, async () => {
+    const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+    const view = drawnRow([node], rowIdOf(node.kind, node.id), false, true);
+    try {
+      const words = await waitFor(() => within(view.container).getByText(QUOTED));
+      window.getSelection()?.selectAllChildren(words);
+      expect(quotableSelection() !== null).toBe(offered);
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      view.unmount();
+      asks.mockRestore();
+    }
+  });
+}

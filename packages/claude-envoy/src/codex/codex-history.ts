@@ -7,7 +7,7 @@ import {
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
 import type { CodexAgentStream } from "./codex-agent-stream"
-import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
+import { type CodexDeliveries, viewDeliveries } from "./codex-inbox"
 import {
   type CodexItemRowEvent,
   type CodexRow,
@@ -330,7 +330,7 @@ export interface RolloutFollowing {
 
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
-  const deliveries = inboxDeliveries(options.inboxDirectory)
+  const deliveries = viewDeliveries(options.inboxDirectory)
   const read = transcriptReader(deliveries)
   let rollout: CodexRollout | undefined
   let caughtUp: (() => void) | undefined
