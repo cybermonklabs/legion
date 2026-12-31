@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 var ErrConvertedStore = errors.New("bus: the selection bucket says the cutover converted every session consumer to a fresh name")
@@ -21,6 +22,7 @@ type markerGate struct {
 	mu         sync.Mutex
 	conn       *nats.Conn
 	reconnects uint64
+	renewal    natscred.Renewal
 	reading    *markerRead
 }
 
@@ -68,9 +70,10 @@ func (g *markerGate) openFor(conn *nats.Conn, reconnects uint64) {
 	if now, ok := connectionNow(conn); !ok || now != reconnects {
 		return
 	}
+	renewal := natscred.Renewals(conn)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.conn, g.reconnects = conn, reconnects
+	g.conn, g.reconnects, g.renewal = conn, reconnects, renewal
 }
 
 func (g *markerGate) admits(conn *nats.Conn) error {
@@ -84,6 +87,13 @@ func (g *markerGate) admits(conn *nats.Conn) error {
 		return ErrMarkerUnread
 	}
 	return nil
+}
+
+func (g *markerGate) shutByRenewal(conn *nats.Conn) bool {
+	g.mu.Lock()
+	open, renewal := g.conn, g.renewal
+	g.mu.Unlock()
+	return open != nil && open == conn && natscred.Renewals(conn).Since(renewal)
 }
 
 func (c *Client) GateOnMarker(converted func(error)) {
@@ -138,6 +148,14 @@ func (c *Client) markerUnreadWithin(ctx context.Context, conn *nats.Conn) error 
 	if gate == nil {
 		return nil
 	}
+	err := c.gateWithin(ctx, gate, conn)
+	if !c.markerReadAfterRenewal(ctx, gate, conn, err) {
+		return err
+	}
+	return c.gateWithin(ctx, gate, conn)
+}
+
+func (c *Client) gateWithin(ctx context.Context, gate *markerGate, conn *nats.Conn) error {
 	err, answered := readHeldWithin(ctx, c.lockHeld(ctx), conn, func() error { return gate.admits(conn) })
 	if !answered {
 		if err := ctx.Err(); err != nil {
@@ -146,6 +164,23 @@ func (c *Client) markerUnreadWithin(ctx context.Context, conn *nats.Conn) error 
 		return c.lostOrClosed(nil, true)
 	}
 	return err
+}
+
+func (c *Client) markerUnreadAfterRenewal(ctx context.Context) error {
+	gate := c.marker.Load()
+	if gate == nil {
+		return nil
+	}
+	conn := c.Connection()
+	err := gate.admits(conn)
+	if !c.markerReadAfterRenewal(ctx, gate, conn, err) {
+		return err
+	}
+	return gate.admits(conn)
+}
+
+func (c *Client) markerReadAfterRenewal(ctx context.Context, gate *markerGate, conn *nats.Conn, err error) bool {
+	return errors.Is(err, ErrMarkerUnread) && ctx.Err() == nil && gate.shutByRenewal(conn) && c.OpenMarker(ctx) == nil
 }
 
 func (c *Client) OpenMarker(ctx context.Context) error {

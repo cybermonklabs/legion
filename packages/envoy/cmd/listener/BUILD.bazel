@@ -1292,6 +1292,7 @@ go_test(
         "relock_free_lock_test.go",
         "relock_handle_moved_test.go",
         "rename_fanout_test.go",
+        "renewal_retry_test.go",
         "repeat_answer_test.go",
         "repeat_unregistered_sender_test.go",
         "replicated_conflict_test.go",

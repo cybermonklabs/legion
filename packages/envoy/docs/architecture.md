@@ -2736,7 +2736,10 @@ marker or while a failed read waits for the bus's recovery, reads the marker on 
 connection itself (`bus.Client.OpenMarker`, sharing the read another registration has out), and is
 refused `503 consumer_error` naming the marker only when that read does not open the gate; only a
 read of the marker opens it, on the connection it answered on, so no consumer call goes out before
-one has. Each read of the gate's state on the connection is made within the budget (`readWithin`),
+one has. A consumer call, or a reader's restart, that finds the gate shut by a planned renewal of
+the session consumers' login that began after the gate opened (`natscred.Renewals`) reads the
+marker once more the same way before it is refused; after any other reconnect it is refused at
+once. Each read of the gate's state on the connection is made within the budget (`readWithin`),
 so a reconnect's handshake that holds nats.go's connection lock counts as the gate shut rather than
 holding the registration past its budget. A call the hub answers `503` with `err_code` `10008`
 (`JetStream system temporarily unavailable`, which a member gives while it knows no leader of the

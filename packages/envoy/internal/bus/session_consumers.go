@@ -1084,7 +1084,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if s.fresh != nil {
 		return s.freshKeepListed(ctx, sessionID, subjects, info)
 	}
-	if err := s.client.MarkerUnread(); err != nil {
+	if err := s.client.markerUnreadAfterRenewal(ctx); err != nil {
 		return SessionConsumerStart{}, false, err
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)

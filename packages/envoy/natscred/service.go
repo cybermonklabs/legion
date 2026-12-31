@@ -234,9 +234,9 @@ func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
 func (c *serviceCredential) Failed(error) {}
 
 // Keep logs nc in again before the hub ends its login: at the moment it drew for the login, it probes
-// the token the reader holds, and moves nc onto it with a reconnect once the hub admits the probe. It
-// counts each login from the moment nc reads itself connected, so a reconnect nats.go makes by itself
-// starts the count again.
+// the token the reader holds, and moves nc onto it with a reconnect once the hub admits the probe, a
+// reconnect that Renewals counts as a planned renewal. It counts each login from the moment nc reads
+// itself connected, so a reconnect nats.go makes by itself starts the count again.
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
@@ -269,7 +269,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 		if !live {
 			return
 		}
-		if !relogged && (nc.ForceReconnect() != nil || !awaitLogin(ctx, connected)) {
+		if !relogged && !renewOn(ctx, nc, connected) {
 			return
 		}
 		login()

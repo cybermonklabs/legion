@@ -1072,6 +1072,7 @@ func main() {
 			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
+			Client:      client,
 			Log:         logger.Slog(),
 		}
 		if github := webhookCfg.GitHub; github != nil && github.MergeStateForm {
