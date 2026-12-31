@@ -8,7 +8,8 @@ mod common;
 use common::*;
 use incremental::drive::End;
 use incremental::message::{Asked, PutAnswer};
-use incremental::world::{digest, files_read};
+use incremental::plugin::OwnName;
+use incremental::world::{Stamp, digest, files_read};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -189,4 +190,36 @@ fn an_object_written_through_the_output_it_became_is_never_given_out() {
     assert_eq!(damaged.len(), 1, "{damaged:?}");
     assert_eq!(fs::read(&damaged[0]).unwrap(), "A".repeat(1024).as_bytes());
     assert_eq!(fs::read(&object).unwrap(), a.as_bytes(), "the run made a good object again");
+}
+
+/// The plug-in hears each name that the store made itself of an output as it puts it back: the path, and the stamps right
+/// before the step and right after it, which differ in the time of a change alone. The last one of each output is its stamp
+/// now, so whatever the plug-in found out about the file before holds with it.
+#[test]
+fn the_plug_in_hears_each_name_that_the_store_made_itself() {
+    let scratch = Scratch::new();
+    let mut plugin = three_by_link(&scratch);
+    scratch.drive(&mut plugin);
+    objects_read_only(&scratch);
+    sleep(Duration::from_millis(60));
+    plugin.named.borrow_mut().clear();
+    ["a", "b", "c"].iter().for_each(|one| fs::remove_file(scratch.path(one)).unwrap());
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Restored(_)), "{ends:?}");
+    let heard: Vec<OwnName> = plugin.named.take().into_iter().flatten().collect();
+    for named in &heard {
+        assert_eq!(Stamp { changed: named.before.changed, ..named.after }, named.before, "{named:?}");
+    }
+    for one in ["a", "b", "c"] {
+        let last = heard.iter().rev().find(|named| named.path == scratch.path(one));
+        let there = fs::symlink_metadata(scratch.path(one)).unwrap();
+        let now = Stamp {
+            file: (there.dev(), there.ino()),
+            size: there.size(),
+            mode: there.mode(),
+            changed: (there.ctime(), there.ctime_nsec()),
+            modified: (there.mtime(), there.mtime_nsec()),
+        };
+        assert_eq!(last.map(|named| named.after), Some(now), "{one}: {heard:?}");
+    }
 }

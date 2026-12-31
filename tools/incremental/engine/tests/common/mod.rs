@@ -10,7 +10,7 @@ use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
     Question, Ran, ToPut, Two, Unit, Use, Why,
 };
-use incremental::plugin::{Event, OutOfDate, Plugin, StartsLater, WithoutRun};
+use incremental::plugin::{Event, OutOfDate, OwnName, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde::Serialize;
@@ -237,6 +237,8 @@ pub struct Closures<'a> {
     /// What somebody does as [`Plugin::outputs_come_back`] names this unit, once: after the plug-in said that the outputs may be put
     /// back, and before the first of them is written.
     pub comes_back: Option<(String, Box<dyn FnOnce() + 'a>)>,
+    /// Each list of names that the store made itself, which [`Plugin::named`] heard, in turn.
+    pub named: RefCell<Vec<Vec<OwnName>>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     /// How many requests it takes at a time.
@@ -293,6 +295,7 @@ impl<'a> Closures<'a> {
             puts_asked: RefCell::default(),
             come_back: RefCell::default(),
             comes_back: None,
+            named: RefCell::default(),
             clock: None,
             takes: 1,
             slowest: None,
@@ -517,6 +520,12 @@ impl Plugin for Closures<'_> {
         if let Some((_, does)) = self.comes_back.take_if(|(of, _)| *of == unit) {
             does();
         }
+        Ok(())
+    }
+
+    fn named(&mut self, names: Vec<OwnName>) -> Result<()> {
+        assert!(!names.is_empty(), "the plug-in hears no empty list of names");
+        self.named.borrow_mut().push(names);
         Ok(())
     }
 

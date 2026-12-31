@@ -18,7 +18,7 @@ use incremental::message::{
     Use, Why,
 };
 use incremental::place::Below;
-use incremental::plugin::{Event, OutOfDate, Plugin, StartsLater, WithoutRun, watched};
+use incremental::plugin::{Event, OutOfDate, OwnName, Plugin, StartsLater, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
@@ -60,6 +60,40 @@ enum Said {
 struct Work<'a> {
     id: u64,
     units: &'a [Do],
+}
+
+/// A file's stamp as a host that has `named` hears it, with the names of `os.stat` ([`Plugin::named`]): `mode` whole, and
+/// each time as seconds and nanoseconds.
+#[derive(Serialize)]
+struct StampTold {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mode: u32,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl From<world::Stamp> for StampTold {
+    fn from(stamp: world::Stamp) -> Self {
+        let (dev, ino) = stamp.file;
+        Self {
+            dev,
+            ino,
+            size: stamp.size,
+            mode: stamp.mode,
+            mtime: stamp.modified,
+            ctime: stamp.changed,
+        }
+    }
+}
+
+/// A name that the store made itself, as a host that has `named` hears it.
+#[derive(Serialize)]
+struct NamedTold {
+    path: String,
+    before: StampTold,
+    after: StampTold,
 }
 
 type Times = Arc<Mutex<Option<Clock>>>;
@@ -143,6 +177,8 @@ struct Inside {
     hears_out_of_date: bool,
     /// Whether the host wants to hear before outputs of a unit are put back ([`Plugin::outputs_come_back`]).
     hears_put_backs: bool,
+    /// Whether the host wants to hear of the names that the store made itself ([`Plugin::named`]).
+    hears_names: bool,
     /// Whether the host wants to hear what an output holds that a run would put back ([`Plugin::foresees`]).
     foresees: bool,
     /// Whether the host says of each output that a run would put back whether it is put back ([`Plugin::before_put`]).
@@ -388,6 +424,35 @@ impl Plugin for Inside {
             self.host
                 .bind(py)
                 .call_method1("outputs_come_back", (unit,))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
+    fn named(&mut self, names: Vec<OwnName>) -> Result<()> {
+        if !self.hears_names {
+            return Ok(());
+        }
+        // A path that is no text is one that the host can't have looked at by that name.
+        let told: Vec<NamedTold> = names
+            .into_iter()
+            .filter_map(|one| {
+                let path = one.path.into_os_string().into_string().ok()?;
+                Some(NamedTold {
+                    path,
+                    before: one.before.into(),
+                    after: one.after.into(),
+                })
+            })
+            .collect();
+        if told.is_empty() {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("named", (pythonize(py, &told)?,))
                 .map(drop)
         })
         .map_err(python)
@@ -712,6 +777,7 @@ fn whole(
         Python::attach(|py| host.bind(py).hasattr("out_of_date")).map_err(python)?;
     let hears_put_backs =
         Python::attach(|py| host.bind(py).hasattr("outputs_come_back")).map_err(python)?;
+    let hears_names = Python::attach(|py| host.bind(py).hasattr("named")).map_err(python)?;
     let foresees = Python::attach(|py| host.bind(py).hasattr("foresees")).map_err(python)?;
     let asks_before_put =
         Python::attach(|py| host.bind(py).hasattr("before_put")).map_err(python)?;
@@ -785,6 +851,7 @@ fn whole(
         hears_later,
         hears_out_of_date,
         hears_put_backs,
+        hears_names,
         foresees,
         asks_before_put,
         says_gone: asked.says_gone,

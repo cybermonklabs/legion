@@ -12,7 +12,7 @@ use crate::place::Places;
 use crate::profile::{self, Class, Span};
 use crate::reason::News;
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
-use crate::world::Stamps;
+use crate::world::{Stamp, Stamps};
 use crate::{Error, On, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -117,6 +117,14 @@ pub trait Plugin {
     /// These units have their end in this pass, and nobody had to run them. It comes as soon as that is so, for whoever shows
     /// how far the run is. A later pass can decide each of them again, and run it ([`crate::drive::drive`]).
     fn ended_without_run(&mut self, _units: Vec<WithoutRun>) -> Result<()> {
+        Ok(())
+    }
+    /// The store made these names itself, of files that the plug-in may have looked at, in the order in which it made them:
+    /// of each, the stamp right before the step and right after it, with nothing between them but the step ([`OwnName`]). Only
+    /// the time of a change moved, so what the plug-in found out about the file with the one stamp holds with the other.
+    /// They come right before [`Plugin::let_go`] and [`Plugin::ended_without_run`], and when the engine writes what it
+    /// found, and never none.
+    fn named(&mut self, _names: Vec<OwnName>) -> Result<()> {
         Ok(())
     }
 
@@ -245,6 +253,18 @@ pub struct WithoutRun {
     pub restored: Vec<String>,
     /// How long that took, with the look at those that were in their place.
     pub took: Duration,
+}
+
+/// A name that the store made itself of a file ([`Plugin::named`]): one more name of an object of the store in the project,
+/// the rename of such a name into the place of an output, or a host's copy that the store keeps as its object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnName {
+    /// Where the file has the name.
+    pub path: PathBuf,
+    /// Its stamp right before the step.
+    pub before: Stamp,
+    /// Its stamp right after the step, which differs from `before` in its time of a change alone.
+    pub after: Stamp,
 }
 
 /// What a plug-in says of the units that run.

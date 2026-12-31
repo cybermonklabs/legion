@@ -15,7 +15,7 @@ use crate::message::{
     Output, Own, Part, PutAnswer, Question, Ran, TakeOver, ToPut, Unforced, Unit, Unplaced, Use, Verdict, Why, Words,
 };
 use crate::place::{Below, Search};
-use crate::plugin::{Event, OutOfDate, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
+use crate::plugin::{Event, OutOfDate, OwnName, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
@@ -267,6 +267,8 @@ pub struct Engine<'a> {
     listed: BTreeMap<Option<String>, (Answer, Rc<[Unit]>)>,
     /// Of each listed unit, the paths at which it keeps files beside its results that no result need name ([`Unit::leaves`]).
     leaves: HashMap<String, Rc<[Below]>>,
+    /// The names that the store made itself since the plug-in heard of them last ([`Plugin::named`]).
+    named: RefCell<Vec<OwnName>>,
     /// The load of the plug-in, where it names one ([`crate::load`]).
     load: Option<load::State>,
     /// What units see and use in part.
@@ -812,6 +814,7 @@ impl<'a> Engine<'a> {
             made_in_run: HashMap::new(),
             listed: BTreeMap::new(),
             leaves: HashMap::new(),
+            named: RefCell::new(Vec::new()),
             load: None,
             lists: Lists::default(),
             loaded: Vec::new(),
@@ -896,10 +899,22 @@ impl<'a> Engine<'a> {
     }
 
     /// Takes each name that the store made itself since this was asked last as no change of what was known of its file:
-    /// what was found out about the file with the stamp before it holds with the stamp after it ([`World::named`]).
+    /// what was found out about the file with the stamp before it holds with the stamp after it ([`World::named`]). The
+    /// plug-in hears of each later ([`Engine::tell_named`]).
     fn take_named(&self) {
-        for (_, before, after) in self.store.named() {
+        for (path, before, after) in self.store.named() {
             self.world.named(&before, &after);
+            self.named.borrow_mut().push(OwnName { path, before, after });
+        }
+    }
+
+    /// Tells the plug-in of each name that the store made itself since it heard of them last ([`Plugin::named`]).
+    fn tell_named(&mut self) -> Result<()> {
+        self.take_named();
+        let names = std::mem::take(self.named.get_mut());
+        match self.plugin.as_deref_mut() {
+            Some(plugin) if !names.is_empty() => plugin.named(names),
+            _ => Ok(()),
         }
     }
 
@@ -910,6 +925,7 @@ impl<'a> Engine<'a> {
         self.close_lists()?;
         self.store.keep_uses()?;
         self.keep_named();
+        self.tell_named()?;
         // Else the store has the same ones.
         if self.world.learned() {
             self.store.keep_stamps(&self.world.seen())?;
@@ -2412,6 +2428,8 @@ impl<'a> Engine<'a> {
 
     /// Tells the plug-in that these units are done ([`Plugin::let_go`]).
     pub fn let_go(&mut self, units: &[&str]) -> Result<()> {
+        // What the plug-in found out about a file that the store named holds before others may work on the units.
+        self.tell_named()?;
         match self.plugin.as_deref_mut() {
             Some(plugin) if !units.is_empty() => plugin.let_go(units),
             _ => Ok(()),
@@ -2420,6 +2438,7 @@ impl<'a> Engine<'a> {
 
     /// Tells the plug-in how these units ended, which nobody had to run ([`Plugin::ended_without_run`]).
     pub fn tell_ended(&mut self, units: Vec<WithoutRun>) -> Result<()> {
+        self.tell_named()?;
         match self.plugin.as_deref_mut() {
             Some(plugin) if !units.is_empty() => plugin.ended_without_run(units),
             _ => Ok(()),
