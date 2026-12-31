@@ -368,7 +368,7 @@ func TestProbeCountsNothingWhenTheServerHidesTheOtherProject(t *testing.T) {
 func TestProbeCountsAForeignFrameOnItsSocket(t *testing.T) {
 	t.Parallel()
 	_, srv, pr := newProbeServer(t)
-	head := newTestProbe(t, probeModeOne, srv, pr)
+	head := newTestProbe(t, probeModeOne, probeReaderABFront(t, srv, func(req *http.Request) bool { return req.URL.Path == accesslog.LiveSocketRoute }), pr)
 	leaky := newTestProbe(t, probeModeOne, probeReaderABFront(t, srv, func(req *http.Request) bool {
 		return req.URL.Path == accesslog.LiveSocketRoute
 	}), pr)
