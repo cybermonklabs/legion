@@ -713,71 +713,114 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 }
 
 // TestARepeatedGraphWriteReadsAnOwedSpecsBlocksAsAFreshReadDoes: while a document's block index is
-// owed, a repeat of a keyed lens on one of its blocks reads that block as a fresh read of it does,
-// before and after the reconciliation indexes the owed version. It gives the kept lens on a decision
-// the owed version states, which the index does not hold yet, and withholds the kept lens on a check
-// the owed version drops, which the index of the version before still holds.
+// owed, a repeat of a keyed lens on one of its decisions reads that decision as a fresh read of it
+// does, before and after the reconciliation indexes the owed version. It gives the kept lens on a
+// decision the owed version states that the index does not hold yet, and on one the owed version
+// keeps; it withholds the kept lens on a decision the owed version drops that the index of the
+// version before still holds, and on a decision of a document an earlier build marked deleted.
 func TestARepeatedGraphWriteReadsAnOwedSpecsBlocksAsAFreshReadDoes(t *testing.T) {
 	t.Parallel()
-	lensOn := func(t *testing.T, handler http.Handler, issue, key, on string) *httptest.ResponseRecorder {
-		t.Helper()
-		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice", key)
+	type watched struct {
+		handler  http.Handler
+		issue    string
+		withheld func(key string) int
 	}
-	freshRead := func(t *testing.T, handler http.Handler, on string) *httptest.ResponseRecorder {
+	watch := func(handler http.Handler, served *api.ServerForTest, issue string) watched {
+		var mu sync.Mutex
+		withheld := map[string]int{}
+		(*api.ServerKeptSuccessWithheldForTest(served)) = func(r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			withheld[r.Header.Get(contracts.IdempotencyKeyHeader)]++
+		}
+		return watched{handler: handler, issue: issue, withheld: func(key string) int {
+			mu.Lock()
+			defer mu.Unlock()
+			return withheld[key]
+		}}
+	}
+	lensOn := func(t *testing.T, at watched, key, on string) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/lenses?on="+url.QueryEscape(on), nil, "alice")
+		return apitest.KeyedRequest(t, at.handler, http.MethodPost, "/api/v1/issues/"+at.issue+"/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice", key)
+	}
+	requireRead := func(t *testing.T, at watched, what, on string, want bool) {
+		t.Helper()
+		fresh := apitest.DispatchRequest(t, at.handler, http.MethodGet, "/api/v2/lenses?on="+url.QueryEscape(on), nil, "alice")
+		if (fresh.Code == http.StatusOK) != want {
+			t.Fatalf("a fresh read of %s answers %d %s, want it read: %t", what, fresh.Code, fresh.Body.String(), want)
+		}
 	}
 	addressOf := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()
 		return apitest.DecodeBody[issues.LensInvokedForTest](t, response).Address
 	}
-	requireKept := func(t *testing.T, what string, first, repeat *httptest.ResponseRecorder) {
+	requireKept := func(t *testing.T, at watched, what, key, on string, first *httptest.ResponseRecorder) {
 		t.Helper()
-		if repeat.Code != first.Code || !apitest.Replayed(repeat) || addressOf(t, repeat) != addressOf(t, first) {
-			t.Fatalf("%s: status=%d replayed=%t body=%s, want the kept %d %s, replayed", what, repeat.Code, apitest.Replayed(repeat), repeat.Body.String(), first.Code, first.Body.String())
+		before := at.withheld(key)
+		repeat := lensOn(t, at, key, on)
+		if repeat.Code != first.Code || !apitest.Replayed(repeat) || addressOf(t, repeat) != addressOf(t, first) || at.withheld(key) != before {
+			t.Fatalf("%s: status=%d replayed=%t withheld=%d body=%s, want the kept %d %s, replayed", what, repeat.Code, apitest.Replayed(repeat), at.withheld(key)-before, repeat.Body.String(), first.Code, first.Body.String())
 		}
 	}
-	requireWithheld := func(t *testing.T, what string, first, repeat *httptest.ResponseRecorder) {
+	requireWithheld := func(t *testing.T, at watched, what, key, on string, first *httptest.ResponseRecorder) {
 		t.Helper()
-		if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != first.Code || !apitest.Replayed(repeat) || code != contracts.IdempotencyAnswerNotKept {
-			t.Fatalf("%s: status=%d replayed=%t body=%s, want %d %s, replayed", what, repeat.Code, apitest.Replayed(repeat), repeat.Body.String(), first.Code, contracts.IdempotencyAnswerNotKept)
+		before := at.withheld(key)
+		repeat := lensOn(t, at, key, on)
+		if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != first.Code || !apitest.Replayed(repeat) || code != contracts.IdempotencyAnswerNotKept || at.withheld(key) != before+1 {
+			t.Fatalf("%s: status=%d replayed=%t withheld=%d body=%s, want %d %s, replayed, withheld once by the node check", what, repeat.Code, apitest.Replayed(repeat), at.withheld(key)-before, repeat.Body.String(), first.Code, contracts.IdempotencyAnswerNotKept)
 		}
 	}
 
 	t.Run("a lens on a decision the owed version states", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewOwedSpecRig(t)
+		at := watch(rig.Handler, rig.Served, rig.Issue)
 		decision := rig.Address("d1")
-		first := lensOn(t, rig.Handler, rig.Issue, "owed-decision", decision)
+		first := lensOn(t, at, "owed-decision", decision)
 		apitest.RequireTaken(t, "a lens on the owed version's decision", first, http.StatusCreated)
-		apitest.RequireTaken(t, "a fresh read of the owed version's decision", freshRead(t, rig.Handler, decision), http.StatusOK)
-		requireKept(t, "the repeat of the lens while the index is owed", first, lensOn(t, rig.Handler, rig.Issue, "owed-decision", decision))
+		requireRead(t, at, "the owed version's decision", decision, true)
+		requireKept(t, at, "the repeat of the lens while the index is owed", "owed-decision", decision, first)
 		rig.Reconcile()
-		apitest.RequireTaken(t, "a fresh read of the decision once indexed", freshRead(t, rig.Handler, decision), http.StatusOK)
-		requireKept(t, "the repeat of the lens once indexed", first, lensOn(t, rig.Handler, rig.Issue, "owed-decision", decision))
+		requireRead(t, at, "the decision once indexed", decision, true)
+		requireKept(t, at, "the repeat of the lens once indexed", "owed-decision", decision, first)
 	})
 
-	t.Run("a lens on a check the owed version drops", func(t *testing.T) {
+	t.Run("a lens on a decision the owed version drops, and on one it keeps", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewOwedSpecRig(t)
+		at := watch(rig.Handler, rig.Served, rig.Issue)
 		rig.Reconcile()
-		check := rig.Address("k2")
-		first := lensOn(t, rig.Handler, rig.Issue, "indexed-check", check)
-		apitest.RequireTaken(t, "a lens on the indexed check", first, http.StatusCreated)
-		dropped := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "spec.md", rig.SecondVersion("k2"))
-		rig.Owed = dropped.Version.Number
+		dropped, kept := rig.Address("d2"), rig.Address("d1")
+		onDropped := lensOn(t, at, "dropped-decision", dropped)
+		apitest.RequireTaken(t, "a lens on the indexed decision d2", onDropped, http.StatusCreated)
+		onKept := lensOn(t, at, "kept-decision", kept)
+		apitest.RequireTaken(t, "a lens on the indexed decision d1", onKept, http.StatusCreated)
+		owed := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "spec.md", rig.SecondVersion("d2"))
+		rig.Owed = owed.Version.Number
 		if indexed := apitest.BlockIndexVersion(t, rig.Database, rig.SpecID); indexed != nil {
 			t.Fatalf("version %d of the spec is indexed at %d, want its block index owed", rig.Owed, *indexed)
 		}
-		if fresh := freshRead(t, rig.Handler, check); fresh.Code == http.StatusOK {
-			t.Fatalf("a fresh read of the check the owed version drops answers %d %s, want a refusal", fresh.Code, fresh.Body.String())
-		}
-		requireWithheld(t, "the repeat of the lens while the index is owed", first, lensOn(t, rig.Handler, rig.Issue, "indexed-check", check))
+		requireRead(t, at, "the decision the owed version drops", dropped, false)
+		requireRead(t, at, "the decision the owed version keeps", kept, true)
+		requireWithheld(t, at, "the repeat of the lens on the dropped decision while the index is owed", "dropped-decision", dropped, onDropped)
+		requireKept(t, at, "the repeat of the lens on the kept decision while the index is owed", "kept-decision", kept, onKept)
 		rig.Reconcile()
-		if fresh := freshRead(t, rig.Handler, check); fresh.Code == http.StatusOK {
-			t.Fatalf("a fresh read of the dropped check once indexed answers %d %s, want a refusal", fresh.Code, fresh.Body.String())
-		}
-		requireWithheld(t, "the repeat of the lens once indexed", first, lensOn(t, rig.Handler, rig.Issue, "indexed-check", check))
+		requireRead(t, at, "the dropped decision once indexed", dropped, false)
+		requireRead(t, at, "the kept decision once indexed", kept, true)
+		requireWithheld(t, at, "the repeat of the lens on the dropped decision once indexed", "dropped-decision", dropped, onDropped)
+		requireKept(t, at, "the repeat of the lens on the kept decision once indexed", "kept-decision", kept, onKept)
+	})
+
+	t.Run("a lens on a decision of an owed document an earlier build marked deleted", func(t *testing.T) {
+		t.Parallel()
+		rig := testserver.NewOwedSpecRig(t)
+		at := watch(rig.Handler, rig.Served, rig.Issue)
+		decision := rig.Address("d1")
+		first := lensOn(t, at, "deleted-decision", decision)
+		apitest.RequireTaken(t, "a lens on the owed version's decision", first, http.StatusCreated)
+		requireKept(t, at, "the repeat of the lens before the delete", "deleted-decision", decision, first)
+		apitest.MarkDeleted(t, rig.Database, rig.SpecID, 1)
+		requireWithheld(t, at, "the repeat of the lens once the document is marked deleted", "deleted-decision", decision, first)
 	})
 }
 
