@@ -3470,6 +3470,7 @@ interface DirectSubagent {
 
 interface PendingFollow {
   readonly visit: RegistrationVisit;
+  readonly names: ReadonlySet<string>;
   readonly subjects: Set<string>;
   readonly claimed: Set<string>;
 }
@@ -5256,7 +5257,6 @@ function installDelivery(
         if (pending.subjects.delete(subject)) ended = true;
         if (pending.claimed.delete(subject)) ended = true;
       }
-      if (pending.subjects.size === 0 && pending.claimed.size === 0) pendingFollows.delete(pending);
     }
     if (!ended) return;
     ledgerFollowedChanged().catch((error: unknown) => {
@@ -5396,7 +5396,9 @@ function installDelivery(
       return await records.claimRemoval(request);
     },
     async takeOut(topics, named) {
-      for (const topic of topics) dropFollow(topic);
+      const isAskedNow = (topic: string): boolean =>
+        !named.includes(topic) && [...pendingFollows].some(({ names }) => names.has(topic));
+      for (const topic of topics) if (!isAskedNow(topic)) dropFollow(topic);
       for (const target of [...subagentTargets]) {
         const held = endedOfSubagent(target, named).filter((topic) => target.topics.has(topic));
         if (held.length === 0) continue;
@@ -10988,6 +10990,12 @@ function installEnvoyToolExecute(
             );
           }
           const visit = registrations.visit();
+          const pending: PendingFollow = {
+            visit,
+            names: new Set(named.map(normalizeSubscriptionTopic)),
+            subjects: new Set(),
+            claimed: new Set(),
+          };
           const leftSession = (error: string | undefined): ToolResult =>
             subscribedTopics(
               subscribeAnswer({
@@ -11004,7 +11012,7 @@ function installEnvoyToolExecute(
               return leftSession(messageFor(new RegistrationSessionChangedError()));
             }
             const followedBefore = new Set<string>();
-            const pending: PendingFollow = { visit, subjects: new Set(), claimed: new Set() };
+            pendingFollows.add(pending);
             for (const topic of requested) {
               const subjects = followNew(topic);
               if (subjects.length === 0) followedBefore.add(topic);
@@ -11013,7 +11021,6 @@ function installEnvoyToolExecute(
             }
             const isNewlyAsked = followed.ask(named);
             const claimed = pending.claimed.size > 0;
-            if (pending.subjects.size > 0 || claimed) pendingFollows.add(pending);
             let warnings = refusals;
             let error: string | undefined;
             try {
@@ -11026,7 +11033,8 @@ function installEnvoyToolExecute(
               error = messageFor(failure);
             }
             if (registrations.visit() !== visit) return leftSession(error);
-            pendingFollows.delete(pending);
+            pending.subjects.clear();
+            pending.claimed.clear();
             if (followedBefore.size < requested.length || claimed || isNewlyAsked)
               await saveFollows(saves);
             return subscribedTopics(
@@ -11034,12 +11042,16 @@ function installEnvoyToolExecute(
               saves
             );
           };
-          return await inTopicTurns(
-            requested,
-            () => refusedFollows.during(subscribe),
-            undefined,
-            saves
-          );
+          try {
+            return await inTopicTurns(
+              requested,
+              () => refusedFollows.during(subscribe),
+              undefined,
+              saves
+            );
+          } finally {
+            pendingFollows.delete(pending);
+          }
         }
         case EnvoyToolOperation.unsubscribe: {
           refuseFollow("envoy_unsubscribe");

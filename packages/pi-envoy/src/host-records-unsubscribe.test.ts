@@ -367,6 +367,66 @@ describe("a person's unsubscribe", () => {
     })
   );
 
+  test.each(["before it", "while it is saved", "and gets while it is saved"] as const)(
+    "of the wide form leaves a topic that the agent asks for again %s",
+    async (when) =>
+      await inRow(async () => {
+        const { dispatch, reports } = requestingDispatch();
+        const registering = gate();
+        let isHeld = false;
+        const host = await following(`asked-again-${when.length}`, {
+          dispatch,
+          meets: (path) => (isHeld && path === REGISTER ? registering.pass() : undefined),
+        });
+        await host.unfollow(ISSUE);
+        const journal = host.journal();
+        const askAgain = async () => {
+          isHeld = true;
+          const asked = host.follow(ISSUE);
+          await until("the registration to be on its way", rowProbe(registering.isReached));
+          return { asked };
+        };
+
+        const isRemoval = (row: JournalRow) => removalsIn([row]).length > 0;
+        if (when !== "before it") journal.hold(isRemoval);
+        const before = when === "before it" ? await askAgain() : undefined;
+        host.relay(1, NOTICE);
+        await until(
+          "the save of the removal",
+          rowProbe(() => isRemovalSaved(host) || journal.waiting().some(isRemoval))
+        );
+        const registered = host.registrations.length;
+        const { asked } = before ?? (await askAgain());
+        if (when === "and gets while it is saved") {
+          registering.open();
+          await until(
+            "the registration",
+            rowProbe(() => host.registrations.length > registered)
+          );
+          await settle();
+        }
+        journal.release();
+        await until(
+          "the removal in the records",
+          rowProbe(() => isRemovalSaved(host))
+        );
+        await settle();
+        registering.open();
+        expect((await asked).details.added).toEqual([ISSUE]);
+        await until(
+          "the report",
+          rowProbe(() => reports.length > 0)
+        );
+        await settle();
+        expect(host.releases).toEqual([ISSUE, TOPIC, OTHER_TOPIC]);
+        expect(FORMS.map(host.listed)).toEqual([true, false]);
+        expect(followsIn(journal.rows)).toMatchObject({
+          topics: [RECORDED_AGENT, ISSUE],
+          asked: [ISSUE],
+        });
+      })()
+  );
+
   test(
     "that the listener refuses is told once, also where a kill came before that was saved",
     inRow(async () => {
