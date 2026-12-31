@@ -34,7 +34,7 @@ func startFirstMessageRig(t *testing.T, script, name string, more func(*rigOptio
 		more(&opts)
 	}
 	r := startRig(t, opts)
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": name}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": name}, nil)
 	return r
 }
 

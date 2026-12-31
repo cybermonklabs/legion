@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
+import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
@@ -17,8 +17,8 @@ import type {
   DisplayTree,
   GraphReferences,
   IssueCollaborators,
-  SearchResponse,
   SearchResult,
+  SearchResultsV2,
 } from "../../api/types";
 import * as readersPlace from "../doc/readers-place";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -125,7 +125,7 @@ const hitRows: SearchResult[] = [
     href: "/issues/CORE-2",
     id: "CORE-2",
     kind: "issue",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.1,
     snippet: "The relay drops a reply",
   },
@@ -133,7 +133,7 @@ const hitRows: SearchResult[] = [
     href: "/issues/CORE-2/comments/comment-1",
     id: "comment-1",
     kind: "comment",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.09,
     snippet: "I saw the <mark>relay</mark> drop one",
   },
@@ -225,7 +225,7 @@ function Host({
   );
 }
 
-const answerSearch = async (query: string): Promise<SearchResponse> =>
+const answerSearch = async (query: string): Promise<SearchResultsV2> =>
   searchResponse(
     hitRows.filter((hit) => hit.snippet.toLowerCase().includes(query.toLowerCase())),
     { took_ms: 2 }
@@ -435,7 +435,7 @@ const notesDocumentHit: SearchResult = {
   href: "/issues/CORE-2/artifacts/notes-md?q=notes",
   id: "document-1",
   kind: "document",
-  owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+  owner: RELAY_OWNER,
   rank: 0.08,
   snippet: "The <mark>notes</mark> say warm the cache",
 };
@@ -444,7 +444,7 @@ const notesIssueHit: SearchResult = {
   href: "/issues/CORE-3",
   id: "CORE-3",
   kind: "issue",
-  owner: { key: "CORE-3", kind: "issue", status: "open", title: "Notes" },
+  owner: { key: "CORE-3", kind: "issue", status: "todo", title: "Notes" },
   rank: 0.1,
   snippet: "<mark>Notes</mark>",
 };
@@ -527,7 +527,7 @@ test("the matched part of a document-backed ask links to the part, not the docum
     href: "/issues/CORE-2/artifacts/notes-md#b-question",
     id: "ask-1",
     kind: "ask",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 1,
     snippet: "Retry after the relay returns",
   };
@@ -600,7 +600,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/artifacts/notes-md",
     id: "document-1",
     kind: "document",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.08,
     snippet: "Notes on the <mark>relay</mark>",
   },
@@ -608,7 +608,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/asks/ask-1",
     id: "ask-1",
     kind: "ask",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.07,
     snippet: "Should the <mark>relay</mark> retry?",
   },
@@ -616,7 +616,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/messages/message-1",
     id: "message-1",
     kind: "message",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.06,
     snippet: "The <mark>relay</mark> is back",
   },
@@ -1223,7 +1223,7 @@ test("a box with no issue offers everyone who has signed in", async () => {
 
 test("the list says it is loading, that nothing matches, and that Dispatch is unreachable", async () => {
   const user = userOnFakeClock();
-  const slow = Promise.withResolvers<SearchResponse>();
+  const slow = Promise.withResolvers<SearchResultsV2>();
   const page = renderHost({ agents: [], searchAnswer: () => slow.promise });
   page.getIssueCollaborators.mockResolvedValue({ ...collaborators, agents: [], people: [] });
   page.getArchitecture.mockRejectedValue(new ApiError(404, { code: "SOURCE_NOT_FOUND" }));
@@ -1399,7 +1399,7 @@ function commentHit(index: number, snippet: string, snippetTree?: DisplayTree): 
     href: `/issues/CORE-2/comments/comment-${index}`,
     id: `comment-${index}`,
     kind: "comment",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.1 - index / 100,
     snippet,
     ...(snippetTree === undefined ? {} : { snippet_tree: snippetTree }),
@@ -1516,7 +1516,7 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     href: "/issues/CORE-2/artifacts/notes-md",
     id: "document-1",
     kind: "document",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.08,
     ...fixtureHit("a-document-with-a-footer", "snippet"),
   };
@@ -1524,7 +1524,7 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     href: "/issues/CORE-2/messages/message-1",
     id: "message-1",
     kind: "message",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.07,
     ...fixtureHit("body-a-message-with-a-footer", "body_snippet"),
   };
@@ -1691,7 +1691,7 @@ test("an ask hit's row reads as nothing only the comments the server names as th
       href: `/issues/CORE-2/asks/ask-${index + 1}`,
       id: `ask-${index + 1}`,
       kind: "ask",
-      owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+      owner: RELAY_OWNER,
       rank: 0.1 - index / 100,
       snippet: "- [x] <!-- -->\n  # Heading CHARLIE relay",
     })
@@ -1759,7 +1759,7 @@ test("the rows of the tree the writer is in stand before what search finds", asy
       href: "/issues/CORE-2#comment-stuck",
       id: "comment-stuck",
       kind: "comment",
-      owner: { key: "CORE-2", kind: "issue", status: "open", title: "A reader that is stuck" },
+      owner: { key: "CORE-2", kind: "issue", status: "todo", title: "A reader that is stuck" },
       rank: 0.9,
       snippet: "the reader was <mark>stuck</mark> behind the",
     },
@@ -1767,7 +1767,7 @@ test("the rows of the tree the writer is in stand before what search finds", asy
       href: "/issues/CORE-3",
       id: "issue-stuck",
       kind: "issue",
-      owner: { key: "CORE-3", kind: "issue", status: "open", title: "Stuck" },
+      owner: { key: "CORE-3", kind: "issue", status: "todo", title: "Stuck" },
       rank: 0.8,
       snippet: "a <mark>stuck</mark> reader",
     },

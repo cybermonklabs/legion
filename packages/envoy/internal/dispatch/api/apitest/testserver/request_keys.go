@@ -68,7 +68,8 @@ func (rig *KeyedRig) V2Answers(answers func(route core.ApiRouteForTest) http.Han
 	gated := api.ServerGateCallerScopesForTest(rig.Server, route, answers(route))
 	mux := http.NewServeMux()
 	mux.HandleFunc(route.Method+" "+route.Pattern,
-		api.RouteContextForTest(api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerAddInvocationStepsToRefusalsForTest(rig.Server, route, gated))))
+		api.RouteContextForTest(api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Route: &route}),
+			api.ServerAddInvocationStepsToRefusalsForTest(rig.Server, route, gated))))
 	return mux
 }
 

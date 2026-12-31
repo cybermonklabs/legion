@@ -139,18 +139,17 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 			}
 		}()
 	}
-	gate := &duty.HeldLease{Leases: leases}
 	duty.RunWoken(ctx, duty.WokenLoop{Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Clock: e.Clock,
 		Pass: func(ctx context.Context) time.Time {
-			next := e.clock().Now().Add(duty.Jittered(2 * time.Second))
-			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
-			return next
+			return e.PassUnder(ctx, leases, duty.Jittered(2*time.Second))
 		}})
 }
 
-func (e *Evaluator) Pass(ctx context.Context) time.Time {
-	next := e.clock().Now().Add(2 * time.Second)
-	gate := &duty.HeldLease{Leases: e.Pool}
+// PassUnder runs one pass under the window's lease, which it takes on a connection of leases, and
+// answers when the next is due: retry from now where another process holds the lease.
+func (e *Evaluator) PassUnder(ctx context.Context, leases duty.Leases, retry time.Duration) time.Time {
+	next := e.clock().Now().Add(retry)
+	gate := &duty.HeldLease{Leases: leases}
 	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
 	return next
 }
@@ -380,19 +379,24 @@ func (e *Evaluator) installations(lease *pgxpool.Conn, members []*member) []inst
 		if m.class != classDue {
 			continue
 		}
+		m.token = e.cachedRepoToken(m.repo, &e.checkTokens)
+		m.markGiveWayMint(m.state)
 		e.mu.Lock()
 		failed := e.mintFailures[m.repo]
 		e.mu.Unlock()
-		switch {
+		switch now := e.clock().Now(); {
 		case !strings.Contains(m.repo, "/"):
 			m.mintErr = errors.New("the repository is not owner/name")
 		case m.token != "":
-		case e.clock().Now().Before(failed.until) && m.mintGiveWaySince.IsZero():
+		case now.Before(failed.until) && m.mintGiveWaySince.IsZero():
 			m.mintErr, m.state.mintRetryAt = failed.err, failed.until
+		case now.Before(m.state.mintRetryAt) && m.mintGiveWaySince.IsZero():
+			m.class, m.wake = classHeld, sooner(m.wake, m.state.mintRetryAt)
+			continue
 		default:
 			e.mintCheckToken(lease, m, failed.tries)
 		}
-		if m.mintErr == nil {
+		if m.token != "" {
 			e.mu.Lock()
 			delete(e.permissionLogged, m.repo)
 			e.mu.Unlock()
@@ -501,15 +505,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		build = connectionBuild()
 	}
 	m.snapshot, m.fingerprint = s, fingerprintOf(build, s)
-	if s.GiveWay && m.token == "" {
-		since := state.watched.Truncate(time.Microsecond)
-		if s.readAt != nil {
-			since = s.readAt.Truncate(time.Microsecond)
-		}
-		if !since.Equal(state.mintGiveWaySince) {
-			m.mintGiveWaySince = since
-		}
-	}
+	m.markGiveWayMint(state)
 	recordedInput := state.pending
 	if recordedInput == "" {
 		recordedInput = state.completed
@@ -540,6 +536,19 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	}
 	m.fill = len(m.undecided) > 0 && state.decided == m.fingerprint && m.class != classDue
 	m.state = state
+}
+
+func (m *member) markGiveWayMint(state passState) {
+	if !m.snapshot.GiveWay || m.token != "" {
+		return
+	}
+	since := state.watched.Truncate(time.Microsecond)
+	if m.snapshot.readAt != nil {
+		since = m.snapshot.readAt.Truncate(time.Microsecond)
+	}
+	if !since.Equal(state.mintGiveWaySince) {
+		m.mintGiveWaySince = since
+	}
 }
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
@@ -1275,7 +1284,13 @@ func (e *Evaluator) plan(p *publication, verdicts []HeadVerdict, stays map[strin
 	for k, v := range verdicts {
 		p.heads[k] = v.Head
 	}
-	unread, observed := p.journal.observePublications(e, p.ctx, p.lease, p.repo, p.owner, p.name, p.token, p.heads, rows, p.now, reads)
+	held := func() string {
+		if e.renew(p); p.stopped {
+			return ""
+		}
+		return p.token
+	}
+	unread, observed := p.journal.observePublications(e, p.ctx, p.lease, p.repo, p.owner, p.name, held, p.heads, rows, p.now, reads)
 	p.all = p.all && observed
 	p.creates, p.patches, p.cost.kept, p.cost.withheld, p.cost.waiting = planPosts(verdicts, rows, unread, stays)
 	p.left = len(p.creates) + len(p.patches)
