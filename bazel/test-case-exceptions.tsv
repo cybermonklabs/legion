@@ -5523,8 +5523,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/paneuser:paneuser_test	go	["TestTheEarlierCloneReadNamesTheFirstEntriesAPaneLeftAndCountsTheRest"]	300	-
 //packages/daemon/internal/paneuser:paneuser_test	go	["TestTheModesAPaneUserWritesUnderAreWhatTheDiskShows"]	300	-
 //packages/daemon/internal/pause:pause_test	go	["TestAPauseHookThatLandsInsideARefreshKeepsThePausesEffectsOwed"]	300	-
-//packages/daemon/internal/pause:pause_test	go	["TestAPauseStopsAKeyedClaimNamesItInItsRow"]	300	-
-//packages/daemon/internal/pause:pause_test	go	["TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey"]	300	-
+//packages/daemon/internal/pause:pause_test	go	["TestAPauseKeepsAKeyedClaimAndItsRolesOwnClaim"]	300	["//packages/daemon/internal/pause:pause_test","go",["TestAPauseStopsAKeyedClaimNamesItInItsRow"]]
+//packages/daemon/internal/pause:pause_test	go	["TestAPauseKeepsALiveClaimOfAnotherProjectsIssue"]	300	["//packages/daemon/internal/pause:pause_test","go",["TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey"]]
 //packages/daemon/internal/pause:pause_test	go	["TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork"]	300	-
 //packages/daemon/internal/pause:pause_test	go	["TestAPauseWithNoReasonIsRefused"]	300	-
 //packages/daemon/internal/pause:pause_test	go	["TestAProjectPauseTakesTheFactLockInTheFactsClass"]	300	-

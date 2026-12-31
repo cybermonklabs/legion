@@ -163,7 +163,7 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 	if err != nil {
 		return store.Pause{}, err
 	}
-	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now(), StopRow: StopRow}
+	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now()}
 	if tell {
 		req.Notice = pausedNotice
 	}
