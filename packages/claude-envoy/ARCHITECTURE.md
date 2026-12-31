@@ -27,6 +27,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
 
+- A Legion pane's server stops the pane with a SIGTERM to its parent, Claude Code, and sends it only while that parent is the process the server started under and is above process 1 (`endPane` in `src/legion-claim.ts`).
+  Once that parent has exited, the kernel has given the server to a subreaper, such as the launcher, or to process 1, and `process.ppid` names that process, so the server logs both pids and signals nothing.
+  The server then stops when its input closes, as after the pane's own SIGTERM, since Claude Code held the other end.
+
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, or a Stop withdraws it.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.

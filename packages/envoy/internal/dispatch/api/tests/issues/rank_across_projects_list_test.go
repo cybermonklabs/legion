@@ -72,6 +72,9 @@ func crossRankListed(t *testing.T, response *httptest.ResponseRecorder) ([]displ
 	if page.Items != nil {
 		return page.Items, page.Total
 	}
+	if page.Issues == nil {
+		t.Fatalf("the answer holds no list of issues: %s", response.Body)
+	}
 	return page.Issues, page.Total
 }
 

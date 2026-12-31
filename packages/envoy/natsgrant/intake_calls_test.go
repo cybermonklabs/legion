@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	nats "github.com/nats-io/nats.go"
@@ -121,16 +122,30 @@ func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	require.EqualValues(t, 2, info.State.Consumers, "only the two provisioned durables remain")
 }
 
+// refusalWait is how long intakePublishRefused waits for the server's refusal once a flush has
+// crossed the publish. The server sends the refusal before its answer to that flush, so the wait only
+// covers the client's delivery of its asynchronous error.
+const refusalWait = 10 * time.Second
+
+// intakePublishRefused publishes value on subject and requires the server's refusal of that publish
+// within refusalWait of the flush that follows it, so a grant that admits subject fails the test in
+// seconds and not at its deadline.
 func intakePublishRefused(t *testing.T, conn *nats.Conn, errs <-chan error, subject string, value any) {
 	t.Helper()
 	body, err := json.Marshal(value)
 	require.NoError(t, err)
 	require.NoError(t, conn.Publish(subject, body))
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	wait := time.NewTimer(refusalWait)
+	defer wait.Stop()
 	for {
-		err := testwait.Receive(t, "a publish violation for "+subject, errs)
-		if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Publish to "`+subject+`"`) {
-			return
+		select {
+		case err := <-errs:
+			if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Publish to "`+subject+`"`) {
+				return
+			}
+		case <-wait.C:
+			t.Fatalf("the server did not refuse the publish to %s within %s of the flush that followed it", subject, refusalWait)
 		}
 	}
 }

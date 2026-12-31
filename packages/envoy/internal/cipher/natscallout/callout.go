@@ -151,6 +151,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if settings.Protected == nil {
 		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
 	}
+	deps = hubDeps(settings, deps)
 	rs := deployed()
 	if settings.replica != nil {
 		rs = *settings.replica
@@ -242,6 +243,15 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	go s.countWhileRunning()
 	go s.reportWhileRunning()
 	return s, nil
+}
+
+// hubDeps gives deps the hub's Legion projects from settings' protected-consumer inventory, the one
+// list that BROKER_NATS_LEGION_PROJECTS gives the service (Deps.legionProjects).
+func hubDeps(settings Settings, deps Deps) Deps {
+	if settings.Protected != nil {
+		deps.legionProjects = settings.Protected.Projects()
+	}
+	return deps
 }
 
 func connectError(urls []string, err error) error {

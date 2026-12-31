@@ -224,8 +224,9 @@ func TestAStopReachesADescendantOnceWhetherItsWalkOrDispatchsNoticeComesFirst(t 
 		r.resume(stopOutside)
 		before := r.stand(stopOutside)
 		seq := r.backlog(ownerChild)
+		r.unchanged("after the walk of the stop of "+ownerChild, stopOutside, before)
 		r.deliverNotice(stopOutside, ownerChild, seq)
-		r.stoppedBy("after the walk of the stop of "+ownerChild, stopOutside, ownerChild, before)
+		r.stoppedBy("after the notice of the stop of "+ownerChild, stopOutside, ownerChild, before)
 	})
 	t.Run("a person's edit that carries a backlog its event does not show moving stops nothing", func(t *testing.T) {
 		t.Parallel()

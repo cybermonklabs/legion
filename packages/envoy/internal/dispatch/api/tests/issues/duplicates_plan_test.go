@@ -18,34 +18,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 const nearCopySmallPlanProject = "OTH1"
 
-// TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun runs the near-copy gate's read as a
-// create runs it (readDuplicateCandidates) on one connection of the server's own pool, on a
-// corpus where a plan that does not probe the word index reads the whole of search_items
-// (seedNearCopyPlanCorpus), and holds the scoring statement's plan on every run to reading
-// search_items by its probes alone (requireSearchItemsReadByWordProbes). The plans are the ones
-// Postgres ran, which auto_explain reports on the connection, so the reading adds no run and
-// changes no plan choice.
+// TestTheNearCopyGateRunsThePlanForItsValuesOnEveryRun runs the two statements of a create's
+// near-copy gate as a create runs them, on connections of the server's own pool, over a corpus where
+// a plan that does not probe the word index reads the whole of search_items
+// (SeedNearCopyPlanCorpus). The plans it reads are the ones Postgres ran, which auto_explain reports
+// on the connection, so the reading adds no run and changes no plan choice. The pool prepares every
+// statement it sends, and Postgres may run a prepared statement's sixth and later runs under the
+// generic plan it keeps, so a connection as the pool keeps it runs each statement seven times.
 //
-// The pool prepares every statement it sends, and Postgres may run a prepared statement's sixth
-// and later runs under the generic plan it keeps: so the first connection runs the gate seven
-// times as the server's pool does, and the second keeps generic plans whatever they cost
-// (plan_cache_mode = force_generic_plan), as a connection that has taken one does. The probe
-// tests the project on each probed row (probed), so the generic plan, which knows neither the
-// project nor how many terms were picked, probes too. Each connection runs it for the corpus's
-// large project and for a create of many terms in a small one, whose rows are few enough that
-// reading them all once looks cheaper than a probe for each term, though each row's vector is
-// then decompressed for each term. The control is the statement planned where
-// no bitmap scan may run, which reads search_items another way: it must fail the check, or the
-// check could not tell a run that probes from one that does not.
-func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
+// The scoring statement (readDuplicateCandidates) reads search_items by its probes alone on every
+// run (RequireSearchItemsReadByWordProbes), and so it does on a second connection that keeps generic
+// plans whatever they cost (plan_cache_mode = force_generic_plan). The probe tests the project on
+// each probed row (probed), so the generic plan, which knows neither the project nor how many terms
+// were picked, probes too. Each connection runs it for the corpus's large project and for a create
+// of many terms in a small one, whose rows are few enough that reading them all once looks cheaper
+// than a probe for each term, though each row's vector is then decompressed for each term. The
+// control is the statement planned where no bitmap scan may run, which reads search_items another
+// way: it must fail the check, or the check could not tell a run that probes from one that does not.
+//
+// The set statement of a pick (pickRelatedTerms) does on every run what the plan for its values does
+// (requireLexemeCutsReadTheirValues), read with VERBOSE, which prints the expressions each node
+// computes. The control is its generic plan, which a connection that keeps generic plans runs: it
+// must fail the check, or the check could not tell a run planned for its values from one that is not.
+func TestTheNearCopyGateRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	ctx := context.Background()
 	triggerStates := func() string {
 		t.Helper()
 		var states string
@@ -57,14 +61,21 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 		return states
 	}
 	migrated := triggerStates()
-	apitest.SeedNearCopyPlanCorpus(t, database, 16)
+	apitest.SeedNearCopyPlanCorpus(t, database, 600)
 	if seeded := triggerStates(); seeded != migrated {
 		t.Fatalf("the seed leaves the triggers in the states\n%s\nwant those of the migrated schema\n%s", seeded, migrated)
 	}
+	t.Run("the scoring statement", func(t *testing.T) { requireScoresRunThePlanForTheirValues(t, database, deps) })
+	t.Run("the pick's set statement", func(t *testing.T) { requirePicksRunThePlanForTheirValues(t, database, deps) })
+}
+
+func requireScoresRunThePlanForTheirValues(t *testing.T, database *store.Store, deps core.Deps) {
+	t.Helper()
+	ctx := context.Background()
 	title := apitest.NearCopyPlanWord(0) + " " + apitest.NearCopyPlanWord(1)
 	spec := apitest.NearCopyPlanWord(2) + " " + apitest.NearCopyPlanWord(3) + "."
 
-	tx, err := database.Pool.BeginTx(ctx, core.RelatedTermReadOptionsForTest)
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		t.Fatalf("begin the read of the terms: %v", err)
 	}
@@ -170,20 +181,9 @@ func requireLexemeCutsReadTheirValues(t testing.TB, what string, plan json.RawMe
 	}
 }
 
-// TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun runs a pick as a create's gate and
-// check run it (pickRelatedTerms on the server's pool) seven times on one connection, over the plan
-// corpus's rows of GATE (seedNearCopyPlanCorpus). It holds the set statement's plan on every run to
-// what the plan for its values does (requireLexemeCutsReadTheirValues), read with VERBOSE, which
-// prints the expressions each node computes. The pool prepares every statement it sends, and
-// Postgres may run a prepared statement's sixth and later runs under the generic plan it keeps.
-// The control is that generic plan, which a connection that keeps generic plans (plan_cache_mode
-// = force_generic_plan) runs: it must fail the check, or the check could not tell a run planned
-// for its values from one that is not.
-func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
-	t.Parallel()
+func requirePicksRunThePlanForTheirValues(t *testing.T, database *store.Store, deps core.Deps) {
+	t.Helper()
 	ctx := context.Background()
-	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.SeedNearCopyPlanCorpus(t, database, 40)
 	words := make([]string, 0, 12)
 	for k := range 12 {
 		words = append(words, apitest.NearCopyPlanWord(k))

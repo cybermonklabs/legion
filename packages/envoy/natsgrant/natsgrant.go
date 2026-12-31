@@ -122,7 +122,7 @@ func Presence() []string {
 // records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
 // not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
 // ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
-// hold no call of the successors. Edge narrows the selection writes (edgeSelectionWrites), holds no
+// hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
 // repair-bucket create and no call on the waiting items, and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
@@ -386,7 +386,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     session's, and a consumer on any filter reads any stored message.
 //   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
 //     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
-//     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
+//     bucket write reaches every session's selection record, which names the
 //     consumer a session's messages come from in the fresh naming mode, and its repair claims'
 //     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
 //     above, which already create, update and delete any session's consumer.
@@ -440,7 +440,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		case entry == bus.DispatchSessionAccessSubject:
 			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
-			publish = append(publish, edgeSelectionWrites(machineID)...)
+			publish = append(publish, kvSubjects+consumernames.SessionBucket+".*")
 		default:
 			publish = append(publish, entry)
 		}
@@ -451,13 +451,6 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">", bus.EdgeWaitingMachineReplyPrefix(machineID) + ">"},
 		PublishDeny: listener.PublishDeny,
 	}), nil
-}
-
-func edgeSelectionWrites(machineID string) []string {
-	return []string{
-		kvSubjects + consumernames.SessionBucket + ".*",
-		kvSubjects + consumernames.SessionBucket + "." + consumernames.DurableKey(bus.ListenerDurable(machineID)),
-	}
 }
 
 func KVWrite(bucket string) []string {
@@ -506,6 +499,7 @@ func ListenerState(machineID string) []string {
 		bus.ListenerLeaseKey(machineID),
 		bus.ListenerHandBackPrefix(durable)+"*",
 		bus.ListenerLedgerPrefix(durable)+"*.*",
+		bus.ListenerRenewalFailurePrefix(durable)+"*",
 	)
 }
 
@@ -812,11 +806,24 @@ func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
-// DispatchMachineID reports whether id is a machine id Dispatch can run as (ENVOY_MACHINE_ID): an
-// id MachineIDToken and bus.CheckListenerMachineID take whose outbox inbox (DispatchOutboxInbox)
-// bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
-func DispatchMachineID(id string) bool {
-	return MachineIDToken(id) && bus.CheckListenerMachineID(id) == nil && bus.QuotedAsItIs(DispatchOutboxInbox(id))
+// DispatchMachineIDRefusal answers why Dispatch cannot take id as its machine id (ENVOY_MACHINE_ID),
+// in words that follow the name of the setting and do not repeat the id. It answers "" for an id that
+// Dispatch can take: one that MachineIDToken and bus.CheckListenerMachineID take and whose outbox
+// inbox (DispatchOutboxInbox) bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
+func DispatchMachineIDRefusal(id string) string {
+	if id == "" {
+		return "is empty"
+	}
+	if !MachineIDToken(id) {
+		return "holds a wildcard, a space or a control character"
+	}
+	if err := bus.CheckListenerMachineID(id); err != nil {
+		return err.Error()
+	}
+	if !bus.QuotedAsItIs(DispatchOutboxInbox(id)) {
+		return "holds a double quote, a character that does not print or a byte that is not UTF-8, so the outbox could not read the server's refusal of its inbox"
+	}
+	return ""
 }
 
 func Daemon() Permissions {
@@ -965,6 +972,12 @@ func OSSVFindConsumers() Permissions {
 	})
 }
 
+// SessionWatchDurable is the one durable consumer of the notification stream that the session watch
+// creates and reads, with the shared wake subject (bus.LegionWakeTopic) as its one filter. It has one
+// fixed name because one watch serves each hub: two readers of one durable would each take a share
+// of the wakes, and a staging hub and a production hub each have a watch of their own.
+const SessionWatchDurable = "theorem-session-watch-wake"
+
 const ClickHouseCIDurable = "clickhouse-ci"
 
 type clickHouseDurable struct{ stream, durable string }
@@ -988,7 +1001,17 @@ func ClickHouse() Permissions {
 
 const ConsumerAgeInbox = ReplyRoot + "._consumer_age"
 
-func ConsumerAge() Permissions {
+// ConsumerAge is the grant of the consumer-age job, which reads the age of the oldest message that
+// each durable it lists has not acknowledged. It reads the info (CONSUMER.INFO) of ClickHouse's two
+// durables, of each wake reader of each Legion project in projects (DaemonWakeReaders), and of
+// theorem-session's watch (SessionWatchDurable), and the stored messages of those durables' streams
+// one at a time (STREAM.MSG.GET). It subscribes only ConsumerAgeInbox. It creates, pulls, acknowledges
+// and deletes no consumer. projects is the hub's Legion projects (BROKER_NATS_LEGION_PROJECTS); an
+// invalid project key refuses the grant. It reads each reader by its fixed name: a daemon with
+// consumer_names: fresh opens its -wake reader under a new physical name (<name>~<random>), whose
+// info this grant does not read, so the job reads that reader as unreadable. Its -private-wake and
+// -wake-project readers keep their fixed names in both naming modes.
+func ConsumerAge(projects []string) (Permissions, error) {
 	var publish []string
 	for _, d := range clickHouseDurables() {
 		publish = append(publish,
@@ -996,7 +1019,43 @@ func ConsumerAge() Permissions {
 			jsAPI+"STREAM.MSG.GET."+d.stream,
 		)
 	}
-	return built(Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}})
+	for _, project := range projects {
+		readers, err := DaemonWakeReaders(project)
+		if err != nil {
+			return Permissions{}, err
+		}
+		for _, reader := range readers {
+			publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+reader)
+		}
+	}
+	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+SessionWatchDurable)
+	return built(Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}), nil
+}
+
+// DaemonWakeReaders names the wake readers of project's daemon: each consumer of DaemonConsumers whose
+// one filter is a wake subject, the shared one (bus.LegionWakeTopic) or the project's own public or
+// private one (listenerwire.ProjectWakeSubject). A consumer that DaemonConsumers gains with such a
+// filter is a wake reader here with no second list.
+func DaemonWakeReaders(project string) ([]string, error) {
+	rows, err := DaemonConsumers(project)
+	if err != nil {
+		return nil, err
+	}
+	wakes := []string{bus.LegionWakeTopic}
+	for _, private := range []bool{false, true} {
+		subject, err := listenerwire.ProjectWakeSubject(project, private)
+		if err != nil {
+			return nil, err
+		}
+		wakes = append(wakes, subject)
+	}
+	var readers []string
+	for _, row := range rows {
+		if slices.Contains(wakes, row.Filter) {
+			readers = append(readers, row.Name)
+		}
+	}
+	return readers, nil
 }
 
 const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
@@ -1382,8 +1441,8 @@ func HoldProbe() Permissions {
 const systemAccountPrefix = "$SYS"
 
 // NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
-// where p has none. It passes over LoginSubject in exactly the two grants that hold it, RoleStorage
-// and RoleService, with the same lists in the same order, and in no other grant.
+// where p has none. It passes over LoginSubject in exactly the grants that hold it, RoleStorage,
+// RoleService and CatchupAnswer, with the same lists in the same order, and in no other grant.
 func NamesSystemSubject(p Permissions) (string, bool) {
 	if asksAboutItsLogin(p) {
 		return "", false

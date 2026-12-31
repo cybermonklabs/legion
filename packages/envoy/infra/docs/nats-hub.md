@@ -1123,14 +1123,16 @@ image runs as an unprivileged user.
 
 The hub runs one listener for machine `<h>`, so `<h>` has no standby: while the listener restarts, or while a new VM boots, `<h>`'s durable holds its deliveries until the listener is back.
 The listener's user holds a grant on the `envoy_listener` bucket (`ListenerPermissions`),
-which is for a machine's delivery lease, the hand-back marks of its stopping pods
-and its delivery ledger.
-The listener opens the bucket for its delivery lease alone;
+which is for a machine's delivery lease, the hand-back marks of its stopping pods,
+its delivery ledger and the failed renewals of role claims that its pods share.
+The listener opens the bucket for its delivery lease and those renewal failures;
 the hand-back mark and ledger keys are reserved.
 By a key write, each user may write only its own machine's keys there:
 `lease.listener-<machine id>` (the lease),
-`handback.listener-<machine id>.*` (the lease's hand-back marks)
-and `delivery.listener-<machine id>.*.*` (the delivery ledger)
+`handback.listener-<machine id>.*` (the lease's hand-back marks),
+`delivery.listener-<machine id>.*.*` (the delivery ledger)
+and `renewal.listener-<machine id>.*` (the renewal failures, which the role grant guard of each
+pod reads)
 (`natsgrant.ListenerState`),
 with the machine id spelled as in the bucket's keys (`bus.ListenerLeaseKey`).
 [Updating a hub](#updating-a-hub) says what the release that adds this grant does to each hub.
@@ -1668,6 +1670,13 @@ store account's word to `ListenerPermissions`, and so to `ListenerHostPermission
 every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
 hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that shares the failed renewals of role claims adds the direct get and the key write of
+`renewal.listener-<machine id>.*` (`natsgrant.ListenerState`) to `ListenerPermissions`, and so to
+`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions` and
+`DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
+`machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
+replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
+hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 The release that adds the listener's endpoints for Dispatch adds to `DispatchPermissions` alone the
 five request subjects of its own machine id (`native.DispatchEndpoints`), to publish and, in the
@@ -2399,9 +2408,10 @@ The intake receiver sits in `INTAKE`, an account of its own with no JetStream: t
 A supplied `CatchupStorageCalls` row creates a same-name service import from the target store's account.
 Its own store, `KV_envoy_session_records`, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, with no storage route into `CLIENTS`.
 Of the records of moves it has only the reads.
-Production supplies no catch-up storage calls or live session-answer subjects.
-At either step `CATCHUP_STORE` imports only `$JS.API.INFO`, so the running heartbeat service still needs a hub with one account.
-`CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the production notification stream does not yet capture `notifications.envoy.list.*`.
+Production supplies one row for each call that the grant of `catchup-store` publishes, so at either step `CATCHUP_STORE` imports each of those calls and `$JS.API.INFO`.
+`SERVING`, which holds `catchup-answer`, exports none of the addresses at which that login answers the sessions, so only the answering login still needs a hub with one account.
+At either step the account that holds `ENVOY_MAILBOXES` exports the live names of the stored copies, `envoy.live.session.>`, to `CLIENTS` alone.
+`CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the production notification stream does not yet capture `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` or `notifications.envoy.notice.>`.
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
 Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups` and `KV_envoy_role_outcomes` into `STORE`; no call of the three crosses into `CLIENTS`.
 

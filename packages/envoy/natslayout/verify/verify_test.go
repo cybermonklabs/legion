@@ -41,8 +41,6 @@ var (
 	}
 )
 
-var fixtureLive = []string{"envoy.catchup.v1.*.live.>", "envoy.live.session.>"}
-
 func declared(t *testing.T, step natslayout.Step, in natslayout.Inputs) natslayout.Layout {
 	t.Helper()
 	l, err := natslayout.Declared(step, in)
@@ -56,6 +54,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 	edge, err := natsgrant.Edge(testMachine, []string{"P1"})
 	require.NoError(t, err)
 	proof, err := natsgrant.ProofFrontier([]string{"P1"})
+	require.NoError(t, err)
+	age, err := natsgrant.ConsumerAge([]string{"P1"})
 	require.NoError(t, err)
 	grants := Grants{}
 	for _, p := range l.Placements {
@@ -100,7 +100,7 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		case natsgrant.KindProbe:
 			grant = natsgrant.HoldProbe()
 		case natsgrant.KindConsumerAge:
-			grant = natsgrant.ConsumerAge()
+			grant = age
 		case natsgrant.KindConsumerDrill:
 			grant = natsgrant.ConsumerDrill()
 		case natsgrant.KindCaptureRead:
@@ -152,7 +152,6 @@ func fixtureInput(t *testing.T, step natslayout.Step) Input {
 		ContextSourceServices: fixtureServices,
 		ContextSourceStreams:  fixtureStreams,
 		FanoutReaders:         fixtureReaders,
-		CatchupLiveSubjects:   fixtureLive,
 	})
 	return InputFor(l, kindGrants(t, l))
 }
@@ -725,9 +724,18 @@ func verifierRows() []verifierRow {
 		{"session-export-other-threshold", firstHold, func(t *testing.T, in *Input) {
 			serviceExport(t, &in.Layout, natslayout.ServingAccount, bus.CatchupSessionSubjects).Response.Threshold = time.Minute
 		}, RuleCatchupLiveExport, bus.CatchupSessionSubjects, false},
-		{"catchup-live-pattern-export", firstHold, func(t *testing.T, in *Input) {
-			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, fixtureLive[1], natslayout.SameName())
-		}, RuleCatchupLiveExport, fixtureLive[1], false},
+		{"catchup_live_pattern_export", firstHold, func(t *testing.T, in *Input) {
+			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, "envoy.live.session.>", natslayout.SameName())
+		}, RuleCatchupLiveExport, "envoy.live.session.>", false},
+		{"catchup_live_from_serving", containment, func(t *testing.T, in *Input) {
+			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "envoy.live.session.>", natslayout.SameName())
+		}, RuleCatchupLiveExport, "envoy.live.session.>", false},
+		{"catchup_live_mapped_from_serving", firstHold, func(t *testing.T, in *Input) {
+			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "ordinary.x", natslayout.MapTo("envoy.live.session.ses_a.ctx"))
+		}, RuleCatchupLiveExport, "envoy.live.session.ses_a.ctx", false},
+		{"catchup_live_prefixed_from_serving", containment, func(t *testing.T, in *Input) {
+			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "ses_a.ctx", natslayout.WithPrefix("envoy.live.session"))
+		}, RuleCatchupLiveExport, "envoy.live.session.ses_a.ctx", false},
 		{"fanout-leader-get-into-clients", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", "")
 		}, RuleFanoutCrossing, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", false},

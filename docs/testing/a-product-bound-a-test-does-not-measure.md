@@ -34,7 +34,9 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The arm then reaches each discovery attempt, key-set read and `IssuerSet.Boot` try of those issuers.
   `ciphertest.NewRig`'s doc names each bound it moves to the test's give-up.
 
-- Give `ciphertoken.Options.WaitArm` `testwait.BoundArm(t)` when the verifier asks the test's own stub broker (`ciphertokentest.StubBroker`), as `StubBrokerTokens` in `internal/dispatch/api/apitest` does.
+- Give `ciphertoken.Options.WaitArm` an arm that ends each introspection at the later of its own bound and the test's give-up when a verifier built in a test asks that test's stub broker (`ciphertokentest.StubBroker`), as `StubBrokerTokens` in `internal/dispatch/api/apitest` does with `stubBrokerArm`.
+  Do not give it `testwait.BoundArm(t)`: that arm ends each introspection at the give-up alone, so each request with a broker token that needs a fresh introspection after the give-up gets 503 `BROKER_UNAVAILABLE` at once from a stub broker that answers.
+  When an introspection runs out on `stubBrokerArm`, the verifier's error carries `the test binary is out of time for broker introspection`.
   An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
   `TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers` keeps the bound itself, with no arm.
 
@@ -50,7 +52,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The process gives it to its listener client as `envoy.WithCallDeadline`, which a client the test builds itself takes directly: each call's window then ends at the test's give-up, and the transport keeps net/http's default dial and handshake bounds.
   `TestASendsWindowRunsOnTheClientsClock` keeps the window itself, with no deadline.
   A send held past the window can be held past the claim lease too.
-  A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop, whose pass ends with the delivery sweep, then makes no pass before the test gives up.
+  A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop and the delivery sweep's loop, which both take that interval, then make no pass before the test gives up.
 
 - Give a Dispatch process that a test starts `DISPATCH_TEST_OIDC_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process reads the test's own issuer, as `cookieSignIn` and `TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater` do.
   The process then ends each discovery attempt, key-set read and token request of the OIDC readers it builds (the sign-in flow, the service-account token issuers and Identity-Aware Proxy's key set) at that moment, in place of each one's 10 s bound.

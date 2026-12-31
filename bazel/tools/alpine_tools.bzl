@@ -1,14 +1,18 @@
-"""Alpine Git, run with the repository's own musl loader.
+"""Alpine Git and curl, run with the repository's own musl loader.
 
 The repository fetches each package of bazel/tools/alpine-tools.lock.json for one CPU (x86_64
 or aarch64) from Alpine's CDN, with a GHCR blob as a fallback if the mirror holds it. Both
 sources must match the pinned SHA-256. Bazel unpacks the APK (a tar.gz stream) into pkg/<package>.
 LEGION_ALPINE_CDN and LEGION_ALPINE_COPY_BASE replace the two hosts for tests.
-A wrapper starts each program with the pinned loader and libraries. Git's attributes are off, and
+A wrapper starts each program with the pinned loader and libraries. Each program's wrapper is alone
+in its directory (bin/git, curl/curl), the directory a test's declared tool puts first on PATH, so
+a test that names one of the two gets no other. Git's attributes are off, and
 its system configuration is too unless the caller names a file (GIT_CONFIG_SYSTEM). Its templates
 come from the pinned packages, and so do its network trust roots wherever neither the caller's
 environment nor git's configuration names a bundle. Git's helper path holds its shell commands
-and wraps each executable with the same loader.
+and wraps each executable with the same loader. curl takes OpenSSL's configuration and modules
+from the pinned packages, and the pinned trust roots wherever its caller names no bundle
+(CURL_CA_BUNDLE, SSL_CERT_FILE or SSL_CERT_DIR); a --cacert still outranks them.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
@@ -20,7 +24,8 @@ _SOURCED = ["git-mergetool--lib", "git-sh-i18n", "git-sh-setup"]
 _DAEMON_HELPERS = ["git-daemon", "git-http-backend"]
 
 _PROGRAMS = {
-    "git": "git/usr/bin/git",
+    "bin/git": "git/usr/bin/git",
+    "curl/curl": "curl/usr/bin/curl",
 }
 
 _WRAPPER = """#!/bin/sh
@@ -61,6 +66,17 @@ case "${{0##*/}}" in
             export GIT_SSL_CAINFO
         fi
         ;;
+    curl)
+        export OPENSSL_MODULES="$p/libcrypto3/usr/lib/ossl-modules" OPENSSL_ENGINES="$p/libcrypto3/usr/lib/engines-3"
+        : "${{OPENSSL_CONF:=$p/libcrypto3/etc/ssl/openssl.cnf}}"
+        export OPENSSL_CONF
+        # curl reads CURL_CA_BUNDLE before SSL_CERT_DIR and SSL_CERT_FILE, so the pinned roots are
+        # set only where the caller names none of the three.
+        if [ -z "${{CURL_CA_BUNDLE:-}}${{SSL_CERT_DIR:-}}${{SSL_CERT_FILE:-}}" ]; then
+            CURL_CA_BUNDLE=$p/ca-certificates-bundle/etc/ssl/certs/ca-certificates.crt
+            export CURL_CA_BUNDLE
+        fi
+        ;;
 esac
 exec "$p/musl/lib/ld-musl-{arch}.so.1" --library-path "{library_path}" "$p/{program}" "$@"
 """
@@ -72,8 +88,8 @@ filegroup(
     srcs = glob(["pkg/**", "exec/**"], exclude_directories = 1),
 )
 """ + "".join([
-    'filegroup(name = "{0}", srcs = ["bin/{0}"], data = [":runtime"])\n'.format(name)
-    for name in sorted(_PROGRAMS.keys())
+    'filegroup(name = "{0}", srcs = ["{1}"], data = [":runtime"])\n'.format(wrapper.rpartition("/")[2], wrapper)
+    for wrapper in sorted(_PROGRAMS.keys())
 ])
 
 def _wrapper(rctx, release, library_path, program):
@@ -163,8 +179,8 @@ def _alpine_tools_impl(rctx):
         for sub in ["lib", "usr/lib"]
         if rctx.path("pkg/%s/%s" % (name, sub)).exists
     ])
-    for name, program in _PROGRAMS.items():
-        rctx.file("bin/" + name, _wrapper(rctx, release, library_path, program))
+    for wrapper, program in _PROGRAMS.items():
+        rctx.file(wrapper, _wrapper(rctx, release, library_path, program))
 
     core = "git/usr/libexec/git-core"
     kinds = {}
@@ -207,5 +223,5 @@ alpine_tools = repository_rule(
         "ci_tools": attr.label(default = "//:.github/ci-tools.yaml", allow_single_file = True, doc = "The tool manifest whose registry: names the package each APK's copy lives in."),
         "lock": attr.label(default = "//bazel/tools:alpine-tools.lock.json", allow_single_file = True),
     },
-    doc = "Alpine Git for one CPU, with its pinned loader and libraries.",
+    doc = "Alpine Git and curl for one CPU, with their pinned loader and libraries.",
 )

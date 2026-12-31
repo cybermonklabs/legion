@@ -121,7 +121,6 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case issue:
       return query === "referenced_by_count=none";
     case `${issue}/handoffs`:
-    case `${issue}/legion`:
     case `${issue}/decisions`:
     case `${issue}/coverage`:
     case `${issue}/summary`:

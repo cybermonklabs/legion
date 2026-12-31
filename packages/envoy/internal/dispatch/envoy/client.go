@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -442,25 +443,25 @@ func WithToken(token string) Option {
 // token as ciphertoken.AccountToken does, at most 30 seconds, and presents none within 10 seconds
 // of its own exp, so a token the kubelet did not rewrite in time is never sent to earn a 401. A
 // call whose token could not be read, or that the listener answered 401, reads the file again and
-// is made once more (do). It is presented in WithToken's bearer's place, which is then presented
-// only on a call that is no send (a read, an unsubscribe) and whose account token the listener did
-// not take on two tries, and it is what lets a send carry the source dispatch and its role mark
-// (SendInput.Role): a client with neither it nor WithGoogleIdentity makes no send
+// is made once more (listenerCall.Do). It is presented in WithToken's bearer's place, which is then
+// presented only on a call that is no send (a read, an unsubscribe) and whose account token the
+// listener did not take on two tries, and it is what lets a send carry the source dispatch and its
+// role mark (SendInput.Role): a client with neither it nor WithGoogleIdentity makes no send
 // (ErrNoListenerIdentity).
 func WithAccountTokenFile(path string) Option {
-	return func(c *Client) { c.identity = newFileIdentity(path) }
+	return func(c *Client) { c.identity = fileIdentity{ciphertoken.NewAccountToken(accountTokenFileSetting, path)} }
 }
 
 // WithGoogleIdentity makes every listener call present Dispatch's own identity as the service
 // account of the Google Cloud machine it runs on (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE): an
 // identity token for audience, the listener's ENVOY_OIDC_GOOGLE_AUDIENCE, which the metadata server
 // mints (googleidentity.Token) and the client holds as it holds the token of WithAccountTokenFile
-// (ciphertoken.GoogleAccount), and drops when the listener refuses it (do). A mint that failed is
-// that call's failure (ErrAccountToken), which the delivery tries again; whether the machine has a
-// metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It and
+// (ciphertoken.GoogleAccount), and drops when the listener refuses it (listenerCall.Do). A mint that
+// failed is that call's failure (ErrAccountToken), which the delivery tries again; whether the
+// machine has a metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It and
 // WithAccountTokenFile are one identity each; cmd/dispatch refuses both at once.
 func WithGoogleIdentity(audience string) Option {
-	return func(c *Client) { c.identity = newGoogleIdentity(audience) }
+	return func(c *Client) { c.identity = ciphertoken.NewGoogleAccount(audience) }
 }
 
 // WithSessionCopyForm configures whether Send names a project on each send so the listener stores
@@ -643,7 +644,7 @@ func (call *listenerCall) Do(request *http.Request) (*http.Response, error) {
 		return response, err
 	}
 	closeBody(response)
-	c.identity.forget()
+	c.identity.Forget()
 	if response, err = tryIdentity(); !identityNotTaken(response, err) {
 		return response, err
 	}
@@ -803,16 +804,12 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 // for one outside nats.go's key alphabet or holding an empty token, a 413 for one too long), under
 // which no read finds a record. A subscriber removal names whatever id the dashboard listed, and
 // the listener lists an interest a direct bucket write stored under such a key until an operator
-// purges it. A non-empty subject asks for the record's topics that deliver a message published on
-// subject, by the rule of ListInterests, and the record then answers no topic where none does; an
-// older listener answers every topic whole.
+// purges it. The read asks for the record's topics that deliver a message published on subject,
+// by the rule of ListInterests, and the record then answers no topic where none does; an older
+// listener answers every topic whole.
 func (c *Client) Interest(ctx context.Context, sessionID, subject string) (listenerwire.InterestRow, error) {
-	query := ""
-	if subject != "" {
-		query = "?subject=" + url.QueryEscape(subject)
-	}
 	var interest listenerwire.InterestRow
-	refusal, err := c.get(ctx, "/v1/interests/"+url.PathEscape(sessionID), query, &interest)
+	refusal, err := c.get(ctx, "/v1/interests/"+url.PathEscape(sessionID), "?subject="+url.QueryEscape(subject), &interest)
 	if err != nil {
 		return listenerwire.InterestRow{}, err
 	}
@@ -1135,7 +1132,8 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // took the send and the send names no source session, its 404 with the code role_not_kept
 // (listenerwire.CodeRoleNotKept), which is ErrRoleNotKept and never ErrNotFound. A 404 whose body
 // names no reason is ErrUnavailable, and no other refusal matches ErrNotFound. A send for a role
-// that the listener kept for the role's next holder is its 202, which names the kept copy
+// that nobody holds and no session can claim is its 400, which fails the send for good. A send for a
+// role that the listener kept for the role's next holder is its 202, which names the kept copy
 // (keptSend).
 //
 // Every send carries the source dispatch (sendSource), and a send for a role its role mark, which
@@ -1351,7 +1349,11 @@ func (c *Client) post(ctx context.Context, path string, limitPassed func() bool,
 		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	}
 	call.transport = func(err error) error { return sendTransportError(path, err, written.Load()) }
-	return call.ask(ctx, "", body, answer)
+	status, refusal, err := call.ask(ctx, "", body, answer)
+	if err == nil && refusal == nil && status != http.StatusOK && status != http.StatusAccepted {
+		err = fmt.Errorf("%w: listener returned %d", ErrUnavailable, status)
+	}
+	return status, refusal, err
 }
 
 func (input SendInput) described() string {

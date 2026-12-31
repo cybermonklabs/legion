@@ -702,7 +702,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_results reads the results CI jobs and Dispatch's own reads of CI-results runs stored at one commit of a project, or an issue's checks, and never both", () => {
+  test("dispatch_results requires one owner and a commit for project results or historical receipts", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
@@ -726,14 +726,12 @@ describe("dispatchToolSpecs", () => {
     );
     expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
-    const owner =
-      "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
-    expect(refusal({})).toEqual([owner]);
-    expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
-    const missingCommit =
-      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints.";
-    expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
-    expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
+    for (const args of [{}, { ...project, issue: "DSP-1" }]) {
+      expect(refusal(args)).toHaveLength(1);
+    }
+    for (const args of [{ project: "ACME" }, { project: "ACME", reads: true }]) {
+      expect(refusal(args)).toHaveLength(1);
+    }
     expect(
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([

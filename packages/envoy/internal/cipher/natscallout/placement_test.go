@@ -571,7 +571,8 @@ func with(grant natsgrant.Permissions, publish, subscribe []string) natsgrant.Pe
 // holds the connection cut's grant to the same: any other account, and any subject more or less, is
 // refused.
 // The one other exception is a connection's request about its own login, in the exact grants of the
-// role service's two sign-ins (natsgrant.RoleStorage, natsgrant.RoleService) and outside $SYS.
+// role service's two sign-ins (natsgrant.RoleStorage, natsgrant.RoleService) and of the read service's
+// (natsgrant.CatchupAnswer), and outside $SYS.
 func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	t.Parallel()
 	census := natsgrant.HoldCensus()
@@ -619,6 +620,10 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"role-storage-in-sys", "$SYS", natsgrant.RoleStorage(), false},
 		{"role-storage-with-a-ping", "ROLE", with(natsgrant.RoleStorage(), []string{natsgrant.HoldCensusConnz}, nil), false},
 		{"role-storage-with-a-sys-subscribe", "ROLE", with(natsgrant.RoleStorage(), nil, []string{"$SYS.ACCOUNT.>"}), false},
+		{"catchup-answer", "SERVING", natsgrant.CatchupAnswer(), true},
+		{"catchup-answer-in-sys", "$SYS", natsgrant.CatchupAnswer(), false},
+		{"catchup-answer-with-a-ping", "SERVING", with(natsgrant.CatchupAnswer(), []string{natsgrant.HoldCensusConnz}, nil), false},
+		{"login-info-in-the-storage-login", "CATCHUP_STORE", with(natsgrant.CatchupStore(), []string{natsgrant.LoginSubject}, nil), false},
 		{"login-info-in-another-kind", "CLIENTS", with(natsgrant.Daemon(), []string{natsgrant.LoginSubject}, nil), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -741,8 +746,8 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // session or daemon lane, and no service import carries one out of its account. Only the reviewed
 // operations are checked: no operation is read off a grant's wildcards, since notifications.> is no
 // evidence of a publisher. The control rows drop from the proof-frontier grant the pull of its
-// durable, which crosses, and from the edge listener's its project's role lanes, which do not, and
-// the grant check then names each.
+// durable, which crosses, from the edge listener's its project's role lanes, which do not, and from
+// consumer-age's the info of a wake reader, which crosses, and the grant check then names each.
 func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
@@ -822,6 +827,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 		for kind, dropped := range map[string]string{
 			natsgrant.KindProofFrontier: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-" + reviewedProject,
 			natsgrant.KindEdgeListener:  "notifications.role." + reviewedEdgeProject + ".r1",
+			natsgrant.KindConsumerAge:   "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-" + reviewedProject + "-wake-project",
 		} {
 			narrowed := maps.Clone(grants)
 			narrowed[kind] = nil

@@ -27,11 +27,11 @@ Neither target carries a `manual`, `ci-excluded` or `ci-inner` tag: `bazel test`
 The `sh_binary` runs `bazel/go/by-hand.sh`, which sets `TEST_SRCDIR`, `TEST_WORKSPACE` and `GO_TEST_RUN_FROM_BAZEL`, so the binary runs from its package's directory as it does under `bazel test`.
 The base test target `of` leaves those tests out with its `-test.skip`, as `refs_test` does with `anchored(MEASUREMENTS)`.
 `bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so the base target's `-test.skip` of them names no test without an owner, and the daemon Go Job prints `NOT RUN BY CI` with `name` for each of them that a step runs.
-`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` alone; a package elsewhere first widens it.
+`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` and to `packages/envoy/cmd/dispatch`; a package elsewhere first widens it.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
-Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//:check_private_names_rest` does.
+Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//scripts:dispatch_compose_credential_live_test` does.
 With `checkout = True` and the tag `no-sandbox`, a harness runs from the checkout under `bazel/sh/checkout.sh`.
 `checkout.sh` puts a variable's value in the place of `${NAME}` in an argument, and fails when the variable is not set; a BUILD file writes `$${NAME}`, because Bazel expands a single `$`.
 With `services`, `with_tools_test` runs through a private `<name>_run` executable.
@@ -71,6 +71,12 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A `bun_output` names in `tools` the programs of this repository's pins its command runs, which it puts first on the command's `PATH` under their own names: the two plugin packs name `//bazel/tools:jq`, so they rewrite the manifest with the pinned jq, not the host's.
 
 - `cc` makes the pinned Zig (`bazel/archives.MODULE.bazel`) the C compiler: `CC` is `bazel/tools/zig-cc.sh`, which runs `zig cc` for the machine's CPU (against glibc 2.28 on x86_64) with Zig's caches under `$TEST_TMPDIR/zig-cache`, and the tool sets `CGO_ENABLED=1`, unless the target also names `go_stdlib` without `go`: the wrapper then sets `CGO_ENABLED=0`.
+
+- `curl` declares Alpine 3.22's curl from `bazel/tools/alpine-tools.lock.json`, with the libcurl, TLS libraries, trust roots and musl loader that the lock already pins for Git (`bazel/tools/alpine_tools.bzl`).
+  Its wrapper starts it with that loader and those libraries, so it needs no library of the machine that runs the test, an executor image without curl included.
+  The wrapper is alone in the directory that the tool puts first on `PATH`, so a test that names `curl` gets no Alpine Git, and one that names `git` gets no Alpine curl.
+  It sets OpenSSL's configuration and modules to the pinned ones, and `CURL_CA_BUNDLE` to the pinned trust roots where the caller sets none of `CURL_CA_BUNDLE`, `SSL_CERT_FILE` and `SSL_CERT_DIR`; a `--cacert` still outranks them.
+  `//packages/envoy/infra/gcp:gcp_test` names it, with `jq`, because its tests run the cloud-init and certificate scripts that call both.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
@@ -212,6 +218,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `PGBIN` names PostgreSQL 17 with pgvector and `pg_textsearch`, whose control files are trusted, because the test's master login, like Aurora's, is no superuser.
   `PGBIN16` names PostgreSQL 16, the server that the bootstrap must stop at.
 
+- `python` sets `LEGION_TEST_PYTHON` to the absolute runfile path of `bin/python3` in the CPython 3.11 toolchain that rules_python registers by default, a python-build-standalone build whose digest rules_python pins (`python/versions.bzl` of rules_python 1.7.0), and declares that toolchain's standard library and shared library beside it.
+  `bazel/tools/tools.MODULE.bazel` imports the toolchain's hub repository, `python_3_11`, which selects the build for the target platform; this repository adds no download of its own.
+  It does not change `PATH`: a test passes the path to the program that needs a Python, as `TestUvCacheSharesNoInodeWithAVenv` in `//packages/daemon/internal/runtime/sandbox:sandbox_test` runs `uv venv --no-python-downloads --python "$LEGION_TEST_PYTHON"`, so uv finds no interpreter of the machine that runs the test.
+
 - `source_tree` declares no file: the wrapper copies the target's declared files out of the runfiles' main tree, links dereferenced, into `$TEST_TMPDIR/checkout` and names it `LEGION_TEST_CHECKOUT`, which `testcheckout.Find` and `bazel/sh/checkout.sh` read in place of the live checkout, so a go command builds, lists or vets there what the target declares and nothing else.
 
 - `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.
@@ -249,9 +259,9 @@ Without the patch, a change in insertion order alone would select unrelated Go t
 
 ## Compiled types for the source walks
 
-`workflow_source_walk_test` and `intake_source_walk_test` read their dependencies' types from the export data that Bazel compiled (`go_export_data`, `bazel/go/export_data.bzl`), so the test neither builds nor type-checks those dependencies again.
-Bazel supplies the manifest and archives as runfiles.
-Each test uses those imports to type-check its package's checked-in source and the source with a planted fault.
+`workflow_source_walk_test` and `intake_source_walk_test` read their dependencies' types from the export data that Bazel compiled (`go_export_data`, `bazel/go/export_data.bzl`), so neither test builds or type-checks those dependencies again.
+Bazel supplies the manifest and archives as runfiles, and each target names its manifest in `GO_EXPORT_DATA`.
+Both tests read them through one package, `packages/daemon/internal/typedsource`, which type-checks the package's checked-in source against those imports.
 
 ## Go module proxy selection
 

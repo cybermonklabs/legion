@@ -343,6 +343,26 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 	requireWait("a second failed pass", 2*core.SearchItemsWorkerRetryForTest)
 }
 
+func TestASearchItemsWorkerThatKeepsFailingWaitsASecondDoubledUpToAMinute(t *testing.T) {
+	t.Parallel()
+	unreachable := storetest.Reopened(t, storetest.Open(t), func(*pgxpool.Config) {})
+	unreachable.Pool.Close()
+	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	worker := search.SearchItemsWorkerForTest(unreachable, nil, fake)
+	want := []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
+	}
+	var got []time.Duration
+	for range want {
+		next := worker.Pass(t.Context())
+		got = append(got, next.Sub(fake.Now()))
+		fake.Set(next)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a search items worker that keeps failing waits %v, want %v", got, want)
+	}
+}
+
 // A batch whose process stops in the middle of it costs the queue no more than another process's
 // next pass, which no notification has to wake. One process's batch stands inside its write
 // (holdASearchItemsBatch) while the other process's worker, which has no wake, is refused, and ten
@@ -580,7 +600,7 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 				})
 			} else {
 				failCtx = store.WithBeforeCommit(ctx, func(_ context.Context, tx pgx.Tx) error {
-					pid = tx.Conn().PgConn().PID()
+					pid = store.BackendPID(tx)
 					return failure
 				})
 			}

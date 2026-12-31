@@ -243,7 +243,7 @@ func Open(t testing.TB) *store.Store {
 func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStoreUnder(databaseURL, templateLocking(end, bounded), func(ctx context.Context, database *store.Store) error {
-		if err := migrateTemplate(ctx, database); err != nil {
+		if err := migrateTemplate(ctx, database, openMigrated); err != nil {
 			return err
 		}
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {
@@ -326,14 +326,19 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 	})
 }
 
-// migrateTemplate runs this tree's migrations and then each of templateSteps, in order
-// (runTemplateSteps).
-func migrateTemplate(ctx context.Context, database *store.Store) error {
+// migrateTemplate runs this tree's migrations, then migrated where it is not nil, and then each of
+// templateSteps, in order (runTemplateSteps).
+func migrateTemplate(ctx context.Context, database *store.Store, migrated func(context.Context, *store.Store)) error {
 	if err := database.Migrate(ctx); err != nil {
 		return err
 	}
+	if migrated != nil {
+		migrated(ctx, database)
+	}
 	return runTemplateSteps(ctx, database)
 }
+
+var openMigrated func(ctx context.Context, database *store.Store)
 
 // runTemplateSteps runs each of templateSteps on database, in order.
 func runTemplateSteps(ctx context.Context, database *store.Store) error {

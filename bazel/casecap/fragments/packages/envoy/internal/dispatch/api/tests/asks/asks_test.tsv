@@ -104,7 +104,6 @@
 ["TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues"]	300
 ["TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted"]	300
 ["TestAnAnswerRecordsTheAgentsAndRolesItsTextNames"]	300
-["TestAnAnswerThroughTheV2StateRouteRecordsTheAgentsItsTextNames"]	300
 ["TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk"]	300
 ["TestAnAnsweredAskWhoseBlockIdABlockOfAnotherTypeTookNamesNoDocument"]	300
 ["TestAnAnsweredAskWhoseBlockLeftItsDocumentNamesNoDocument"]	300
@@ -204,8 +203,6 @@
 ["TestEveryWriteRouteSetsASizeAsTheReleaseBeforeDoes"]	300
 ["TestEveryoneWhoWritesToAnAskFollowsIt"]	300
 ["TestIdempotentBlockAskEditRewritesNothing"]	300
-["TestInboxGroupsProgressNotedAskWithThoseWaitingOnAgents"]	300
-["TestInboxOrdersByPriorityBeforeWhoseTurn"]	300
 ["TestInboxSurfacesASnoozeWhoseMomentHasPassed"]	300
 ["TestIssueAskEventsExposeOpenedEventID"]	300
 ["TestIssueAskEventsHydrateAnchorDocument"]	300
@@ -219,6 +216,8 @@
 ["TestListOpenAsksRejectsInvalidSelectors"]	300
 ["TestListOpenAsksRequiresExactlyOneScope"]	300
 ["TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest"]	300
+["TestOpenAsksGroupAProgressNotedAskWithThoseWaitingOnAgents"]	300
+["TestOpenAsksOrderByPriorityBeforeWhoseTurn"]	300
 ["TestOptionlessAskBlockCarriesEmptyOptionsNotNull"]	300
 ["TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked"]	300
 ["TestPlanReviewRefusesAVersionThePlanDoesNotHave"]	300

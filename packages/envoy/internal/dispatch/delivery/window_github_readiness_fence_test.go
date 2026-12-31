@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/webhooktest"
@@ -631,6 +632,19 @@ func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e c
 	return sink.sequence, nil
 }
 
+func (sink *readinessWebhookSink) PublishStoredOnceWithin(ctx context.Context, e contracts.Envelope, stream string) (uint64, error) {
+	return sink.PublishStoredEachWithin(ctx, e, stream, "", nil)
+}
+
+func (sink *readinessWebhookSink) PublishCICopyWithin(ctx context.Context, e contracts.Envelope, key string, _ int64, published func(string, bool, bool, int)) (uint64, error) {
+	return sink.PublishStoredEachWithin(ctx, e, cievidence.CopiesStream, key, published)
+}
+
+// CIStreamInfoWithin answers epoch 1, the copy stream identity WithCICopies gives the handler below.
+func (readinessWebhookSink) CIStreamInfoWithin(context.Context, string) (envoybustest.NotificationStreamState, error) {
+	return envoybustest.NotificationStreamState{Epoch: 1}, nil
+}
+
 func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
 func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
 	return cirecord.DecisionNew, nil
@@ -729,8 +743,8 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
 			}
-			if sink.sequence != 2 {
-				t.Fatalf("stored %d envelopes, want the raw check run and its receipt", sink.sequence)
+			if sink.sequence != 3 {
+				t.Fatalf("stored %d envelopes, want the raw check run between its two receipts", sink.sequence)
 			}
 			if got := readGitHubReadinessTest(t, r)[tc.field]; (got == nil) != tc.mask {
 				t.Fatalf("before any settlement and with the census held, %s = %v, want masked=%t", tc.field, got, tc.mask)

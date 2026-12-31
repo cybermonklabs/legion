@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -14,7 +15,7 @@ const headStatuses = `select asked.place, status.* from ` + eachAsked + ` cross 
 		` + statusesOfHead + `) status
 	order by asked.place, status.context`
 
-const laneGapRules = `select (select max(gap_to) from ci_event_gaps),
+const laneGapRules = `select (select ci_lane_gap_to()),
 		exists (select 1 from (
 			select state from pull_request_heads
 			where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) head
@@ -66,11 +67,29 @@ func (r *headRecord) addStatuses(statuses []statusRow, rule laneGapRule) {
 		} else if status.State != nil {
 			r.Statuses = append(r.Statuses, status.status(status.Context))
 		}
-		if (rule.open || rule.mergeGroup) && rule.gapTo != nil && status.LastMessageAt.Before(*rule.gapTo) {
+		if (rule.open || rule.mergeGroup) && rule.gapTo != nil && status.knownAt().Before(*rule.gapTo) {
 			r.Missing = append(r.Missing, Gap{Name: status.Context, Reason: GapStatusBeforeLaneGap, FromStatus: true})
 		}
 		if r.ruled && !madeAfter(status.CreatedAt, r.cutoff) {
 			r.laneHolds = append(r.laneHolds, Gap{Name: status.Context, Reason: GapBeforeActivation, FromStatus: true})
 		}
 	}
+}
+
+// knownAt is the latest instant at which the record knows that the held status was GitHub's: the
+// start of a read that confirmed it, on Dispatch's clock, or its GitHub creation time less
+// mergewindow.GitHubClockSkew. known_at holds the read's start only where it is after the creation
+// time; otherwise it holds the creation time itself (statuses.go, incomingStatus.onto). The lane
+// gap's end is on Dispatch's clock, and GitHub's clock can run ahead of it, so a status GitHub
+// created just before the gap's end could otherwise read as made after it while a newer status was
+// lost in the gap. ci_status_known_at computes the same in SQL for the window validator.
+func (r *statusRow) knownAt() time.Time {
+	proved := r.KnownAt != nil && sameInstant(r.KnownStatusCreatedAt, r.CreatedAt) && sameStatusID(r.KnownStatusID, r.StatusID)
+	switch {
+	case proved && (r.CreatedAt == nil || r.KnownAt.After(*r.CreatedAt)):
+		return *r.KnownAt
+	case r.CreatedAt != nil:
+		return r.CreatedAt.Add(-mergewindow.GitHubClockSkew)
+	}
+	return time.Time{}
 }

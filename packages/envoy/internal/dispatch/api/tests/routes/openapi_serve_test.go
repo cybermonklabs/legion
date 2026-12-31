@@ -547,8 +547,15 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 	}
 }
 
+// TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving: once a token stops resolving
+// (revoked, expired, or its lookup fails), every public read that a private cache revalidates with
+// it answers without the caller it named before. One server answers the three transitions, so it
+// renders the /api/v2 OpenAPI document once and not once for each. Each transition signs in with a
+// token of its own and keeps a private cache of its own, and the lookup failure, which breaks the
+// lookup of every token, comes last.
 func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testing.T) {
 	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IdentityCacheOff: true})
 	for _, transition := range []struct {
 		name   string
 		change string
@@ -559,7 +566,6 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 		{"lookup failure", `alter table agent_tokens rename column token_hash to unavailable_token_hash`, http.StatusInternalServerError},
 	} {
 		t.Run(transition.name, func(t *testing.T) {
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IdentityCacheOff: true})
 			token := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
 			hash := sha256.Sum256([]byte(token))
 			type cachedPublicRead struct {

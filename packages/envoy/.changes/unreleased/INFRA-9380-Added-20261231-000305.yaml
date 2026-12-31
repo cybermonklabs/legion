@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The `consumer-age` grant reads the info of each wake reader of each project in `BROKER_NATS_LEGION_PROJECTS` (`legion-go-<project>-wake`, `legion-go-<project>-private-wake` and `legion-go-<project>-wake-project`) and of theorem-session's watch reader `theorem-session-watch-wake`, beside ClickHouse's two durables. It keeps its stored-message reads of `ENVOY_NOTIFICATIONS`. It gets no create, pull, acknowledgement or delete of a wake reader. So the consumer-age job can read the age of each reader's oldest unacknowledged wake. The grant reads the fixed names only. A daemon with `consumer_names: fresh` opens its `-wake` reader under a new name (`<name>~<random>`), which the grant does not read, so the job reads that reader as unreadable. The `-private-wake` and `-wake-project` readers keep their fixed names. The default is `fixed`, and the daemon config that the infrastructure repository writes has no `consumer_names` key. Deploy this broker before you add wake readers to the job's list.
+time: 2026-12-31T00:03:05Z
+custom:
+  Issue: INFRA-9380

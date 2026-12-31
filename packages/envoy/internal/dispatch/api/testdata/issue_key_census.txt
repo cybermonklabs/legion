@@ -842,7 +842,6 @@ going.goingRunInput mode none
 going.goingRunInput words none
 documents.holdPersistenceInput duration none
 documents.holdPersistenceInput release none
-documents.holdPersistenceInput until_flush none
 inbox.inboxDismissRequest artifact none
 inbox.inboxDismissRequest dismiss_through none
 inbox.inboxDismissRequest issue issue
@@ -2290,6 +2289,7 @@ routes.DeclineAskStateInput actor.owner none
 routes.DeclineAskStateInput actor.project none
 routes.DeclineAskStateInput actor.proven none
 routes.DeclineAskStateInput actor.service none
+routes.DeclineAskStateInput expected_edited_at none
 routes.DeclineAskStateInput reason none
 routes.DeclineAskStateInput state none
 routes.EditAskInput actor.act.agent none

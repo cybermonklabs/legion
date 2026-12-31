@@ -39,7 +39,8 @@ func (w goingWorld) ask(t *testing.T, asker goingCaller, project string) string 
 func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 	t.Parallel()
 	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{frames: answerOfTheVault()}})
-	handler, callers := w.rig.Handler, append(w.ofTheMember(), w.outsider)
+	stranger := w.mintToken(t, w.outsider, "the outsider's token that lists the private project, which they never were in", apitest.PrivateTestProject)
+	handler, callers := w.rig.Handler, append(w.ofTheMember(), w.outsider, stranger)
 	agent, tokens := w.agents[0], w.tokens()
 	const hidden, public = apitest.PrivateTestProject, apitest.BrokerTestProject
 	only := func(callers ...goingCaller) []goingCaller { return callers }
@@ -55,15 +56,19 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 		{name: "at the sign-in, of every project", asker: w.member, before: only(w.member), after: only(w.member), left: only(w.member)},
 		{name: "at the sign-in, of the private project", asker: w.member, project: hidden, before: only(w.member), after: only(w.member)},
 		{name: "at the sign-in, of the public project", asker: w.member, project: public, before: only(w.member), after: only(w.member), left: only(w.member)},
-		{name: "with a token, of every project", asker: w.hidden, before: tokens, after: only(w.hidden), left: only(w.hidden)},
+		{name: "with a token, of every project", asker: w.hidden, before: tokens, after: only(w.hidden)},
+		{name: "with a token that lists only the public project, of every project", asker: w.open, before: tokens, after: only(w.open), left: only(w.open)},
+		{name: "with a token whose person never was in the project that it lists, of every project", asker: stranger, before: only(stranger)},
+		{name: "with an agent that lists only the public project, of every project", asker: w.agents[1], before: only(w.agents[1]), after: only(w.agents[1]), left: only(w.agents[1])},
 		{name: "with a token, of the private project", asker: w.hidden, project: hidden, before: tokens, after: only(w.hidden)},
 		{name: "with a token, of the public project", asker: w.open, project: public, before: tokens, after: only(w.open), left: only(w.open)},
+		{name: "with the private project's token, of the public project", asker: w.hidden, project: public, before: tokens, after: only(w.hidden), left: only(w.hidden)},
 		{name: "with a token that doesn't see its project", asker: w.open, project: hidden, before: tokens},
-		{name: "with an agent, of every project", asker: agent, before: only(agent), after: only(agent), left: only(agent)},
+		{name: "with an agent, of every project", asker: agent, before: only(agent), after: only(agent)},
 		{name: "with an agent, of the private project", asker: agent, project: hidden, before: only(agent), after: only(agent)},
 		{name: "at the sign-in, stored without its asker", asker: w.member, unnamed: true, before: only(w.member), after: only(w.member), left: only(w.member)},
 		{name: "with a token, stored without its asker", asker: w.hidden, unnamed: true, before: tokens},
-		{name: "with an agent, stored without its asker", asker: agent, unnamed: true, before: only(agent), after: only(agent), left: only(agent)},
+		{name: "with an agent, stored without its asker", asker: agent, unnamed: true, before: only(agent), after: only(agent)},
 	}
 	for at := range questions {
 		asked := &questions[at]

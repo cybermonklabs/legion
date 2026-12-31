@@ -16,9 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -27,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -448,6 +452,17 @@ func (r *HubRig) WaitForEvent(t *testing.T, since int, what string, match func(c
 	horizontest.PollInProcess(t, what, r.Database, func() bool { return r.Count(since, match) > 0 })
 }
 
+// LoseNextAccessCheck closes the connection of the next read of what a reader sees, as it starts, and
+// closes lost then.
+func LoseNextAccessCheck(gate *storetest.StatementGate) (lost chan struct{}) {
+	lost = make(chan struct{})
+	gate.Arm(func(query pgx.TraceQueryStartData) bool { return query.SQL == access.VisibleProjectsSQL }, func(ctx context.Context, conn *pgx.Conn) {
+		_ = conn.Close(ctx)
+		close(lost)
+	})
+	return lost
+}
+
 func RecomputeBegin(cause string) func(core.DeliveryHubNoteForTest) bool {
 	return func(note core.DeliveryHubNoteForTest) bool {
 		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && (cause == "" || core.DeliveryHubNoteCauseForTest(&note) == cause)
@@ -605,7 +620,7 @@ func FreshViewBody(t *testing.T, handler http.Handler, database *store.Store, ki
 		return apitest.GetBody(t, handler, "/api/v1/projects/"+apitest.LegionBodyProject(t, body)+"/legion/board")
 	case core.LegionIssueViewForTest:
 		if query != "" {
-			t.Fatalf("one issue's Legion route reads its path alone, so query %q would be read by nothing", query)
+			t.Fatalf("one issue's Legion state is read by its key alone, so query %q would be read by nothing", query)
 		}
 		var shape struct {
 			Issue string `json:"issue"`
@@ -613,7 +628,7 @@ func FreshViewBody(t *testing.T, handler http.Handler, database *store.Store, ki
 		if err := json.Unmarshal(body, &shape); err != nil {
 			t.Fatalf("read the legion_issue body's issue: %v", err)
 		}
-		return apitest.GetBody(t, handler, "/api/v1/issues/"+shape.Issue+"/legion")
+		return apitest.LegionIssueBody(t, handler, shape.Issue)
 	case core.DeliveryLivePipelineForTest:
 		if values, err := url.ParseQuery(query); err != nil || len(values) != 1 || values.Get("at") == "" {
 			t.Fatalf("a pipeline body names no at, so query must be the view's at=, not %q", query)
@@ -660,7 +675,7 @@ func CreateHubIssue(t *testing.T, handler http.Handler, fields map[string]any) s
 	for name, value := range fields {
 		body[name] = value
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create issue %v: status = %d, body = %s", fields, response.Code, response.Body.String())
 	}

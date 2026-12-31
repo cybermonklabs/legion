@@ -28,6 +28,8 @@ func applyCoverageSettings(bootConfig) {}
 
 func documentTestHooks(bootConfig, *docs.Deps) {}
 
+func applyRoomSettings(bootConfig, *docs.Service) error { return nil }
+
 func appTestHooks(bootConfig, *routes.AppContextOptions) {}
 
 func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }

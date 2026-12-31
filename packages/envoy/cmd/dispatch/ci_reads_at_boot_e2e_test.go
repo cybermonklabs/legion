@@ -59,7 +59,6 @@ type bootReadsLoop struct {
 
 var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
-	{"the CI-results repair", logLine("dispatch: CI-results repair pass"), false},
 	{"the webhook redelivery sweep", logLine("webhook redelivery sweep"), false},
 	{"the GitHub rate reading", logLine("github_rate_reading"), false},
 	{"the merge-group cancel, which writes its start and no pass", logLine("dispatch: merge group cancel on"), false},
@@ -300,7 +299,9 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	}
 	raw := receipt.RawSequence
 	cutoff := raw + 1
+	purgeStarted := time.Now()
 	out := s.purge(cutoff)
+	purgeEnded := time.Now()
 	t.Logf("envoy-dispatch ci-purge --seq %d:\n%s", cutoff, out)
 	if want := fmt.Sprintf("ci-purge: purged stream messages before sequence %d", cutoff); !strings.Contains(out, want) || !strings.Contains(out, "ci-purge: committed the gap") {
 		t.Fatalf("ci-purge wrote %q, want the gap committed and %q", out, want)
@@ -345,6 +346,26 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 		t.Fatalf("read the copy stream once R2 resolved: %v", err)
 	}
 	s.repairCopyTail = copies.State.LastSeq
+	// The record marks a status known before the lane gap's end (status_before_lane_gap), by its
+	// GitHub time or a later time that a read proved. ci-purge ended the gap on Dispatch's clock,
+	// and this run's GitHub times start bootReadsBaseAhead later (s.base), so ci/gapped and
+	// ci/merge-group, made at s.base before the gap and at s.base+1m in it, would read as made after
+	// it. Check that ci-purge ended the gap at its own time, before s.base, and then end the gap
+	// after them, as a gap that held those copies ends, once the repair of R2 has used the row as
+	// ci-purge wrote it.
+	var gapTo, closedAt time.Time
+	if err := s.database.Pool.QueryRow(t.Context(), `select gap_to, closed_at from ci_event_gaps where stream_epoch = $1 and last_seq = $2`,
+		epoch, int64(raw)).Scan(&gapTo, &closedAt); err != nil {
+		t.Fatalf("read the end of the lane gap that ci-purge wrote: %v", err)
+	}
+	if !gapTo.Equal(closedAt) || gapTo.Before(purgeStarted.Add(-time.Second)) || gapTo.After(purgeEnded.Add(time.Second)) || !gapTo.Before(s.base) {
+		t.Fatalf("ci-purge ended the lane gap at %s and closed it at %s, want both at the purge's own time, between %s and %s, before the run's GitHub times at %s",
+			gapTo, closedAt, purgeStarted, purgeEnded, s.base)
+	}
+	if tag, err := s.database.Pool.Exec(t.Context(), `update ci_event_gaps set gap_to = $1 where stream_epoch = $2 and last_seq = $3`,
+		s.base.Add(2*time.Minute), epoch, int64(raw)); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("end the lane gap after the statuses it held (%v rows): %v", tag.RowsAffected(), err)
+	}
 }
 
 func (s *bootReadsServer) purge(seq uint64) string {
@@ -606,9 +627,6 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			switch {
 			case r.Kind == githubtest.GraphQLCheckSuites:
 				counts["the merge window's reads of Dispatch's own approval check"]++
-			case r.Kind == githubtest.WorkflowRuns && strings.Contains(r.Path, "/actions/workflows/"):
-				counts["the CI-results repair's listings of workflow runs"]++
-				t.Logf("the CI-results repair's listing: %s", bootReadsTarget(r))
 			case !bootReadsCIKind(r.Kind) && r.Kind != githubtest.WorkflowRuns:
 				continue
 			case s.github.ownCheckRead(r):
@@ -690,9 +708,12 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		if stored := rows[fmt.Sprintf("check_run %d", bootReadsRunR2)]; stored.delivery != answer.id {
 			t.Errorf("R2 carries %q, want the exact repair answer's ID %q", stored.delivery, answer.id)
 		}
+		// The listener stores a receipt before its copy, naming a lower bound of the copy's sequence,
+		// and a second one naming the sequence the stream acknowledged. The row keeps the lower bound
+		// in raw_seq and the acknowledged sequence, the one s.lostRun names, in copy_seq.
 		var answered int64
 		if err := s.database.Pool.QueryRow(t.Context(), `select answered_through from ci_receipt_debts
-			where stream_epoch = $1 and raw_seq = $2 and delivery_guid = $3`,
+			where stream_epoch = $1 and copy_seq = $2 and delivery_guid = $3`,
 			s.lostRunEpoch, int64(s.lostRun.RawSequence), s.lostRun.DeliveryGUID).Scan(&answered); err != nil {
 			t.Fatalf("read the retained R2 receipt after applying the answer: %v", err)
 		}

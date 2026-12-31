@@ -32,8 +32,10 @@ const bootReadsBackfillLimit = 15000
 
 const bootReadsBackfillOtherApp = 9101
 
+// bootReadsBackfillTimes are the step's GitHub times. held, B3's and B6's statuses before the first
+// lane gap, is after the activation rule's cutoff and before that gap ends; window is after that end.
 type bootReadsBackfillTimes struct {
-	before, preActivation, activation, window, early time.Time
+	before, preActivation, activation, held, window, early time.Time
 }
 
 type bootReadsBackfillHead struct {
@@ -104,15 +106,15 @@ func bootReadsBackfillHeads(at bootReadsBackfillTimes) []bootReadsBackfillHead {
 	b2, b3, b4 := &heads[1], &heads[2], &heads[3]
 	b2.record = whole(b2.runs[:1], b2.suites[0], b2.workflowRuns[0])
 	b2.statusPages = [][]map[string]any{{listed(82501, "ci/b2", "success", at.window)}}
-	b3.record = whole(b3.runs, b3.suites[0], b3.workflowRuns[0], bootReadsStatusBody(b3.sha, "ci/b3", "success", 83501, at.window, trusted))
-	b3.statusPages = [][]map[string]any{{listed(83501, "ci/b3", "success", at.window)}}
+	b3.record = whole(b3.runs, b3.suites[0], b3.workflowRuns[0], bootReadsStatusBody(b3.sha, "ci/b3", "success", 83501, at.held, trusted))
+	b3.statusPages = [][]map[string]any{{listed(83501, "ci/b3", "success", at.held)}}
 	b4.record = whole(b4.runs, b4.suites[0], b4.workflowRuns[0])
 
 	b6 := &heads[5]
 	run, suite, workflowRun := bootReadsMergeGroup(b6.sha, 86, at.window)
 	b6.number, b6.runs, b6.suites, b6.workflowRuns = 0, []map[string]any{run}, []map[string]any{suite}, []map[string]any{workflowRun}
-	b6.record = whole(b6.runs, suite, workflowRun, bootReadsStatusBody(b6.sha, "ci/b6", "success", 86501, at.window, trusted))
-	b6.statusPages = [][]map[string]any{{listed(86502, "ci/b6", "failure", at.window.Add(20*time.Second)), listed(86501, "ci/b6", "success", at.window)}}
+	b6.record = whole(b6.runs, suite, workflowRun, bootReadsStatusBody(b6.sha, "ci/b6", "success", 86501, at.held, trusted))
+	b6.statusPages = [][]map[string]any{{listed(86502, "ci/b6", "failure", at.held.Add(5*time.Second)), listed(86501, "ci/b6", "success", at.held)}}
 
 	heads[6].statusPages = [][]map[string]any{{listed(87502, "ci/b7", "failure", at.window.Add(20*time.Second)), listed(87501, "ci/b7", "success", at.window)}}
 
@@ -327,6 +329,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	if !at.activation.After(at.preActivation.Add(time.Second)) {
 		t.Fatalf("the activation is stored at %s, not after B10's and B13's facts of %s", at.activation, at.preActivation)
 	}
+	at.held = at.activation.Add(5*time.Minute + 10*time.Second).Truncate(time.Second)
 	at.window = at.activation.Add(5*time.Minute + 31*time.Second).Truncate(time.Second).Add(time.Second)
 	at.early = at.activation.Add(4*time.Minute + 30*time.Second).Truncate(time.Second)
 	heads := bootReadsBackfillHeads(at)
@@ -343,14 +346,20 @@ func bootReadsBackfillStep(t *testing.T) {
 		}
 		return info.State.LastSeq
 	}
-	gap := func(label string) {
+	// gap records a lane gap that ended at end, once end is past. The record marks a status known
+	// before the end of a lane gap (status_before_lane_gap) by its GitHub time or a later time that
+	// a read proved.
+	gap := func(label string, end time.Time) {
+		testwait.Until(t, "the end of the "+label+" lane gap to be in the past", func() (time.Time, bool) {
+			now := time.Now()
+			return now, !now.Before(end)
+		})
 		info, err := js.StreamInfo(cievidence.CopiesStream)
 		if err != nil {
 			t.Fatalf("read %s: %v", cievidence.CopiesStream, err)
 		}
-		gapTo := time.Now()
 		if _, err := database.Pool.Exec(testwait.Context(t), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
-			values ($1, $2, $2, $3, $4, $4)`, info.Created.UnixMicro(), int64(info.State.LastSeq), gapTo.Add(-time.Minute), gapTo); err != nil {
+			values ($1, $2, $2, $3, $4, $4)`, info.Created.UnixMicro(), int64(info.State.LastSeq), end.Add(-time.Minute), end); err != nil {
 			t.Fatalf("record the %s lane gap: %v", label, err)
 		}
 	}
@@ -484,7 +493,7 @@ func bootReadsBackfillStep(t *testing.T) {
 		head.record(lane)
 	}
 	lane.awaitApplied(lane.last)
-	gap("first")
+	gap("first", at.held.Add(10*time.Second))
 	lane.awaitApplied(lane.status(bootReadsStatusBody(b(6).sha, "ci/b6-early", "success", 86511, at.before, bootReadsTrustedSender())))
 	logGaps("before either run", heads...)
 	switch {
@@ -535,7 +544,7 @@ func bootReadsBackfillStep(t *testing.T) {
 			t.Errorf("B2 holds ci/b2 as %+v, want the listed success 82501 made at %s", status, at.window)
 		}
 		status := statusOf(b(3), "ci/b3")
-		if incompleteBy(b(3), "ci/b3", cievents.GapStatusBeforeLaneGap) || status.ID != 83501 || status.State != "success" || !status.CreatedAt.Equal(at.window) {
+		if incompleteBy(b(3), "ci/b3", cievents.GapStatusBeforeLaneGap) || status.ID != 83501 || status.State != "success" || !status.CreatedAt.Equal(at.held) {
 			t.Errorf("B3 holds ci/b3 as %+v with gaps %+v, want the success 83501 and no incomplete read", status, record(b(3)).Missing)
 		}
 	})
@@ -556,7 +565,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	if !record(b7).Whole() {
 		t.Fatalf("B7 before the second gap has gaps %+v, want whole", record(b7).Missing)
 	}
-	gap("second")
+	gap("second", time.Now())
 	if !incompleteBy(b7, "ci/b7", cievents.GapStatusBeforeLaneGap) || !incompleteBy(b(3), "ci/b3", cievents.GapStatusBeforeLaneGap) {
 		t.Fatalf("after the second gap B7's gaps are %+v and B3's %+v, want ci/b7 and ci/b3 incomplete reads", record(b7).Missing, record(b(3)).Missing)
 	}

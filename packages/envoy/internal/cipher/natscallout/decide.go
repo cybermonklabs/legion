@@ -72,6 +72,10 @@ type Deps struct {
 	// calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
+	// legionProjects is the hub's Legion projects (BROKER_NATS_LEGION_PROJECTS, Settings.Protected),
+	// whose daemons' wake readers the consumer-age job reads (natsgrant.ConsumerAge). start and
+	// answerSizes set it from the settings (hubDeps).
+	legionProjects []string
 }
 
 func (d Deps) now() time.Time {
@@ -205,7 +209,8 @@ func credentialKind(req Request) string {
 	return credentialNone
 }
 
-func serviceGrant(entry config.NATSService) natsgrant.Permissions {
+// serviceGrant is entry's grant; legionProjects is the hub's Legion projects (Deps.legionProjects).
+func serviceGrant(entry config.NATSService, legionProjects []string) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
 		return dispatchGrant(entry.MachineID)
@@ -243,7 +248,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	case config.NATSTopology:
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
-		return natsgrant.ConsumerAge()
+		grant, _ := natsgrant.ConsumerAge(legionProjects)
+		return grant
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
 	case config.NATSCatchupStore:
@@ -807,7 +813,7 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 	if phase, err := deps.Hold.phase(ctx); err == nil && phase == natsgrant.OperatorPhaseHeld {
 		return Decision{}, refuse(labelConnectionCutHeld, connectionCutHeldReason)
 	}
-	decision := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
+	decision := serviceDecision(entry, entry.User(), serviceGrant(entry, deps.legionProjects), natslayout.Layout{})
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return decision, nil
 }
@@ -822,7 +828,7 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 
 func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {
 	if entry.Kind != config.NATSDaemon || entry.AllProjects || deps.DaemonProjects == nil {
-		return scopeGrant(entry, serviceGrant(entry))
+		return scopeGrant(entry, serviceGrant(entry, deps.legionProjects))
 	}
 	account := entry.Account.Address
 	projects, ok := deps.DaemonProjects(account, issuer)
