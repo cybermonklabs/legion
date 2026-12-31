@@ -76,7 +76,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where a turn ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
   A row that Claude Code answers while a turn ends waits for that prompt with the others (`ending`).
   No second prompt quotes it where that turn fails too: its row stands in the conversation, so whatever request comes next reads it.
-  A prompt that starts no turn is sent again, four times for one message over all turns (`WAKES_MAX`), and one that comes after its messages were read goes in without their words (`isNeeded`).
+  A prompt that starts no turn is sent again, but at most four prompts in all quote one message (`WAKES_MAX`), and one that comes after its messages were read goes in without their words (`isNeeded`).
   A message whose row Claude Code still refuses then goes back to Envoy, which sends it again (`rows-given-back`), so an idle session keeps no message that nothing shows.
   A card that Envoy no longer keeps does not go back: the mod writes it for the next prompt (`isOpen`).
   A message that came during a turn, before the model's answer, counts only at a step after that answer (`awaitsAnswer` in `hooks/mod-writer.ts`), since an Escape before it can take the row out.

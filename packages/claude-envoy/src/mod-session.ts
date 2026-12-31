@@ -162,6 +162,7 @@ type RowEnd = "taken" | "let go" | "given back"
 
 interface OpenMessage {
   readonly messageId?: string
+  token?: string
   row?: string
   readonly end: PromiseWithResolvers<MessageEnd>
 }
@@ -422,11 +423,12 @@ export function modSession(options: ModSessionOptions): ModSession {
       )
     }
     if (event.kind === "rows-given-back") {
-      for (const message of [...open]) {
-        const { messageId } = message
-        if (messageId !== undefined && event.messageIds.includes(messageId)) {
-          endRow(message, "given back")
-        }
+      const { messageIds, tokens } = event
+      const isOwn = ({ token }: OpenMessage): boolean =>
+        token === undefined || tokens === undefined || tokens.includes(token)
+      for (const messageId of messageIds) {
+        const sent = [...open].filter((message) => message.messageId === messageId)
+        if (sent.some(isOwn)) for (const message of sent) endRow(message, "given back")
       }
     }
     if (event.kind === "turn-complete") {
@@ -610,6 +612,7 @@ export function modSession(options: ModSessionOptions): ModSession {
           saveAttempt: input.saveAttempt,
           save: attribute,
         })
+      if (token !== undefined) message.token = token
       let answer: ModCallResults["session.message"]
       try {
         answer = await written(

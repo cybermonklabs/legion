@@ -56,12 +56,12 @@ import {
   type ModRowAttribution,
   type ModRowAttributionAnswer,
   type ModSessionEndReason,
+  modSocketPath,
   type ModStepPart,
   type ModStopReason,
   type ModTurnReason,
   modVersionAtLeast,
   RECOVERY_MARKER_PREFIX,
-  resolveModSocketPath,
 } from "./mod-protocol"
 import { createMessageWriter, type RowClaim, type RowStamp, type WriterHost } from "./mod-writer"
 
@@ -145,7 +145,7 @@ function postedEvent(event: ModEvent): string {
 
 interface ModHost extends WriterHost {
   readonly fetch: (url: string, init: HttpInit) => Promise<HttpResponse>
-  readonly sleep: (ms: number) => Promise<void>
+  readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>
   readonly sessionId: () => Promise<string>
   readonly version: () => Promise<SessionVersion>
   readonly model: () => Promise<string>
@@ -310,9 +310,13 @@ function isOwnPrompt(door: string, origin: ModAppendOrigin): boolean {
 function createLink(): SessionLink {
   const instance = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   let host: ModHost | undefined
+  let environment: Readonly<Record<string, string | undefined>> = {}
+  let ownSocket: string | undefined
+  const sockets = new Set<string>()
   let socketPath: string | undefined
   let connected = false
   let isAway = false
+  const sessionOver = new AbortController()
   let finished = false
   let started = false
   let isInteractive = false
@@ -330,16 +334,35 @@ function createLink(): SessionLink {
   let startsForeignTurn = false
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
-  let wakeEvents: (() => void) | undefined
+  let oldestSessionId = ""
+  let nextEvent = Promise.withResolvers<void>()
   let connecting: Promise<boolean> | undefined
 
-  const sleep = async (ms: number): Promise<boolean> => {
+  const enterSession = (sessionId: string): void => {
+    currentSessionId = sessionId
+    ownSocket = modSocketPath(sessionId, environment)
+    if (ownSocket !== undefined) sockets.add(ownSocket)
+  }
+
+  const announce = (): void => {
+    nextEvent.resolve()
+    nextEvent = Promise.withResolvers<void>()
+  }
+
+  const leaveQueue = (count: number): void => {
+    for (const event of queued.splice(0, count)) {
+      if (event.kind === "session-id") oldestSessionId = event.sessionId
+    }
+  }
+
+  const sleep = async (ms: number, signal?: AbortSignal): Promise<boolean> => {
     let left = ms
     let at = Date.now()
     while (host !== undefined) {
       try {
-        await host.sleep(left)
+        await host.sleep(left, signal)
       } catch {}
+      if (signal?.aborted === true) return false
       const now = Date.now()
       const passed = Math.max(0, now - at)
       left -= passed
@@ -350,25 +373,27 @@ function createLink(): SessionLink {
     return false
   }
 
-  const fetch = async (route: string, body: string | undefined): Promise<string | undefined> => {
-    if (host === undefined || socketPath === undefined) return undefined
+  const fetch = async (
+    route: string,
+    body: string | undefined,
+    path = socketPath,
+  ): Promise<string | undefined> => {
+    if (host === undefined || path === undefined) return undefined
     try {
       const response = await host.fetch(
         `${MOD_URL_BASE}${route}`,
         body === undefined
-          ? { socketPath }
+          ? { socketPath: path }
           : {
               method: "POST",
               headers: { "content-type": "application/json", [MOD_INSTANCE_HEADER]: instance },
               body,
-              socketPath,
+              socketPath: path,
             },
       )
       if (response.status === MOD_STATUS_TAKEN) {
-        finished = true
+        sockets.delete(path)
         connected = false
-        queued.length = 0
-        wakeEvents?.()
         return undefined
       }
       return response.ok ? response.text : undefined
@@ -377,39 +402,71 @@ function createLink(): SessionLink {
     }
   }
 
-  const probe = async (): Promise<boolean> => {
-    const text = await fetch(MOD_ROUTE_HEALTH, undefined)
-    if (text === undefined) return false
+  const probe = async (path?: string): Promise<{ readonly sessionId: unknown } | undefined> => {
+    const text = await fetch(MOD_ROUTE_HEALTH, undefined, path)
+    if (text === undefined) return undefined
     let body: unknown
     try {
       body = JSON.parse(text)
     } catch {
-      return false
+      return undefined
     }
-    if (typeof body !== "object" || body === null || !("link" in body)) return false
-    return body.link === MOD_HEALTH_MARKER
+    if (typeof body !== "object" || body === null || !("link" in body)) return undefined
+    if (body.link !== MOD_HEALTH_MARKER) return undefined
+    return { sessionId: "sessionId" in body ? body.sessionId : undefined }
+  }
+
+  const findServer = async (): Promise<string | undefined> => {
+    let found: string | undefined
+    for (const path of sockets) {
+      const server = await probe(path)
+      if (server === undefined) continue
+      if (server.sessionId === currentSessionId) return path
+      if (path === ownSocket) found = path
+    }
+    return found
+  }
+
+  const tellsSession = async (path: string): Promise<boolean> => {
+    const sessionId = oldestSessionId
+    const body = { events: [{ kind: "session-id", sessionId }] } satisfies ModEventsBody
+    if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body), path)) === undefined) return false
+    return sessionId === oldestSessionId || (await tellsSession(path))
   }
 
   const connect = (): Promise<boolean> => {
     if (connecting !== undefined) return connecting
+    const { signal } = sessionOver
+    const isSearching = (): boolean => !finished && !signal.aborted
+    const isLooking = (): boolean => isSearching() && sockets.size > 0
+    const take = async (path: string | undefined): Promise<boolean> => {
+      if (path === undefined || !(await tellsSession(path))) return false
+      socketPath = path
+      return true
+    }
     const attempt = async (): Promise<boolean> => {
       for (const delay of CONNECT_DELAYS_MS) {
-        if (finished) return false
-        if (await probe()) {
-          connected = !finished
-          return connected
-        }
-        if (!finished) await sleep(delay)
+        if (!isLooking()) break
+        connected = await take(await findServer())
+        if (connected) return true
+        if (isLooking()) await sleep(delay, signal)
       }
-      connected = !finished && (await probe())
-      if (connected || finished || !isInteractive) return connected
+      connected = isLooking() && (await take(await findServer()))
+      if (connected || !isSearching() || !isInteractive) return connected
       isAway = true
-      queued.length = 0
-      let isSeen = false
-      while (!connected && !finished && (await sleep(AWAY_PROBE_MS))) {
-        const isThere = await probe()
-        connected = isSeen && isThere
-        isSeen = isThere
+      let seen: string | undefined
+      let isCutOff = false
+      while (!connected && isSearching()) {
+        if (sockets.size === 0) {
+          await nextEvent.promise
+          continue
+        }
+        const hasWaited = await sleep(AWAY_PROBE_MS, signal)
+        if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
+        isCutOff = !hasWaited
+        const found = isSearching() ? await findServer() : undefined
+        connected = found === seen && (await take(found))
+        seen = found
       }
       isAway = false
       return connected
@@ -419,7 +476,7 @@ function createLink(): SessionLink {
       if (!ready) {
         finished = true
         queued.length = 0
-        wakeEvents?.()
+        announce()
       }
       return ready
     })
@@ -431,10 +488,7 @@ function createLink(): SessionLink {
       if (!connected && !(await connect())) return
       if (finished) return
       if (queued.length === 0) {
-        const waiting = Promise.withResolvers<void>()
-        wakeEvents = waiting.resolve
-        await waiting.promise
-        wakeEvents = undefined
+        await nextEvent.promise
         continue
       }
       const texts: string[] = []
@@ -445,7 +499,7 @@ function createLink(): SessionLink {
         if (texts.length > 0 && chars > MOD_POST_CHARS_MAX) break
         texts.push(text)
       }
-      queued.splice(0, texts.length)
+      leaveQueue(texts.length)
       if ((await fetch(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)) === undefined) {
         connected = false
       }
@@ -454,7 +508,9 @@ function createLink(): SessionLink {
 
   const attribute = async (row: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
     while (!finished && !isAway) {
-      const text = await fetch(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row))
+      const text = connected
+        ? await fetch(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row))
+        : undefined
       if (text !== undefined) return readAttributionAnswer(text)
       await sleep(POLL_FLOOR_MS)
     }
@@ -462,10 +518,18 @@ function createLink(): SessionLink {
   }
 
   const send = (event: ModEvent): void => {
-    if (finished || isAway) return
+    if (finished) return
+    const last = queued.at(-1)
+    const isNewerSnapshot =
+      !connected &&
+      event.kind === "step" &&
+      last?.kind === "step" &&
+      last.turnId === event.turnId &&
+      last.index === event.index
+    if (isNewerSnapshot) queued.pop()
     queued.push(event)
-    if (queued.length > EVENT_QUEUE_MAX) queued.splice(0, queued.length - EVENT_QUEUE_MAX)
-    wakeEvents?.()
+    if (queued.length > EVENT_QUEUE_MAX) leaveQueue(queued.length - EVENT_QUEUE_MAX)
+    announce()
   }
 
   const writer = createMessageWriter({
@@ -778,6 +842,7 @@ function createLink(): SessionLink {
       result = { id: request.id, ok: false, error: errorText(error) }
     }
     const body = { results: [result] } satisfies ModResultsBody
+    if (!connected && !(await connect())) return
     await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
   }
 
@@ -809,12 +874,13 @@ function createLink(): SessionLink {
     const ended = lastEnded
     if (ended === undefined) return
     const until = Date.now() + SESSION_ID_FOLLOW_MS
+    const isFollowed = (): boolean => ended === lastEnded && !sessionOver.signal.aborted
     try {
-      while (host !== undefined && ended === lastEnded && Date.now() < until) {
+      while (host !== undefined && isFollowed() && Date.now() < until) {
         await sleep(SESSION_ID_WAIT_MS)
         const id = await host.sessionId()
         if (id === ended.sessionId || ended !== lastEnded) continue
-        currentSessionId = id
+        enterSession(id)
         send({ kind: "session-id", sessionId: id })
         return
       }
@@ -837,18 +903,18 @@ function createLink(): SessionLink {
       }
       claudeVersion = version.version
       const sessionId = await engine.sessionId()
-      currentSessionId = sessionId
-      const configDir = await engine.configDirectory()
-      const resolved = resolveModSocketPath(sessionId, {
+      oldestSessionId = sessionId
+      environment = {
         XDG_RUNTIME_DIR: await engine.runtimeDirectory(),
-        CLAUDE_CONFIG_DIR: configDir,
+        CLAUDE_CONFIG_DIR: await engine.configDirectory(),
         HOME: await engine.homeDirectory(),
-      })
-      if (resolved.path === undefined) {
+      }
+      enterSession(sessionId)
+      if (ownSocket === undefined) {
         finished = true
         return
       }
-      socketPath = resolved.path
+      socketPath = ownSocket
       send({ kind: "hello", sessionId, claudeVersion: version.version, interactive })
       void sendModel(engine).catch(() => undefined)
       void flush().catch(() => undefined)
@@ -1047,6 +1113,7 @@ function createLink(): SessionLink {
     followSessionId,
     sessionEnded(reason) {
       send({ kind: "session-end", reason })
+      if (reason !== "clear" && reason !== "resume") sessionOver.abort()
       writer.sessionEnded()
       if (currentSessionId !== undefined) endedSessions.add(currentSessionId)
       lastEnded?.followed.resolve()
@@ -1115,7 +1182,7 @@ export function register(on: On): void {
     await link.begin(
       {
         fetch: (url, init) => $.http.fetch(url, init),
-        sleep: (ms) => $.clock.sleep(ms),
+        sleep: (ms, signal) => $.clock.sleep(ms, signal && { signal }),
         sessionId: () => $.session.id(),
         version: () => $.session.version(),
         model: () => $.session.model(),

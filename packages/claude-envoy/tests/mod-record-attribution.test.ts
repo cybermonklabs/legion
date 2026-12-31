@@ -363,6 +363,21 @@ test.each(["card", "person's message"] as const)(
   },
 )
 
+test.each([
+  ["this server", "refused"],
+  ["the server before it", "taken"],
+] as const)("a person's message that the mod gave back to %s is %s here", async (to, outcome) => {
+  const { end, session, token } = await handedOver("person's message")
+  session.observe({
+    kind: "rows-given-back",
+    uuids: [],
+    messageIds: ["message-1"],
+    tokens: [to === "this server" ? token : "another"],
+  })
+  session.observe({ kind: "rows-read", uuids: ["held-1"] })
+  expect(await end?.catch(() => "refused" as const)).toBe(outcome)
+})
+
 const promptOf = (token: string) =>
   ({ token, uuid: "row-1", door: "prompt", submitted: true, phase: "before-next" }) as const
 

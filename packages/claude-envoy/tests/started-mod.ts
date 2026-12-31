@@ -1,5 +1,6 @@
 import { onTestFinished, spyOn } from "bun:test"
 import { rm } from "node:fs/promises"
+import { join } from "node:path"
 import type {
   EngineInterface,
   HookStream,
@@ -23,6 +24,7 @@ import {
   type ModEvent,
 } from "../hooks/mod-protocol"
 import { type ModLink, type ModLinkOptions, startModLink } from "../src/mod-link"
+import { writeSessionHandoff } from "../src/session-identity"
 import { modSocketScratch } from "./mod-socket-scratch"
 
 export const STARTED_SESSION = "mod-switch"
@@ -106,11 +108,17 @@ export function heldClock() {
     time.mockRestore()
   })
   const clock: EngineInterface["clock"] = {
-    sleep(ms) {
+    sleep(ms, { signal } = {}) {
       const { promise, resolve, reject } = Promise.withResolvers<void>()
       const due = now + ms
-      if (ms >= HELD_WAIT_MS) waits = [...waits, { due, wake: resolve, stop: reject }]
-      else {
+      if (ms >= HELD_WAIT_MS) {
+        const wait = { due, wake: resolve, stop: reject }
+        waits = [...waits, wait]
+        signal?.addEventListener("abort", () => {
+          waits = waits.filter((each) => each !== wait)
+          reject(new Error("the wait was aborted"))
+        })
+      } else {
         setImmediate(() => {
           now = Math.max(now, due)
           resolve()
@@ -121,6 +129,7 @@ export function heldClock() {
   }
   return {
     clock,
+    waiting: (): number => waits.length,
     passes(ms: number): void {
       now += ms
       const over = waits.filter(({ due }) => due <= now)
@@ -180,10 +189,13 @@ export async function startMod({
     await rm(directory, { recursive: true, force: true })
   })
   const events: ModEvent[] = []
-  const startServer = async (): Promise<ModLink> => {
+  const handoffFile = join(directory, "session-id")
+  await writeSessionHandoff(handoffFile, STARTED_SESSION)
+  const startServer = async (serves = sessionId(), file = handoffFile): Promise<ModLink> => {
     const started = await startModLink({
-      sessionId: STARTED_SESSION,
+      sessionId: serves,
       env: { XDG_RUNTIME_DIR: directory },
+      handoffFile: file,
       ...(attribute === undefined ? {} : { attribute }),
     })
     servers.push(started)
@@ -275,6 +287,7 @@ export async function startMod({
     engine,
     enters,
     events,
+    handoffFile,
     hooks,
     request,
     run,

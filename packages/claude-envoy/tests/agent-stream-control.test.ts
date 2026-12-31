@@ -2604,6 +2604,23 @@ test("a watch arms the session, and the replay after it holds the conversation",
   live.runner.stop()
 })
 
+test("a live view that starts after the server heard of a /clear shows no line of the session before it", async () => {
+  const live = running()
+  live.mod.push(
+    { kind: "session-id", sessionId: "the-session-before" },
+    prompt("before", "Before the /clear."),
+    { kind: "session-id", sessionId: SESSION },
+    prompt("after", "After the /clear."),
+  )
+  await settle()
+  await live.control(SESSION, watchRequest)
+  await live.control(SESSION, replayRequest, "_INBOX.cleared")
+  const replay = live.answered("_INBOX.cleared")
+  const parts = conversationFrames(replay?.frames ?? []).map(({ message }) => message.parts)
+  expect(parts).toEqual([[{ text: "After the /clear.", type: "text" }]])
+  live.runner.stop()
+})
+
 test("an armed session publishes the model it runs and the commands it takes", async () => {
   const live = running()
   live.mod.push({ claudeVersion: "2.1.310", interactive: true, kind: "hello", sessionId: SESSION })

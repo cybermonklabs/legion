@@ -168,7 +168,10 @@ test("a notice that comes while the transcript is still being read is told once 
   try {
     await session.follow([`${refusedRoot}.>`])
     await waitFor(async () => told.length > 0, "the notice of the refused topic")
-    expect({ deferred, told }).toEqual({ deferred: 1, told: [expect.stringContaining(refusedRoot)] })
+    expect({ deferred, told }).toEqual({
+      deferred: 1,
+      told: [expect.stringContaining(refusedRoot)],
+    })
   } finally {
     await session.shutdown()
   }
