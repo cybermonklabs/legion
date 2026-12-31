@@ -628,6 +628,7 @@ exports_files(
         "//packages/daemon/internal/notify:__pkg__",
         "//packages/daemon/internal/notify/rolestandin:__pkg__",
         "//packages/envoy/listenerwire/native:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 

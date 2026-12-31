@@ -410,7 +410,9 @@ bun_test(
             "--timeout=60000",
             "--test-name-pattern=^controller-p0.%s:" % case.upper(),
         ] + _CONTROLLER_P0_TESTS,
-        data = data + _RIG_BINARIES.values(),
+        data = data + _RIG_BINARIES.values() + [
+            "//packages/contracts:fixtures/envoy-native/role-service.json",
+        ],
         deadline = 60,
         env = _RIG_ENV,
         git_index = "ids",
