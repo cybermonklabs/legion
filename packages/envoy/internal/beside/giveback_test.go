@@ -3,6 +3,7 @@ package beside
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -151,6 +152,8 @@ func TestAnEndWithoutAnAnswerOfEnvoyLosesNothing(t *testing.T) {
 				}
 				met <- struct{}{}
 				if hangs {
+					// The server sees that the caller is gone only when it has read all of the request.
+					_, _ = io.Copy(io.Discard, r.Body)
 					<-r.Context().Done()
 				}
 				w.WriteHeader(http.StatusServiceUnavailable)
