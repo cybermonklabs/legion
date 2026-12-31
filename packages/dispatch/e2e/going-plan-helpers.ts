@@ -26,7 +26,7 @@ export function box(page: Page): Locator {
 
 export function hintOf(page: Page): Locator {
   return bar(page)
-    .locator("p")
+    .locator("[data-bar-hint]")
     .filter({ hasText: /^Enter to / });
 }
 
