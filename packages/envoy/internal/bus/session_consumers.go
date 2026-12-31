@@ -957,6 +957,14 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 	return err
 }
 
+// ProbeAgainForControl is a control's fault, not for merge: it sends the consumer list once more on
+// the connection, past the client's refusal records, and waits until the server has read it.
+func (s *SessionConsumers) ProbeAgainForControl(ctx context.Context) {
+	conn := s.client.Connection()
+	_ = conn.Publish(sessionConsumerListSubject, []byte(`{"offset":2147483647}`))
+	_ = conn.FlushWithContext(ctx)
+}
+
 func (s *SessionConsumers) ConsumerCallAnswered() bool { return s.client.consumerAnswered.Load() }
 
 const sessionConsumerListSubject = "$JS.API.CONSUMER.LIST." + Stream

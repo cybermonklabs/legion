@@ -1421,7 +1421,14 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 	if holds, known := m.grantKnown(); known {
 		return holds, nil
 	}
+	m.grantMu.Lock()
+	later := m.noGrantLogged
+	m.grantMu.Unlock()
 	err := m.consumers.ProbeConsumerCalls(ctx)
+	if later && consumerGrantRefused(err) {
+		// CONTROL, not for merge: an ask after a refusal episode sends its probe a second time.
+		m.consumers.ProbeAgainForControl(ctx)
+	}
 	switch {
 	case err == nil:
 		m.granted()
