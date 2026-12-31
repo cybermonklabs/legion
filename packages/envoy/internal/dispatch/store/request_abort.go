@@ -20,75 +20,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// AbortedStatementBound is how long the server waits, once a client has ended its request or its
-// socket while a statement of it runs (accesslog.ClientEnded), for the database to take the server's
-// cancel and to end that statement before it closes the statement's connection;
-// cmd/dispatch/README.md states it as the abort bound. It is above the 2.8 s that a cancel took at
-// its slowest through the deployment's database proxy, so a cancel the database answers keeps its
-// connection.
+// AbortedStatementBound is how long the server waits for the database as it clears a connection for
+// its next use, and a connection whose clearing fails or outlasts it closes: the rollback of a
+// transaction whose request ended between two statements (Rollback), what a released connection gives
+// back (ClearArguments), and the close of a failed statement's name. cmd/dispatch/README.md states it
+// as the abort bound.
 //
-// The request's line reads closed by its client from the moment the cancel starts
-// (accesslog.MarkClientEnded), whether the statement then ends on the cancel, on its own bound or
-// with its result. The connection is kept where, within the bound, the server has taken the cancel
-// and the statement has ended, on that cancel, on another one or with its own result. A cancel that
-// the server took while the statement's end was on its way can end no later statement: the process
-// that takes a cancel signals the backend before it closes the cancel's connection, and a backend
-// that waits for its next command drops the signal before it reads that command (PostgreSQL's
-// ProcessCancelRequestPacket and ProcessInterrupts).
+// A statement whose client left while it ran gets no such wait. Its connection takes a deadline that
+// has passed (requestAbort.HandleCancel), as pgx's own DeadlineContextWatcherHandler sets it, and the
+// request's line reads closed by its client from that moment (accesslog.MarkClientEnded). pgx closes
+// the connection on that deadline (pgconn's asyncClose): it sends one cancel, and it reads the
+// connection until the server closes it, for up to 15 s, before CleanupDone. pgxpool holds the
+// connection's place in the pool until then, so a burst of dropped requests on a slow database runs
+// no more backends than the pool may open. No later statement runs on that connection, so pgx's
+// cancel can end none, however late it comes.
 //
-// The server has taken the cancel where CancelRequest answered nil and the cancel's own connection
-// was closed from the far end within the bound. That close is read as the cancel socket's EOF; on a
-// TLS connection, where crypto/tls stops its read at the server's close_notify and sends its own,
-// the socket is read to its end within the bound as pgx closes it, and a reset there counts too, as
-// what follows when that close_notify reaches a server socket that is closing. An EOF counts there
-// also with no close_notify of the server before it, and since this side cannot always tell the far
-// end's close_notify from another TLS record, a reset after such a record can count as a close too.
-// Nothing is promised after either. Any other reset before the server's close shows nothing. The
-// close shows the server's own only through a proxy that relays it, as the deployment's database
-// proxy does, holding a cancel's connection open up to the 2.8 s a cancel took at its slowest. A
-// proxy that closes its side before it forwards the cancel would read as delivered, and that cancel
-// could end the connection's next statement (https://github.com/authzed/spicedb/issues/2434).
-//
-// The Cloud SQL Auth Proxy closes this side in the same way where its own link to the server fails
-// after it has passed the cancel on and before the server has signaled the backend. The connection is
-// kept, and that cancel can end one later statement or batch on it, of any request or background
-// pass of this process, with a 57014 that rolls back its transaction; StatementCancels counts it as
-// foreign. Behind any other proxy nothing is promised.
-//
-// CancelRequest answers nil also when the bound cuts its read with the cancel still in a proxy, so
-// its answer alone shows nothing, and pgx's CancelRequestContextWatcherHandler hands a connection
-// back 100 ms after its cancel whether the cancel landed or not.
-//
-// A connection not kept takes no later statement, and an error on it, for a request its client
-// closed, reads as that close (accesslog.ClosedByClient). How it closes depends on whether its
-// statement still runs as the statement's watch ends (HandleUnwatchAfterCancel).
-//
-// Where the statement still runs, a read or a write of it met its deadline, which is the bound or,
-// where the cancel is refused, the refusal, and the connection is left to pgx with that deadline in
-// the past. pgx closes it on that error (pgconn's asyncClose): it cancels once more, on a deadline
-// of its own, and it reads the connection until the server closes it, for up to 15 s, before
-// CleanupDone. pgxpool holds the connection's place in the pool until then. Closing the connection
-// here instead would free that place while the backend still works, so a burst of dropped requests
-// on a slow database would run more backends than the pool may open, and more than the connection
-// budget counts.
-//
-// pgx can also drop that error: its background reader, which runs beside a slow write, can hold the
-// whole answer and meet the bound on one read more. The statement then ends well, and the
-// connection goes back to its pool with its deadline still in the past. So the pool pings a
-// connection that met the bound before it hands it out (shouldPing), whatever its idle time: the
-// ping fails, and the pool takes another connection. A configuration that sets a DialFunc of its
-// own after PoolConfig has no socket to mark, and there a connection whose statement still runs
-// frees its place at once.
-//
-// Where the statement has ended but the server has not taken the cancel, the backend is idle, and
-// the connection closes as soon as that is known: as the cancel's connection is refused or reset, or
-// at the bound. The close takes first the transport, which under TLS is the socket below it, so no
-// close_notify write waits on crypto/tls's own five-second deadline, then pgx's own state
-// (pgconn.PgConn.Close with context.Background(), which takes no watcher, and whose Terminate fails
-// at once on the closed transport). pgx then reads the connection as closed, so no later use of it
-// writes, whatever its context and however its transaction was opened: a statement on it fails at
-// once with pgconn.ErrConnClosed, a release destroys it rather than park it for a ping at a later
-// acquire, and no failed write makes pgconn send a second CancelRequest.
+// A statement whose whole answer pgx has already read ends well, and its connection stays: no cancel
+// was sent for it.
 //
 // On a pool that serves requests it also bounds the close of a prepared statement's name whose
 // Describe failed. PostgreSQL keeps the name that the Parse made, and pgx closes it only at the
@@ -326,8 +274,7 @@ func countForeignCancels(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
 // Commit commits tx on ctx, and once ctx has ended canceled, rolls it back as Rollback does and
 // answers CommitNotSentError around ctx's error, since it sent no COMMIT: pgx refuses to send a
 // commit on an ended context and closes the connection for its open transaction, so a statement
-// that ended with its result as its client left would cost the connection that its cancel left
-// usable. A cancellation after that point answers pgx's own error, which alone does not say
+// that ended with its result as its client left would cost the connection. A cancellation after that point answers pgx's own error, which alone does not say
 // whether COMMIT reached the server.
 //
 // It first clears what the transaction's statements left on the connection (ClearArguments), since

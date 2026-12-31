@@ -10,7 +10,8 @@ import (
 )
 
 // DroppedStatementOutcome is what became of the connection of a statement whose client left while
-// it ran (AbortedStatementBound).
+// it ran, where the server sent a cancel to keep that connection. requestAbort.HandleCancel sends
+// none, so no outcome is counted.
 type DroppedStatementOutcome int
 
 const (
@@ -32,10 +33,9 @@ func (o DroppedStatementOutcome) String() string {
 	}[o]
 }
 
-// StatementCancels counts the cancels of one pool's statements since the pool opened: Dropped the
-// statements whose client left while they ran, by outcome, and Foreign those that a cancel request
-// ended while this process had sent none for the connection, such as another session's
-// pg_cancel_backend or a cancel of an earlier statement that came late. A cancel request is known by
+// StatementCancels counts the cancels of one pool's statements since the pool opened: Dropped by
+// DroppedStatementOutcome, and Foreign the statements that a cancel request ended while this process
+// had sent none for the connection, such as another session's pg_cancel_backend. A cancel request is known by
 // the server's English message, so a server with another lc_messages adds nothing to Foreign.
 type StatementCancels struct {
 	Dropped [droppedStatementOutcomes]int64

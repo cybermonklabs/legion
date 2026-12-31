@@ -301,10 +301,9 @@ func applySessionSettings(config *pgx.ConnConfig) {
 }
 
 // PoolConfig is the configuration the store opens its pools from, on databaseURL. Each session
-// starts with jit off. Where the client of a request ends it while one of the request's statements
-// runs (accesslog.ClientEnded), each connection cancels that statement and keeps the connection by
-// the rule of AbortedStatementBound; any other ended context closes the connection, as pgx does.
-// The health, room-appends, listen and lease pools keep pgx's close.
+// starts with jit off. A context that ends while a statement runs closes the statement's connection, as
+// pgx does; where the client of the request ended it (accesslog.ClientEnded), the request's line also
+// reads closed by its client.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {

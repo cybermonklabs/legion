@@ -95,23 +95,12 @@ Use each process's `read_at` and warnings to distinguish an old retained size fr
 
 ### Dropped statements and foreign cancels
 
-`dispatch_db_dropped_statements_total` counts the statements whose client left while they ran, by `pool` and by `outcome`.
-The outcome says what became of the statement's connection ([Dropped requests](/legion/dispatch/server/dropped-requests/)):
+`dispatch_db_dropped_statements_total` stays at 0.
+It counts, by `pool` and by `outcome`, the statements whose client left while they ran and for which Dispatch then sent a cancel to keep the connection.
+Dispatch sends none: it closes the connection of each such statement ([Dropped requests](/legion/dispatch/server/dropped-requests/)).
 
-| `outcome` | What happened | Connection |
-| --- | --- | --- |
-| `kept` | Postgres took Dispatch's cancel, and the statement ended, on a cancel or by itself. | Serves the next statement. |
-| `cancel_undelivered` | The statement ended, and Postgres did not show that it took the cancel: the cancel's connection was reset, or did not close within 3 seconds. | Closed. |
-| `cancel_refused` | The cancel could not be sent: its own connection was refused or failed first. | Closed. |
-| `past_bound` | The statement still ran after 3 seconds. | Closed. |
-| `connection_lost` | The statement's connection broke before the 3 seconds were over. | Closed. |
-
-The outcomes other than `kept` together count the connections that closed at a dropped statement.
-Each can make the pool open one connection in its place.
-Connections that a burst opens while a pool grows to its size are not counted here.
-
-`dispatch_db_foreign_cancels_total` counts the statements that failed with SQLSTATE `57014` and the text `canceling statement due to user request` while Dispatch had no cancel of its own under way for their connection.
-A `pg_cancel_backend` of an operator or of a job counts, and so does a cancel of Dispatch's own that comes late and ends the connection's next statement ([a cancel that comes late](/legion/dispatch/server/dropped-requests/#a-cancel-that-comes-late)).
+`dispatch_db_foreign_cancels_total` counts the statements that failed with SQLSTATE `57014` and the text `canceling statement due to user request` because another session cancelled them.
+A `pg_cancel_backend` of an operator or of a job counts.
 A statement that ends at its `statement_timeout` does not count, although it fails with the same SQLSTATE.
 On a server whose `lc_messages` is not English the text is another one, so nothing counts here.
 

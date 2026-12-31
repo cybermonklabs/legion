@@ -43,7 +43,7 @@ func registerPoolMetrics(registry *metrics.Registry, pool *store.Pool, registrat
 	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
 		{
 			Name:    "dispatch_db_dropped_statements_total",
-			Help:    "Statements whose client left while they ran, by pool and by what became of their connection: kept is the only outcome that keeps it.",
+			Help:    "Statements whose client left while they ran and for which this process sent a cancel to keep the connection, by pool and by what became of it. It stays 0: such a connection closes, and no cancel is sent to keep it.",
 			Counter: true,
 		},
 		{

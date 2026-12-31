@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A request that its client leaves while a statement of it runs closes the connection of that statement again, as before the release that brought `store.AbortedStatementBound`. Dispatch sends no cancel of its own for it, so no late cancel can end a later statement of another request. The line of the request still reads closed by its client, with status 499. `dispatch_db_dropped_statements_total` counts nothing. A burst of such requests costs one new connection each. A client that leaves during the `COMMIT` of an edit makes the document's room load again.
+  A request that its client leaves while a statement of it runs closes the connection of that statement again, as before the release that brought `store.AbortedStatementBound`. No later statement runs on that connection, so no late cancel can end a statement of another request. The line of the request still reads closed by its client, with status 499. `dispatch_db_dropped_statements_total` counts nothing. A burst of such requests costs one new connection each. A client that leaves during the `COMMIT` of an edit makes the document's room load again.
 time: 2026-12-31T03:30:00Z
 custom:
   Issue: INFRA-7287
