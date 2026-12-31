@@ -1361,6 +1361,37 @@ impl Store {
         self.has_whole(content, true).on(content)
     }
 
+    /// Whether a look counts this content as there only because another place holds an object of it ([`Store::promise`]):
+    /// the object of a file or a program is not here and is promised, or that of one below the list of a directory is. It
+    /// reads no bytes of a file. Only for what a look foresees, after [`Store::can_restore_or_promised`] said yes.
+    pub fn rests_on_promise(&self, content: &str) -> Result<bool> {
+        self.only_promised(content).on(content)
+    }
+
+    fn only_promised(&self, content: &str) -> io::Result<bool> {
+        let (kind, digest) = world::kind_of(content);
+        if kind == Kind::Link {
+            return Ok(false);
+        }
+        let object = self.object_of_any(digest);
+        if !object.exists() {
+            return Ok(self.is_promised(content));
+        }
+        if kind != Kind::Tree {
+            return Ok(false);
+        }
+        let list = fs::read(&object)?;
+        let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
+            return Ok(false);
+        };
+        for (_, content) in entries {
+            if !content.starts_with(world::LINK) && self.only_promised(&String::from_utf8_lossy(&content))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn has_whole(&self, content: &str, or_promised: bool) -> io::Result<bool> {
         let (kind, digest) = world::kind_of(content);
         if kind == Kind::Link {

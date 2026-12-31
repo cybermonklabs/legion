@@ -82,8 +82,9 @@ pub enum Foresight {
     /// The run fails it: an output can not be put in its place.
     Unplaced(Unplaced),
     /// The run puts these outputs back. `false` where what is foreseen can't show them, so that nothing that reads them
-    /// can be told.
-    Restores(Vec<String>, bool),
+    /// can be told. Then those of them that are not here: another place holds an object of each, which the host said it
+    /// can bring ([`Store::rests_on_promise`]).
+    Restores(Vec<String>, bool, Vec<String>),
     /// The run keeps it as it is: the plug-in leaves each output that is not in its place ([`PutAnswer::Leave`]).
     Keeps,
 }
@@ -4144,7 +4145,14 @@ impl<'a> Engine<'a> {
                 self.world.foresee_writable(dir.clone());
             }
         }
-        Ok(Foresight::Restores(puts.into_iter().map(|put| put.name).collect(), is_told))
+        // What the look counts as there only because another place holds it: the run has it only once the host brings it.
+        let mut elsewhere = Vec::new();
+        for put in &puts {
+            if self.store.rests_on_promise(&put.content)? {
+                elsewhere.push(put.name.clone());
+            }
+        }
+        Ok(Foresight::Restores(puts.into_iter().map(|put| put.name).collect(), is_told, elsewhere))
     }
 
     /// Forgets what [`Engine::foresee`] and [`Engine::foresee_start`] foresaw.

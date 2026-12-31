@@ -182,8 +182,10 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
 pub enum Now {
     /// Its result is still good and in its place. This one vouches for its record.
     Holds(Observer),
-    /// Its result is still good, and these outputs of it would be put back from the store, which has all of them.
-    Restores(Observer, Vec<String>),
+    /// Its result is still good, and these outputs of it would be put back from the store. Then those of them that are not
+    /// here: another place holds an object of each, which the host said it can bring, and the run puts it back only once
+    /// the host brought it ([`Store::promise`](crate::store::Store::promise)). The store has all of the others.
+    Restores(Observer, Vec<String>, Vec<String>),
     /// It would run.
     Runs(Why),
     /// Nobody can say before this unit, which it needs, is settled.
@@ -262,9 +264,9 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
                     Foresight::Runs(why) => Now::Runs(why),
                     Foresight::Unplaced(unplaced) => Now::Unplaced(unplaced),
                     // A unit that makes others lists them from the disk, where its outputs are not back yet: those wait.
-                    Foresight::Restores(names, is_told) => {
+                    Foresight::Restores(names, is_told, elsewhere) => {
                         settles = is_told && !unit.makes;
-                        Now::Restores(observed_by, names)
+                        Now::Restores(observed_by, names, elsewhere)
                     }
                     // The plug-in leaves each output that is not in its place as it is: the run keeps the unit.
                     Foresight::Keeps => {

@@ -1,5 +1,6 @@
 //! Objects that no store holds, but whose bytes the host checked it can bring, as those of another machine's result: a look
-//! counts them as there and whole, and nothing that puts an output back counts them ([`Store::promise`]).
+//! counts them as there and whole, and says which outputs are not here, and nothing that puts an output back counts them
+//! ([`Store::promise`]).
 #![allow(missing_docs)]
 
 mod common;
@@ -8,6 +9,7 @@ use common::*;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
 use incremental::message::{Asked, Kept, Why};
+use incremental::say;
 use incremental::store::{Maker, Store};
 use incremental::world::{self, World};
 use std::collections::BTreeMap;
@@ -105,7 +107,12 @@ fn a_look_foresees_a_promised_object_put_back_and_brings_nothing() {
     assert!(is_lost(&said["make"]), "without the promise its files are not there: {said:?}");
 
     let said = look(&scratch, &mut plugin, beside(&scratch, &lent, &files()));
-    assert!(matches!(&said["make"], Now::Restores(_, names) if names == &["text", "tree"]), "{said:?}");
+    let restores = |said: &BTreeMap<String, Now>| match &said["make"] {
+        Now::Restores(_, names, elsewhere) => Some((names.clone(), elsewhere.clone())),
+        _ => None,
+    };
+    let both = vec!["text".to_owned(), "tree".to_owned()];
+    assert_eq!(restores(&said), Some((both.clone(), both)), "neither is here: {said:?}");
     assert!(matches!(said["use"], Now::Holds(_)), "it reads what would be put back: {said:?}");
     assert!(!scratch.path("made.txt").exists() && !scratch.path("tree").exists(), "the look puts nothing back");
     assert_eq!(all(&lent), before, "the other store is as it was");
@@ -128,6 +135,40 @@ fn a_promise_of_one_object_does_not_serve_another() {
         let said = look(&scratch, &mut plugin, beside(&scratch, &lent, &promised));
         assert!(is_lost(&said["make"]), "{promised:?}: {said:?}");
     }
+}
+
+#[test]
+fn a_look_names_only_the_outputs_that_are_not_here() {
+    let scratch = Scratch::new();
+    let mut plugin = maker_and_reader(&scratch);
+    let lent = ran_and_lent(&scratch, &mut plugin);
+    // The bytes of `made.txt` came after all; those of the two files of `tree` are only promised.
+    fs::write(lent.join("objects").join(&files()[0]), "made").unwrap();
+    for promised in [files()[1..].to_vec(), files()] {
+        let said = look(&scratch, &mut plugin, beside(&scratch, &lent, &promised));
+        let Now::Restores(_, names, elsewhere) = &said["make"] else { panic!("{promised:?}: {said:?}") };
+        assert_eq!(names, &["text", "tree"], "{promised:?}");
+        assert_eq!(elsewhere, &["tree"], "only the files of `tree` are not here: {promised:?}");
+    }
+    // All of it is here: nothing is elsewhere, though it is promised.
+    for (digest, text) in files().iter().zip(["made", "file 0\n", "file 1\n"]) {
+        fs::write(lent.join("objects").join(digest), text).unwrap();
+    }
+    let said = look(&scratch, &mut plugin, beside(&scratch, &lent, &files()));
+    assert!(matches!(&said["make"], Now::Restores(_, _, elsewhere) if elsewhere.is_empty()), "{said:?}");
+}
+
+#[test]
+fn the_words_say_that_an_output_is_not_here_and_can_be_brought() {
+    assert_eq!(say::elsewhere(&[]), None);
+    assert_eq!(
+        say::elsewhere(&["tree".to_owned()]).as_deref(),
+        Some("its output tree is not here: another place holds it, and it can be brought")
+    );
+    assert_eq!(
+        say::elsewhere(&["a".to_owned(), "b".to_owned(), "c".to_owned()]).as_deref(),
+        Some("its outputs a, b and c are not here: another place holds them, and they can be brought")
+    );
 }
 
 #[test]

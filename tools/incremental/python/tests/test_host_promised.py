@@ -1,8 +1,8 @@
 """`promised` names objects that no store of a call holds, but whose bytes the host checked it can bring.
 
 A call that runs nothing counts them as there and whole, so that a host does not bring the bytes of another machine's result
-to say what a run would do with it; nothing is written. A call that runs refuses them: a run puts back only what a store
-holds.
+to say what a run would do with it, and names under `elsewhere` the outputs that are not here; nothing is written. A call
+that runs refuses them: a run puts back only what a store holds.
 """
 
 import hashlib
@@ -97,6 +97,6 @@ def test_a_look_counts_a_promised_object_as_there_and_brings_nothing(module: Any
     how, why = look([hashlib.sha256(b"2").hexdigest()])
     assert how == "runs", ("another object's promise", how, why)
     how, why = look([digest])
-    assert (how, why) == ("restores", {"restores": ["a", "b"]})
+    assert (how, why) == ("restores", {"restores": ["a", "b"], "elsewhere": ["a", "b"]}), "not here, can be brought"
     assert not (root / "a").exists() and not (root / "b").exists(), "the look puts nothing back"
     assert not (lent / "objects" / digest).exists() and not (tmp_path / "apart").exists(), "nothing came"

@@ -350,7 +350,10 @@ fn a_run_names_the_outputs_that_it_put_back_as_the_status_named_them() {
             scratch.write(&format!("{name}.txt"), "other");
         }
         let said = now(&scratch, &mut plugin);
-        assert!(matches!(&said["make"], Now::Restores(_, names) if names == changed), "{said:?}");
+        assert!(
+            matches!(&said["make"], Now::Restores(_, names, elsewhere) if elsewhere.is_empty() && names == changed),
+            "{said:?}"
+        );
         let mut engine = scratch.engine(&mut plugin);
         assert_eq!(drive(&mut engine, &[], 1).unwrap()["make"], RESTORED);
         assert_eq!(engine.restored("make"), changed);

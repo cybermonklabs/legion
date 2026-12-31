@@ -10,7 +10,7 @@ use incremental::hidden::Key;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
 use incremental::message::{Kept, Load};
 use incremental::plugin::{Plugin, Program};
-use incremental::say::{because, line, seen};
+use incremental::say::{self, because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{self, Maker, Store, Withdrawal};
 use incremental::world::World;
@@ -314,7 +314,10 @@ fn say_status(options: &Options) -> Result<()> {
     for (unit, now) in now {
         match now {
             Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
-            Now::Restores(by, outputs) => println!("restores  {unit}: {} ({})", outputs.join(", "), seen(by)),
+            Now::Restores(by, outputs, elsewhere) => match say::elsewhere(&elsewhere) {
+                None => println!("restores  {unit}: {} ({})", outputs.join(", "), seen(by)),
+                Some(words) => println!("restores  {unit}: {} ({}; {words})", outputs.join(", "), seen(by)),
+            },
             Now::Runs(why) => println!("runs      {unit}: {}", because(&why)),
             Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
             Now::Unknown => println!("unknown   {unit}: it rests on the load of the project, which only a run starts"),

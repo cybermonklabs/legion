@@ -45,6 +45,19 @@ pub fn because(why: &Why) -> String {
     }
 }
 
+/// Of a unit whose outputs a look foresees put back ([`Now::Restores`](crate::drive::Now::Restores)), those that are not
+/// here, where there are: another place holds them, and the host said it can bring them.
+pub fn elsewhere(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(format!("its output {one} is not here: another place holds it, and it can be brought")),
+        [first @ .., last] => Some(format!(
+            "its outputs {} and {last} are not here: another place holds them, and they can be brought",
+            first.join(", ")
+        )),
+    }
+}
+
 /// Why the next run starts a unit that ran in this one and stays as it ended, if there is a word to say. `has_run` is false for one
 /// that has an earlier result and did not start in this run. `last` is for one that gets no further start in this run: how often it
 /// started, and whether it has a result. A reader has to know then that this one is out of date.

@@ -419,7 +419,10 @@ fn a_directory_comes_back_over_a_link_only_where_the_host_says_so() {
                     true
                 }
                 Some(_) => {
-                    assert!(matches!(&now["d"], Now::Restores(_, names) if names == &["out"]), "{said}");
+                    assert!(
+                        matches!(&now["d"], Now::Restores(_, names, elsewhere) if elsewhere.is_empty() && names == &["out"]),
+                        "{said}"
+                    );
                     assert_eq!(ends["d"], RESTORED, "{said}");
                     false
                 }

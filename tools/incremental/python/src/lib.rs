@@ -643,9 +643,12 @@ type Told = (String, String, Reason);
 enum Reason {
     Text(String),
     Why(Why),
-    /// The outputs that a run puts back, or put back.
+    /// The outputs that a run puts back, or put back. Of a look, `elsewhere` has those of them that are not here: another
+    /// place holds them, which the host promised it can bring (`promised`). It is left out where there are none.
     Restores {
         restores: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        elsewhere: Vec<String>,
     },
     /// An output that can not be put in its place, or whose place can not be read.
     Unplaced {
@@ -1532,7 +1535,14 @@ fn ended(unit: String, end: End, restores: Vec<String>, taken: Option<String>) -
     }
     match end {
         End::Kept(by) => told("kept", unit, seen(by).to_owned()),
-        End::Restored(_) => ("restored".to_owned(), unit, Reason::Restores { restores }),
+        End::Restored(_) => (
+            "restored".to_owned(),
+            unit,
+            Reason::Restores {
+                restores,
+                elsewhere: Vec::new(),
+            },
+        ),
         End::Ran(why, None) => told("ran", unit, because(&why)),
         End::Ran(why, Some(word)) => told("ran", format!("{unit} ({word})"), because(&why)),
         End::Failed(why, word) => told(
@@ -1548,7 +1558,14 @@ fn ended(unit: String, end: End, restores: Vec<String>, taken: Option<String>) -
 fn is(unit: String, now: Now) -> Told {
     match now {
         Now::Holds(by) => told("holds", unit, seen(by).to_owned()),
-        Now::Restores(_, restores) => ("restores".to_owned(), unit, Reason::Restores { restores }),
+        Now::Restores(_, restores, elsewhere) => (
+            "restores".to_owned(),
+            unit,
+            Reason::Restores {
+                restores,
+                elsewhere,
+            },
+        ),
         Now::Runs(why) => ("runs".to_owned(), unit, Reason::Why(why)),
         Now::Waits(need) => told("waits", unit, format!("it needs {need}")),
         Now::Unknown => told(
