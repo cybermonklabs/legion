@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -361,20 +362,35 @@ func TestProbeCountsNothingWhenTheServerHidesTheOtherProject(t *testing.T) {
 }
 
 // TestProbeCountsAForeignFrameOnItsSocket: the probe writes PROBEB's in-window events once its
-// all-events subscription as probe-a has started (its events_start), and the head delivers the
-// PROBEB frame to probe-a's socket, which the probe counts as a foreign event.
-//
-//nolint:paralleltest // its 500 ms settle is the time PROBEB's frame has to reach the socket, which the load of tests running beside it could use up.
+// socket as probe-a has subscribed. The head sends probe-a, no member of PROBEB, none of them, so a
+// probe on the head counts none. A second probe's socket goes through a front that sends it on as
+// probe-ab, a member: PROBEB's events reach it, and it counts each as a leak.
 func TestProbeCountsAForeignFrameOnItsSocket(t *testing.T) {
+	t.Parallel()
 	_, srv, pr := newProbeServer(t)
-	p := newTestProbe(t, probeModeOne, srv, pr)
-	p.settle = 500 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	p.start(ctx)
-	p.stop()
-	cancel()
-	if ws := p.results.get(familyWebsockets); ws.Events == 0 {
-		t.Errorf("probe-a's socket saw no PROBEB frame though the probe wrote PROBEB events in the window")
+	head := newTestProbe(t, probeModeOne, srv, pr)
+	leaky := newTestProbe(t, probeModeOne, probeReaderABFront(t, srv, func(req *http.Request) bool {
+		return req.URL.Path == accesslog.LiveSocketRoute
+	}), pr)
+	await := func(what string, seen <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-seen:
+		case <-time.After(20 * time.Second):
+			t.Errorf("%s within 20 s", what)
+		}
+	}
+	head.start(t.Context())
+	await("the head's socket has not subscribed", head.subscribed)
+	leaky.start(t.Context())
+	await("PROBEB's event has not reached the socket of its member", leaky.foreign)
+	leaky.stop()
+	head.stop()
+	if ws := leaky.results.get(familyWebsockets); ws.Events == 0 || ws.Leaks != ws.Events || ws.Unmeasured != "" {
+		t.Errorf("probe-a's socket sent on as probe-ab = %+v, want each PROBEB event counted as a leak", *ws)
+	}
+	if ws := head.results.get(familyWebsockets); ws.Reads == 0 || ws.Events != 0 || ws.Leaks != 0 || ws.Unmeasured != "" {
+		t.Errorf("probe-a's socket on the head = %+v, want it subscribed with no PROBEB event", *ws)
 	}
 }
 
