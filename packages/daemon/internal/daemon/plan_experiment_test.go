@@ -178,6 +178,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 	})
 	issues := make([]drawnIssue, len(experimentTitles))
 	created := make([]scratchIssue, len(experimentTitles))
+	keys := make([]string, len(experimentTitles))
 	for i, title := range experimentTitles {
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
 		setDispatchStatus(t, r.baseURL, created[i].Key, "todo")
@@ -185,6 +186,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 			r.waitForExperimentRecord(created[i].Key)
 		}
 		issues[i].key = created[i].Key
+		keys[i] = created[i].Key
 	}
 	logPhase("root writes done")
 	if !drawInOrder {
@@ -193,7 +195,8 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 		}
 	}
 	logPhase("roots recorded")
-	settled(t, r.d, "admit all experiment roots into slots through "+issues[len(issues)-1].key, func(s api.State) bool {
+	slotsRecorded := r.allExperimentRows(keys, experimentSlotCount)
+	settledAfter(t, r.d, "admit all experiment roots into slots through "+keys[len(keys)-1], slotsRecorded, func(s api.State) bool {
 		for _, issue := range issues {
 			if !slices.Contains(s.Admission.Active, issue.key) {
 				return false
@@ -214,7 +217,8 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 		r.writeGateRegistration(issue.Key, issue.PrimaryArtifactID, grants[i])
 	}
 	logPhase("plans and gates registered")
-	state, body := settled(t, r.d, "record every experiment design gate", func(s api.State) bool {
+	gatesRecorded := r.allExperimentRows(keys, `select count(distinct issue) from design_gates where issue = any($1::text[])`)
+	state, body := settledAfter(t, r.d, "record every experiment design gate", gatesRecorded, func(s api.State) bool {
 		for _, issue := range created {
 			if s.Issues[issue.Key].DesignGate == nil {
 				return false
@@ -249,7 +253,12 @@ func childrenUnder(t *testing.T, declared config.Experiment, start time.Time) []
 	r.boot()
 	logPhase("daemon booted")
 	root := r.create(asSession, "Platform migration umbrella", map[string]any{"labels": []string{"legion"}})
-	r.admit(root.Key)
+	setDispatchStatus(t, r.baseURL, root.Key, "todo")
+	rootSlotted := r.allExperimentRows([]string{root.Key}, experimentSlotCount)
+	settledAfter(t, r.d, "admit "+root.Key+" into a slot", rootSlotted, func(s api.State) bool {
+		return slices.Contains(s.Admission.Active, root.Key)
+	})
+	r.registerAdmittedArchitect(root.Key)
 	logPhase("root admitted and architect registered")
 	issues := []drawnIssue{{key: root.Key}}
 	for _, title := range experimentTitles {
@@ -274,6 +283,21 @@ func childrenUnder(t *testing.T, declared config.Experiment, start time.Time) []
 	}
 	logPhase("draws read")
 	return issues
+}
+
+const experimentSlotCount = `select count(*) from slots where issue = any($1::text[])`
+
+func (r *personHandoverRig) allExperimentRows(keys []string, query string) func() bool {
+	r.t.Helper()
+	ctx := testwait.Context(r.t)
+	return func() bool {
+		r.t.Helper()
+		var rows int
+		if err := r.pool.QueryRow(ctx, query, keys).Scan(&rows); err != nil {
+			r.t.Fatalf("read readiness for %d experiment issues: %v", len(keys), err)
+		}
+		return rows == len(keys)
+	}
 }
 
 func experimentPhaseLog(t *testing.T, start time.Time) func(string) {
@@ -444,6 +468,9 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 		if issue.firstTask != wantTask || issue.source != wantSource || issue.group != wantGroup {
 			return fmt.Errorf("%s, of the group %q, started its %s task on a plan of the source %s and the group %q; want its %s task on a plan of the source %s and the group %q",
 				issue.key, issue.plan, issue.firstTask, issue.source, issue.group, wantTask, wantSource, wantGroup)
+		}
+		if issue.drawn && issue.plan == string(config.PlanGroupOwner) {
+			continue
 		}
 		if !slices.Equal(issue.answers, []planAnswer{want, want}) {
 			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, want)

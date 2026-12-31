@@ -625,9 +625,17 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 
 func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (api.State, string) {
 	t.Helper()
+	return settledAfter(t, d, what, nil, want)
+}
+
+func settledAfter(t *testing.T, d *daemon, what string, ready func() bool, want func(api.State) bool) (api.State, string) {
+	t.Helper()
 	var state api.State
 	var body []byte
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+		if body != nil && ready != nil && !ready() {
+			return false
+		}
 		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		body = read
 		answered, err := stateAnswered(status, read)
