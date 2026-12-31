@@ -64,10 +64,17 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 		if !clock.Now().Before(retryRead) {
 			retryRead = time.Time{}
 			if ask, ok := w.admission.TakeRankAsk(); ok {
-				var read intake.RankDecisionRead
-				read, heard = w.fetchWatchedDeliveryRank(ctx, ask, setProjects, heard)
+				// A decision with hidden inputs expires a fixed time after its request, so the pass reads
+				// Dispatch's workflow answers before it asks for the rank: those reads take none of that time.
+				judged, err := w.readOwedTaskAdmission(ctx)
+				read := err == nil
+				if !read {
+					w.log.Warn("read the workflow answers before the delivery rank; the pass reads them again", "error", err)
+				}
+				var answer intake.RankDecisionRead
+				answer, heard = w.fetchWatchedDeliveryRank(ctx, ask, setProjects, heard)
 				id := fmt.Sprintf("delivery-rank:%s:%s:%d", ask.Project, w.bootID, ask.ID)
-				w.applyRankFact(ctx, id, read)
+				w.applyReadRankFact(ctx, judged, read, id, answer)
 				if taken, _ := w.admission.RankDecision(); taken != ask.ID {
 					failures++
 					retryRead = clock.Now().Add(backoff.Wait(rankRetryBase, failures))
@@ -210,22 +217,27 @@ func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *
 }
 
 func (w *workflowRuntime) applyRankFact(ctx context.Context, id string, fact intake.Fact) {
+	w.applyReadRankFact(ctx, ctx, false, id, fact)
+}
+
+// applyReadRankFact applies a rank fact. Where read holds, judged carries the workflow answers read for the fact,
+// and the first attempt judges with them; every other attempt reads Dispatch again.
+func (w *workflowRuntime) applyReadRankFact(ctx, judged context.Context, read bool, id string, fact intake.Fact) {
 	for failures := 1; ctx.Err() == nil; failures++ {
-		if _, err := w.applyRankPass(ctx, id, fact); err != nil {
-			w.log.Warn("apply delivery rank", "event_id", id, "error", err)
-			if backoff.Sleep(ctx, backoff.Wait(rankRetryBase, failures)) != nil {
-				return
-			}
-		} else {
+		var err error
+		if !read {
+			judged, err = w.readOwedTaskAdmission(ctx)
+		}
+		if err == nil {
+			_, err = w.applyAdmissionFact(judged, "delivery-rank", id, fact)
+		}
+		if err == nil {
+			return
+		}
+		read = false
+		w.log.Warn("apply delivery rank", "event_id", id, "error", err)
+		if backoff.Sleep(ctx, backoff.Wait(rankRetryBase, failures)) != nil {
 			return
 		}
 	}
-}
-
-func (w *workflowRuntime) applyRankPass(ctx context.Context, id string, fact intake.Fact) (intake.Result, error) {
-	ctx, err := w.readOwedTaskAdmission(ctx)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	return w.applyAdmissionFact(ctx, "delivery-rank", id, fact)
 }

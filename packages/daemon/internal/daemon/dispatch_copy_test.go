@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -313,6 +314,9 @@ type copyBoard struct {
 	issues          map[string]map[string]any
 	workflows       map[string]map[string]any
 	noWorkflowRoute bool
+	// workflowDelay holds each workflow read that long before it answers; workflowReads counts them.
+	workflowDelay time.Duration
+	workflowReads atomic.Int64
 }
 
 func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
@@ -323,6 +327,13 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		key, v2 := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
 		if !v2 {
 			key = strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
+		}
+		if r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow") {
+			b.workflowReads.Add(1)
+			select {
+			case <-time.After(b.workflowDelay):
+			case <-r.Context().Done():
+			}
 		}
 		var body any
 		switch issue := b.issues[key]; {

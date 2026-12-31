@@ -561,8 +561,18 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	if err != nil {
 		return nil, nil, err
 	}
-	if ctx, err = w.readOwedTaskAdmission(ctx); err != nil {
+	// The workflow reads come after the barrier, so they are at least as new as it. Each Dispatch
+	// read has its own bound, so they take no part of the time a recovery's publication has: that
+	// time starts again once they end.
+	read, err := w.readOwedTaskAdmission(parent)
+	if err != nil {
 		return nil, nil, err
+	}
+	ctx = read
+	if options.repositoryRecovery {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(read, w.callBounds().attempt)
+		defer cancel()
 	}
 	var refused []string
 	if err := store.TransactKept(ctx, w.pool, "reconcile admission", func(ctx context.Context, tx pgx.Tx) error {

@@ -5,7 +5,9 @@ body: |-
   this, these passes read none, so a started issue that waits on an open child or blocker, on a
   positional plan or with an older Dispatch, lost its wait in each such pass and took it back in
   the next owed pass. Each change asked for the rank again, so admission passed without end and
-  no child took a slot.
+  no child took a slot. The delivery-rank pass reads them before it asks Dispatch for the rank, and
+  a repository recovery's publication deadline starts after them, so the reads use none of the time
+  that a rank answer with hidden inputs or the recovery's publication has.
 time: 2026-12-31T18:28:36Z
 custom:
   Issue: INFRA-10405
