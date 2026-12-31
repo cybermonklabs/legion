@@ -33,6 +33,7 @@ import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
+import { holdsSpecDocument } from "../conversation-tree/tree-here";
 import type { TreeViewName } from "../conversation-tree/views/TreeView";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
@@ -52,14 +53,15 @@ import {
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { KeptPanel } from "../shell/KeptPanel";
-import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
+import { KeptPanel, KeptView } from "../shell/KeptPanel";
+import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
+import { ConversationViews } from "./ConversationViews";
 import {
   keptConversationSwitch,
   useConversationPage,
@@ -70,6 +72,7 @@ import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
+import { isConversationView } from "./issue-tab-list";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
@@ -171,19 +174,22 @@ function usableControl(selector: string): HTMLElement | null {
 }
 
 function outsideInputsAndAskCards(): boolean {
-  return !(document.activeElement instanceof HTMLInputElement) && outsideAskCard();
+  return !takesPageKeys(document.activeElement) && outsideAskCard();
 }
 
+const viewChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [
+  { keys: "t s", label: "Spec view", tab: "spec" },
+  { keys: "t k", label: "Verification view", tab: "verification" },
+  { keys: ["t p", "t e"], label: "Plan view", tab: "plan" },
+  { keys: "t d", label: "Decisions view", tab: "decisions" },
+];
+
 const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [
-  { keys: "t s", label: "Spec tab", tab: "spec" },
-  { keys: "t k", label: "Verification tab", tab: "verification" },
-  { keys: ["t p", "t e"], label: "Plan tab", tab: "plan" },
   { keys: "t c", label: "Conversation tab", tab: "conversation" },
   { keys: "t t", label: "Threads tab", tab: "threads" },
   { keys: "t h", label: "Children tab", tab: "children" },
   { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
   { keys: "t v", label: "Activity tab", tab: "activity" },
-  { keys: "t d", label: "Decisions tab", tab: "decisions" },
   { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
 ];
 
@@ -195,6 +201,7 @@ function RoleDocumentPanel({
   activated,
   active,
   artifact,
+  children,
   isClosed,
   issueKey,
   onVersionChange,
@@ -205,6 +212,7 @@ function RoleDocumentPanel({
   activated: boolean;
   active: boolean;
   artifact: Artifact | undefined;
+  children?: ReactNode;
   isClosed: boolean;
   issueKey: string;
   onVersionChange: (artifact: Artifact, version: number | null) => void;
@@ -212,7 +220,8 @@ function RoleDocumentPanel({
 }): ReactNode {
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
-    <KeptPanel aria-labelledby={`issue-${tab}-tab`} id={`issue-${tab}-panel`} shown={active}>
+    <KeptView className="space-y-6" id={`issue-${tab}-panel`} shown={active}>
+      {children}
       {activated ? (
         <Tab
           active={active}
@@ -234,14 +243,16 @@ function RoleDocumentPanel({
           )}
         </Tab>
       ) : null}
-    </KeptPanel>
+    </KeptView>
   );
 }
 
 function SpecDocument({
+  besideTree,
   issueKey,
   ...documentProps
 }: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+  besideTree: boolean;
   issueKey: string;
 }): ReactNode {
   const coverage = useQuery(issueCoverageQuery(issueKey, false));
@@ -262,7 +273,7 @@ function SpecDocument({
       {live && coverage.isError ? (
         <p className={dangerText}>Could not load the requirement coverage.</p>
       ) : null}
-      {live && requirements?.length === 0 ? (
+      {live && !besideTree && requirements?.length === 0 ? (
         <EmptyState
           elementTiming={documentHasWords === false ? "issue-panel-empty" : undefined}
           key={documentHasWords === false ? "marked" : "unmarked"}
@@ -306,8 +317,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
-  const { search } = useLocation();
-  const conversationPage = useConversationPage(route.key, issue.data, drawn.spec, search);
+  const { hash, search } = useLocation();
+  const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
   const threadsLanding = useThreadsLanding(
     route,
     landing,
@@ -351,6 +362,18 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     () => (page.current === null ? null : whatScrolls(page.current)),
     []
   );
+  const keepScroll = () => {
+    panelScroll.current[activeTab] = whereTheReaderIs(theBoxThatScrollsIt());
+  };
+  const showTab = (tab: IssueTab) =>
+    navigate({
+      pathname: buildIssuePath({ key: issue.data?.key ?? route.key, kind: tab }),
+      search: keptConversationSwitch(search),
+    });
+  const openTab = (tab: IssueTab) => {
+    keepScroll();
+    showTab(tab);
+  };
   const [specShowDiff, setSpecShowDiff] = useState(false);
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
@@ -447,6 +470,14 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         );
       },
     },
+    ...viewChords.map(({ keys, label, tab }) => ({
+      effect: "moves the reader" as const,
+      id: `tab-${tab}`,
+      keys,
+      label,
+      run: () => openTab(tab),
+      when: () => document.getElementById(tabButtonId("issue", "conversation")) !== null,
+    })),
     ...tabChords.map(({ keys, label, tab }) => ({
       effect: "moves the reader" as const,
       id: `tab-${tab}`,
@@ -524,6 +555,21 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
     return <Navigate replace to={landing.to} />;
   }
+  if (
+    route.kind === "issue" &&
+    conversationTree === true &&
+    !conversationPage.written &&
+    askId === undefined &&
+    commentId === undefined &&
+    hash === ""
+  ) {
+    return (
+      <Navigate
+        replace
+        to={{ pathname: buildIssuePath({ key: route.key, kind: "conversation" }), search }}
+      />
+    );
+  }
   if (isItemRoute(route) && landing?.kind === "ambiguous") {
     return <ItemMatchList candidates={landing.candidates} route={route} />;
   }
@@ -546,30 +592,27 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const issueKey = issue.data.key;
   const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
+  const besideTree = treeViews === "both";
+  const documentDrawn = (artifact: Artifact | undefined) =>
+    treeViews === "today" || (besideTree && holdsSpecDocument(artifact));
+  const verificationWithoutTree = treeViews === "tree" && !conversationPage.works;
   const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
-  const treeViewPanel = (view: TreeViewName) => (
-    <KeptPanel
-      aria-labelledby={`issue-${view}-tab`}
-      id={`issue-${view}-panel`}
-      shown={activeTab === view}
-    >
-      {activatedTabs[view] && treeViews === "tree" ? (
-        <React.Suspense fallback={null}>
-          <TreeViewTab
-            hrefOf={treeRowHref}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onOpen={(rowId) => {
-              panelScroll.current[view] = whereTheReaderIs(theBoxThatScrollsIt());
-              navigate(treeRowHref(rowId));
-            }}
-            view={view}
-            visible={activeTab === view}
-          />
-        </React.Suspense>
-      ) : null}
-    </KeptPanel>
-  );
+  const treeView = (view: TreeViewName) =>
+    activatedTabs[view] && (treeViews === "tree" || besideTree) ? (
+      <React.Suspense fallback={null}>
+        <TreeViewTab
+          hrefOf={treeRowHref}
+          isClosed={isClosed}
+          issueKey={issueKey}
+          onOpen={(rowId) => {
+            panelScroll.current[view] = whereTheReaderIs(theBoxThatScrollsIt());
+            navigate(treeRowHref(rowId));
+          }}
+          view={view}
+          visible={activeTab === view}
+        />
+      </React.Suspense>
+    ) : null;
 
   return (
     <section
@@ -588,13 +631,31 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         activeTab={activeTab}
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}
-        keptSearch={keptConversationSwitch(search)}
+        onBeforeTabChange={keepScroll}
+        onSelect={showTab}
         threads={conversationPage.threads === true}
-        onBeforeTabChange={(current) => {
-          panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
-        }}
-        toolbar={
-          activeTab === "spec" && specToolbar !== undefined ? (
+      />
+      <KeptPanel
+        aria-labelledby="issue-dashboard-tab"
+        id="issue-dashboard-panel"
+        shown={activeTab === "dashboard"}
+      >
+        {activatedTabs.dashboard ? (
+          <React.Suspense fallback={null}>
+            <DashboardTab active={activeTab === "dashboard"} issueKey={issueKey} page="today" />
+          </React.Suspense>
+        ) : null}
+      </KeptPanel>
+      <KeptPanel
+        aria-labelledby="issue-conversation-tab"
+        id="issue-conversation-panel"
+        shown={isConversationView(activeTab)}
+      >
+        <ConversationViews
+          onChange={openTab}
+          view={isConversationView(activeTab) ? activeTab : "conversation"}
+        >
+          {activeTab === "spec" && specToolbar !== undefined ? (
             <SpecToolbar
               isClosed={isClosed}
               onShowDiffChange={setSpecShowDiff}
@@ -610,32 +671,46 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               toolbar={specToolbar}
               version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
             />
-          ) : undefined
-        }
-      />
-      <KeptPanel
-        aria-labelledby="issue-dashboard-tab"
-        id="issue-dashboard-panel"
-        shown={activeTab === "dashboard"}
-      >
-        {activatedTabs.dashboard ? (
-          <React.Suspense fallback={null}>
-            <DashboardTab active={activeTab === "dashboard"} issueKey={issueKey} page="today" />
-          </React.Suspense>
-        ) : null}
-      </KeptPanel>
-      {treeViews !== "today" ? (
-        treeViewPanel("spec")
-      ) : (
-        <KeptPanel
-          aria-labelledby="issue-spec-tab"
-          id="issue-spec-panel"
-          shown={activeTab === "spec"}
-        >
-          {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
+          ) : null}
+        </ConversationViews>
+        <KeptView id="issue-everything-panel" shown={activeTab === "conversation"}>
+          {activatedTabs.conversation ? (
+            conversationTree === undefined ? (
+              <p className={textMutedOnCanvas}>Loading conversation…</p>
+            ) : conversationTree ? (
+              <React.Suspense fallback={null}>
+                <ConversationTreeTab
+                  isClosed={isClosed}
+                  issueKey={issueKey}
+                  target={treeRowOf(search)}
+                  visible={activeTab === "conversation"}
+                />
+              </React.Suspense>
+            ) : (
+              <ConversationTab
+                issueArtifacts={issueArtifacts}
+                focusItemId={conversationFocusItemId}
+                {...(conversationHandoffId === undefined
+                  ? {}
+                  : { focusItemId: conversationHandoffId })}
+                isClosed={isClosed}
+                issueKey={issueKey}
+                onFirstPlacement={forgetConversationScroll}
+                state={state.data}
+                visible={activeTab === "conversation"}
+              />
+            )
+          ) : null}
+        </KeptView>
+        <KeptView className="space-y-6" id="issue-spec-panel" shown={activeTab === "spec"}>
+          {treeView("spec")}
+          {activatedTabs.spec &&
+          documentDrawn(spec) &&
+          !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
             <SpecDocument
               artifact={spec}
               askId={askId}
+              besideTree={besideTree}
               commentId={commentId}
               highlightTerm={highlightTerm}
               isClosed={isClosed}
@@ -650,64 +725,47 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
             />
           ) : null}
-        </KeptPanel>
-      )}
-      {treeViews !== "today" ? (
-        treeViewPanel("verification")
-      ) : (
+        </KeptView>
         <RoleDocumentPanel
           Tab={VerificationTab}
-          activated={activatedTabs.verification}
+          activated={
+            activatedTabs.verification &&
+            (verificationWithoutTree || documentDrawn(drawn.verification))
+          }
           active={activeTab === "verification"}
           artifact={drawn.verification}
           isClosed={isClosed}
           issueKey={issueKey}
           onVersionChange={selectDocumentVersion}
           tab="verification"
+        >
+          {verificationWithoutTree ? null : treeView("verification")}
+        </RoleDocumentPanel>
+        <RoleDocumentPanel
+          Tab={PlanTab}
+          activated={activatedTabs.plan}
+          active={activeTab === "plan"}
+          artifact={drawn.plan}
+          isClosed={isClosed}
+          issueKey={issueKey}
+          onVersionChange={selectDocumentVersion}
+          tab="plan"
         />
-      )}
-      <RoleDocumentPanel
-        Tab={PlanTab}
-        activated={activatedTabs.plan}
-        active={activeTab === "plan"}
-        artifact={drawn.plan}
-        isClosed={isClosed}
-        issueKey={issueKey}
-        onVersionChange={selectDocumentVersion}
-        tab="plan"
-      />
-      <KeptPanel
-        aria-labelledby="issue-conversation-tab"
-        id="issue-conversation-panel"
-        shown={activeTab === "conversation"}
-      >
-        {activatedTabs.conversation ? (
-          conversationTree === undefined ? (
-            <p className={textMutedOnCanvas}>Loading conversation…</p>
-          ) : conversationTree ? (
-            <React.Suspense fallback={null}>
-              <ConversationTreeTab
-                isClosed={isClosed}
-                issueKey={issueKey}
-                target={treeRowOf(search)}
-                visible={activeTab === "conversation"}
-              />
-            </React.Suspense>
-          ) : (
-            <ConversationTab
-              issueArtifacts={issueArtifacts}
-              focusItemId={conversationFocusItemId}
-              {...(conversationHandoffId === undefined
-                ? {}
-                : { focusItemId: conversationHandoffId })}
+        <KeptView
+          className="space-y-6"
+          id="issue-decisions-panel"
+          shown={activeTab === "decisions"}
+        >
+          {treeView("decisions")}
+          {activatedTabs.decisions && treeViews !== "wait" ? (
+            <DecisionsPanel
+              besideTree={treeViews !== "today"}
+              artifacts={issue.data?.artifacts ?? []}
               isClosed={isClosed}
               issueKey={issueKey}
-              onFirstPlacement={forgetConversationScroll}
-              state={state.data}
-              visible={activeTab === "conversation"}
             />
-          )
-        ) : null}
+          ) : null}
+        </KeptView>
       </KeptPanel>
       {activatedTabs.threads ? (
         <KeptPanel
@@ -783,23 +841,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           </React.Suspense>
         ) : null}
       </KeptPanel>
-      {treeViews !== "today" ? (
-        treeViewPanel("decisions")
-      ) : (
-        <KeptPanel
-          aria-labelledby="issue-decisions-tab"
-          id="issue-decisions-panel"
-          shown={activeTab === "decisions"}
-        >
-          {activatedTabs.decisions ? (
-            <DecisionsPanel
-              artifacts={issue.data?.artifacts ?? []}
-              isClosed={isClosed}
-              issueKey={issueKey}
-            />
-          ) : null}
-        </KeptPanel>
-      )}
       <KeptPanel
         aria-labelledby="issue-collaborators-tab"
         id="issue-collaborators-panel"

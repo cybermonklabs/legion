@@ -326,8 +326,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The answer names `source` or `source_session`, its value and what to send instead: source `agent` or none, and a session's id or no `source_session`.
   The endpoint `sends_resolve` judges the subject that Dispatch names, and answers `bad_request` before it wakes or hands over.
   The send route judges the subject it would store on; the publish route judges its requested topic, including Dispatch's messages to a role.
-  So it also refuses a Dispatch message that the role service hands to a listener (`rolePass.publish`), since `dispatch` may not publish on a role's topic.
-  Turn the switch on for a stack only once that hand-over carries its send subject as the origin.
+  It judges a Dispatch message that the role service hands to a listener on the subject that Dispatch sent it on, which the stored copies carry as their origin.
   A delivery exception and a `notifications.legion.` topic other than a project's controller notice lane keep the route's existing source restriction, and source `envoy` is refused there too.
   On a topic under `notifications.team.program.` the publish route gives its own refusal, not the rule's: the rule's answer advises source `agent`, which may not publish there either (`native.PublisherSourceAllowed`).
   The first judgment reads the exact `source` field and calls `native.PublisherSourceAllowed`.
@@ -394,10 +393,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket and reads no `ENVOY_STREAM_MAX_BYTES`.
   A start that moves the role lanes off a stream an older listener created with them (`migrateRoleLanesOffStream`) lists the stream's consumers with a paginated request of this repository's own, `$JS.API.CONSUMER.NAMES` with its offset (`bus.StreamConsumerNamesSubject`), on the connection that ensures the stream, which at a start is the one the client is installing, before it is the client's, under the ensure's context and the client's request wait.
   nats.go's listing methods (`ConsumerNames` and the like) end their list at a page that fails, with nothing to say so; a coded, denied or unanswered page, and an answer that holds less than the page its count says it holds, returns its failure to the migration instead, which never reads a failed list as an empty one.
-  The listener's and Dispatch's grants hold the read of the names (`natsgrant.Listener`, `natsgrant.Dispatch`); of the programs that start a stream, no other's grant does.
+  The listener's and Dispatch's grants and that of the listener beside Dispatch hold the read of the names (`natsgrant.Listener`, `natsgrant.Dispatch`, `natsgrant.DispatchListener`); of the programs that start a stream, no other's grant does.
   The measurement grants (`natsgrant.Measure`, `natsgrant.JSRead`) and the operator hold's release hold it too, for reads of their own.
   Dispatch's grant reads no consumer but its own durables, its listener's and the ClickHouse durable's info.
-  The listener beside `envoy-dispatch` shares that grant and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
+  The listener beside `envoy-dispatch` shares that grant, or has one of its own that reads no consumer but its own durable, and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
 - JetStream KV bucket `envoy_interests` for session subscriptions (a subscription too large for one NATS message: `internal/kvchunk`)
 - JetStream KV bucket `envoy_sessions` for session host data, plus the `plugin` and `plugin_version` each registration names (the npm package the session registers through and that plugin's build; absent for a session whose plugin predates them).
   The operator's `envoy-infra buckets create` provisions it with the `MaxAge` `bus.SessionBucketMaxAge`; a bucket that exists keeps its own.
@@ -429,6 +428,10 @@ See [readiness](../cmd/listener/README.md#readiness-healthz) for the first-readi
 See [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-waits-out) for which failures the process waits out.
 
 With `ENVOY_DISPATCH_ENDPOINTS=on` (off by default), the listener beside Dispatch also answers five NATS request subjects, with the functions of the `/v1` routes: `interests_list`, `interests_unfollow`, `sends_resolve`, `sessions_successors` and `sessions_roles`.
+Before it reads the session, `sends_resolve` refuses what `POST /v1/messages/send` refuses there, by the same functions (`sendProjectRefusal`, `taskSubagentRefusal`, `blankSenderRefusal`, `sendRefusal`).
+That is a message in a project that is no key or under another source than `dispatch`, one with a blank sender, one that is no valid send, one with a forged source or sender while the source check is on, one under another publisher's source, and one that leaves less than 8 KiB of the max payload free.
+It answers `bad_request` with the route's words.
+It also refuses each message from or to a task subagent's address, of which the route takes a plain message of an agent, and each message with a role mark, since a send for a role does not go through it.
 Its pods share the queue group `envoy-dispatch-endpoints`, and `dispatch_endpoints` in `/healthz` says whether a pod serves them.
 `envoy_dispatch_endpoint_requests_total` counts the requests by `endpoint` and `outcome`, and `envoy_dispatch_endpoint_duration_seconds` measures the time to each answer; `/metrics` serves both whatever the setting.
 At a stop the pod ends its subscriptions first, and answers `busy` to a request that it can no longer serve.
@@ -516,7 +519,7 @@ A named unsubscribe removes both forms of a single-role lane only when they name
 Named release and hand-back judge each full claim key once and use that result for every duplicate or accepted alias.
 During a private-project-list outage, fallback deregistration gives the same answer and makes the same earlier authorized releases whether a stated hidden role is absent or held by another session.
 
-The publish route refuses `dedupe_key` values beginning with `agent.takeover.` with `400` naming `dedupe_key`.
+The publish route refuses `dedupe_key` values beginning with `agent.takeover.` with `400` naming `dedupe_key`, except in a message that the role service hands over from Dispatch: a take-over gives such a key to an event of Dispatch's, and Dispatch sends that event again under it.
 The send route refuses the target session `takeover`, including surrounding whitespace, with `400` naming `target_session`.
 Those forms belong to the listener's takeover copies.
 The send route also refuses `400` a `target_session` that is no session id, one that holds a dot, a `*`, a `>`, whitespace or a control character, since a role send that is kept names that session's own subject as its origin.
@@ -927,7 +930,7 @@ attempt:
 | The store read did not answer (its second ran out, or the read failed any other way) | `503 {"code":"bus_unanswered","error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1` |
 | The target's entry, or for a target with no entry its known-session record when that record carries capabilities, does not advertise the frame's `delivery.mode`, or that mode cannot be read unambiguously | `403` naming the session, and the mode when it could be read |
 | The request body is longer than 4 MiB, the `/v1` body limit | `413 {"error":"body too large: the limit is 4194304 bytes (4 MiB)"}`, recorded `too_large`, with nothing read past the limit and nothing stored (see “Request body limits”) |
-| The message is past the server's max payload, its headers included: the envelope as the route built it, with the message id header its stored publish carries, or alone on a role topic, which the stream does not store. Both routes check it once the request's own field, source and principal checks pass and before the sender limit, so before any store read, probe, role resolution, wake report, keep or hand-off (`refuseTooLargeToPublish`, `bus.Client.TooLargeToPublishAs`). A message of Dispatch, which is one under the source `dispatch` or marked with a `role`, is held here to this bound alone, always with a message id header, and it must leave 8 KiB of the max payload free (`bus.Client.FirstCopyTooLarge`, `native.OriginHeaderRoomBytes`), so that a later copy of it has room for its origin header | `413` naming `a message of <n> bytes, its headers included, against the server's max payload of <m> bytes`, and for a message of Dispatch the bytes that it must leave free, with no `Retry-After`, recorded `too_large`, with nothing read, reported or stored. Dispatch sends such a message once more, with its payload left out ("Dispatch's stand-in", below) |
+| The message is past the server's max payload, its headers included: the envelope as the route built it, with the message id header its stored publish carries, or alone on a role topic, which the stream does not store. Both routes check it once the request's own field, source and principal checks pass and before the sender limit, so before any store read, probe, role resolution, wake report, keep or hand-off (`firstCopyTooLarge`, `bus.Client.TooLargeToPublishAs`). A message of Dispatch, which is one under the source `dispatch` or marked with a `role`, is held here to this bound alone, always with a message id header, and it must leave 8 KiB of the max payload free (`bus.Client.FirstCopyTooLarge`, `native.OriginHeaderRoomBytes`), so that a later copy of it has room for its origin header | `413` naming `a message of <n> bytes, its headers included, against the server's max payload of <m> bytes`, and for a message of Dispatch the bytes that it must leave free, with no `Retry-After`, recorded `too_large`, with nothing read, reported or stored. Dispatch sends such a message once more, with its payload left out ("Dispatch's stand-in", below) |
 | The message is within the max payload, and its relay frame, the envelope with the most bytes the relay's headers can take (`bus.RelayFrameHeaderBytes`: 264 bytes and the subject's length), is not: a send to a session's own subject, a publish on a topic the stream stores, and a role send's forward to a live holder's agent subject (`ownTopicTooLarge`, the one rule `bus.Client.TooLargeToPublishAs` and `publishJetStream` share, and `bus.Client.RelayFrameTooLarge`) | `413` naming `a message of <n> bytes, which reaches a session in a relay frame of <f> bytes with the relay's headers, against the server's max payload of <m> bytes`, with no `Retry-After`, recorded `too_large` |
 | The message passes the route's check and is past one of those bounds only at a later send: with the sender stamp or the epoch of the role's holder, which the listener adds after the check, with the four headers of a direct message that records its first handling or with the headers of its keep (`bus.Client.PublishEnrolledDirectSend` and `bus.Client.PublishAckAsKeptFor`, which hold a message of Dispatch to the 8 KiB too), as a role forward under its own message id and keep headers, as a role-marked send stored on its target's own subject, whose frame's room the route leaves to that store, or as a keep under its own headers | The `413` of the bound it passed, from that send's own check before it sends anything (`publishJetStream`, `bus.Client.RelayFrameTooLarge`), once the route's reads are done. Without a key, another sender's message for a role no live session holds is held to the max payload alone, since no holder's subject is known. A message of Dispatch for such a role is held to the bound that leaves 8 KiB free, which the route checks first (`bus.Client.FirstCopyTooLarge`, above). A keep that fits is the `202` kept, and its kept copy reaches the role's next holder whole or as the relay's notice ("A frame too large to publish" under "Runtime shape"). With a key, admission also checks the predictable takeover copy before accepting the keep |
 | The publish is refused for its subject or key (`bus.ErrRefused`) | `400` naming the refusal, with no `Retry-After` |
@@ -1025,7 +1028,10 @@ above. A publish on either transport can be denied this way: a core
 publish reads the denial from the connection's last error across its flush (`confirmPublished`,
 `internal/bus/confirm.go`), and a JetStream publish, which the stream acknowledges with nothing
 when the server refuses it, reads the violation the server reported under its own subject
-(`deniedPublish`, `internal/bus/denials.go`). So a topic the stream captures is answered that 403
+(`deniedPublish`, `internal/bus/denials.go`). A connection keeps only its last error, so a request
+that finds another subject's refusal there, while it waits for its answer, takes its own from the
+order in which the connection read them (`refusalOrder`, `internal/bus/refusal_order.go`): one that
+names its subject and came after its publish, never an older one. So a topic the stream captures is answered that 403
 too, and so is `POST /v1/messages/send`, which publishes `notifications.agent.<id>` over
 JetStream. That is a change for a client: such a publish and such a send were the retried `503`
 with `Retry-After: 1` before, and are now a `403` with none, which
@@ -1057,7 +1063,7 @@ request's `source_session`. Only a message whose `source` is `agent` or absent
 and that has a sender is counted. So a message of Dispatch (`dispatch`) or of Envoy itself
 (`envoy`) is not counted, and neither is the Legion daemon's notice, which names no sender. The
 check comes after the request's own checks, the publish route's `ReachesNoSession` 400 included,
-and after the route's size check (`refuseTooLargeToPublish`), so a
+and after the route's size check (`firstCopyTooLarge`), so a
 sender at its limit is told that the message is too large, not to wait; it comes before the route
 reads a session, resolves a role, reports a wake or stores anything (`senderLimit.admit`).
 
@@ -1298,6 +1304,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_source_messages_refused_total` | listener | counter | `reason`: `forged_source`, `topic_mismatch`, `other`; `source`: the envelope's sources, `other` for an unknown source; `path`: `relay`, `durable`, `lane`, `drain`, `takeover`, `handover` | each source or stored-topic refusal before a reader delivers, forwards, keeps or hands over a copy, with an INFO line; source wins over topic; each reader counts its own judgment, so one publication may count more than once; route refusals count none | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while NATS has confirmed the hand-over subscription on the current receiving connection, 0 otherwise and once stopping begins; the role-pass log explains a missing confirmation or ended connection | maximum |
+| `envoy_listener_role_question_subscribed` | listener | gauge | none | 1 while NATS has confirmed the subscription for the role service's questions who holds a role on the current receiving connection, 0 otherwise and once stopping begins; the log lines that begin with `role question` explain a missing confirmation or ended connection | maximum |
 | `envoy_listener_finished_body_refused_total` | listener | counter | none | send and publish requests refused by the opt-in finished-body limit, once per refusal; excludes server payload refusals | sum |
 | `envoy_listener_reports_dropped_total` | listener | counter | `kind`: `delivery_exception`, `refusal_exception`, `role_message`, `agent_message`, `listener_ready`; `cause`: `full`, `refused`, `stopped` | each of the listener's own reports that it gave up before NATS had it ("Kept reports", below) | sum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
@@ -2154,6 +2161,11 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `registration_not_proven` (`subscribeHandler`): a caller that presents neither the current key nor the current proof of the session's registration, nor a token of the person it names (`errRegistrationContinuity`), answered 403.
 
+- `registration_move_refused` (`subscribeHandler`): a registration whose broker token names a registration to replace (`prior_registration`) may not replace it, answered 403.
+  Either the token does not attest the Sandbox and the session of a person's pod, or the registration holds no key or still holds the replaced one, and nothing is read; or the session's known-session record does not hold the principal and the key that the token names, or already names another Sandbox's move (`session.ErrRegistrationMoveMismatch`).
+  A session with no known-session record registers as a first registration, whatever registration its token names.
+  While that record names a move that is not complete, a registration whose token names no registration to replace is refused so too.
+
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), not read before a registration that is refused for a topic changes the session (`JudgeRegistration`), or not read before a registration that would remove stored private scope, or else no such record names the session's key and the session's entry does not name the caller (`entryRule`), answered 503 with `Retry-After: 1`.
 
 - `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): the bus did not answer an edge listener's release of the session's claim of another project's role, or, on a listener that is not an edge, the release of a claim of a role of a private project the caller's own broker token does not name (`edgeTopicHold.releaseRefusedRoles`, `dropRefusedStored`), answered 503; fault-only
@@ -2995,7 +3007,7 @@ is a `413`, and any other is a `400 invalid json`.
 | Routes | Limit | Largest real request |
 | --- | --- | --- |
 | Every `/v1` route that reads a body (`apiBodyLimit`, `cmd/listener/body_limit.go`) | 4 MiB (4,194,304 bytes) | A send or a publish whose message and payload each come near the NATS max payload, the server's default of 1 MiB, which no deployment changes: about 2 MB. The envelope must fit that payload, and it carries the payload and only a one-line summary of the message. The largest registration the live listener held on 2026-11-16 named 802 topics in about 35 KB |
-| `/webhook/github` (`githubMaxBody`) | 25 MiB (26,214,400 bytes) | GitHub's documented cap, 25 MB. With `ENVOY_GITHUB_BODIES=on`, the listener projects pull requests, reviews and pushes: on the delivery's own envelopes the fields their readers take (Dispatch's merge window and the delivery's identity), and on its `body` copy the whole projection, the fields Dispatch decodes and those ctx-memory reads. Each uses `github_body_omitted` if its envelope is within 8 KiB of the NATS limit or the server refuses it as too large. The omission is shared across the delivery's own envelopes: once one goes as the marker, each one after it, and the copy, take the same marker. An attempt whose copy the server refuses even as the marker adds no copy; a copy an earlier attempt stored stays. CI copies have their own size marker and keep the whole delivery when it fits. |
+| `/webhook/github` (`githubMaxBody`) | 25 MiB (26,214,400 bytes) | GitHub's documented cap, 25 MB. With `ENVOY_GITHUB_BODIES=on`, the listener projects pull requests, reviews and pushes: on the delivery's own envelopes the fields their readers take (Dispatch's merge window and the delivery's identity), and on its `body` copy the whole projection, the fields Dispatch decodes and those ctx-memory reads. It projects issues, issue comments, review comments and sub-issue changes too: each of their own envelopes carries the fields ctx-memory reads and no others, with no `body` copy. A body that lacks a field ctx requires goes as `github_body_omitted`. Each uses `github_body_omitted` if its envelope is within 8 KiB of the NATS limit or the server refuses it as too large. The omission is shared across the delivery's own envelopes: once one goes as the marker, each one after it, and the copy, take the same marker. An attempt whose copy the server refuses even as the marker adds no copy; a copy an earlier attempt stored stays. CI copies have their own size marker and keep the whole delivery when it fits. |
 | `/webhook/slack` (`slackMaxBody`) | 1 MiB (1,048,576 bytes) | Slack documents no cap on an event. It cuts a message's text at 40,000 characters, and the text and the blocks that repeat it come to 480,000 bytes at six bytes a character |
 
 A `/v1` route answers `413 {"error":"body too large: the limit is 4194304 bytes (4 MiB)"}`, and
@@ -3671,7 +3683,8 @@ seconds, every other read after one.
 
 Each forward and keep the listener stores also names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`,
 `bus.Keep.Origin`), the subject the message was first published on: the role subject the role lane read it on, the
-topic a route's request named, and, for a copy of a stored copy (the kept walk's forward, a takeover's copy, a
+topic a route's request named, the subject Dispatch sent it to the role service on for a message of Dispatch's
+that the role service hands over (`roleSend.origin`), and, for a copy of a stored copy (the kept walk's forward, a takeover's copy, a
 successor's hand-over), the origin that copy carries, or the subject it is stored on where it carries none. A
 direct send's own store carries no such header, since it lies on that subject. Each store writes the header in a header map of its own
 (`bus.ForwardKeep`), so it carries the listener's one value and never one the message brought, and no route
@@ -4330,7 +4343,7 @@ stored, the cursor it writes names the copy as one whose forward may have reache
 a forward's claim, so the notice still says so.
 The subject lies under the listener's own kept
 lane. So only a NATS user whose grant publishes every notification topic writes it: `Listener`,
-`Dispatch` (its envoy-listener runs beside envoy-dispatch), and the legacy `ListenerHost` and
+`Dispatch` and `DispatchListener` (its envoy-listener runs beside envoy-dispatch), and the legacy `ListenerHost` and
 `Host` sets built on the listener's (`natsgrant/natsgrant.go`). Dispatch reads it with the
 stream's stored-message read its grant holds; `ListenerHost` and `Host` also subscribe every
 notification topic, so they receive it. No session's own set (`Session`, `SessionPattern`) can
@@ -4537,7 +4550,7 @@ It retains subject, sequence, body, publication-coordinate and compare-and-set c
 Only keyed listener admission measures the copy that a takeover would store, before it accepts the original request.
 General stored sends, async windows and accepted-mail delivery check actual complete headers and body against `max_payload`, and headers against JetStream's 65,535-byte header-block bound.
 An async window or a fast batch also leaves 8 KiB free (`native.OriginHeaderRoomBytes`) in a first copy on a session's subject or a role's kept lane, for the headers of a later copy (`windowSendTooLarge`).
-Predictable replay, repair, backfill and lane-control ids use the normal storage codec.
+Predictable repair, backfill and lane-control ids use the normal storage codec.
 Independent random lane ids, independently keyed CI copies and nonce-backed publication protocols retain their own forms.
 Within either storage form, the stream stores one copy of a message per recipient however often it is forwarded, and two messages under one key as two.
 Upgrade every Legion daemon before the listener: a daemon that composes a retried notice again sends other bytes under the same key where the text's source changed between tries, which this listener names as another message and can deliver again, where a listener that names an outbox message by its key alone drops the retry ([Contract discipline](../../../docs/kubernetes/contract-discipline.md#contract-discipline)).
@@ -4594,8 +4607,8 @@ and then decides it. A record that names no consumer delivery, or a consumer tha
 message, is acknowledged and counted `skipped` at once, since the consumer of the session's next
 registration delivers it. Only a listener whose NATS user holds the session consumers' calls
 holds a message (`readsSessionConsumers`, the takeover pass's answer): an edge listener, which
-reports no wake, and the listener beside envoy-dispatch (`natsgrant.Dispatch`) acknowledge it as
-before, and the listeners that hold the calls hold it. A message a listener already holds when the
+reports no wake, and the listener beside envoy-dispatch (`natsgrant.Dispatch` or
+`natsgrant.DispatchListener`) acknowledge it as before, and the listeners that hold the calls hold it. A message a listener already holds when the
 server starts refusing it those calls gets the session's wake at its next delivery, with no read and
 the WARN `listener can no longer read the session's consumer, so the copy it holds reports the
 session's wake`.

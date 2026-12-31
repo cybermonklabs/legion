@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:     (&Server{Server: s}).DeleteLegionSetting,
 		GoingExempt: core.GoingWriteNoToolYet,
 		Refusals: slices.Concat(core.HandlerJSONBodyRefusals, []apicode.Refusal{
-			pathProjectMalformedRefusal, core.ProjectMissingRefusal, legionDaemonUnsetRefusal, bearerNamesNoSessionRefusal,
+			pathProjectMalformedRefusal, core.ProjectMissingRefusal, legionDaemonUnsetRefusal, core.BearerNamesNoSessionRefusal,
 		}),
 		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape:      core.RouteShape{Status: http.StatusNoContent},

@@ -33,6 +33,9 @@ func (p presences) Read(ctx context.Context, session, process string) (rolelease
 	answer := rolelease.Presence{Read: true}
 	if i := slices.IndexFunc(seen.Entries, func(entry presence.PresenceEntry) bool { return entry.ClientInstanceID == process }); i >= 0 {
 		answer.Seen = seen.Entries[i].StoredAt
+		if record := seen.Entries[i].Record; record != nil {
+			answer.Takes = rolelease.Modes{Known: true, Names: record.Capabilities}
+		}
 	} else if err := p.absent(ctx, session, process); err != nil {
 		return rolelease.Presence{}, err
 	}

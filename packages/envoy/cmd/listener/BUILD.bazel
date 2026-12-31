@@ -11,12 +11,6 @@ load(":test_groups.bzl", "GROUPS", "listener_notice_previous", "listener_test_pa
 # gazelle:build_tags testhooks
 
 # keep
-_EVENT_STORE_PARTS = 8
-
-# keep
-EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in range(_EVENT_STORE_PARTS)]
-
-# keep
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
 # keep
@@ -31,13 +25,11 @@ _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 
 # keep
 _DISPATCH_STORE = [
-    "TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry",
     "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
     "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
     "TestAParentSubscriptionRespectsTheChildsProject",
     "TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange",
     "TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain",
-    "TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder",
     "TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn",
     "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder",
     "TestAnIssueSubscriptionConcealsPrivateRelationships",
@@ -48,8 +40,6 @@ _DISPATCH_STORE = [
     "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
     "TestKeptRoleForwardsExposeOnlyTheReadersMentionKey",
     "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
-    "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
-    "TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence",
     "TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences",
     "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
 ]
@@ -63,6 +53,7 @@ _DISPATCH_ROLE_ROUTE = [
 _FANOUT_SIZE = [
     "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody",
     "TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn",
+    "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct",
     "TestARoleSendPastTheBoundOnlyWithItsStampIsRefusedOnlyWhileThatLimitIsOn",
     "TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn",
     "TestAStampedHandOffOfASendPastTheBoundIsRefused",
@@ -652,6 +643,7 @@ listener_variant(
 listener_variant(
     name = "listener_test_alone",
     program = ":listener_test_plain",
+    visibility = ["//packages/envoy/internal/dispatch/telemetry/listenerroute:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["alone"]},
 )
 
@@ -903,14 +895,12 @@ _LISTENER_FIXTURES = glob(
     "//packages/contracts:fixtures/dispatch-frame-property.json",
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
-    "//packages/contracts:fixtures/envoy-native/delivery-mode.json",
     "//packages/contracts:fixtures/envoy-native/source-session.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
     "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
     "//packages/contracts:fixtures/takeover-host-frames.json",
     "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
-    "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     "//packages/envoy:docs/architecture.md",
@@ -1036,7 +1026,6 @@ go_test(
         "dispatch_frames_test.go",
         "dispatch_kept_role_test.go",
         "dispatch_kept_second_mention_test.go",
-        "dispatch_listener_reply_test.go",
         "dispatch_post_keep_test.go",
         "dispatch_principal_test.go",
         "dispatch_queued_handoff_test.go",
@@ -1076,6 +1065,7 @@ go_test(
         "edge_record_renewal_test.go",
         "edge_replica_claim_test.go",
         "edge_repositories_test.go",
+        "edge_repository_outage_hooks_test.go",
         "edge_repository_outage_test.go",
         "edge_republished_confirm_test.go",
         "edge_rig_test.go",
@@ -1088,7 +1078,6 @@ go_test(
         "event_lines_live_run_test.go",
         "event_lines_live_test.go",
         "event_queue_gaps_test.go",
-        "event_store_route_test.go",
         "expiry_clock_test.go",
         "expiry_create_test.go",
         "expiry_facts_test.go",
@@ -1126,7 +1115,6 @@ go_test(
         "followed_undecided_test.go",
         "followed_wake_inventory_test.go",
         "followed_wake_private_test.go",
-        "follower_frames_hooks_test.go",
         "follower_frames_test.go",
         "forced_order_dedupe_window_test.go",
         "forced_order_restart_handover_test.go",
@@ -1137,7 +1125,6 @@ go_test(
         "form_origin_test.go",
         "forward_may_have_stored_test.go",
         "forward_origin_test.go",
-        "frame_delivery_mode_test.go",
         "frame_log_test.go",
         "full_stream_answer_test.go",
         "gap_notice_live_test.go",
@@ -1219,6 +1206,11 @@ go_test(
         "lease_start_rule_test.go",
         "lease_test.go",
         "left_out_cache_test.go",
+        "legacy_move_judged_test.go",
+        "legacy_move_known_outage_test.go",
+        "legacy_move_outage_test.go",
+        "legacy_move_record_gone_test.go",
+        "legacy_move_refusal_test.go",
         "legacy_record_test.go",
         "legacy_subjects_route_test.go",
         "legion_agents_test.go",
@@ -1324,7 +1316,6 @@ go_test(
         "private_projects_server_written_test.go",
         "private_projects_test.go",
         "private_record_durable_test.go",
-        "private_records_hooks_test.go",
         "private_records_test.go",
         "private_scope_hooks_test.go",
         "private_scope_test.go",
@@ -1629,7 +1620,6 @@ go_test(
         "session_fresh_malformed_test.go",
         "session_fresh_paths_test.go",
         "session_ids_query_test.go",
-        "session_members_hooks_test.go",
         "session_members_test.go",
         "session_old_end_test.go",
         "session_pages_test.go",
@@ -1742,7 +1732,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1759,8 +1749,6 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
-        "//packages/envoy/dispatchwire/events",
-        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/fixtureenv",
@@ -1794,20 +1782,6 @@ go_test(
         "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dedupe",
-        "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/docs",
-        "//packages/envoy/internal/dispatch/envoy",
-        "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/outbox",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/peoplestore",
-        "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
-        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
-        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/goroutinetest",
@@ -1940,7 +1914,11 @@ go_tagged_test(
         anchored(_NATSLIVE_PROJECT_LOSS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
-    data = [":listener_test_" + name for name in _NATSLIVE_DEFS] + [":listener_test_observation_relay_check"],
+    data = [":listener_test_" + name for name in _NATSLIVE_DEFS] + [
+        "testdata/dispatch-frames.json",
+        "testdata/dispatch-outbox-frames.json",
+        ":listener_test_observation_relay_check",
+    ],
     deadline = 120,
     env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
     services = ["postgres"],
@@ -2389,7 +2367,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_STORE),
     ],
-    services = ["postgres_dispatch"],
+    services = [],
     shared = True,
 )
 
@@ -2401,7 +2379,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_ROLE_ROUTE),
     ],
-    services = ["postgres_dispatch"],
+    services = [],
     shared = True,
 )
 
@@ -2456,42 +2434,6 @@ test_suite(
 )
 
 # keep
-go_test_part(
-    name = "event_store_containers_test_part_1",
-    size = "small",
-    timeout = "short",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(EVENT_STORE[:1]),
-    ],
-    data = _LISTENER_TEST_DATA,
-    deadline = 60,
-    env = {
-        "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
-    },
-    services = [
-        "clickhouse_migrated",
-        "nats_event_store",
-    ],
-    shared_inner = True,
-)
-
-# keep
-[
-    go_test_part(
-        name = "event_store_containers_test_part_%d" % (part + 1),
-        of = "event_store_containers_test_part_1",
-        args = [
-            "-test.run",
-            anchored([EVENT_STORE[part]]),
-        ],
-        shared = True,
-    )
-    for part in range(1, _EVENT_STORE_PARTS)
-]
-
-# keep
 exports_files(
     ["testdata/served-series.txt"],
     visibility = ["//packages/envoy/alerts:__pkg__"],
@@ -2518,13 +2460,29 @@ exports_files(
 # keep
 exports_files(
     [
+        "testdata/client-exchanges/refilling-lists.json",
+        "testdata/client-exchanges/roles-and-sessions.json",
+        "testdata/client-exchanges/subscription-and-removals.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/envoy:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
         "testdata/dispatch-frames.json",
         "testdata/send-maybe-stored-answers.json",
     ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/envoy:__pkg__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+    visibility = ["//packages/envoy/internal/dispatch/envoy:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/dispatch-kept-copies.json",
+        "testdata/dispatch-outbox-frames.json",
     ],
+    visibility = ["//packages/envoy/internal/dispatch/outbox:__pkg__"],
 )
 
 # keep
@@ -2561,6 +2519,14 @@ _FANOUT_CONTROLS = [
     ("no_handoff_measure", "TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn", "want it refused as too large with nothing stored"),
     ("no_send_handoff_measure", "TestAStampedHandOffOfASendPastTheBoundIsRefused/send_to_a_stopped_agent", "finished-body refusal: status"),
     ("no_resolve_handoff_measure", "TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn/limit_true", "a hand-off past the finished body, limit on"),
+    ("no_send_first_measure", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/no_room_for_the_origin_header", "the resolve of the same send to"),
+    ("no_send_source_rule", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_publisher_named_as_its_sender", "the route answers a send to"),
+    ("no_send_publisher_source", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_publisher_named_as_its_source_with_the_source_check_off", "the route answers a send to"),
+    ("no_send_task_subagent", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_task_subagent_as_the_sender_of_a_message_of_Dispatch", "the route answers a send to"),
+    ("no_resolve_subagent_target", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_task_subagent_as_the_target", "the resolve of the same send to"),
+    ("no_resolve_blank_sender", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_blank_sender", "the resolve of the same send to"),
+    ("no_resolve_project_rule", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_project_that_is_no_key", "the resolve of the same send to"),
+    ("no_resolve_role_mark", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_role_that_no_claim_can_name", "the resolve of the same send to"),
     ("no_role_handoff_measure", "TestAStampedHandOffOfASendPastTheBoundIsRefused/role_marked_send_to_a_finished_role", "finished-body refusal: status"),
     ("no_kept_send_measure", "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody", "kept for its next holder: status 202, want 413"),
     ("no_kept_widths", "TestKeptForwardAdmissionReservesItsWidestFields", "kept-forward admission: status"),

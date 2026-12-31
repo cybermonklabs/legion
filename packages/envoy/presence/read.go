@@ -126,8 +126,11 @@ func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects 
 		go func() {
 			defer gets.Done()
 			for i := range next {
-				message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
-				eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
+				message, err := bus.AskLeader(ctx, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+					message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
+					eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
+					return message, err
+				})
 				switch {
 				case errors.Is(err, nats.ErrMsgNotFound):
 				case err != nil:
