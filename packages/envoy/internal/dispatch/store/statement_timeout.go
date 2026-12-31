@@ -278,8 +278,13 @@ func ExecSessionLockWait(ctx context.Context, conn *pgx.Conn, sql string, args .
 // write phase queues next runs under a statement_timeout of d, and the restore gives the
 // statements after it the one in force before.
 func (b *WriteBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
-	queue := func(sql string) { b.Queue("bound a statement's statement_timeout", sql) }
-	return queueAround(queue, StatementTimeoutConfig(d))
+	const what = "bound a statement's statement_timeout"
+	const saveAndSet = `
+		with saved(previous) as materialized (` + SaveStatementTimeout + `)
+		select pg_catalog.set_config('statement_timeout', $1, true)
+		from saved where previous is not null`
+	b.Queue(what, saveAndSet, strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10))
+	return func() { b.Queue(what, RestoreStatementTimeout) }
 }
 
 // QueueLockWait queues on b, as Queue does, sql with args, a statement whose only work is to take
