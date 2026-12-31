@@ -106,11 +106,13 @@ func Asks(found map[string]agentloop.Decision) bool {
 // report or a wish rather than as a name. More is the highest noul of the questions of more than
 // one new issue alone: several new issues, one made from an item that exists, something else
 // beside it, such as an assignee, a label or a comment, or the words kept as something other than
-// an issue.
+// an issue. Asks is what Asks reads: the words ask a question or for text to read, so a run that
+// plans answers first.
 type Asked struct {
 	Wants                map[string]float64
 	Acts, Finds, Phrased float64
 	More                 float64
+	Asks                 bool
 }
 
 // ReadAsked reads the answer to AsksQuestions, or gives nil when a question that the first line
@@ -130,7 +132,7 @@ func ReadAsked(found map[string]agentloop.Decision) *Asked {
 			nouls[id] = decision.Noul
 		}
 	}
-	read := &Asked{Wants: wants, Acts: nouls[actsID], Finds: nouls[findsID], Phrased: nouls[phrasedID]}
+	read := &Asked{Wants: wants, Acts: nouls[actsID], Finds: nouls[findsID], Phrased: nouls[phrasedID], Asks: Asks(found)}
 	for id := range moreThanOneIssue {
 		read.More = max(read.More, nouls[id])
 	}

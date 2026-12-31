@@ -40,8 +40,8 @@ func TestReadLineReadsWhatTheWordsWriteAndWhatTheyWantAtOnce(t *testing.T) {
 	}
 	var kept survivals
 	got := ReadLine(t.Context(), decide, Request{Words: "close DEMO-4 and say why it slipped", Project: "DEMO"}, kept.survive)
-	if got.Writes == nil || *got.Writes != (question.Writes{Change: true}) || got.Asked == nil || got.Asked.Wants[question.LineDo] != 0.8 {
-		t.Fatalf("the words read as %+v, want a change that wants do", got)
+	if got.Writes == nil || *got.Writes != (question.Writes{Change: true}) || got.Asked == nil || got.Asked.Wants[question.LineDo] != 0.8 || !got.Asked.Asks {
+		t.Fatalf("the words read as %+v, want a change that wants do and asks", got)
 	}
 	if line, decided := question.FirstLine(got); line != question.LineDo || !decided {
 		t.Errorf("the first line is %s (decided %v), want do", line, decided)
