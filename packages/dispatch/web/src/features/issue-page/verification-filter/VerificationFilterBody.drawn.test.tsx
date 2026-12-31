@@ -2498,9 +2498,9 @@ const MANY_RESULTS = check({
   text: "The zebra page draws the okapi column.",
 });
 
-function manyResultsRow(query: string) {
-  const statement = statementNode("r1", "The page draws it.", [checkNode(MANY_RESULTS)]);
-  const drawn = drawBody([statement], [MANY_RESULTS], { query });
+function manyResultsRow(query: string, many = MANY_RESULTS) {
+  const statement = statementNode("r1", "The page draws it.", [checkNode(many)]);
+  const drawn = drawBody([statement], [many], { query });
   try {
     return {
       line: textsOf(drawn, "[data-verification-earlier]"),
@@ -2529,6 +2529,21 @@ test("a query on a check's words and one earlier result's draws the check's newe
   expect(manyResultsRow("okapi"), "a query on the check's and a result's words drew less").toEqual(
     kept
   );
+});
+
+test("a query that finds a check's only earlier result draws it with no line of earlier results", () => {
+  const one = { ...MANY_RESULTS, results: (MANY_RESULTS.results ?? []).slice(0, 2) };
+  expect(manyResultsRow("", one)).toEqual({
+    ...MANY_RESULTS_ROW,
+    line: [`1 ${VERIFICATION_WORDS.earlier_one}`],
+    results: ["40 passed"],
+  });
+  expect(manyResultsRow("twice", one)).toEqual({
+    ...MANY_RESULTS_ROW,
+    line: [],
+    open: undefined,
+    results: ["40 passed", OKAPI_RESULT],
+  });
 });
 
 test("a query on a check's words alone draws the check's newest result and the whole count of its earlier results", () => {

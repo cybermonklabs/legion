@@ -484,12 +484,13 @@ func (w *steppedSearchWorker) wakesFor(t *testing.T, span time.Duration) {
 
 // A drain that fails is tried again after 1, 2, 4 and 8 s, though a wake comes every 500 ms meanwhile,
 // as each commit to the event log brings one. A row that joins the queue starts a drain with no wait
-// for the retry. With no further wake, the worker drains at its retry's time and then rests. A read of
-// the queue that fails keeps its wait the same way.
+// for the retry. With no further wake, the worker drains at its retry's time and then rests. After a
+// read of the queue that fails it reads the queue again a second later, and writes a row that stands
+// there with no wake and no wait for the retry.
 //
 // Negative controls: a pause that every wake ends drains at each second; one that no new row ends
 // leaves the new row for the retry; a wake in the pause that answers a rest loses the retry; and a
-// read that fails in the pause and starts a pass moves the retry on.
+// worker that waits for the retry after a read that failed leaves the row for it.
 func TestAFailingDrainKeepsItsPauseWhileOtherWritesWakeTheWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -539,16 +540,14 @@ func TestAFailingDrainKeepsItsPauseWhileOtherWritesWakeTheWorker(t *testing.T) {
 		t.Errorf("the queue holds %d rows after the retry (%v), want none", queued, err)
 	}
 
+	comment("A comment about the okapi.")
 	rename("search_items_queue", "search_items_queue_away")
 	worker.wakeAfter(t, time.Minute)
 	worker.passesThrough(t, worker.wait.At)
-	retryAt := worker.wait.At
-	if pause := retryAt.Sub(worker.fake.Now()); pause != 2*time.Second {
-		t.Fatalf("after a second read that failed the worker waits %v, want 2s", pause)
-	}
-	worker.wakeAfter(t, time.Second)
-	if !worker.wait.OK || !worker.wait.At.Equal(retryAt) {
-		t.Errorf("a wake in the pause of a failed read left the worker waiting %+v, want the retry at %v that it had", worker.wait, retryAt)
+	rename("search_items_queue_away", "search_items_queue")
+	worker.passesThrough(t, worker.fake.Now().Add(time.Second))
+	if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); queued != 0 || worker.wait.OK {
+		t.Errorf("a second after two reads of the queue that failed, with no wake, it holds %d rows and the worker waits %+v, want none and a rest", queued, worker.wait)
 	}
 }
 

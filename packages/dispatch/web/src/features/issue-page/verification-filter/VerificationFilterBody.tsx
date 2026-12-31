@@ -865,10 +865,10 @@ function Check({
   const markPress = () => {
     drawnAtPress.current = opened;
   };
-  const someFold = check.earlier.some((result) => result.id !== check.standsOn);
-  const earlierDrawn = earlierShown
-    ? check.earlier
-    : check.earlier.filter((result) => kept.has(result.id) || result.id === check.standsOn);
+  const drawnShut = check.earlier.filter(
+    (result) => kept.has(result.id) || result.id === check.standsOn
+  );
+  const earlierDrawn = earlierShown ? check.earlier : drawnShut;
   const cells = (
     <>
       <div className={CELL}>
@@ -939,7 +939,7 @@ function Check({
             stands={check.standsOn === check.latest.id}
           />
         )}
-        {someFold ? (
+        {drawnShut.length < check.earlier.length ? (
           <div className={`mt-1 ${pressLine}`}>
             <PaletteScope name="page">
               <Button

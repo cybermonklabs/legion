@@ -31,6 +31,7 @@ const tables = [
   "delivery_runs",
   "delivery_pull_requests",
   "pull_request_deploys",
+  "pull_request_commit_read_heads",
   "deploys",
   "applied_deliveries",
   "delivery_owed_envelopes",

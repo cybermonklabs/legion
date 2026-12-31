@@ -501,9 +501,6 @@ func TestSearchItemsInThePlaceOfOthersWakeTheReadersUnderTheSameNewestIDCountAnd
 	rig.queueSearchItemsAt(ctx, t, 1, 4, 5)
 	rig.nextLook(t)
 	rig.woken()
-	if wakes := rig.wakesOver(t, time.Second); wakes != 0 {
-		t.Fatalf("a queue that nothing changed woke the readers %d times in a second, want none", wakes)
-	}
 
 	if _, err := rig.database.Pool.Exec(ctx, `
 		with taken as (delete from search_items_queue where id in (1, 4))

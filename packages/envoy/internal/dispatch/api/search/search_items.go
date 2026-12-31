@@ -69,8 +69,9 @@ import (
 // only with a batch's commit, and the worker tries again after a wait of its own that grows the same
 // way until a pass succeeds. Every commit to the event log wakes the worker, so a wake inside that wait
 // starts a pass only where the queue is not as the worker read it before the batch that failed
-// (store.SearchItemsQueue): a row joined it, or another process wrote one. Where that read of the queue
-// fails, the worker makes it again after core.SearchItemsWorkerRetry, since the wake may not come again.
+// (store.SearchItemsQueue): a row joined it, or another process wrote one. Where a read of the queue
+// fails, in that wait or before a batch, the worker reads it again after core.SearchItemsWorkerRetry,
+// since the wake may not come again. After one that failed before a batch, any row counts as new.
 // A pass that another process's batch refused leaves both waits as they were. ctx ending is how the
 // loop stops and is no failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
@@ -83,6 +84,7 @@ const (
 	searchItemsDrained searchItemsDrain = iota
 	searchItemsHeldElsewhere
 	searchItemsDrainFailed
+	searchItemsUnread
 )
 
 func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
@@ -113,10 +115,10 @@ func newSearchItemsPasses(database *store.Store, c clock.Clock) *searchItemsPass
 }
 
 func (p *searchItemsPasses) pass(ctx context.Context) time.Time {
-	if now := p.clock.Now(); now.Before(p.pause.until) {
+	if p.clock.Now().Before(p.pause.until) {
 		queue, err := p.database.SearchItemsQueued(ctx, p.pause.beside...)
 		if err != nil {
-			return slices.MinFunc([]time.Time{p.pause.until, now.Add(core.SearchItemsWorkerRetry)}, time.Time.Compare)
+			return p.nextRead()
 		}
 		if queue == p.pause.queue {
 			return p.pause.until
@@ -127,17 +129,27 @@ func (p *searchItemsPasses) pass(ctx context.Context) time.Time {
 		return p.clock.Now().Add(core.SearchItemsWorkerRetry)
 	case searchItemsDrainFailed:
 		return p.pause.until
+	case searchItemsUnread:
+		return p.nextRead()
 	}
 	p.pause = searchItemsPause{}
 	p.pauseRetry.Reset()
 	return p.listedUntil
 }
 
+func (p *searchItemsPasses) nextRead() time.Time {
+	if next := p.clock.Now().Add(core.SearchItemsWorkerRetry); next.Before(p.pause.until) {
+		return next
+	}
+	return p.pause.until
+}
+
 func (p *searchItemsPasses) drain(ctx context.Context) searchItemsDrain {
 	for retry, followedUp := false, false; ctx.Err() == nil; {
 		queue, err := p.database.SearchItemsQueued(ctx, p.listed...)
 		if err != nil {
-			return p.failed(ctx, err, queue)
+			p.failed(ctx, err, queue)
+			return searchItemsUnread
 		}
 		var taken int
 		var more bool
