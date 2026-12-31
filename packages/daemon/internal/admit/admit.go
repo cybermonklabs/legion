@@ -171,7 +171,7 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 		}
 		var readyTaskWork bool
 		if err == nil && snapshot.Open && snapshot.Labeled && snapshot.Admission.Eligible &&
-			inFlightStatus(snapshot.Status) && len(snapshot.Tasks) != 0 && a.taskWorkNeedsSlot != nil {
+			dispatch.ActiveStatus(snapshot.Status) && len(snapshot.Tasks) != 0 && a.taskWorkNeedsSlot != nil {
 			ready, readinessErr := a.taskWorkNeedsSlot(ctx, snapshot)
 			if readinessErr != nil {
 				a.log.Warn("could not read runnable task work for admission", "issue", key, "error", readinessErr)
@@ -194,14 +194,14 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 			snapshot.Admission.BlockedBy = nil
 		}
 		var entryPlan *dispatch.WorkflowPlan
-		if err == nil && positional && snapshot.Open && inFlightStatus(snapshot.Status) && snapshot.Plan.Generation > 0 &&
+		if err == nil && positional && snapshot.Open && dispatch.ActiveStatus(snapshot.Status) && snapshot.Plan.Generation > 0 &&
 			snapshot.Plan.ID == workflow.PlanID(key, uint64(snapshot.Plan.Generation)) {
 			entryPlan = snapshot.Plan
 		}
 		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
 			ownsStandingWait: ownsWait, waitKnown: waitKnown,
-			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status)}
+			canResumeInSlot: snapshot.Open && snapshot.Labeled && dispatch.ActiveStatus(snapshot.Status)}
 	}
 	return context.WithValue(ctx, taskAdmissionReadKey{}, readings)
 }
@@ -1284,9 +1284,6 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		}, false)
 	}
 	if summary.AncestorReopened() && stored.Readmittable() && stored.StoppedBy == "" && stored.Behind(summary.Seq) {
-		// Dispatch's parent-status rule reopened this closed root to an active status in the write that
-		// reopened a child below it (INFRA-3570 R41): the root needs admission at its next generation and
-		// keeps the status Dispatch set. Its slot comes from admission alone (R48).
 		reopened := *stored
 		reopened.ClosedOnChecksAt = nil
 		if err := a.readmit(ctx, tx, reopened, observed{
@@ -1535,14 +1532,6 @@ func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, obse
 	return nil
 }
 
-// NativeOrdinaryRootAdmission is the eligibility of a native ordinary root's re-admission on a
-// todo: a verifying root, not at its verified close, whose history read (TaskRootHistory) covers
-// exactly the record up to the todo. The listing's proof of the move back to todo
-// (daemon listingReadmits) reads the same predicate.
-// reenterOwedChildren re-enters each done child of a root the parent-status rule reopened whose own move
-// back to todo met the tree while it lingered: the engine took that todo as status only, since
-// workflow.reenterChild leaves a child out of a tree that is not live. Each child re-enters at its next
-// generation and asks admission for a slot of its own (INFRA-3570 R48, R58).
 func (a *Admission) reenterOwedChildren(ctx context.Context, tx pgx.Tx, root string) error {
 	members, err := a.store.TreeIssues(ctx, tx, root)
 	if err != nil {
@@ -1559,6 +1548,10 @@ func (a *Admission) reenterOwedChildren(ctx context.Context, tx pgx.Tx, root str
 	return nil
 }
 
+// NativeOrdinaryRootAdmission is the eligibility of a native ordinary root's re-admission on a
+// todo: a verifying root, not at its verified close, whose history read (TaskRootHistory) covers
+// exactly the record up to the todo. The listing's proof of the move back to todo
+// (daemon listingReadmits) reads the same predicate.
 func NativeOrdinaryRootAdmission(stored record.Issue, observation intake.DispatchIssue) bool {
 	history := observation.TaskRootHistory
 	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() &&
@@ -1644,9 +1637,7 @@ type observed struct {
 	Seq                                int64
 	ReadmittedSeq                      int64
 	TodoMove                           int64
-	// ActiveReopen marks the re-admission of a root that Dispatch's parent-status rule reopened to an
-	// active status: the record keeps that status.
-	ActiveReopen bool
+	ActiveReopen                       bool
 }
 
 func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
@@ -1728,7 +1719,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
 	if o.ActiveReopen {
-		// R48: an active issue reserves its slot without moving its status again.
 		stored.Status, stored.DispatchStatus = o.Status, o.Shown
 	}
 	stored.TodoMoveSeq = max(stored.TodoMoveSeq, o.TodoMove)
@@ -2414,7 +2404,7 @@ func (a *Admission) RetainedWork(ctx context.Context, tx pgx.Tx) (RetainedAdmiss
 		root := claim.IsTreeRoot(issue.Key, issue.Tree)
 		queuedRoot := issue.Status == "todo" && root
 		declaredWait := root && issue.Phase == phase.Admitted && issue.DeclaredSeq != 0
-		if queuedRoot && issue.MembersOwed {
+		if issue.MembersOwed && (queuedRoot || record.QueuedRoot(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key])) {
 			return RetainedAdmissionWork{Settle: true, PromoteMember: true}, nil
 		}
 		settle = settle || declaredWait || issue.AwaitingPerson() || issue.WaitsOnChildren() || issue.MembersOwed ||
@@ -2908,7 +2898,10 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineQueuedRoot:
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
-				issue.Status = "in_progress"
+				writeInProgress := issue.Status == "todo"
+				if writeInProgress {
+					issue.Status = "in_progress"
+				}
 				issue.Ancestry = nil
 				issue.HandedOverFrom = ""
 				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
@@ -2917,7 +2910,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
 					return admitted, released, err
 				}
-				if !statusAlreadyMoved {
+				if writeInProgress && !statusAlreadyMoved {
 					if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
 						return admitted, released, err
 					}
@@ -3202,7 +3195,7 @@ func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, wait
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return false
 	}
-	if !inFlightStatus(issue.Status) {
+	if !dispatch.ActiveStatus(issue.Status) {
 		return false
 	}
 	if _, running := live[issue.Key]; running {
@@ -3212,15 +3205,6 @@ func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, wait
 		return false
 	}
 	return true
-}
-
-func inFlightStatus(status string) bool {
-	switch status {
-	case "in_progress", "testing", "needs_review", "retro":
-		return true
-	default:
-		return false
-	}
 }
 
 func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []record.Issue, live map[string]struct{},

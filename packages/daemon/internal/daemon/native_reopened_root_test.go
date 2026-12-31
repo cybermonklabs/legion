@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -10,9 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -53,69 +57,122 @@ func reopenIssuePayload(key, status, parent string, labelled bool, seq int64) ma
 // TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChild: the root's run finished, Dispatch
 // closed the root and its child, and the root's tree lingers. A person moves the child back to todo. In that one write
 // Dispatch's parent-status rule moves the closed root to in_progress (INFRA-3570 R41): the root's history takes the
-// child's move (child.status), the rule's own issue.updated and its comment, each as the system actor
+// child's move (child.status), then the rule's own issue.updated and comment as the system actor
 // parent-status-rule. R41: the reopened root needs admission and reruns no completed work; R48: an active issue
 // reserves a slot without moving its status again, and an active status write alone grants no slot. So admission
-// takes the root again at its next generation, keeps in_progress and writes no status, and the child re-enters the
-// tree at its next generation and asks for a slot of its own. The daemon takes the write whether the bus delivers its
-// events or the daemon was down and reads it from Dispatch's current facts at its boot (R53).
+// takes the root again at its next generation, keeps in_progress and writes no status. The child re-enters its
+// tree with the design gate shut. In the boot case the labelled child then takes its slot after the architect
+// registers the existing approved spec. The daemon takes the write from the bus or from Dispatch at boot (R53).
 func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		missed bool
+		name           string
+		missed         bool
+		labelledChild  bool
+		closedOnChecks bool
 	}{
 		{name: "the bus delivers the write's events"},
-		{name: "the daemon was down when Dispatch committed the write", missed: true},
+		{name: "the daemon was down when Dispatch committed the write", missed: true, labelledChild: true, closedOnChecks: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newBusRig(t)
-			r.board.rootWorkflows = true
+			r.cfg.Gates.Design = config.DesignGateRootIssues.Steps()
 			if tc.missed {
 				r.board.parkedListing = false
 				r.board.listing()
 			}
 			root, child := r.key(1), r.key(2)
-			lingers := time.Now().Add(24 * time.Hour)
+			spec := docID("reopened-ancestor-spec")
+			person := whoMakers()[0]
+			r.board.approvals.showBody(spec, artifactShown(root, person.shown("approved", 1, 1)))
+			now := time.Now().UTC()
+			lingers := now.Add(24 * time.Hour)
 			closedRoot := r.rootAt(root, phase.Done)
 			closedRoot.Status, closedRoot.DispatchStatus, closedRoot.LastDispatchSeq, closedRoot.LingerUntil = record.DoneStatus, record.DoneStatus, 2, &lingers
-			r.seedRoot(closedRoot)
+			if tc.closedOnChecks {
+				closedRoot.ClosedOnChecksAt = &now
+			}
+			r.seedRoot(closedRoot, record.DesignGate{Step: record.DesignStepSpec, ArtifactID: spec, LatestVersion: 1,
+				ApprovedVersion: new(1), EverOpened: true})
 			parent := root
 			closedChild := record.Issue{Key: child, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: root, Parent: &parent,
 				Project: r.cfg.Project, Title: child, Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
-				Rank: "B1", LastDispatchSeq: 2}
+				Rank: "B1", LastDispatchSeq: 2, HandedOver: tc.labelledChild}
 			r.seed("the done child", func(ctx context.Context, tx pgx.Tx) error {
 				_, err := seedIssueAt(ctx, tx, r.records, closedChild, phase.Done)
 				return err
 			})
-			r.board.place(child, record.DoneStatus, root, false)
+			r.board.place(child, record.DoneStatus, root, tc.labelledChild)
 			r.board.feed(root, 2)
 			r.board.feed(child, 2)
-			childAt := func(seq int64, status string) dispatch.WorkflowSnapshot {
-				return dispatch.WorkflowSnapshot{Issue: child, Project: r.cfg.Project, Revision: seq, Open: status != record.DoneStatus, Status: status,
-					Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "default/child"}, Admission: dispatch.WorkflowAdmission{BlockedBy: []string{}}}
+			const completedKey = "55b6028b-e09a-47ae-a1e3-74a30481d5a9"
+			const childTaskKey = "13e05ad2-d09a-4db4-8d37-a5a46f2ae0db"
+			const completedAttempt = "2f657138-6461-49e2-8317-bf08deed178a"
+			completed := dispatch.WorkflowTask{ID: "completed", BlockID: completedKey, Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}
+			delegated := dispatch.WorkflowTask{ID: "child", BlockID: childTaskKey, Role: "implementer", ChildIssue: child, Needs: []string{}}
+			plan := &dispatch.WorkflowPlan{ID: "f83ccec1-9e35-4f41-914e-dd249d3c8131", Source: "owner", Generation: 1,
+				ArtifactID: new(docID("reopened-ancestor-plan")), Version: new(1), Tasks: []dispatch.WorkflowTask{completed, delegated}}
+			rootAt := func(seq int64, status, childStatus string) dispatch.WorkflowSnapshot {
+				delegation := dispatch.WorkflowIssueState{Issue: child, Open: childStatus != record.DoneStatus, Status: childStatus}
+				open := status != record.DoneStatus
+				return dispatch.WorkflowSnapshot{Issue: root, Project: r.cfg.Project, Revision: seq, Open: open, Status: status, Labeled: true,
+					Admission: dispatch.WorkflowAdmission{Eligible: open, Rank: new("A1"), BlockedBy: []string{}},
+					Plan:      plan, Children: []dispatch.WorkflowChild{{WorkflowIssueState: delegation, TaskKey: childTaskKey, Labeled: tc.labelledChild}},
+					Tasks: []dispatch.WorkflowTaskSlot{
+						{ID: completed.ID, Key: completedKey, Role: completed.Role, Attempt: completedAttempt},
+						{ID: delegated.ID, Key: childTaskKey, Role: delegated.Role, Child: &delegation},
+					},
+					Attempts: []dispatch.WorkflowAttempt{{ID: completedAttempt, Task: completed.ID, TaskKey: completedKey,
+						PlanID: plan.ID, PlanVersion: 1, Definition: completed, Current: true, PassStands: true, Decision: "pass"}}}
 			}
-			r.board.showWorkflow(child, childAt(2, record.DoneStatus))
+			childAt := func(seq int64, status string) dispatch.WorkflowSnapshot {
+				open := status != record.DoneStatus
+				return dispatch.WorkflowSnapshot{Issue: child, Project: r.cfg.Project, Revision: seq, Open: open, Status: status, Labeled: tc.labelledChild,
+					Parent:    &dispatch.WorkflowTaskReference{Issue: root, TaskKey: childTaskKey},
+					Admission: dispatch.WorkflowAdmission{Eligible: open && tc.labelledChild, Rank: new("B1"), BlockedBy: []string{}}}
+			}
+			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+				if req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+root+"/tasks/"+completedKey+"/take" {
+					t.Errorf("the daemon tried to take completed task %s on reopened root %s", completedKey, root)
+					w.WriteHeader(http.StatusConflict)
+					return true
+				}
+				r.board.mu.Lock()
+				var snapshot dispatch.WorkflowSnapshot
+				switch {
+				case cutoverSnapshot(req, root):
+					snapshot = rootAt(r.board.lastSeq(root), r.board.issues[root].status, r.board.issues[child].status)
+				case cutoverSnapshot(req, child):
+					snapshot = childAt(r.board.lastSeq(child), r.board.issues[child].status)
+				default:
+					r.board.mu.Unlock()
+					return false
+				}
+				r.board.mu.Unlock()
+				if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
+					t.Errorf("encode workflow snapshot of %s: %v", snapshot.Issue, err)
+				}
+				return true
+			})
 
 			// The person's write, as Dispatch commits it: the child's issue.updated at its 3, then on the root the
 			// child's child.status at 3, the rule's issue.updated at 4 and the rule's comment at 5 (core's issue write:
 			// queueChildStatusEvent, then queueReopenAboveEvents).
-			person := map[string]any{"kind": "user", "id": "a-person"}
+			actor := map[string]any{"kind": "user", "id": "a-person"}
 			moves := []struct {
 				key   string
 				event json.RawMessage
 			}{
-				{child, reopenEvent(r.freshID(), child, 3, "issue.updated", person, reopenIssuePayload(child, "todo", root, false, 3))},
-				{root, reopenEvent(r.freshID(), root, 3, "child.status", person, map[string]any{"child_key": child, "from": record.DoneStatus, "to": "todo"})},
+				{child, reopenEvent(r.freshID(), child, 3, "issue.updated", actor, reopenIssuePayload(child, "todo", root, tc.labelledChild, 3))},
+				{root, reopenEvent(r.freshID(), root, 3, "child.status", actor, map[string]any{"child_key": child, "from": record.DoneStatus, "to": "todo"})},
 				{root, reopenEvent(r.freshID(), root, 4, "issue.updated", parentStatusRuleActor, reopenIssuePayload(root, "in_progress", "", true, 4))},
 				{root, reopenEvent(r.freshID(), root, 5, "comment.created", parentStatusRuleActor, map[string]any{
 					"body": "Dispatch moved this issue from `done` to `in_progress` in the write that reopened " + child + " below it.", "anchor": nil})},
 			}
 			commit := func() {
-				r.board.place(child, "todo", root, false)
+				r.board.place(child, "todo", root, tc.labelledChild)
 				r.board.place(root, "in_progress", "", true)
-				r.board.showWorkflow(child, childAt(3, "todo"))
 				for _, move := range moves {
 					var header struct {
 						ID  int64 `json:"id"`
@@ -152,21 +209,38 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 
 			taken := func() bool {
 				gotRoot, gotChild := readIssue(t, r.st.Pool(), root), readIssue(t, r.st.Pool(), child)
-				slots := slotHolders(t, r.st.Pool())
 				return gotRoot.Generation == closedRoot.Generation+1 && gotChild.Generation == closedChild.Generation+1 &&
-					slices.Contains(slots, root) && slices.Contains(slots, child)
+					taskAdmissionSlot(t.Context(), t, r, root)
 			}
-			deadline := time.Now().Add(90 * time.Second)
-			for time.Now().Before(deadline) && !taken() {
-				time.Sleep(250 * time.Millisecond)
-			}
+			admitted := testwait.Holds(45*time.Second, 100*time.Millisecond, taken)
 			gotRoot, gotChild := readIssue(t, r.st.Pool(), root), readIssue(t, r.st.Pool(), child)
-			if !taken() || gotRoot.Status != "in_progress" || gotRoot.ReadmittedSeq != 4 {
-				t.Fatalf("after the reopen: root %s/%s (dispatch %s) generation %d at %d, re-admitted at %d, linger %v; child %s/%s (dispatch %s) generation %d at %d in tree %s; "+
-					"slots %v; want the root at generation %d, in_progress, re-admitted on the rule's move at 4, and the child at generation %d, each holding a slot\nlog:\n%s",
-					gotRoot.Phase, gotRoot.Status, gotRoot.DispatchStatus, gotRoot.Generation, gotRoot.LastDispatchSeq, gotRoot.ReadmittedSeq, gotRoot.LingerUntil,
+			if !admitted || gotRoot.Status != "in_progress" || gotRoot.ReadmittedSeq != 4 || gotRoot.ClosedOnChecksAt != nil ||
+				gotChild.Tree != root || gotChild.Phase != phase.Admitted || gotChild.Status != "todo" {
+				t.Fatalf("after the reopen: root %s/%s (Dispatch %s) generation %d at %d, re-admitted at %d, closed on checks %v; child %s/%s (Dispatch %s) generation %d at %d in tree %s; "+
+					"slots %v; want the root at generation %d, in_progress, re-admitted on the rule's move at 4 and holding a slot, and the child re-entered at generation %d\nlog:\n%s",
+					gotRoot.Phase, gotRoot.Status, gotRoot.DispatchStatus, gotRoot.Generation, gotRoot.LastDispatchSeq, gotRoot.ReadmittedSeq, gotRoot.ClosedOnChecksAt,
 					gotChild.Phase, gotChild.Status, gotChild.DispatchStatus, gotChild.Generation, gotChild.LastDispatchSeq, gotChild.Tree,
 					slotHolders(t, r.st.Pool()), closedRoot.Generation+1, closedChild.Generation+1, r.logs.String())
+			}
+			architect := r.registerArchitect(root)
+			startedEarly := slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+				return call.Method == "Spawn" && call.Spec.Issue == child
+			})
+			if taskAdmissionSlot(t.Context(), t, r, child) || r.board.wrote(child, "in_progress") || startedEarly {
+				t.Fatalf("child %s took a slot or started before the design gate of %s opened", child, root)
+			}
+			if tc.labelledChild {
+				if status, failure := r.registerGate(t, architect, registerBody("reopened-ancestor-spec", 1, "", 0)); status != http.StatusOK {
+					t.Fatalf("register the approved spec of %s: HTTP %d %s", root, status, failure)
+				}
+				testwait.Eventually(t, "the reopened child to receive its slot after the design gate opens", func() bool {
+					return taskAdmissionSlot(t.Context(), t, r, child)
+				}, testwait.Span(45*time.Second))
+			}
+			if slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+				return call.Method == "Spawn" && call.Spec.Issue == root && call.Spec.Role == claim.RoleImplementer
+			}) {
+				t.Fatalf("the reopened root %s spawned an implementer for its completed task", root)
 			}
 			for _, write := range r.board.writes() {
 				if write.Issue == root && write.Status != "" {

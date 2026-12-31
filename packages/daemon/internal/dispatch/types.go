@@ -174,6 +174,11 @@ var ParkedStatuses = []string{"backlog", "icebox"}
 
 func Parked(status string) bool { return slices.Contains(ParkedStatuses, status) }
 
+// ActiveStatus reports whether Dispatch counts a status as in flight.
+func ActiveStatus(status string) bool {
+	return slices.Contains([]string{"in_progress", "testing", "needs_review", "retro"}, status)
+}
+
 func CarriesLegionLabel(labels []string) bool {
 	for _, label := range labels {
 		if strings.EqualFold(label, LegionLabel) {

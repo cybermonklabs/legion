@@ -102,16 +102,11 @@ func taskIssueParked(status string) bool {
 	return dispatch.Parked(status) || status == "triage"
 }
 
-// parentStatusRuleActor is the system actor of each write of Dispatch's parent-status rule
-// (core.ParentStatusRuleActor in Dispatch).
 const parentStatusRuleActor = "parent-status-rule"
 
-// ancestorReopenOf reports whether event is the parent-status rule's move of a closed issue to an
-// active status: in the write that reopens a child, Dispatch sets each closed ancestor to in_progress
-// as that system actor, and the move changes status and closed_at (INFRA-3570 R41).
 func ancestorReopenOf(event dispatchEvent, payload taskLifecyclePayload) bool {
 	return event.Type == "issue.updated" && event.Actor.Kind == "system" && event.Actor.ID == parentStatusRuleActor &&
-		statusChanged(event.Type, payload.Changed) && slices.Contains(payload.Changed, "closed_at") && ActiveStatus(payload.Status)
+		statusChanged(event.Type, payload.Changed) && slices.Contains(payload.Changed, "closed_at") && dispatch.ActiveStatus(payload.Status)
 }
 
 // ReadTaskAncestorReopen reads the root's numbered history after the revision the store holds through
@@ -150,7 +145,7 @@ func ReadTaskAncestorReopen(ctx context.Context, read func(context.Context, stri
 			switch {
 			case ancestorReopenOf(event, payload):
 				reopen = event.Seq
-			case event.Type == "issue.closed" || statusChanged(event.Type, payload.Changed) && !ActiveStatus(payload.Status):
+			case event.Type == "issue.closed" || statusChanged(event.Type, payload.Changed) && !dispatch.ActiveStatus(payload.Status):
 				reopen = 0
 			}
 		}
