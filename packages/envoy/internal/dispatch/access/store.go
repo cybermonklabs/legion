@@ -220,14 +220,19 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // signed in with - is ErrOwnerNotAllowed. Every write that names an owner holds it to this: a
 // transfer (SetOwner), a group's write (PutGroup), and a project's create, whose default assignee
 // the insert trigger stores as its owner (projects_owner_from_default; createProject). It
-// reads the person's row for share, held until q's transaction ends, so a change of their kind
-// (SetMemberKind, which takes the row for update and then reads what they own) waits for the write
-// that makes them an owner and refuses them, or commits first and is read here. The access
-// migration's fill stored a default assignee as owner without it, so the access routes, which read
-// the owner, hold what they read to it too: a stored owner who is not a full member does not act as
-// one (api's project_access.go).
-func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
-	return ownerAllowed(ctx, q, owner, `select member_kind from people where email = $1 for share`)
+// takes the person's row for share, held until tx ends, so a change of their kind (SetMemberKind,
+// which takes the row for update and then reads what they own) waits for the write that makes them
+// an owner and refuses them, or commits first and is read here. It takes that row as a lock wait
+// (store.ExecLockWait): a passkey sign-in (PrepareInvitedMember) holds it for update through its
+// own link's and sessions' lock waits, which wait past the role's default statement_timeout. The
+// access migration's fill stored a default assignee as owner without it, so the access routes,
+// which read the owner, hold what they read to it too: a stored owner who is not a full member does
+// not act as one (api's project_access.go).
+func OwnerAllowed(ctx context.Context, tx pgx.Tx, owner string) (string, error) {
+	if err := store.ExecLockWait(ctx, tx, `select 1 from people where email = $1 for share`, model.CanonicalLogin(owner)); err != nil {
+		return "", fmt.Errorf("lock a person's row: %w", err)
+	}
+	return ownerAllowed(ctx, tx, owner, `select member_kind from people where email = $1`)
 }
 
 // OwnerAllowedRead answers what OwnerAllowed answers, reading the person's row without the lock, so a
