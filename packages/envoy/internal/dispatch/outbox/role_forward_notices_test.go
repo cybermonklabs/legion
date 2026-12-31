@@ -480,7 +480,7 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 }
 
 // TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder holds the settle of a forward notice
-// (settleKeptForward) to the lock order written on api/inbox_read.go's markInboxReadThreads. It is
+// (settleKeptForward) to the lock order written on api/inbox/inbox_read.go's markInboxReadThreads. It is
 // a store write call site graphstoretest's StoreWriteCallSites lists: in the batch that appends
 // each attempt's receipt it records the session the
 // attempt reached, under that receipt (graphstore.QueueReached over graphstore.LatestEvent), as the

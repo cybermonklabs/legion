@@ -442,7 +442,7 @@ func daemonTokenSQL(alias string) string {
 // (daemonTokenSQL). An issue Dispatch holds no row of reads as the zero ClaimRecord. The claim and
 // the token are read only where the issue's Dispatch project (issues.project_key) names a Legion
 // daemon: the rows an earlier daemon left in legion_current are no daemon's state now, as one
-// issue's own Legion read takes them (api/legion_issue.go's readLegionIssue), so an issue of a
+// issue's own Legion read takes them (api/issues/legion_issue.go's readLegionIssue), so an issue of a
 // project that names no daemon reads as held, with no daemon, no claim and no token. It is one
 // statement over the issue's row, its project's setting, the issue's legion_current row of the
 // role and the project's settings row, so all of them answer one moment with no transaction of its
