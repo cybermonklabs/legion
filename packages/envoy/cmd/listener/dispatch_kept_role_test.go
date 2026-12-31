@@ -250,22 +250,31 @@ func TestAKeptRoleSendsOnlyItsAddressedAnswerToAController(t *testing.T) {
 func TestAKeptRoleRechecksControllerStatusBetweenForwards(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
+	enableRoleFixtureAtomicPublishing(t, harness.client)
+	harness.config.controllerDeliveryGate = true
 	const role, holder, issue = "kept-reviewer", "ses_becomes_controller", "TT-1"
 	controller := contracts.ControllerRoleToken("tt")
-	lane := newKeptLaneUnderClaim(t, harness, func(attempt int, _ string, _ contracts.Envelope) error {
-		if attempt == 1 {
-			_, _, err := harness.registry.SetRole(holder, "test-machine", controller, false)
-			return err
-		}
-		return nil
-	})
+	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	database := migratedDispatchDatabase(t)
+	ctx := testwait.Context(t)
+	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+	if err := gate.Initialize(ctx, nil); err != nil {
+		t.Fatalf("initialize the role delivery gate: %v", err)
+	}
+	var reservations atomic.Int32
+	serveKeptControllerDelivery(t, harness.client, gate, func(req bus.ControllerDeliveryReserveRequest) {
+		if req.SessionID != holder || reservations.Add(1) != 1 {
+			return
+		}
+		if _, _, err := harness.registry.SetRole(holder, "test-machine", controller, false); err != nil {
+			t.Errorf("make %s a controller during its first forward: %v", holder, err)
+		}
+	})
 	broker := events.NewBroker()
 	first := outboxRoleEvent(t, database, broker, issue, role)
 	second := outboxIssueEvent(t, database, broker, issue, "3b2f4a6d-7c18-4a52-9e0b-1d5c7a9f2e35", "another routine copy")
 	runOutbox(t, harness, database, broker)
 	waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", second.ID))
-	ctx := testwait.Context(t)
 	last, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatal(err)
@@ -276,8 +285,23 @@ func TestAKeptRoleRechecksControllerStatusBetweenForwards(t *testing.T) {
 		cursor, err := harness.client.ReadKeptRoleCursor(ctx, role)
 		return cursor.Cursor.Kept, err == nil && cursor.Cursor.Kept >= last.Sequence
 	})
-	if got, want := lane.keys(), []string{fmt.Sprintf("%sdispatch-%d", roleForwardDedupePrefix, first.ID)}; !slices.Equal(got, want) {
+	copies, err := readStored(ctx, harness.client, contracts.LegacyAgentSubject(holder))
+	if err != nil {
+		t.Fatalf("read the holder's stored copies: %v", err)
+	}
+	got := make([]string, 0, len(copies))
+	for _, stored := range copies {
+		var item contracts.Envelope
+		if err := json.Unmarshal(stored.Data, &item); err != nil {
+			t.Fatalf("decode the copy stored at %d: %v", stored.Sequence, err)
+		}
+		got = append(got, item.DedupeKey)
+	}
+	if want := []string{fmt.Sprintf("%sdispatch-%d", roleForwardDedupePrefix, first.ID)}; !slices.Equal(got, want) {
 		t.Fatalf("kept copies forwarded before and after the controller claim = %v, want %v", got, want)
+	}
+	if got := reservations.Load(); got != 1 {
+		t.Fatalf("guarded forward reservations for %s = %d, want only the first copy's", holder, got)
 	}
 }
 
