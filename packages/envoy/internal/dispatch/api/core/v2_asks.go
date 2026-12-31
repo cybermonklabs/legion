@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,5 +61,5 @@ func IssueHeld(ctx context.Context, q Queryer, key string) (bool, error) {
 }
 
 func IssueNotFoundV2(key string) error {
-	return Errorf(apicode.IssueNotFound, "no issue %s", key)
+	return Errorf(apicode.IssueNotFound, contracts.NoIssue+"%s", key)
 }

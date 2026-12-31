@@ -1,13 +1,12 @@
 import { basename, resolve as resolvePath } from "node:path";
 import type {
   Actor,
-  Artifact,
   AskRead,
   CreateArtifactInput,
   DispatchEvent,
 } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
-import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactUploadV2, ArtifactV2, Version } from "@legion/contracts/dispatch-api-v2";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";
@@ -19,7 +18,7 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "./dispatch-http";
-import { parseDispatchRef } from "./dispatch-owner";
+import { type Owner, parseDispatchRef } from "./dispatch-owner";
 import {
   type AgentArtifactRef,
   type DatedText,
@@ -37,6 +36,7 @@ import {
   toolImage,
   withPictureLines,
 } from "./dispatch-pictures";
+import { missingDocumentProblem } from "./document-names";
 import { messageFor } from "./errors";
 
 const PICTURE_TYPE_NAMES = "a PNG, JPEG, GIF or WebP";
@@ -267,7 +267,7 @@ export function shownPictureAddresses(texts: Iterable<string>): string[] {
 
 interface PictureTarget {
   readonly key: string;
-  readonly read: (client: DispatchClient, read: AsOfRead) => Promise<Artifact>;
+  readonly read: (client: DispatchClient, read: AsOfRead) => Promise<ArtifactV2>;
   readonly version: number;
 }
 
@@ -284,17 +284,37 @@ function pictureTarget(address: string): PictureTarget | undefined {
   const ref = parseDispatchRef(address);
   if (ref?.kind !== "artifact" || ref.version === undefined) return undefined;
   const { owner, id: slug } = ref;
-  return owner.kind === "issue"
-    ? {
-        key: `${owner.issue}/${slug}`,
-        read: (client, read) => client.getIssueArtifact(owner.issue, slug, read),
-        version: ref.version,
-      }
-    : {
-        key: `${owner.project}/${slug}`,
-        read: (client, read) => client.getProjectArtifact(owner.project, slug, read),
-        version: ref.version,
-      };
+  return {
+    key: `${owner.kind === "issue" ? owner.issue : owner.project}/${slug}`,
+    read: (client, read) => ownedPicture(client, owner, slug, read),
+    version: ref.version,
+  };
+}
+
+async function ownedPicture(
+  client: DispatchClient,
+  owner: Owner,
+  slug: string,
+  read: AsOfRead
+): Promise<ArtifactV2> {
+  const artifact =
+    owner.kind === "issue"
+      ? await client.getIssueArtifact(owner.issue, slug, read)
+      : await client.getProjectArtifact(owner.project, slug, read);
+  if (artifact !== undefined) return artifact;
+  const documents =
+    owner.kind === "issue"
+      ? await client.listIssueArtifacts(owner.issue, read, { includeDeleted: true })
+      : await client.listProjectDocuments(owner.project, { includeDeleted: true }, read);
+  throw new DispatchServiceError(
+    "ARTIFACT_NOT_FOUND",
+    404,
+    missingDocumentProblem(
+      slug,
+      documents.filter(({ kind }) => kind === "doc"),
+      owner
+    )
+  );
 }
 
 const SESSIONS_SHOWN_MAX = 64;
@@ -323,7 +343,7 @@ export async function readPictures(
   read: AsOfRead = {}
 ): Promise<PicturesRead> {
   if (addresses.length === 0) return { lines: [], images: [], shown: [] };
-  const artifacts = new Map<string, Promise<Artifact>>();
+  const pictures = new Map<string, Promise<[ArtifactV2, readonly Version[]]>>();
   const images: ToolImage[] = [];
   const showing: string[] = [];
   const lines = ["Pictures:"];
@@ -345,20 +365,22 @@ export async function readPictures(
       continue;
     }
     try {
-      let artifactRead = artifacts.get(target.key);
-      if (artifactRead === undefined) {
-        artifactRead = target.read(client, read);
-        artifacts.set(target.key, artifactRead);
+      let picture = pictures.get(target.key);
+      if (picture === undefined) {
+        picture = target
+          .read(client, read)
+          .then(async (artifact) => [artifact, await client.artifactVersions(artifact.id, read)]);
+        pictures.set(target.key, picture);
       }
-      const artifact = await artifactRead;
-      const version = (artifact.versions ?? []).find(
+      const [artifact, versions] = await picture;
+      const version = versions.find(
         (candidate) => candidate.number === target.version
       );
       if (version === undefined) {
         skip(`${artifact.name} has no version ${target.version}`);
         continue;
       }
-      const kind: Artifact["kind"] | undefined = artifact.kind;
+      const kind: string | undefined = artifact.kind;
       if (kind !== "image") {
         skip(
           kind === undefined

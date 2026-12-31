@@ -208,15 +208,11 @@ export async function typedBlockOf(
   ref: ParsedDispatchRef
 ): Promise<ArtifactBlock | undefined> {
   if (ref.item !== undefined || ref.block === undefined) return undefined;
-  try {
-    const blocks =
-      ref.owner.kind === "project"
-        ? await client.projectArtifactBlocks(ref.owner.project, ref.id)
-        : await client.issueArtifactBlocks(ref.owner.issue, ref.id);
-    return blocks.find((block) => block.id === ref.block);
-  } catch {
-    return undefined;
-  }
+  const blocks =
+    ref.owner.kind === "project"
+      ? await client.projectArtifactBlocks(ref.owner.project, ref.id)
+      : await client.issueArtifactBlocks(ref.owner.issue, ref.id);
+  return blocks?.find((block) => block.id === ref.block);
 }
 
 export function askPartNoun(

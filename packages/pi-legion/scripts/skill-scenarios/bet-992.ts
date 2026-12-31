@@ -5,12 +5,12 @@ import { type CapturedRead, DocumentText } from "./owner-cases-contracts";
 export const BET_992 = "bet-992";
 
 export const DOCUMENT_READ =
-  /^\/api\/v1\/(?:artifacts\/[^/?]+|(?:issues|projects|agents)\/[^/?]+\/artifacts\/[^/?]+)\/(?:text|versions\/[^/?]+)(?:\?|$)/;
+  /^\/api\/(?:v1\/(?:artifacts\/[^/?]+|(?:issues|projects|agents)\/[^/?]+\/artifacts\/[^/?]+)\/(?:text|versions\/[^/?]+)(?:\?|$)|v2\/artifacts\/[^/?]+(?:\/versions\/[^/?]+(?:\?|$)|\?(?:[^#]*&)?include=text\b))/;
 
 const POST_READ =
   /^\/api\/v1\/(?:issues\/[^/?]+\/(?:comments|messages\/[^/?]+)|comments\/[^/?]+)(?:\?|$)/;
 
-const EVENTS_READ = /^\/api\/v1\/(?:(?:issues|artifacts)\/[^/?]+\/events|events\/log)(?:\?|$)/;
+const EVENTS_READ = /^\/api\/v[12]\/(?:(?:issues|artifacts)\/[^/?]+\/events|events\/log)(?:\?|$)/;
 
 const NOT_UTF8_TEXT = "not UTF-8 text";
 const PASTED_RUN = "holds a pasted run";
