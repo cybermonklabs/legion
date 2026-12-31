@@ -671,7 +671,7 @@ for (const [what, stored, request] of [
     {
       body: { body: "Alice's other words." },
       method: "PATCH",
-      path: `/api/v1/comments/${IDS.post}`,
+      path: `/api/v2/comments/${IDS.post}`,
     },
   ],
   [
