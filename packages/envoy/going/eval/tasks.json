@@ -1443,7 +1443,7 @@
     "level": "standard",
     "grade": {
       "facts": [
-        "The chart counts the open DEMO issues labelled bug by priority."
+        "The answer counts the open DEMO issues labelled bug by priority."
       ],
       "chart": {
         "from": "issues",
@@ -1689,7 +1689,7 @@
     "level": "standard",
     "grade": {
       "facts": [
-        "Most issues in progress have no claim."
+        "The table counts the issues in progress by claim holder.", "Most issues in progress have no claim."
       ],
       "chart": {
         "from": "issues",
@@ -1800,7 +1800,7 @@
     "level": "standard",
     "grade": {
       "facts": [
-        "The table counts the done DEMO issues by assignee."
+        "The answer counts the done DEMO issues by assignee."
       ],
       "chart": {
         "from": "issues",
@@ -2038,7 +2038,7 @@
     "level": "fast",
     "grade": {
       "facts": [
-        "The chart counts the open P0 and P1 issues of each project."
+        "The answer counts the open P0 and P1 issues of each project."
       ],
       "chart": {
         "from": "issues",
@@ -2153,7 +2153,7 @@
     "level": "standard",
     "grade": {
       "facts": [
-        "An open OPS issue with several labels counts once under each of them."
+        "The table counts the open OPS issues by label.", "An open OPS issue with several labels counts once under each of them."
       ],
       "chart": {
         "from": "issues",
