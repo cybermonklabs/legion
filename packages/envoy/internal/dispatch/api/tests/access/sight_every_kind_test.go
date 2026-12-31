@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -324,6 +325,9 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 			changed := f.Lookup(everyMark, login) != before
 			if shown := strings.Contains(answer, `"pinned_at":"`); write.own && shown != reader.own {
 				t.Errorf("%s as %s answered with the person's pin %t: %s", write.name, reader.name, shown, answer)
+			}
+			if refused := strings.HasPrefix(answer, "403 ") && strings.Contains(answer, `"`+apicode.SessionScope.Name()+`"`); write.own && refused == reader.own {
+				t.Errorf("%s as %s: %s, want 403 %s only away from the person's own sign-in", write.name, reader.name, answer, apicode.SessionScope.Name())
 			}
 			answer = compared(answer)
 			if reader.hidden {
