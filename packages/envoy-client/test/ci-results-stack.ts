@@ -529,7 +529,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       if (!response.ok) throw new Error(`${method} ${route}: ${response.status} ${text}`);
       return JSON.parse(text);
     };
-    await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
+    await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
     await asPerson("PATCH", `/api/v2/projects/${PROJECT}`, { default_repository: REPOSITORY });
 
     const accessWritten = async (): Promise<void> => {

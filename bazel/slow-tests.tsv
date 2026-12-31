@@ -1,5 +1,8 @@
 # Timing exceptions for individual cases. bazel/slow_tests.py applies a row when a runner gives no
-# case limit. When both supply a limit, the smaller one applies. The default is 60 s.
+# case limit. When both supply a limit, the smaller one applies. The default is 60 s. A command case
+# (the one `command` case of a `command` suite, as a command-result writer writes it) that no row
+# names may take up to the legion.command-deadline its report records, where that is over 60 s; a
+# row decides a command case, whatever deadline its report records.
 # bazel/test-inventory.sh refuses added rows and increases. The one row a change may add is a move, once
 # per removed row, with no more seconds than that row: a renamed case, whose note reads
 # `moved from <label> <case>` and whose old row the same change removes; or a new test that takes
@@ -93,6 +96,8 @@
 //packages/envoy/internal/dispatch/api/tests/search:search_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	300	moved from //packages/envoy/internal/dispatch/api:api_test TestSearchAnswersMainsRowsOrderTotalAndReachable
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/search:no_database_test
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4	-	-	moved from //packages/daemon/internal/api:api_test_shard_12
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_5	-	-	moved from //packages/daemon/internal/api:api_test_shard_10
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_6	-	-	moved from //packages/daemon/internal/api:api_test_shard_11
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	300	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	900	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	900	no repair named yet

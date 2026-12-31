@@ -5,15 +5,27 @@
 (a bazel-testlogs tree, or ci's collected test-reports and failed-tests). Go and Bun use the cap
 fragment of the executed Bazel action. Playwright reports the effective timeout of each try.
 A lower entry in the timing exceptions still applies. With neither entry the limit is 60 s.
+A command case, the one case of the report a command-result writer writes (suite `command`, case
+`command`), that the exceptions file does not name may take up to the deadline its
+legion.command-deadline property records, where that is over 60 s: the seconds at which deadline.sh
+sends the command TERM. The deadline only raises the 60 s limit: a command still running at its
+deadline is stopped and fails, so a lower limit would refuse only an attempt that already failed, or
+a timer's skew. Above 60 s, the deadline is the limit: the recorded time also holds the writer's own
+work, so a passing run that records within that overhead of its deadline, or a killed attempt before
+a passing retry, is refused at the deadline. That case is already at its limit: it raises its
+deadline or gets faster. A row decides a command case, as for any case. Each case counts once per
+target, at the report furthest over its own limit (where all its reports have one limit, the
+slowest), and on a tie, at the one with the lower limit.
 With --bep, Bazel's build event file identifies native Go records, cached results and targets
 with a summary but no test result. Exit status:
   0  every case it timed took no more than its limit;
   1  it refused a case (the case is named);
   2  it refused nothing, but could not read everything it had to: a test.xml that does not parse,
-     holds no case or gives a time that is no finite number of seconds; an attempt that ran and left
-     no test.xml; an attempt with Bazel's own report alone; a build event file without Bazel's
-     last event; a Go case whose log gives no run or pause evidence and whose possible times
-     straddle its limit; or no test.xml at all.
+     holds no case or gives a time that is no finite number of seconds; a command case that no row
+     names and whose deadline is no whole number of seconds above 0 and up to 86400, or is given
+     twice; an attempt that ran and left no test.xml; an attempt with Bazel's own report alone; a
+     build event file without Bazel's last event; a Go case whose log gives no run or pause evidence
+     and whose possible times straddle its limit; or no test.xml at all.
 
 A Go top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included)
 when it never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait,
@@ -71,6 +83,15 @@ CAP_FRAGMENTS = "//bazel/casecap/fragments:"
 SERVICE_LINK = {"timed_service_test": "service", "service_test": "test", "service_test_binary": "test"}
 BUN_EXECUTABLE = "$(rlocationpath @bun//:bun)"
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
+COMMAND = "command"  # the suite and case name of a command-result writer's report
+COMMAND_DEADLINE = "legion.command-deadline"  # its case's property: deadline.sh's deadline, in whole seconds
+RECORDED = "the deadline its command report records"  # the source of a command case's limit without a row
+MOST_SECONDS = 86400  # a day, longer than any CI job runs: a row or deadline above it is malformed (and stays a float)
+
+
+def shown(text, most=40):
+    """repr(text), cut to its first `most` characters, so a huge value prints short."""
+    return repr(text) if text is None or len(text) <= most else f"{text[:most]!r}... ({len(text)} characters)"
 
 
 def read_rows(text, source):
@@ -85,8 +106,9 @@ def read_rows(text, source):
             raise ValueError(f"{source}:{number}: expected label, case, seconds and note, separated by tabs")
         if fields[1] == TARGET and fields[2] != TARGET:
             raise ValueError(f"{source}:{number}: a row that moves a target's limit gives - for its seconds")
-        if fields[1] != TARGET and not re.fullmatch(r"[1-9]\d*", fields[2]):
-            raise ValueError(f"{source}:{number}: {fields[2]!r} is no whole number of seconds")
+        if fields[1] != TARGET and not (re.fullmatch(r"[1-9][0-9]{0,4}", fields[2]) and int(fields[2]) <= MOST_SECONDS):
+            raise ValueError(f"{source}:{number}: {shown(fields[2])} is no whole number of seconds above 0 and up to "
+                             f"{MOST_SECONDS}")
         if fields[1] != TARGET and re.search(SHARD_PART, fields[0]):
             raise ValueError(f"{source}:{number}: {fields[0]} names one part of a split target; a row names "
                              "the target itself, and covers each of its _shard_<n> parts")
@@ -440,8 +462,35 @@ def playwright_times(suites):
                 yield name, (), None, f"{name}: {error}", None
 
 
+def command_deadline(case):
+    """The seconds of a command case's legion.command-deadline property, None where it has none;
+    ValueError where it gives the property twice, or a value that is no whole number of seconds above 0
+    and up to MOST_SECONDS."""
+    values = [found.get("value") for found in case.findall("properties/property") if found.get("name") == COMMAND_DEADLINE]
+    if len(values) > 1:
+        raise ValueError(f"<testcase name={COMMAND!r}> has {len(values)} {COMMAND_DEADLINE} properties, not one")
+    if values and not (re.fullmatch(r"[1-9][0-9]{0,4}", values[0] or "") and int(values[0]) <= MOST_SECONDS):
+        raise ValueError(f"<testcase name={COMMAND!r}> has {COMMAND_DEADLINE} {shown(values[0])}, no whole number of "
+                         f"seconds above 0 and up to {MOST_SECONDS}")
+    return int(values[0]) if values else None
+
+
+def command_times(root, case):
+    """A command report's one case, timed as another runner's, each sample with the deadline its case
+    records: None where it records none, and the ValueError where it gives the property twice or a value
+    that is no whole number of seconds above 0 and up to MOST_SECONDS (unreadable only where no row
+    decides the case)."""
+    try:
+        deadline = command_deadline(case)
+    except ValueError as error:
+        deadline = error
+    return [(name, name, took, how, deadline) for name, _, took, how in junit_samples(root)]
+
+
 def read_case_report(xml):
-    """Read the runner, case durations, failed case names, and native Go report names."""
+    """Read the runner, case durations, failed case names, and native Go report names. A command
+    report is a command-result writer's: root <testsuites name="command"> holding one <testsuite
+    name="command"> holding one <testcase name="command">, and nothing else of either."""
     try:
         root = ElementTree.parse(xml).getroot()
     except (ElementTree.ParseError, OSError, LookupError, UnicodeError) as error:
@@ -457,6 +506,10 @@ def read_case_report(xml):
     if (not marked_playwright and len(cases) == len(suites) == 1 and cases[0].get("duration") is not None
             and cases[0].get("name") == suites[0].get("name")):
         return "bazel", [], None, None  # Bazel's own report has one case named as its suite.
+    if (not marked_playwright and root.tag == "testsuites" and root.get("name") == COMMAND
+            and len(cases) == len(suites) == 1 and root.findall("testsuite") == suites
+            and suites[0].findall("testcase") == cases and suites[0].get("name") == cases[0].get("name") == COMMAND):
+        return "command", command_times(root, cases[0]), failed_cases(root, "other"), None
     if playwright_envelope:
         return "browser", list(playwright_times(suites)), failed_cases(root, "other"), None
     if root.tag != "testsuites" or root.attrib:
@@ -712,10 +765,26 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
                 else:
                     native_files.update((index, path) for path in paths)
 
+        def limit_of(case, kind, cap_owner, declared):
+            """(limit, source) of one report's case; limit None for the 60 s default. A row decides a
+            command case, and without one its recorded deadline only raises 60 s. Any other case takes
+            the lower of its row and the limit its runner declares."""
+            limit = limits.get((cap_owner, case))
+            if kind == "command":
+                if limit is None and declared is not None and declared > LIMIT:
+                    return declared, RECORDED
+                return limit, EXCEPTIONS
+            if declared is not None and (limit is None or declared < limit):
+                return declared, "the Playwright report" if kind == "browser" else case_exceptions
+            return limit, EXCEPTIONS
+
         def remember(case, identity, kind, cap_owner, took, how, cached, declared):
             key = case, kind, identity, cap_owner
-            if key not in slowest or took > slowest[key][0]:
-                slowest[key] = took, how, cached, declared
+            limit, source = limit_of(case, kind, cap_owner, declared)
+            own = LIMIT if limit is None else limit
+            rank = took - own, -own, took  # furthest over its own limit; where all have one limit, the slowest
+            if key not in slowest or rank > slowest[key][0]:
+                slowest[key] = rank, took, how, cached, limit, source
 
         for report, copies in sorted(found.items()):
             index = owner.get(report)
@@ -766,6 +835,16 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
                             problems.append((index, how))
                         else:
                             remember(case, identity, kind, exact_label, took, how, cached, declared)
+                    continue
+                if kind == "command":
+                    for case, identity, took, how, deadline in times:
+                        if took is None:
+                            problems.append((index, how))
+                        elif isinstance(deadline, ValueError) and (row_label, case) not in limits:
+                            problems.append((index, str(deadline)))  # a row decides without it; else unreadable
+                        else:
+                            remember(case, identity, kind, row_label, took, how, cached,
+                                     None if isinstance(deadline, ValueError) else deadline)
                     continue
                 policy = action_caps.get((report_labels[target], kind), (row_label, {}, None))
                 if isinstance(policy, str):
@@ -860,18 +939,16 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
                 else:
                     refused.append(f"{label} took {took:.1f} s in one attempt ({reasons}): over the {limit} s its "
                                    f"row `{label} {WHOLE}` gives: cut it to {limit} s or less")
-        for (case, runner, _, cap_owner), (took, how, cached, declared) in sorted(slowest.items()):
+        for (case, _, _, _), (_, took, how, cached, limit, source) in sorted(slowest.items()):
             timed += 1
             over += took > LIMIT
-            limit = limits.get((cap_owner, case))
-            source = EXCEPTIONS
-            if declared is not None and (limit is None or declared < limit):
-                limit = declared
-                source = "the Playwright report" if runner == "browser" else case_exceptions
             allowed = LIMIT if limit is None else limit
             note = (f" ({how})" if how else "") + (CACHED if cached else "")
             if took <= allowed:
-                if took > LIMIT:
+                if took > LIMIT and source == RECORDED:
+                    print(f"slow tests: {label} {case} took {took:.1f} s, within the {limit} s deadline its command "
+                          f"report records{note}")
+                elif took > LIMIT:
                     print(f"slow tests: {label} {case} took {took:.1f} s and is listed in {source} "
                           f"for {limit:g} s{note}")
                 elif how:
@@ -879,6 +956,9 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
             elif limit is None:
                 refused.append(f"{label} {case} took {took:.1f} s, over {LIMIT} s, and {EXCEPTIONS} "
                                f"does not name it: cut it to {LIMIT} s or less{note}")
+            elif source == RECORDED:
+                refused.append(f"{label} {case} took {took:.1f} s, over the {limit} s deadline its command report "
+                               f"records: cut it to {limit} s or less{note}")
             else:
                 refused.append(f"{label} {case} took {took:.1f} s, over the {limit:g} s its row in {source} "
                                f"gives: cut it to {limit} s or less{note}")
@@ -898,7 +978,8 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
     native_count = kinds["go-rig"] + kinds["go-native"]
     xml_count = sum(kinds.values()) - native_count
     print(f"slow tests: timed {timed} cases in {xml_count} test.xml of {len(reports)} targets "
-          f"(Go {kinds['go']}, Bun {kinds['bun']}, Playwright {kinds['browser']}, other runners' {kinds['other']}; "
+          f"(Go {kinds['go']}, Bun {kinds['bun']}, Playwright {kinds['browser']}, command {kinds['command']}, "
+          f"other runners' {kinds['other']}; "
           f"not timed: Bazel's own {kinds['bazel']}); "
           f"{native_count} native Go report(s); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
