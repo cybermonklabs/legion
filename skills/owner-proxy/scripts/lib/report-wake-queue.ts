@@ -10,6 +10,8 @@ import type { WakeState } from "./wake-state.ts";
 interface ReportQueue {
   at: string;
   reports: Map<string, PendingReport>;
+  savedReplays: Map<string, PendingReport>;
+  creatingReplays: Set<string>;
   flushed: boolean;
 }
 
@@ -17,12 +19,38 @@ const queues = new WeakMap<AbortSignal, ReportQueue>();
 
 export function prepareWakeReports(at: string): void {
   const scope = wakeDeadlineSignal();
-  if (scope && !queues.has(scope)) queues.set(scope, { at, reports: new Map(), flushed: false });
+  if (scope && !queues.has(scope)) {
+    queues.set(scope, {
+      at,
+      reports: new Map(),
+      savedReplays: new Map(),
+      creatingReplays: new Set(),
+      flushed: false,
+    });
+  }
 }
 
 export function wakeReportQueue(): ReportQueue | undefined {
   const scope = wakeDeadlineSignal();
   return scope ? queues.get(scope) : undefined;
+}
+
+export function reserveWakeReportReplay(
+  config: ReportConfig,
+  destination: string | undefined,
+  key: string | undefined
+): boolean {
+  const queue = wakeReportQueue();
+  if (!queue) return true;
+  const identity = JSON.stringify([destination, key]);
+  if (
+    queue.flushed ||
+    queue.creatingReplays.has(identity) ||
+    queue.creatingReplays.size >= (config.report_ceiling ?? 3)
+  )
+    return false;
+  queue.creatingReplays.add(identity);
+  return true;
 }
 
 async function saveWakeFailure(

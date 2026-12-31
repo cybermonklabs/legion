@@ -144,6 +144,5 @@ export function savedReportRoute(ref: string, receipt: ProxyEntry | undefined): 
     ledger: ref,
     owner: { email, github },
     report_to: typeof route?.report_to === "string" ? route.report_to : undefined,
-    report_project: typeof route?.report_project === "string" ? route.report_project : undefined,
   };
 }

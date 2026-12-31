@@ -5,7 +5,6 @@ import {
   instructionsOf,
   KINDS,
   type Kind,
-  PROJECT_KEY,
   type Principles,
   type ProjectConfig,
   principlesOf,
@@ -43,7 +42,6 @@ export interface ProxyConfig {
   ledger: string;
   report_to: string;
   report_ceiling?: number;
-  report_project?: string;
   model: string;
   kinds: Record<Kind, Mode>;
   github: { orgs: string[]; teams: string[]; deploy_repositories: DeploymentRepository[] };
@@ -114,10 +112,6 @@ export function loadConfig(path?: string): ProxyConfig {
     if (!/^(?:[01]\d|2[0-3]):[0-5]\dZ$/.test(review_at)) {
       throw new ConfigError("review_at must be a UTC time such as 03:00Z");
     }
-    const report_project = optionalString(raw.report_project, "report_project");
-    if (report_project !== undefined && !PROJECT_KEY.test(report_project)) {
-      throw new ConfigError("report_project must be a Dispatch project key");
-    }
     const due = optionalMapping(raw.due, "due");
     const ledger = nonemptyString(raw.ledger === undefined ? raw.records : raw.ledger, "ledger");
     return {
@@ -131,7 +125,6 @@ export function loadConfig(path?: string): ProxyConfig {
       model: nonemptyString(raw.model, "model"),
       report_to,
       report_ceiling,
-      report_project,
       kinds,
       github: {
         orgs: stringList(github.orgs, "github.orgs"),

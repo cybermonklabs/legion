@@ -30,6 +30,7 @@ type inboxAskKey struct {
 	Kind         string            `json:"kind" enum:"approval,question"`
 	CreatedAt    time.Time         `json:"created_at"`
 	EditedAt     *string           `json:"edited_at" format:"date-time"`
+	AskedOfAt    *string           `json:"asked_of_at,omitempty" format:"date-time"`
 	Revision     int               `json:"revision"`
 	Approval     *inboxApprovalKey `json:"approval,omitempty"`
 	asks.ApprovalRequestKey
@@ -209,14 +210,15 @@ func (s *server) readInboxKeys(ctx context.Context, waiting asks.Case) ([]inboxA
 	}
 	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (inboxAskKey, error) {
 		var ask inboxAskKey
-		var editedAt, requestedAt *time.Time
+		var editedAt, askedOfAt, requestedAt *time.Time
 		var requestSeq *int
 		if err := row.Scan(&ask.ID, &ask.IssueKey, &ask.ArtifactID, &ask.ArtifactSlug, &ask.Project, &ask.Kind,
-			&ask.CreatedAt, &editedAt, &ask.Revision, &ask.Approval, &requestedAt, &requestSeq); err != nil {
+			&ask.CreatedAt, &editedAt, &askedOfAt, &ask.Revision, &ask.Approval, &requestedAt, &requestSeq); err != nil {
 			return inboxAskKey{}, err
 		}
 		ask.CreatedAt = ask.CreatedAt.UTC()
 		ask.EditedAt = apiform.TimestampPtr(editedAt)
+		ask.AskedOfAt = apiform.TimestampPtr(askedOfAt)
 		ask.ApprovalRequestKey = asks.ApprovalRequestOf(requestedAt, requestSeq)
 		return ask, nil
 	})

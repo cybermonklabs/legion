@@ -1,11 +1,14 @@
 import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
-import { reportDeliveryScope } from "./failure-report-journal.ts";
+import { savedFailurePost } from "./failure-delivery.ts";
+import { type PendingReport, reportDeliveryScope } from "./failure-report-journal.ts";
 import { recoverReportJournal } from "./failure-report-recovery.ts";
 import { planCauseNotices } from "./report-cause-journal.ts";
 import { REPORT_ISSUE, reportFilePath } from "./report-destination.ts";
-import { wakeReportQueue } from "./report-wake-queue.ts";
-import { runReportPath, withRunReport } from "./run-report-file.ts";
+import type { Notice } from "./report-notice.ts";
+import { retryDeferredUnknownCreateNotices } from "./report-unknown-create.ts";
+import { reserveWakeReportReplay, wakeReportQueue } from "./report-wake-queue.ts";
+import { appendRunReportOnce, runReportPath, withRunReport } from "./run-report-file.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 import { activeJudgmentFailures } from "./wake-judgment-failures.ts";
 import { sendWakeReport } from "./wake-reports.ts";
@@ -24,11 +27,44 @@ export async function flushWakeReports(
     !(reportFilePath(config.report_to) || REPORT_ISSUE.test(config.report_to))
   )
     return;
-  queue.flushed = true;
   const scope = dispatchCreateKey("failure-cause-scope", reportDeliveryScope(config, ""));
   await withRunReport(
     false,
-    () => deliverWakePlan(state, config, queue, healthy),
+    async () => {
+      if (queue.flushed) return;
+      const staged = new Map(queue.reports);
+      const recovery = await recoverReportJournal(config, state.records);
+      for (const row of recovery.reports) {
+        if (row.queuedAt && !staged.has(row.retryOf)) staged.set(row.retryOf, row);
+      }
+      const due = [...staged.values()];
+      let replayError: unknown;
+      try {
+        await retryDeferredUnknownCreateNotices(config);
+      } catch (error) {
+        if (error instanceof WakeDeadlineExceeded) throw error;
+        console.error(`Could not read deferred Dispatch notices: ${error}`);
+      }
+      if (!reportFilePath(config.report_to)) {
+        for (const { failure, previous, retryOf } of queue.savedReplays.values()) {
+          try {
+            const saved = await savedFailurePost(previous.destination, previous.deliveryKey);
+            if (
+              !saved ||
+              (saved === "may-create" &&
+                !reserveWakeReportReplay(config, previous.destination, previous.deliveryKey))
+            )
+              continue;
+            await sendWakeReport(state, failure, previous, retryOf);
+          } catch (error) {
+            if (error instanceof WakeDeadlineExceeded) throw error;
+            replayError ??= error;
+          }
+        }
+      }
+      queue.flushed = true;
+      await deliverWakePlan(state, config, queue, healthy, due, replayError);
+    },
     `${runReportPath()}.failure-cause-locks/${scope}`,
     30
   );
@@ -38,22 +74,58 @@ async function deliverWakePlan(
   state: WakeState,
   config: ProxyConfig,
   queue: NonNullable<ReturnType<typeof wakeReportQueue>>,
-  healthy: ReadonlySet<string>
+  healthy: ReadonlySet<string>,
+  due: readonly PendingReport[],
+  appendError: unknown
 ): Promise<void> {
-  const staged = new Map(queue.reports);
-  const recovery = await recoverReportJournal(config, state.records);
-  for (const row of recovery.reports) {
-    if (row.queuedAt && !staged.has(row.retryOf)) staged.set(row.retryOf, row);
-  }
+  const send = async (report: Notice) => {
+    try {
+      if (reportFilePath(config.report_to) && !reportFilePath(report.destination)) {
+        if (report.fullList) {
+          await appendRunReportOnce({
+            type: "report_full_list_deferred",
+            failure_key: report.key,
+            destination: report.destination,
+            at: queue.at,
+            error: "The current file destination holds the unfinished Dispatch report.",
+          });
+        }
+        return;
+      }
+      const ownerUnknown = state.records.some(
+        (row) => row.delivery_key === report.key && row.state === "unknown"
+      );
+      await sendWakeReport(
+        state,
+        report.failure,
+        {
+          planned: true,
+          ownerDelivered: false,
+          ownerUnknown,
+          destination: report.destination,
+          deliveryKey: report.key,
+          deliveryBody: report.body,
+          fullList: report.fullList,
+          locallyRecorded: true,
+          pending: ["owner"],
+        },
+        report.key
+      );
+    } catch (error) {
+      if (error instanceof WakeDeadlineExceeded) throw error;
+      appendError ??= error;
+    }
+  };
   const plan = await planCauseNotices(
     config,
-    [...staged.values()],
+    due,
     state.records,
     queue.at,
     healthy,
-    activeJudgmentFailures(state)
+    activeJudgmentFailures(state),
+    Math.max(0, (config.report_ceiling ?? 3) - queue.creatingReplays.size),
+    send
   );
-  let appendError: unknown;
   for (const { failure, id, cause, notice } of plan.observations) {
     try {
       await state.append({
@@ -74,35 +146,10 @@ async function deliverWakePlan(
       });
     } catch (error) {
       if (error instanceof WakeDeadlineExceeded) throw error;
-      appendError = error;
+      appendError ??= error;
       break;
     }
   }
-  for (const report of plan.notices) {
-    if (reportFilePath(config.report_to) && !reportFilePath(report.destination)) continue;
-    try {
-      const ownerUnknown = state.records.some(
-        (row) => row.delivery_key === report.key && row.state === "unknown"
-      );
-      await sendWakeReport(
-        state,
-        report.failure,
-        {
-          planned: true,
-          ownerDelivered: false,
-          ownerUnknown,
-          destination: report.destination,
-          deliveryKey: report.key,
-          deliveryBody: report.body,
-          locallyRecorded: true,
-          pending: ["owner"],
-        },
-        report.key
-      );
-    } catch (error) {
-      if (error instanceof WakeDeadlineExceeded) throw error;
-      appendError ??= error;
-    }
-  }
+  for (const report of plan.notices) await send(report);
   if (appendError) throw appendError;
 }

@@ -1,6 +1,26 @@
-import type { ProxyFailure } from "./failure-report.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { pathToFileURL } from "node:url";
+import { failureCommentBody, normalizeDispatchCommentBody } from "./failure-delivery.ts";
+import type { ProxyFailure, ReportConfig } from "./failure-report.ts";
+import { planDelivery } from "./failure-report-plan.ts";
 import { asObject } from "./json.ts";
-import { reportFilePath, REPORT_ISSUE } from "./report-destination.ts";
+import { REPORT_ISSUE, reportFilePath } from "./report-destination.ts";
+import { isReportDocument, type ReportDocument } from "./report-document.ts";
+import { planReportDocument } from "./report-document-markdown.ts";
+
+const maxItems = 50;
+const maxUnits = 32_000;
+const maxDocumentBytes = 1_048_576;
+const itemLimits = new AsyncLocalStorage<number>();
+const documentByteLimits = new AsyncLocalStorage<number>();
+
+export function withReportNoticeItemLimit<T>(limit: number, run: () => T): T {
+  return itemLimits.run(Math.min(limit, maxItems), run);
+}
+
+export function withReportDocumentByteLimit<T>(limit: number, run: () => T): T {
+  return documentByteLimits.run(Math.min(limit, maxDocumentBytes), run);
+}
 
 export interface Occurrence {
   id: string;
@@ -16,11 +36,18 @@ export interface Notice {
   destination: string;
   body: string;
   failure: ProxyFailure;
+  fullList?: string | ReportDocument;
+  closureMembers?: string[];
 }
 
 function failureOf(input: unknown): ProxyFailure {
   const failure = asObject(input);
-  if (!failure || typeof failure.type !== "string" || typeof failure.message !== "string" || typeof failure.at !== "string") {
+  if (
+    !failure ||
+    typeof failure.type !== "string" ||
+    typeof failure.message !== "string" ||
+    typeof failure.at !== "string"
+  ) {
     throw new Error("Invalid saved R13 failure");
   }
   return failure as unknown as ProxyFailure;
@@ -28,47 +55,164 @@ function failureOf(input: unknown): ProxyFailure {
 
 export function occurrenceOf(input: unknown): Occurrence {
   const row = asObject(input);
-  if (!row || typeof row.id !== "string" || typeof row.cause !== "string" || typeof row.source !== "string" ||
-      typeof row.notice !== "string" || typeof row.at !== "string") {
+  if (
+    !row ||
+    typeof row.id !== "string" ||
+    typeof row.cause !== "string" ||
+    typeof row.source !== "string" ||
+    typeof row.notice !== "string" ||
+    typeof row.at !== "string"
+  ) {
     throw new Error("Invalid saved R13 cause observation");
   }
-  return { id: row.id, cause: row.cause, source: row.source, notice: row.notice, at: row.at, failure: failureOf(row.failure) };
+  return {
+    id: row.id,
+    cause: row.cause,
+    source: row.source,
+    notice: row.notice,
+    at: row.at,
+    failure: failureOf(row.failure),
+  };
 }
 
 export function noticeOf(input: unknown): Notice {
   const row = asObject(input);
-  if (!row || typeof row.key !== "string" || typeof row.destination !== "string" ||
-      !(REPORT_ISSUE.test(row.destination) || reportFilePath(row.destination)) || typeof row.body !== "string") {
+  if (
+    !row ||
+    typeof row.key !== "string" ||
+    typeof row.destination !== "string" ||
+    !(REPORT_ISSUE.test(row.destination) || reportFilePath(row.destination)) ||
+    typeof row.body !== "string"
+  ) {
     throw new Error("Invalid saved R13 issue notice");
   }
-  return { key: row.key, destination: row.destination, body: row.body, failure: failureOf(row.failure) };
+  const { fullList, closureMembers } = row;
+  if (
+    (fullList !== undefined &&
+      (reportFilePath(row.destination)
+        ? typeof fullList !== "string"
+        : !isReportDocument(fullList))) ||
+    (closureMembers !== undefined &&
+      (!Array.isArray(closureMembers) || !closureMembers.every((id) => typeof id === "string")))
+  ) {
+    throw new Error("Invalid saved R13 full list or closure");
+  }
+  return {
+    key: row.key,
+    destination: row.destination,
+    body: row.body,
+    failure: failureOf(row.failure),
+    fullList: fullList as Notice["fullList"],
+    closureMembers: closureMembers as Notice["closureMembers"],
+  };
 }
 
-export function noticeFailure(occurrences: readonly Occurrence[], summary: boolean): ProxyFailure {
+function describeFailure({ type, kind, item, at }: ProxyFailure): string {
+  const location = [kind, item].filter(Boolean).join(" ");
+  return `- ${type} at ${at}${location ? ` (${location})` : ""}`;
+}
+
+function noticeFailure(
+  occurrences: readonly Occurrence[],
+  summary: boolean,
+  closure: boolean
+): ProxyFailure {
   const first = occurrences[0];
   if (!first) throw new Error("An R13 issue notice requires at least one failure");
   const failures = occurrences.map(({ failure }) => failure);
   const members = occurrences.map(({ id }) => id);
-  if (failures.length === 1 && !summary) return { ...first.failure, batchMembers: members };
-  const description = failures.map(({ type, kind, item, message, at }) => {
-    const location = [kind, item].filter(Boolean).join(" ");
-    return `- ${type} at ${at}${location ? ` (${location})` : ""}\n\n${message}`;
-  }).join("\n\n");
+  if (failures.length === 1 && !summary && (!closure || first.failure.type === "source_recovered"))
+    return { ...first.failure, batchMembers: members };
+  const description = failures
+    .map((failure) => `${describeFailure(failure)}\n\n${failure.message}`)
+    .join("\n\n");
   return {
-    type: summary ? "failure_summary" : first.failure.type,
+    type: summary ? "failure_summary" : closure ? "source_recovered" : first.failure.type,
     at: first.failure.at,
     kind: summary ? undefined : first.failure.kind,
-    message: description,
+    message:
+      closure && !summary
+        ? `The source recovered and found these items.\n\n${description}`
+        : description,
     batchMembers: members,
   };
 }
 
-export function reportCauseKey(
-  { type, kind, item, key, sourceFailure }: Pick<ProxyFailure, "type" | "kind" | "item" | "key" | "sourceFailure">
-): string {
-  const source = type === "source_unreadable" || type === "missed_event" ? sourceFailure : undefined;
-  const grant = type === "grant_expiring" && key?.startsWith("grant_expiring:")
-    ? key.slice("grant_expiring:".length)
-    : undefined;
+export function planNotice(
+  config: ReportConfig,
+  destination: string,
+  key: string,
+  group: readonly Occurrence[],
+  summary: boolean,
+  closureMembers: string[]
+): Notice {
+  const closure = closureMembers.length === group.length;
+  const proposed = noticeFailure(group, summary, closure);
+  const file = reportFilePath(destination);
+  const failure = {
+    ...proposed,
+    key,
+    message: file ? proposed.message : proposed.message.replaceAll("\0", "\\u0000"),
+  };
+  const render = (candidate: ProxyFailure) => {
+    const delivery = file ? undefined : planDelivery(config, candidate, destination, undefined);
+    const body = file ? candidate.message : delivery?.body;
+    if (body === undefined)
+      throw new Error("An R13 notice requires an explicit report destination");
+    return { body, units: delivery ? failureCommentBody(delivery).length : body.length };
+  };
+  const original = render(failure);
+  const base = {
+    key,
+    destination,
+    failure,
+    body: original.body,
+    ...(closureMembers.length && { closureMembers }),
+  };
+  const limit = itemLimits.getStore() ?? maxItems;
+  if (group.length <= limit && original.units <= maxUnits) return base;
+
+  const causes = new Set(group.map(({ cause }) => cause)).size;
+  const items = new Set(group.map(({ failure }) => failure.item).filter(Boolean)).size;
+  const count = `${causes} cause${causes === 1 ? "" : "s"}, ${items} item${items === 1 ? "" : "s"}.`;
+  let fullList: string | ReportDocument;
+  let link: string;
+  if (file) {
+    fullList = failure.item ? `${describeFailure(failure)}\n\n${original.body}` : original.body;
+    link = `${pathToFileURL(file)}#${key}`;
+  } else {
+    fullList = planReportDocument(
+      destination,
+      key,
+      count,
+      normalizeDispatchCommentBody(original.body),
+      maxUnits,
+      documentByteLimits.getStore() ?? maxDocumentBytes
+    );
+    link = `${destination}/artifact/${fullList.slug}@v1`;
+  }
+
+  const preview = { ...failure, item: undefined, message: `${count}\n\nFull list: ${link}` };
+  for (const { failure: member } of group.slice(0, limit)) {
+    const message = `${preview.message}\n\n${describeFailure(member)}`;
+    if (render({ ...preview, message }).units > maxUnits) break;
+    preview.message = message;
+  }
+  return { ...base, failure: preview, body: render(preview).body, fullList };
+}
+
+export function reportCauseKey({
+  type,
+  kind,
+  item,
+  key,
+  sourceFailure,
+}: Pick<ProxyFailure, "type" | "kind" | "item" | "key" | "sourceFailure">): string {
+  const source =
+    type === "source_unreadable" || type === "missed_event" ? sourceFailure : undefined;
+  const grant =
+    type === "grant_expiring" && key?.startsWith("grant_expiring:")
+      ? key.slice("grant_expiring:".length)
+      : undefined;
   return JSON.stringify([type, source ?? grant ?? item ?? kind ?? "proxy"]);
 }

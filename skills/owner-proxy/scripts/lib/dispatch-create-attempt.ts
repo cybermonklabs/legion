@@ -20,7 +20,7 @@ export function proxySession(): string {
   return id;
 }
 
-function replayable(firstPostAt: number | undefined): boolean {
+export function isDispatchCreateReplayable(firstPostAt: number | undefined): boolean {
   if (firstPostAt === undefined) return true;
   const age = Date.now() - firstPostAt;
   return age >= 0 && age < replayWindowMs;
@@ -63,7 +63,7 @@ export async function pendingDispatchCreates(path: string): Promise<PendingDispa
             body: request.body,
             session: request.session,
             firstPostAt,
-            replayable: replayable(firstPostAt),
+            replayable: isDispatchCreateReplayable(firstPostAt),
             committed: committed ?? false,
           });
         }
@@ -131,7 +131,7 @@ export async function dispatchCreateAttempt(path: string, key: string, proposed:
     key,
     body: saved.body,
     actor: { kind: "session" as const, id: saved.session },
-    replayable: replayable(saved.firstPostAt),
+    replayable: isDispatchCreateReplayable(saved.firstPostAt),
     refusal: saved.refusal,
     committed: saved.committed,
     confirmed: saved.confirmed,
@@ -149,7 +149,7 @@ export async function dispatchCreateAttempt(path: string, key: string, proposed:
           if (state?.refusal) throw new DispatchCreateRefused(state.refusal);
           if (!state?.request) throw new Error("Missing saved Dispatch create request");
           if (state.firstPostAt !== undefined) {
-            if (!replayable(state.firstPostAt)) {
+            if (!isDispatchCreateReplayable(state.firstPostAt)) {
               throw new Error("The Dispatch create replay window has expired");
             }
           } else {

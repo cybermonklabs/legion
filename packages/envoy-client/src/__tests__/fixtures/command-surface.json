@@ -178,9 +178,20 @@
       "tool": "dispatch_api",
       "call": "valid",
       "args": {
+        "expect_owner": "owner@example.org",
         "path": "/api/v1/issues/DSP-1/events?limit=200"
       },
       "requests": [
+        {
+          "method": "GET",
+          "path": "/auth/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
         {
           "method": "GET",
           "path": "/api/v1/issues/DSP-1/events?limit=200",

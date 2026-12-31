@@ -1,19 +1,13 @@
 import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
-import { hasSavedFailurePost } from "./failure-delivery.ts";
+import { savedFailurePost } from "./failure-delivery.ts";
 import { type PendingReport, reportDeliveryScope } from "./failure-report-journal.ts";
-import { planDelivery } from "./failure-report-plan.ts";
+import { completedCauseNotices, readCauseHistory } from "./report-cause-history.ts";
 import { reportFilePath } from "./report-destination.ts";
-import {
-  type Notice,
-  noticeFailure,
-  noticeOf,
-  type Occurrence,
-  occurrenceOf,
-  reportCauseKey,
-} from "./report-notice.ts";
+import { hasStartedReportDocument } from "./report-document.ts";
+import { type Notice, type Occurrence, planNotice, reportCauseKey } from "./report-notice.ts";
 import { hasNamedReport } from "./report-records.ts";
-import { readReportRows, runReportPath, withRunReport } from "./run-report-file.ts";
+import { runReportPath, withRunReport } from "./run-report-file.ts";
 import type { WakeEntry } from "./wake-state.ts";
 
 interface CausePlan {
@@ -27,61 +21,59 @@ export async function planCauseNotices(
   records: readonly WakeEntry[],
   at: string,
   healthy: ReadonlySet<string>,
-  active: ReadonlySet<string>
+  active: ReadonlySet<string>,
+  limit: number,
+  resumeDocumentNotice: (notice: Notice) => Promise<void>
 ): Promise<CausePlan> {
   const scope = reportDeliveryScope(config, "");
   const destination = config.report_to;
   const history = `${runReportPath()}.failure-causes.jsonl`;
-  return withRunReport(
-    true,
-    async (file) => {
-      const open = new Map<string, Occurrence>();
-      const seen = new Map<string, Occurrence>();
-      const notices = new Map<string, Notice>();
-      for (const row of await readReportRows(file, "failure cause journal")) {
-        if (row.scope !== scope) continue;
-        if (
-          !Array.isArray(row.observations) ||
-          !Array.isArray(row.notices) ||
-          !Array.isArray(row.cleared)
-        ) {
-          throw new Error("Invalid saved R13 wake plan");
-        }
-        for (const input of row.observations) {
-          const occurrence = occurrenceOf(input);
-          open.set(occurrence.cause, occurrence);
-          seen.set(occurrence.id, occurrence);
-        }
-        for (const cause of row.cleared) open.delete(cause);
-        if (Array.isArray(row.replaced)) for (const key of row.replaced) notices.delete(key);
-        for (const input of row.notices) {
-          const notice = noticeOf(input);
-          notices.set(notice.key, notice);
-        }
+  const { open, seen, notices } = await readCauseHistory(history, scope);
+  const priorComplete = completedCauseNotices(records);
+  const replaced = new Set<string>();
+  const started: Notice[] = [];
+  const assignedClosures = new Map<string, string>();
+  const namedFile = reportFilePath(destination);
+  for (const notice of notices.values()) {
+    for (const id of notice.closureMembers ?? []) assignedClosures.set(id, notice.key);
+    if (priorComplete.has(notice.key)) continue;
+    const output = reportFilePath(notice.destination);
+    const comment = await savedFailurePost(notice.destination, notice.key);
+    if ((output && (await hasNamedReport(output, notice.key))) || comment === "read-only") {
+      started.push(notice);
+    } else if (comment === "may-create") {
+      if (namedFile || limit > 0) {
+        started.push(notice);
+        if (!namedFile) limit--;
       }
-      const complete = new Set(
-        records
-          .filter(
-            (row) =>
-              row.type === "report" &&
-              (row.owner_delivered === true ||
-                row.delivery_file_written === true ||
-                typeof row.delivery_refusal_code === "string")
-          )
-          .map(({ delivery_key }) => delivery_key)
-      );
+    } else if (
+      notice.fullList &&
+      typeof notice.fullList !== "string" &&
+      (await hasStartedReportDocument(notice.destination, notice.fullList))
+    ) {
+      if (namedFile) {
+        started.push(notice);
+      } else if (limit > 0) {
+        await resumeDocumentNotice(notice);
+        if (await savedFailurePost(notice.destination, notice.key)) limit--;
+      }
+    } else {
+      replaced.add(notice.key);
+    }
+  }
+  const complete = completedCauseNotices(records);
+  return withRunReport(
+    false,
+    async (file) => {
       const recorded = new Set(records.map(({ report_occurrence }) => report_occurrence));
       const observations: Occurrence[] = [];
       const fresh = new Map<string, Occurrence[]>();
       const present = new Set<string>();
-      const replaced = new Set<string>();
-      for (const notice of notices.values()) {
-        if (complete.has(notice.key)) continue;
-        const output = reportFilePath(notice.destination);
-        const started = output
-          ? await hasNamedReport(output, notice.key)
-          : await hasSavedFailurePost(notice.destination, notice.key);
-        if (!started) replaced.add(notice.key);
+      if (!limit) {
+        return {
+          observations: [...seen.values()].filter(({ id }) => !recorded.has(id)),
+          notices: started,
+        };
       }
       for (const row of seen.values()) {
         if (!replaced.has(row.notice)) continue;
@@ -123,8 +115,43 @@ export async function planCauseNotices(
             complete.has(row.notice)
         )
         .map(({ cause }) => cause);
-      const groups = [...fresh.values()];
-      const limit = config.report_ceiling ?? 3;
+      const closing = new Set(cleared);
+      const closures = new Map<string, Occurrence[]>();
+      const candidates = new Map(seen);
+      for (const row of observations) candidates.set(row.id, row);
+      for (const row of candidates.values()) {
+        const priorClosure = assignedClosures.get(row.id);
+        const closes = priorClosure
+          ? replaced.has(priorClosure)
+          : row.failure.recoveredFrom &&
+            row.cause ===
+              reportCauseKey({
+                ...row.failure,
+                type: row.failure.recoveredFrom,
+                item: undefined,
+              }) &&
+            closing.has(row.cause) &&
+            row.notice === open.get(row.cause)?.notice &&
+            complete.has(row.notice);
+        if (!closes) continue;
+        const members = closures.get(row.cause) ?? [];
+        members.push(row);
+        closures.set(row.cause, members);
+      }
+      for (const cause of cleared) {
+        const outage = open.get(cause);
+        if (
+          outage?.failure.type === "source_unreadable" &&
+          outage.failure.sourceFailure &&
+          !closures.has(cause)
+        ) {
+          closures.set(cause, [outage]);
+        }
+      }
+      const closureIDs = new Set(
+        [...closures.values()].flatMap((group) => group.map(({ id }) => id))
+      );
+      const groups = [...fresh.values(), ...closures.values()];
       const overflow = groups.length > limit;
       const due = overflow
         ? [...groups.slice(0, limit - 1), groups.slice(limit - 1).flat()]
@@ -137,16 +164,36 @@ export async function planCauseNotices(
           destination,
           at,
           String(slot),
-          ...group.map(({ id }) => id)
+          JSON.stringify(group.map(({ id }) => id))
         );
-        const failure = { ...noticeFailure(group, overflow && slot === due.length - 1), key };
-        const body = reportFilePath(destination)
-          ? failure.message
-          : planDelivery(config, failure, destination, undefined)?.body;
-        if (body === undefined)
-          throw new Error("An R13 notice requires an explicit report destination");
-        for (const row of group) row.notice = key;
-        additions.push({ key, destination, failure, body });
+        const closureMembers: string[] = [];
+        const listed = group.map((row) => {
+          if (!closureIDs.has(row.id)) {
+            row.notice = key;
+            return row;
+          }
+          closureMembers.push(row.id);
+          if (row.failure.type !== "source_unreadable") return row;
+          return {
+            ...row,
+            failure: {
+              type: "source_recovered",
+              kind: row.failure.kind,
+              at,
+              message: "The source recovered and found no missed events.",
+            },
+          };
+        });
+        additions.push(
+          planNotice(
+            config,
+            destination,
+            key,
+            listed,
+            overflow && slot === due.length - 1,
+            closureMembers
+          )
+        );
       }
       if (observations.length || cleared.length || additions.length) {
         await file.writeFile(
@@ -164,9 +211,7 @@ export async function planCauseNotices(
       for (const row of observations) seen.set(row.id, row);
       return {
         observations: [...seen.values()].filter(({ id }) => !recorded.has(id)),
-        notices: [...notices.values()]
-          .filter(({ key }) => !complete.has(key) && !replaced.has(key))
-          .concat(additions),
+        notices: started.concat(additions),
       };
     },
     history

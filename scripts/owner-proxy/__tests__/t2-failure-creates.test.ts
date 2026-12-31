@@ -10,6 +10,7 @@ const first = "00000000-0000-0000-0000-000000000001";
 const second = "00000000-0000-0000-0000-000000000002";
 const issue = "dispatch://FIXTURE-9";
 const comments = "/api/v1/issues/FIXTURE-9/comments";
+const nextComments = "/api/v1/issues/OTHER-9/comments";
 const artifacts = "/api/v1/projects/FIXTURE/artifacts";
 const item = "dispatch://FIXTURE-1/ask/00000000-0000-0000-0000-000000000003";
 const carriageReturnText = "First line\r\nSecond line\rThird line";
@@ -22,11 +23,16 @@ const journal = join(dir, "requests.jsonl");
 const [command, ...args] = process.argv.slice(2);
 const opt = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
 const comments = ${JSON.stringify(comments)};
+const nextComments = ${JSON.stringify(nextComments)};
 const artifacts = ${JSON.stringify(artifacts)};
 const reply = (row) => console.log(JSON.stringify(row));
 const canonical = (body) => typeof body === "string" ? body.replace(/\\r\\n?/g, "\\n") : body;
 const scenario = process.env.FIXTURE_CASE;
 const phase = process.env.FIXTURE_PHASE;
+const uncertaintyBudget = scenario.startsWith("uncertainty-budget-");
+const spareSlot = scenario.endsWith("-migrated-spare");
+const typedCommit = scenario === "typed-commit-created" || scenario === "typed-commit-replayed";
+const original = (body) => body.body?.startsWith("Owner proxy reported missed_event ");
 const rows = existsSync(journal) ? readFileSync(journal, "utf8").trimEnd().split("\\n").map(JSON.parse) : [];
 if (command === "api" && (opt("--method") ?? "GET") === "GET") {
   const path = opt("--path");
@@ -35,15 +41,20 @@ if (command === "api" && (opt("--method") ?? "GET") === "GET") {
   const stored = rows.find((row) => row.method === "POST" && row.path === artifacts);
   if (path === comments) {
     const planted = join(dir, "planted.json");
-    const history = rows.filter((row) => row.method === "POST" && row.path === comments && !row.replay).map(({ id, body }) => ({
+    const history = rows.filter((row) => row.method === "POST" && row.path === comments &&
+        !row.replay && !row.beforeAdmission && !(spareSlot && original(row.body))).map(({ id, body }) => ({
       id, issue_key: phase === "wrong-target" ? "OTHER-9" : "FIXTURE-9",
-      artifact_id: null, body: canonical(body.body), author: { ...body.actor, proven: true },
+      artifact_id: null, body: canonical(body.body), author: {
+        ...body.actor,
+        ...(typedCommit && phase !== "confirmed" && original(body) && { id: ${JSON.stringify(second)} }),
+        proven: true,
+      },
     }));
     if (["committed-cold", "committed-overlap"].includes(scenario) && phase === "first") {
       console.error("UNAVAILABLE: first receipt read failed");
       process.exitCode = 1;
     } else {
-      reply(visible ? [...history, ...(existsSync(planted) ? [JSON.parse(readFileSync(planted, "utf8"))] : [])] : []);
+      reply(visible || (typedCommit && path === comments) ? [...history, ...(existsSync(planted) ? [JSON.parse(readFileSync(planted, "utf8"))] : [])] : []);
     }
   } else if (path.startsWith(artifacts + "/owner-proxy-record-")) {
     if (visible && stored) reply({ id: stored.id, kind: "doc", name: stored.body.name });
@@ -60,20 +71,41 @@ if (command === "api" && (opt("--method") ?? "GET") === "GET") {
     : command === "artifact" && opt("--project") === "FIXTURE"
       ? [artifacts, { name: opt("--name"), content: opt("--content"), actor }]
       : [opt("--path"), JSON.parse(await Bun.stdin.text())];
-  if (![comments, artifacts].includes(path)) throw Error("Unexpected POST " + path);
+  if (![comments, artifacts].includes(path) && !(uncertaintyBudget && path === nextComments)) throw Error("Unexpected POST " + path);
   const key = opt("--idempotency-key");
   const typed = args.includes("--keyed-outcome");
   if (key && !typed) throw Error("The create did not request a typed outcome");
   const previous = rows.filter((row) => row.method === "POST" && row.path === path);
-  const replay = key && previous.find((row) => row.key === key);
+  const prior = key && previous.find((row) => row.key === key);
+  const replay = key && previous.find((row) => row.key === key && !row.beforeAdmission);
+  if (uncertaintyBudget && path === comments && phase === "seed") {
+    appendFileSync(journal, JSON.stringify({ method: "POST", path, body, key, beforeAdmission: true }) + "\\n");
+    console.error("502: gateway lost the diagnostic before Dispatch received it");
+    process.exit(1);
+  }
   const id = replay?.id ?? "receipt-" + (previous.length + 1);
-  appendFileSync(journal, JSON.stringify({ method: "POST", path, body, key, id, replay: !!replay }) + "\\n");
-  if (replay && JSON.stringify(replay.body) !== JSON.stringify(body)) throw Error("The key was reused with a different request body");
+  const marker = process.env.FIXTURE_WRITE_MARKER;
+  appendFileSync(journal, JSON.stringify({
+    method: "POST", path, body, key, id, replay: !!replay,
+    ...(uncertaintyBudget && { ordinaryWriteObserved: !!marker && existsSync(marker) }),
+  }) + "\\n");
+  if (prior && JSON.stringify(prior.body) !== JSON.stringify(body)) throw Error("The key was reused with a different request body");
   const loseFirst = scenario === "zero-notice-cut" || (
-    !/^(zero-|crlf-|legacy-)/.test(scenario) && scenario !== "overlap"
+    !/^(zero-|crlf-|legacy-|uncertainty-budget-)/.test(scenario) && scenario !== "overlap"
   );
   const uncertaintyNotice = path === comments && body.body?.startsWith("Dispatch committed the create for ");
-  if (scenario === "typed-refusal") {
+  if (spareSlot && path === comments && original(body)) {
+    reply({ status: "committed_no_receipt" });
+  } else if (typedCommit && path === comments && original(body) &&
+      (scenario === "typed-commit-created" || replay)) {
+    reply({
+      status: replay ? "replayed" : "created",
+      receipt: {
+        id, body: canonical(body.body), issue_key: "FIXTURE-9", artifact_id: null,
+        author: { kind: "session", id: ${JSON.stringify(second)}, proven: true },
+      },
+    });
+  } else if (scenario === "typed-refusal") {
     reply({ status: "refused", code: "FORBIDDEN" });
     process.exitCode = 1;
   } else if (scenario === "committed-cold" && !uncertaintyNotice) {
@@ -105,7 +137,7 @@ if (command === "api" && (opt("--method") ?? "GET") === "GET") {
   } else if (process.env.FIXTURE_CASE === "in-flight") {
     reply({ status: "in_flight" });
   } else {
-    const receipt = path === comments
+    const receipt = path === comments || (uncertaintyBudget && path === nextComments)
       ? { id, body: canonical(body.body) }
       : { id, ...body, kind: "doc" };
     reply(typed ? { status: replay ? "replayed" : "created", receipt } : receipt);
@@ -122,6 +154,8 @@ import { newEntry } from ${JSON.stringify(`${lib}entry.ts`)};
 import { sendFailure } from ${JSON.stringify(`${lib}failure-delivery.ts`)};
 import { deliverFailure, reportUsingLedger } from ${JSON.stringify(`${lib}failure-report.ts`)};
 import { flushWakeReports } from ${JSON.stringify(`${lib}report-planned-delivery.ts`)};
+import { reportUnknownDispatchCreate } from ${JSON.stringify(`${lib}report-unknown-create.ts`)};
+import { runReportPath } from ${JSON.stringify(`${lib}run-report-file.ts`)};
 import { withWakeDeadline } from ${JSON.stringify(`${lib}wake-deadline.ts`)};
 import { pendingReports, prepareWakeReports, retryWakeReports, sendWakeReport } from ${JSON.stringify(`${lib}wake-reports.ts`)};
 import { WakeState } from ${JSON.stringify(`${lib}wake-state.ts`)};
@@ -161,7 +195,81 @@ const historicalOmission = (original) => ({
   failure_key: original.key, attempted_key: original.key, owner_delivered: false,
   delivery_route: "local", delivery_errors: [], delivery_pending: [], delivery_omitted: true,
 });
-if (["committed-cold", "committed-overlap"].includes(scenario)) {
+if (scenario.startsWith("uncertainty-budget-")) {
+  const loseLedgerAppend = scenario.endsWith("-append-error");
+  config.report_ceiling = scenario.endsWith("-migrated-spare") ? 3 : loseLedgerAppend ? 2 : 1;
+  const original = { key: "known-commit-before-wake", target: "dispatch://FIXTURE/artifact/known-commit", committed: true };
+  const cold = process.env.FIXTURE_PHASE === "cold";
+  const migrated = scenario.includes("-migrated");
+  const requestsPath = join(process.env.FIXTURE_DIR, "requests.jsonl");
+  const readCalls = async () => (await Bun.file(requestsPath).text()).trimEnd().split("\\n").map(JSON.parse);
+  let seedError;
+  let before;
+  if (!cold) {
+    process.env.FIXTURE_PHASE = "seed";
+    seedError = migrated
+      ? (await reportUsingLedger(config, failure, undefined, ledger)).errors.join("\\n")
+      : await reportUnknownDispatchCreate(config, original).catch((error) => String(error));
+    before = await readCalls();
+    now += fiveMinutes;
+  }
+  process.env.FIXTURE_PHASE = "later";
+  process.env.OMP_SESSION_ID = ${JSON.stringify(second)};
+  config.report_to = "dispatch://OTHER-9";
+  const duringFlush = scenario.endsWith("-flush");
+  const competing = { ...failure, type: "cannot_judge", key: "competing-cause", message: "The competing cause was due." };
+  const wake = async (withCause) => {
+    const marker = join(process.env.FIXTURE_DIR, "ordinary-write-" + now);
+    process.env.FIXTURE_WRITE_MARKER = marker;
+    const state = new WakeState({
+      now: new Date(now), records: await ledger.readDays(), config, sources: [], alwaysAsk: [],
+      async append(fields) {
+        if (withCause && loseLedgerAppend && fields.owner_delivered && fields.delivery_destination === ${JSON.stringify(issue)}) {
+          throw Error("The migrated receipt ledger append failed");
+        }
+        return append(fields);
+      },
+      async report(pending, previous) {
+        const result = await deliverFailure(config, pending, undefined, sendFailure, previous);
+        if (withCause && duringFlush && pending.key && result.ownerDelivered) {
+          await reportUnknownDispatchCreate(config, original);
+        }
+        return result;
+      },
+    });
+    await withWakeDeadline({ deadlineMs: 90000 }, async () => {
+      prepareWakeReports(state.at);
+      await retryWakeReports(state);
+      if (withCause) {
+        await sendWakeReport(state, { ...competing, at: state.at });
+        if (!duringFlush && !migrated) await reportUnknownDispatchCreate(config, original);
+      }
+      const ordinary = await state.append({ type: "wake", kind: "proxy", cursor: 0 });
+      await Bun.write(marker, ordinary.id);
+      await flushWakeReports(state);
+    });
+  };
+  if (cold) {
+    await wake(false);
+  } else {
+    const coldWake = () => {
+      const result = Bun.spawnSync([process.execPath, join(process.env.FIXTURE_DIR, "probe.ts")], {
+        env: { ...process.env, FIXTURE_PHASE: "cold", FIXTURE_CLOCK: String(now) },
+      });
+      if (result.exitCode !== 0) throw Error(result.stderr.toString());
+    };
+    let wakeError;
+    if (loseLedgerAppend) wakeError = await wake(true).catch((error) => String(error));
+    else await wake(true);
+    const after = await readCalls();
+    now += fiveMinutes;
+    coldWake();
+    const afterCold = await readCalls();
+    now += fiveMinutes;
+    coldWake();
+    console.log(JSON.stringify({ before, after, afterCold, seedError, wakeError }));
+  }
+} else if (["committed-cold", "committed-overlap"].includes(scenario)) {
   if (process.env.FIXTURE_PHASE !== "later") {
     const before = await reportUsingLedger(config, failure, undefined, ledger);
     console.log(JSON.stringify({ before }));
@@ -368,7 +476,22 @@ if (["committed-cold", "committed-overlap"].includes(scenario)) {
     config.owner.email = "replacement@example.com";
   }
   const after = saved && await reportUsingLedger(config, saved.failure, undefined, ledger, saved.previous, saved.retryOf);
-  console.log(JSON.stringify({ before, after, saved }));
+  if (scenario.startsWith("typed-commit-")) {
+    const original = [...pendingReports(await ledger.readDays())].find(({ failure }) => failure.type === "missed_event");
+    process.env.FIXTURE_PHASE = "confirmed";
+    const recovered = original && await reportUsingLedger(
+      config, original.failure, undefined, ledger, original.previous, original.retryOf
+    );
+    const readRows = async (path) => {
+      const file = Bun.file(path);
+      return await file.exists() ? (await file.text()).trim().split("\\n").filter(Boolean).map(JSON.parse) : [];
+    };
+    const createJournal = await readRows(runReportPath() + ".dispatch-creates.jsonl");
+    const reportJournal = await readRows(runReportPath());
+    console.log(JSON.stringify({ before, after, recovered, createJournal, reportJournal }));
+  } else {
+    console.log(JSON.stringify({ before, after, saved }));
+  }
 }
 `;
 
@@ -378,6 +501,8 @@ interface DispatchRequest {
   key?: string;
   id?: string;
   replay?: boolean;
+  beforeAdmission?: boolean;
+  ordinaryWriteObserved?: boolean;
   body?: { actor?: { kind: string; id: string }; body?: string; content?: string; name?: string };
 }
 
@@ -430,6 +555,12 @@ function run(scenario: string) {
       originalKey?: string;
       day?: string;
       requests: DispatchRequest[];
+      afterCold?: DispatchRequest[];
+      seedError?: string;
+      wakeError?: string;
+      recovered?: unknown;
+      createJournal?: Record<string, unknown>[];
+      reportJournal?: Record<string, unknown>[];
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -450,6 +581,53 @@ test("a new session replays a lost failure-comment response using the original r
   expectSingleCreateAcrossRetry(requests.filter(({ method }) => method === "POST"));
   expect(after).toMatchObject({ ownerDelivered: true, ownerReceipt: "receipt-1", pending: [] });
 });
+
+test.each(["created", "replayed"] as const)(
+  "a typed %s with the wrong author records the commit before read-back",
+  (status) => {
+    const { before, after, recovered, requests, createJournal, reportJournal } = run(
+      `typed-commit-${status}`
+    );
+    const posts = requests.filter(({ method }) => method === "POST");
+    const original = posts.filter(({ body }) =>
+      body?.body?.startsWith("Owner proxy reported missed_event ")
+    );
+    expect(original).toHaveLength(status === "created" ? 1 : 2);
+    expect(original[0]?.key).toBeTruthy();
+    if (status === "replayed") expectSingleCreateAcrossRetry(original);
+    expect(status === "created" ? before : after).toMatchObject({
+      ownerDelivered: false,
+      ownerUnknown: true,
+      pending: ["owner"],
+    });
+    expect(after).toMatchObject({ ownerDelivered: false, ownerUnknown: true, pending: ["owner"] });
+    expect(recovered).toMatchObject({
+      ownerDelivered: true,
+      ownerReceipt: "receipt-1",
+      pending: [],
+    });
+    expect(
+      createJournal?.filter(
+        (row) => row.type === "dispatch_create_committed" && row.key === original[0]?.key
+      )
+    ).toHaveLength(1);
+    expect(reportJournal?.filter(({ state }) => state === "committed_unattributed")).toMatchObject([
+      {
+        type: "report",
+        failure_type: "dispatch_committed_unattributed",
+        failure_key: original[0]?.key,
+        failure_item: item,
+      },
+    ]);
+    const notices = posts.filter(({ body }) =>
+      body?.body?.startsWith(`Dispatch committed the create for ${issue} for ${item}`)
+    );
+    expect(notices).toHaveLength(1);
+    expect(posts).toHaveLength(original.length + 1);
+    expect(notices[0]).toMatchObject({ path: comments, key: expect.any(String) });
+    expect(notices[0]?.key).not.toBe(original[0]?.key);
+  }
+);
 
 test("a project-day create replays its pinned request and stops posting at expiry", () => {
   const { day, before, after, expired, requests } = run("artifact");
@@ -530,7 +708,11 @@ test("a historical omitted report keeps its item and begins replay at its first 
   const posts = requests.filter(({ method }) => method === "POST");
   expect(posts).toHaveLength(1);
   expect(posts[0]?.body?.body).toContain(item);
-  expect(after).toMatchObject({ owner_delivered: true, owner_receipt: "receipt-1", delivery_pending: [] });
+  expect(after).toMatchObject({
+    owner_delivered: true,
+    owner_receipt: "receipt-1",
+    delivery_pending: [],
+  });
 });
 
 test.each(["committed", "in-flight"])(
@@ -571,6 +753,89 @@ test("a committed comment with a failed receipt read stays read-only across a co
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test.each(["ordinary", "flush", "migrated"] as const)(
+  "an uncertainty diagnostic shares the ceiling with a due cause (%s)",
+  (phase) => {
+    const result = run("uncertainty-budget-" + phase);
+    expect(result.seedError).toContain("gateway lost the diagnostic before Dispatch received it");
+    const before = result.before as DispatchRequest[];
+    expect(before.map(({ method, path }) => [method, path])).toEqual([
+      ["POST", comments],
+      ["GET", comments],
+    ]);
+    const [seed] = before;
+    expect(seed?.beforeAdmission).toBe(true);
+    expect(seed?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+    expect(seed?.body?.body).toContain(
+      phase === "migrated"
+        ? "Owner proxy reported missed_event"
+        : "Dispatch committed the create for "
+    );
+    const firstWake = (result.after as DispatchRequest[]).slice(before.length);
+    const secondWake = result.afterCold?.slice((result.after as DispatchRequest[]).length);
+    const firstCreates = firstWake.filter(({ method }) => method === "POST");
+    const secondCreates = secondWake?.filter(({ method }) => method === "POST");
+    expect({ firstCreates, secondCreates }).toMatchObject({
+      firstCreates: [{ ordinaryWriteObserved: true }],
+      secondCreates: [{ ordinaryWriteObserved: true }],
+    });
+    const earlier = phase === "flush" ? secondCreates : firstCreates;
+    const later = phase === "flush" ? firstCreates : secondCreates;
+    expect(earlier).toMatchObject([
+      { path: comments, key: seed?.key, body: seed?.body, replay: false },
+    ]);
+    expect(later).toMatchObject([
+      {
+        path: nextComments,
+        body: { body: expect.stringContaining("The competing cause was due.") },
+      },
+    ]);
+    expect(result.requests.filter(({ method }) => method === "POST")).toHaveLength(3);
+  }
+);
+
+test("a migrated commit discovered during flush waits for the next wake", () => {
+  const result = run("uncertainty-budget-migrated-spare");
+  const before = result.before as DispatchRequest[];
+  const after = result.after as DispatchRequest[];
+  const firstWake = after.slice(before.length).filter(({ method }) => method === "POST");
+  const coldWake = result.afterCold?.slice(after.length).filter(({ method }) => method === "POST");
+  expect(before.map(({ method, path }) => [method, path])).toEqual([
+    ["POST", comments],
+    ["GET", comments],
+  ]);
+  expect(before[0]?.beforeAdmission).toBe(true);
+  expect(firstWake).toMatchObject([
+    { path: comments, key: before[0]?.key, body: before[0]?.body, ordinaryWriteObserved: true },
+    {
+      path: nextComments,
+      ordinaryWriteObserved: true,
+      body: { body: expect.stringContaining("The competing cause was due.") },
+    },
+  ]);
+  expect(coldWake).toMatchObject([
+    {
+      path: nextComments,
+      ordinaryWriteObserved: true,
+      body: { body: expect.stringContaining("Dispatch committed the create for ") },
+    },
+  ]);
+  expect(coldWake?.[0]?.key).not.toBe(before[0]?.key);
+  expect(result.requests.filter(({ method }) => method === "POST")).toHaveLength(4);
+});
+
+test("a migrated replay receipt append failure leaves an independent notice deliverable", () => {
+  const result = run("uncertainty-budget-migrated-append-error");
+  const before = result.before as DispatchRequest[];
+  const after = result.after as DispatchRequest[];
+  expect(result.wakeError).toContain("The migrated receipt ledger append failed");
+  expect(after.slice(before.length).filter(({ method }) => method === "POST")).toMatchObject([
+    { path: comments, key: before[0]?.key, body: before[0]?.body, ordinaryWriteObserved: true },
+    { path: nextComments, body: { body: expect.stringContaining("The competing cause was due.") } },
+  ]);
+  expect(result.requests.filter(({ method }) => method === "POST")).toHaveLength(3);
 });
 
 // SLOW(>=2s): The contender waits for the production lock acquisition deadline.
@@ -647,7 +912,10 @@ test("the final planned notice covers four historical omissions and survives a l
     const pinned = Math.floor(Date.now() / interval) * interval + 1000;
     const seeded = Bun.spawnSync(command, { env: { ...env, FIXTURE_CLOCK: `${pinned}` } });
     expect(seeded.exitCode, seeded.stderr.toString()).toBe(0);
-    const original = JSON.parse(seeded.stdout.toString()) as { id: string; delivery_omitted: boolean }[];
+    const original = JSON.parse(seeded.stdout.toString()) as {
+      id: string;
+      delivery_omitted: boolean;
+    }[];
     expect(original).toHaveLength(4);
     expect(original.every((row) => row.delivery_omitted)).toBe(true);
     expect(requests()).toEqual([]);
@@ -679,12 +947,15 @@ test("the final planned notice covers four historical omissions and survives a l
       owner_delivered: true,
       owner_receipt: "receipt-1",
       report_batch_members: expect.arrayContaining(
-        records.filter((row: { state: string }) => row.state === "observed")
+        records
+          .filter((row: { state: string }) => row.state === "observed")
           .map((row: { report_occurrence: string }) => row.report_occurrence)
       ),
     });
     for (const { id } of original) {
-      expect(records).toContainEqual(expect.objectContaining({ state: "observed", report_batch_members: [id] }));
+      expect(records).toContainEqual(
+        expect.objectContaining({ state: "observed", report_batch_members: [id] })
+      );
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

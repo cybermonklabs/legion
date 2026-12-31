@@ -19,6 +19,10 @@
     "artifact_slug": {
       "type": "string"
     },
+    "asked_of_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"

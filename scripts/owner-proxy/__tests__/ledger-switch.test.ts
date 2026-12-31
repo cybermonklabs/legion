@@ -131,6 +131,36 @@ test("moves the complete history before activating the destination and keeps a s
   }
 }, 30_000);
 
+test("resumes an interrupted cutover whose saved route includes the retired project field", async () => {
+  const rig = await fixture();
+  try {
+    rig.config(true);
+    for (const row of await rig.source.readDays()) await rig.target.append(row);
+    const staged = await rig.target.append(
+      newEntry({
+        type: "ledger_switch",
+        kind: "proxy",
+        session,
+        actor: session,
+        from: rig.from,
+        to: rig.to,
+        start_id: rig.start.id,
+        graph_records: "dispatch://GRAPH",
+        report_route: { owner, report_to: reportTo, report_project: "EXAMPLE" },
+      })
+    );
+    const before = await rig.target.readDays();
+    expect(await rig.invoke("switch-ledger", true)).toMatchObject({
+      code: 0,
+      answer: { ledger: rig.to, cutover: staged.id },
+    });
+    expect(readLedgerLocation(rig.path)).toBe(rig.to);
+    expect(await rig.target.readDays()).toEqual(before);
+  } finally {
+    rmSync(rig.dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test("refuses cutover while a writer holds the selection lock and keeps the active location", async () => {
   const rig = await fixture();
   const held = Bun.spawn(

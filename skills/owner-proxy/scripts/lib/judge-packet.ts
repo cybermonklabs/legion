@@ -1,5 +1,5 @@
 import { dispatchGet, readAsk } from "./dispatch-ask.ts";
-import { readDispatchEvidence } from "./dispatch-item-evidence.ts";
+import { readDispatchEvidence, UnreadableDispatchFact } from "./dispatch-item-evidence.ts";
 import {
   type DispatchItem,
   decisionEvidenceCut,
@@ -8,6 +8,7 @@ import {
 import { stringField } from "./json.ts";
 
 export { dispatchAskTarget, dispatchGet } from "./dispatch-ask.ts";
+export { UnreadableDispatchFact } from "./dispatch-item-evidence.ts";
 export {
   type DispatchItem,
   decisionEvidenceCut,
@@ -53,11 +54,8 @@ export async function dispatchFacts(
     await readDispatchEvidence({ ...work, evidence_at: evidenceAt }, owner, read, evidence, ask);
     return { subject, evidence };
   } catch (error) {
-    return {
-      subject,
-      evidence,
-      cannotRead: error instanceof Error ? error.message : String(error),
-    };
+    if (!(error instanceof UnreadableDispatchFact)) throw error;
+    return { subject, evidence: [], cannotRead: error.message };
   }
 }
 

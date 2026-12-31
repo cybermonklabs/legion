@@ -36,12 +36,14 @@ kinds:
 | `review_at` | Daily review time in UTC in `HH:MMZ` form, `"03:00Z"` by default. |
 | `report_to` | Required destination for failure notices. Use `dispatch://<ISSUE>` or `file:<path>`. Relative file paths resolve from the config directory. |
 | `report_ceiling` | Positive integer. Defaults to 3. The last notice covers all remaining new causes from the wake. |
-| `report_project` | Legacy project setting. Failure notices use `report_to`. |
 | `due` | Follow-through durations, by key. Defaults to `approval: 4h`, `answer: 4h`, `code_owner_review: 6h` and `deployment: 2h`. |
 
 Each wake groups failures by type and by the source, item, or grant that failed.
-Further occurrences of an open cause add details to the ledger, including items found after a source recovers.
+Further occurrences of an open cause add details to the ledger.
+A source recovery notice lists the items found after the outage.
 A cause can send another notice after a complete wake observes that it has cleared.
+A notice that would exceed 50 items or 32,000 UTF-16 code units gives the counts and the first items.
+The full list is a linked document on the configured issue or stays in the configured report file.
 File destinations receive JSON lines. Dispatch destinations require the bound `http://127.0.0.1:<port>` origin in `DISPATCH_URL` and a matching private `0600` attestation file named by `OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION`.
 The proxy keeps its delivery journal in `${XDG_STATE_HOME:-$HOME/.local/state}/legion/owner-proxy/reports.jsonl`.
 

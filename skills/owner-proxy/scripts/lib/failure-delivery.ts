@@ -1,7 +1,11 @@
 import { existsSync } from "node:fs";
 import { captureCommand, captureKeyedDispatchCreate, dispatchApiAnswer } from "./commands.ts";
-import { dispatchCreateAttempt, withDispatchCreateLock } from "./dispatch-create-attempt.ts";
-import { attemptsByKey } from "./dispatch-create-journal.ts";
+import {
+  dispatchCreateAttempt,
+  isDispatchCreateReplayable,
+  withDispatchCreateLock,
+} from "./dispatch-create-attempt.ts";
+import { attemptsByKey, type CreateBody } from "./dispatch-create-journal.ts";
 import {
   DispatchCreateRefused,
   decodeDispatchCreateOutcome,
@@ -24,27 +28,66 @@ export function normalizeDispatchCommentBody(body: string): string {
   return body.replace(/\r\n?/g, "\n");
 }
 
-export async function hasSavedFailurePost(
-  destination: string | undefined,
-  key: string | undefined
-): Promise<boolean> {
-  const issue = destination ? REPORT_ISSUE.exec(destination)?.[1] : undefined;
-  const journal = `${runReportPath()}.dispatch-creates.jsonl`;
-  if (!issue || !key || !existsSync(journal)) return false;
-  const path = `/api/v1/issues/${issue}/comments`;
-  return withRunReport(true, async (file) => {
-    const attempts = await attemptsByKey(file, process.env.DISPATCH_URL ?? "", path);
-    return attempts.get(key)?.firstPostAt !== undefined;
-  }, journal);
+export function failureCommentBody({
+  body,
+  key,
+  notice,
+}: Pick<ReportDelivery, "body" | "key" | "notice">): string {
+  const proposed = normalizeDispatchCommentBody(body);
+  return notice
+    ? `${proposed}\n\nOwner proxy notice ${key}.`
+    : `${proposed.trimEnd()}\n\n<!-- owner-proxy-report:${key} -->`;
 }
 
-async function postFailure(
+export type SavedFailurePost = "may-create" | "read-only";
+
+export async function savedFailurePost(
+  destination: string | undefined,
+  key: string | undefined,
+  resource: "comments" | "artifacts" = "comments"
+): Promise<SavedFailurePost | undefined> {
+  const issue = destination ? REPORT_ISSUE.exec(destination)?.[1] : undefined;
+  const journal = `${runReportPath()}.dispatch-creates.jsonl`;
+  if (!issue || !key || !existsSync(journal)) return;
+  const path = `/api/v1/issues/${issue}/${resource}`;
+  return withRunReport(
+    true,
+    async (file) => {
+      const attempts = await attemptsByKey(file, process.env.DISPATCH_URL ?? "", path);
+      const saved = attempts.get(key);
+      if (saved?.firstPostAt === undefined) return;
+      return saved.committed ||
+        saved.confirmed ||
+        saved.refusal ||
+        !isDispatchCreateReplayable(saved.firstPostAt)
+        ? "read-only"
+        : "may-create";
+    },
+    journal
+  );
+}
+
+export async function hasSavedFailurePost(
+  destination: string | undefined,
+  key: string | undefined,
+  resource: "comments" | "artifacts" = "comments"
+): Promise<boolean> {
+  return (await savedFailurePost(destination, key, resource)) !== undefined;
+}
+
+export async function postFailure(
   path: string,
   key: string,
-  body: { body: string },
+  body: CreateBody,
   directReceipt: (row: unknown, saved: Record<string, unknown>, session: string) => string
 ) {
   const attempt = await dispatchCreateAttempt(path, key, body);
+  if (
+    "name" in body &&
+    (attempt.body.name !== body.name || attempt.body.content !== body.content)
+  ) {
+    throw new Error(`The full-list document differs from the saved request ${key}`);
+  }
   if (attempt.refusal) throw new DispatchCreateRefused(attempt.refusal);
   if (attempt.committed || attempt.confirmed || !attempt.replayable) return { attempt };
   const result = await captureKeyedDispatchCreate(
@@ -65,7 +108,11 @@ async function postFailure(
   }
   if (outcome.status === "created" || outcome.status === "replayed") {
     await attempt.recordCommitted();
-    return { attempt, outcome, receipt: directReceipt(outcome.receipt, attempt.body, attempt.actor.id) };
+    return {
+      attempt,
+      outcome,
+      receipt: directReceipt(outcome.receipt, attempt.body, attempt.actor.id),
+    };
   }
   if (outcome.status === "committed_no_receipt") await attempt.recordCommitted();
   if (outcome.status === "uncertain" && result.code === 77) {
@@ -82,22 +129,27 @@ export async function sendFailure(delivery: ReportDelivery): Promise<string> {
   if (!issue) throw new Error("A failure report requires a Dispatch issue");
   const path = `/api/v1/issues/${issue}/comments`;
   const { key } = delivery;
-  const proposed = normalizeDispatchCommentBody(delivery.body);
-  const body = delivery.notice
-    ? `${proposed}\n\nOwner proxy notice ${key}.`
-    : `${proposed.trimEnd()}\n\n<!-- owner-proxy-report:${key} -->`;
-  const request = { body };
+  const request = { body: failureCommentBody(delivery) };
   function matchedReceipt(
-    row: unknown, saved: Record<string, unknown>, session: string, readBack: boolean
+    row: unknown,
+    saved: Record<string, unknown>,
+    session: string,
+    readBack: boolean
   ): string {
     const id = stringField(row, "id");
     const author = field(row, "author");
     if (!id) return "";
-    if (normalizeDispatchCommentBody(stringField(row, "body")) !==
-        normalizeDispatchCommentBody(stringField(saved, "body"))) return "";
+    if (
+      normalizeDispatchCommentBody(stringField(row, "body")) !==
+      normalizeDispatchCommentBody(stringField(saved, "body"))
+    )
+      return "";
     if (!readBack && author === undefined) return id;
-    return field(row, "issue_key") === issue && field(row, "artifact_id") === null &&
-      matchesDispatchCreateActor(author, session) ? id : "";
+    return field(row, "issue_key") === issue &&
+      field(row, "artifact_id") === null &&
+      matchesDispatchCreateActor(author, session)
+      ? id
+      : "";
   }
   const posted = await withDispatchCreateLock(path, key, () =>
     postFailure(path, key, request, (row, saved, session) =>
@@ -106,9 +158,10 @@ export async function sendFailure(delivery: ReportDelivery): Promise<string> {
   );
   const { attempt, outcome, receipt } = posted;
   if (receipt) return receipt;
-  let detail = attempt.committed || outcome?.status === "committed_no_receipt"
-    ? "Dispatch committed the failure report without a receipt"
-    : "The failure report replay window has expired";
+  let detail =
+    attempt.committed || outcome?.status === "committed_no_receipt"
+      ? "Dispatch committed the failure report without a receipt"
+      : "The failure report replay window has expired";
   if (outcome?.status === "created" || outcome?.status === "replayed") {
     detail = "Dispatch returned no matching failure report receipt";
   } else if (outcome?.status === "in_flight") {

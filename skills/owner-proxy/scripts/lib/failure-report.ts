@@ -10,8 +10,9 @@ import {
 import { planDelivery } from "./failure-report-plan.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
 import { assertFailureReportDestination, reportFilePath } from "./report-destination.ts";
-import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
+import { deliverReportDocument, type ReportDocument } from "./report-document.ts";
 import { reportFields, writeFailureCheckpoint, writeNamedReport } from "./report-records.ts";
+import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
 import { appendRunReport, appendRunReportOnce } from "./run-report-file.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
@@ -29,7 +30,7 @@ export interface ProxyFailure {
   sourceFailure?: string;
 }
 
-export type ReportConfig = Pick<ProxyConfig, "ledger" | "owner" | "report_project"> & {
+export type ReportConfig = Pick<ProxyConfig, "ledger" | "owner" | "report_ceiling"> & {
   report_to?: string;
 };
 
@@ -52,6 +53,7 @@ export interface ReportProgress {
   destination?: string;
   deliveryKey?: string;
   deliveryBody?: string;
+  fullList?: string | ReportDocument;
   locallyRecorded?: boolean;
   askId?: string;
   planned?: boolean;
@@ -67,8 +69,8 @@ export function ownerProxyRole(config: Pick<ProxyConfig, "owner">): string {
   return `owner-proxy-${config.owner.github.toLowerCase()}`;
 }
 
-export { proxySession };
 export { reportFields } from "./report-records.ts";
+export { proxySession };
 
 export async function deliverFailure(
   config: ReportConfig,
@@ -93,6 +95,7 @@ export async function deliverFailure(
     deliveryKey: delivery?.key ?? previous?.deliveryKey,
     locallyRecorded: previous?.locallyRecorded ?? false,
     planned: previous?.planned,
+    fullList: previous?.fullList,
     askId: previous?.askId,
     pending: [],
     errors: [],
@@ -100,7 +103,8 @@ export async function deliverFailure(
   if (file || !attempt.locallyRecorded || previous?.destination !== destination) {
     try {
       if (file) {
-        await writeNamedReport(file, owner, failure, previous?.deliveryKey);
+        const list = typeof previous?.fullList === "string" ? previous.fullList : undefined;
+        await writeNamedReport(file, owner, failure, previous?.deliveryKey, list);
       } else {
         await writeFailureCheckpoint(config, failure, destination, delivery);
       }
@@ -125,6 +129,17 @@ export async function deliverFailure(
     return { ...attempt, refusedDestination: destination, pending: previous?.pending ?? [] };
   }
   if (!delivery) return attempt;
+  const fullList = previous?.fullList;
+  if (fullList && typeof fullList !== "string") {
+    const problem = await deliverReportDocument(
+      config,
+      destination,
+      fullList,
+      delivery.key,
+      failure.at
+    );
+    if (problem) return { ...attempt, ...problem, ownerUnknown: undefined };
+  }
   try {
     const receipt = await send(delivery);
     return {
@@ -159,7 +174,12 @@ export async function deliverFailure(
             write_operation: "failure_comment",
           });
         }
-        await reportUnknownDispatchCreate(config, { key: delivery.key, target, committed, destination });
+        await reportUnknownDispatchCreate(config, {
+          key: delivery.key,
+          target,
+          committed,
+          destination,
+        });
       } catch (noticeError) {
         if (noticeError instanceof WakeDeadlineExceeded) throw noticeError;
         errors.push(`Could not confirm the separate uncertainty notice: ${noticeError}`);

@@ -76,7 +76,7 @@ function fixture(config?: ProxyConfig): ReceiptWake {
   return { delivered, records, execute, plannedNotices: config !== undefined };
 }
 
-test("records 18 recovered items under the open source outage without another notice", async () => {
+test("sends one closure notice and records all 18 items under the original source outage", async () => {
   await withReceiptConfig(async (config) => {
     const wake = fixture({ ...config, report_ceiling: 20 });
     const restoredAt = "2026-12-30T09:15:00.000Z";
@@ -131,7 +131,15 @@ test("records 18 recovered items under the open source outage without another no
     expect(wake.delivered.map(({ type }) => type)).toEqual([
       "source_unreadable",
       "source_unreadable_twice",
+      "source_recovered",
     ]);
+    const closure = wake.delivered[2];
+    expect(closure?.key).not.toBe(outage?.report_notice_key);
+    for (const { item } of recovered) expect(closure?.message).toContain(item);
+    await wake.execute("2026-12-30T09:20:00.000Z", {
+      sources: sources({ ok: true, count: recovered.length, items: recovered }),
+    });
+    expect(wake.delivered).toHaveLength(3);
   });
 });
 

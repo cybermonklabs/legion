@@ -163,12 +163,17 @@ test("reads the file and its modification time with per-kind timing defaults", (
   });
 });
 
+test("ignores an obsolete report project when an explicit route is configured", () => {
+  const parsed = config(`${base}report_project: obsolete project setting\n`);
+  expect(parsed.report_to).toBe(`file:${join(folder, "reports.jsonl")}`);
+  expect(parsed).not.toHaveProperty("report_project");
+});
+
 test("normalizes owner and project YAML settings without losing instructions or principles", () => {
   expect(
     config(
       base.replace("file:reports.jsonl", "dispatch://REPORTS-1") +
-        `report_project: REPORTS
-instructions: |-
+        `instructions: |-
   Preserve the recorded option.
   Link the evidence.
 principles: { path: /var/owner/principles.md }
@@ -200,7 +205,6 @@ projects:
     )
   ).toMatchObject({
     report_to: "dispatch://REPORTS-1",
-    report_project: "REPORTS",
     instructions: "Preserve the recorded option.\nLink the evidence.",
     principles: { path: "/var/owner/principles.md" },
     github: {

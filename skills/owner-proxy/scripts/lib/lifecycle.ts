@@ -86,7 +86,7 @@ async function startWithConfig(config: ProxyConfig) {
       : hasDispatchHistory
         ? {}
         : { event_cursor: await readDispatchEventHead(config) };
-    const { owner, report_to, report_project } = config;
+    const { owner, report_to } = config;
     start = await ledger.append(
       newEntry({
         type: "start",
@@ -101,11 +101,7 @@ async function startWithConfig(config: ProxyConfig) {
         graph_records: config.graph.recordsProject
           ? `dispatch://${config.graph.recordsProject}`
           : undefined,
-        report_route: {
-          owner,
-          report_to,
-          ...(report_project && { report_project }),
-        },
+        report_route: { owner, report_to },
       })
     );
   }

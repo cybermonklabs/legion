@@ -2,6 +2,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { loadConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession } from "./failure-report.ts";
+import { asObject } from "./json.ts";
 import { openLedger } from "./ledger.ts";
 import {
   ledgerRef,
@@ -17,6 +18,13 @@ function byID(records: readonly ProxyEntry[]) {
     rows.set(entry.id, entry);
   }
   return rows;
+}
+
+function comparableReportRoute(value: unknown) {
+  const route = asObject(value);
+  if (!route) return route;
+  const { report_project, ...current } = route;
+  return typeof report_project === "string" ? current : route;
 }
 
 export async function switchLedgerCommand(args: string[], configPath?: string) {
@@ -45,18 +53,12 @@ export async function switchLedgerCommand(args: string[], configPath?: string) {
     priorGraph ?? (/^dispatch:\/\/[A-Z][A-Z0-9]*$/.test(from) ? from : undefined);
   if (config.graph.mode !== "off" && graphRecords !== graph)
     throw new Error("Keep the previous Dispatch graph records project while switching the ledger");
-  const { owner, report_to, report_project } = config;
-  const report_route = {
-    owner,
-    report_to,
-    ...(report_project && { report_project }),
-  };
+  const report_route = { owner: config.owner, report_to: config.report_to };
   const transfer = {
     from,
     to,
     start_id: start.id,
     graph_records: graphRecords ?? graph,
-    report_route,
   };
   let staged: ProxyEntry | undefined;
   for (const [id, record] of existing) {
@@ -66,7 +68,8 @@ export async function switchLedgerCommand(args: string[], configPath?: string) {
       !staged &&
       record.kind === "proxy" &&
       record.type === "ledger_switch" &&
-      Object.entries(transfer).every(([key, value]) => isDeepStrictEqual(record[key], value))
+      Object.entries(transfer).every(([key, value]) => isDeepStrictEqual(record[key], value)) &&
+      isDeepStrictEqual(comparableReportRoute(record.report_route), report_route)
     ) {
       staged = record;
       continue;
@@ -85,6 +88,7 @@ export async function switchLedgerCommand(args: string[], configPath?: string) {
     (await target.append(
       newEntry({
         ...transfer,
+        report_route,
         session,
         actor: session,
         kind: "proxy",

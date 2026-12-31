@@ -1,5 +1,10 @@
 import { existsSync } from "node:fs";
-import type { ProxyFailure, ReportAttempt, ReportConfig, ReportDelivery } from "./failure-report.ts";
+import type {
+  ProxyFailure,
+  ReportAttempt,
+  ReportConfig,
+  ReportDelivery,
+} from "./failure-report.ts";
 import { reportDeliveryScope } from "./failure-report-journal.ts";
 import { reportFilePath } from "./report-destination.ts";
 import { appendRunReport, readReportRows, withRunReport } from "./run-report-file.ts";
@@ -28,7 +33,6 @@ export function writeFailureCheckpoint(
   );
 }
 
-
 export function reportFields(failure: ProxyFailure, attempt: ReportAttempt, retryOf?: string) {
   const recorded = attempt.locallyRecorded || attempt.ownerDelivered;
   return {
@@ -40,7 +44,7 @@ export function reportFields(failure: ProxyFailure, attempt: ReportAttempt, retr
         ? "refused"
         : attempt.ownerUnknown
           ? "unknown"
-          : recorded
+          : recorded && !(attempt.fullList !== undefined && attempt.pending.length)
             ? "reported"
             : "delivery_failed",
     failure_at: failure.at,
@@ -55,7 +59,9 @@ export function reportFields(failure: ProxyFailure, attempt: ReportAttempt, retr
     delivery_destination: attempt.destination,
     delivery_key: attempt.deliveryKey,
     delivery_planned: attempt.planned,
-    delivery_file_written: Boolean(reportFilePath(attempt.destination) && attempt.locallyRecorded && !attempt.pending.length),
+    delivery_file_written: Boolean(
+      reportFilePath(attempt.destination) && attempt.locallyRecorded && !attempt.pending.length
+    ),
     delivery_route: attempt.locallyRecorded ? "local" : undefined,
     destination_refused: attempt.refusedDestination,
     delivery_refusal_code: attempt.refusalCode,
@@ -70,24 +76,31 @@ export function reportFields(failure: ProxyFailure, attempt: ReportAttempt, retr
 
 export function hasNamedReport(path: string, key: string): Promise<boolean> {
   if (!existsSync(path)) return Promise.resolve(false);
-  return withRunReport(true, async (file) => {
-    const records = await readReportRows(file, "configured report file");
-    return records.some((row) => row.notice_key === key);
-  }, path);
+  return withRunReport(
+    true,
+    async (file) => {
+      const records = await readReportRows(file, "configured report file");
+      return records.some((row) => row.notice_key === key);
+    },
+    path
+  );
 }
 
 export function writeNamedReport(
   path: string,
   owner: string,
   failure: ProxyFailure,
-  key: string | undefined
+  key: string | undefined,
+  fullList?: string
 ): Promise<void> {
   return withRunReport(
     true,
     async (file) => {
       const records = await readReportRows(file, "configured report file");
       if (key && records.some((row) => row.notice_key === key)) return;
-      await file.writeFile(`${JSON.stringify({ type: "report", owner, notice_key: key, failure })}\n`);
+      await file.writeFile(
+        `${JSON.stringify({ type: "report", owner, notice_key: key, failure, full_list: fullList })}\n`
+      );
       await file.sync();
     },
     path

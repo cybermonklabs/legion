@@ -1,4 +1,4 @@
-import { hasSavedFailurePost } from "./failure-delivery.ts";
+import { savedFailurePost } from "./failure-delivery.ts";
 import {
   type ProxyFailure,
   type ReportProgress,
@@ -12,8 +12,8 @@ import { queueWakeReport, wakeReportQueue } from "./report-wake-queue.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 import type { WakeState } from "./wake-state.ts";
 
-export { prepareWakeReports } from "./report-wake-queue.ts";
 export { pendingReports } from "./report-pending.ts";
+export { prepareWakeReports } from "./report-wake-queue.ts";
 
 export async function sendWakeReport(
   state: WakeState,
@@ -22,7 +22,7 @@ export async function sendWakeReport(
   retryOf?: string
 ): Promise<void> {
   checkWakeDeadline();
-  if (!previous && await queueWakeReport(state, failure)) return;
+  if (!previous && (await queueWakeReport(state, failure))) return;
   const attempt = await state.runtime.report(failure, previous).catch((error: unknown) => {
     if (error instanceof WakeDeadlineExceeded) throw error;
     return {
@@ -50,7 +50,13 @@ export async function retryWakeReports(
   const aliases = reportAliases(state.records);
   const recorded = new Set(aliases.values());
   const reports = [
-    ...[...pendingReports(state.records.filter((row) => row.delivery_planned !== true), false, recovery?.legacyMessages)].map((row) => {
+    ...[
+      ...pendingReports(
+        state.records.filter((row) => row.delivery_planned !== true),
+        false,
+        recovery?.legacyMessages
+      ),
+    ].map((row) => {
       const checkpoint = row.previous.deliveryKey
         ? recovery?.checkpoints.get(row.previous.deliveryKey)
         : undefined;
@@ -67,19 +73,29 @@ export async function retryWakeReports(
       row.failure,
     ])
   );
-  const allowed = reports.filter(({ failure }) =>
-    include(failure) ||
-    failure.batchMembers?.some((id) => {
-      const member = original.get(aliases.get(id) ?? id);
-      return member !== undefined && include(member);
-    })
+  const allowed = reports.filter(
+    ({ failure }) =>
+      include(failure) ||
+      failure.batchMembers?.some((id) => {
+        const member = original.get(aliases.get(id) ?? id);
+        return member !== undefined && include(member);
+      })
   );
   for (const row of allowed) {
     const { failure, previous, retryOf } = row;
-    if (!queue || !config || await hasSavedFailurePost(previous.destination, previous.deliveryKey)) {
+    if (!queue || !config) {
       if (!file) await sendWakeReport(state, failure, previous, retryOf);
-    } else if (previous.pending.includes("owner")) {
-      await queueWakeReport(state, { ...failure, recoveredReport: retryOf });
+      continue;
     }
+    const saved = await savedFailurePost(previous.destination, previous.deliveryKey);
+    if (!saved) {
+      if (previous.pending.includes("owner")) {
+        await queueWakeReport(state, { ...failure, recoveredReport: retryOf });
+      }
+      continue;
+    }
+    if (file) continue;
+    const identity = JSON.stringify([previous.destination, previous.deliveryKey]);
+    queue.savedReplays.set(identity, row);
   }
 }

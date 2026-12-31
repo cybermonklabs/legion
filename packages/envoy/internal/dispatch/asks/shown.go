@@ -500,12 +500,13 @@ func WaitingKeysStatement(ctx context.Context, waiting Case) (string, []any) {
 			'artifact_id', requested.document->'artifact_id', 'version', requested.document->'version')`) + `) end`
 	columns := []rows.Column{
 		rows.ID, rows.IssueKey, rows.ArtifactID, rows.BlockDocumentSlug, rows.AnchorDocumentSlug, rows.DocumentSlug,
-		rows.ProjectKey, rows.Kind, rows.CreatedAt, rows.EditedAt, rows.Approval, rows.Open, rows.IssueOpen,
+		rows.ProjectKey, rows.Kind, rows.CreatedAt, rows.EditedAt, rows.AskedOfAt, rows.Approval, rows.Open, rows.IssueOpen,
 		rows.AskedOf, rows.Person, rows.Turn, rows.LastReplyAt, rows.Question,
 	}
 	return s.with + `select a.id::text, a.issue_key, a.artifact_id::text,
 		case when a.kind = 'question' then coalesce(a.document_slug, a.block_document_slug, a.anchor_document_slug, '') else '' end,
-		coalesce(a.project_key, ''), a.kind, a.created_at, a.edited_at, ` + revision + `, ` + approval + `, ` + approvalRequestColumns +
+		coalesce(a.project_key, ''), a.kind, a.created_at, a.edited_at,
+		case when a.kind = 'question' then a.asked_of_at end, ` + revision + `, ` + approval + `, ` + approvalRequestColumns +
 		s.from(columns) + s.joins + s.filter() + ` order by ` + s.order, s.args
 }
 
