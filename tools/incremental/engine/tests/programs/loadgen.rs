@@ -23,7 +23,8 @@
 //!   comes or when it runs (a unit that it makes rests on `map.txt`). With `rand` the answer says that it is not all, so it
 //!   is never a layer;
 //! - each source of its param, read at the load (`e:`) or when the question comes (`q:`), as a load reads what a question
-//!   needs: `lazy` (`params/<unit>.txt`), `out:<unit>` (the output of another unit, needed or not), `opt:<name>`
+//!   needs: `lazy` (`params/<unit>.txt`), `out:<unit>` (the output of another unit, needed or not), `left:<unit>`
+//!   (its second output, which is there also where it does not write that any more), `opt:<name>`
 //!   (`opt/<name>.txt`, which may be missing), `dir:<name>` (the names in `dirs/<name>`), `q:gen` (the names in `gen`, of
 //!   those that the units that this one needs write there), `var` (the variable `V`), `varfile` (`vars/v-<V>.txt`), `hid`
 //!   (`state/hidden.txt`, which the load leaves out: the client hands it), `hidfile` (the file
@@ -186,6 +187,7 @@ fn source(units: &[Unit], word: &str, unit: &str, keep: bool) -> String {
     match kind {
         "lazy" => text(&format!("params/{unit}.txt")),
         "out" => text(&format!("out/{of}.txt")),
+        "left" => text(&format!("gen/{of}.txt")),
         "opt" => text(&format!("opt/{of}.txt")),
         "dir" => names(&format!("dirs/{of}")).join(","),
         "gen" => {
@@ -223,6 +225,7 @@ fn grounds(word: &str, unit: &str) -> Option<Vec<Value>> {
     Some(match kind {
         "lazy" => vec![file(format!("params/{unit}.txt"))],
         "out" => vec![file(format!("out/{of}.txt"))],
+        "left" => vec![file(format!("gen/{of}.txt"))],
         "opt" => vec![file(format!("opt/{of}.txt"))],
         "dir" => vec![json!({"dir": format!("dirs/{of}")})],
         "gen" => vec![json!({"dir": "gen"})],

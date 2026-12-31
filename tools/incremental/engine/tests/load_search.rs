@@ -8,8 +8,13 @@
 //! during which somebody edits, and a run whose plug-in says nothing when it starts anew. After each run that ended:
 //! - The same project is built from nothing in a new directory with an empty store, until it settles, and each unit that
 //!   the run kept, or that `status` says holds, has to have the same outputs there, the param of the unit among them.
-//!   Where the unit, or a unit that it needs, reads the output of a unit that it does not need, that output can be an old
-//!   one, which the build from nothing makes anew: there the unit has to have what running it now gives instead.
+//!   One thing is allowed, and counted: the unit reads, itself or through others, the output of a unit that nobody who
+//!   reads it needs, and the run did not bring that one up to date, as nobody asked for it. That output is an old one,
+//!   which the build from nothing makes anew: there the unit has to have what running it now gives instead. In a run of
+//!   all units nothing is allowed.
+//! - A unit that wrote to `gen` once and does not any more has left its file there. In some sequences each unit that
+//!   needs it reads that file ([`words`]), and may not be kept with it: a run from nothing would not find it. It runs in each
+//!   run while the file is there.
 //! - A unit that the run kept without the plug-in being asked its param in that run was kept on a layer. Where its param
 //!   rests on the load, that is a wrong keep: no layer that rests on the load is kept for another run. A unit that another
 //!   makes, whose maker was free in an earlier state, is left to the comparison: its param is its line of `map.txt` whether
@@ -28,7 +33,8 @@
 //!   With `LOAD_SEARCH_PLANT` set, an input of a unit that holds is edited between the two, and that has to be found.
 //! - Right after a run in which nothing failed and nobody else changed anything, a `status` calls no unit stale, and a
 //!   second run runs nothing: it keeps each unit. A unit may only by name: one whose param is another text in each load,
-//!   or that reads, at any depth, what such a unit makes ([`State::always_runs`]). Where a second run runs units and a
+//!   or that reads, at any depth, what such a unit makes ([`State::always_runs`]), or one that reads a file that was left
+//!   ([`Search::reads_what_was_left`]). Where a second run runs units and a
 //!   third runs none of them, they ran once more; that is allowed only for two units that each read what the other
 //!   makes, which are named and counted. With `LOAD_SEARCH_PLANT_SETTLED` set to `status`, the output of one unit is
 //!   edited before that status, and with `run` the plug-in gives the param of one unit otherwise once in that second
@@ -121,6 +127,9 @@ struct Spec {
 thread_local! {
     /// Whether no unit of the sequence of this thread says where it writes ([`replay`]).
     static NONE_SAYS: Cell<bool> = const { Cell::new(false) };
+    /// Whether units of the sequence of this thread stop writing to `gen` now and then, and each that needs others reads what is
+    /// there of them ([`Seed`]).
+    static LEAVES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The words of a unit: the sources of its param, what it needs, and whether it fails, writes to `gen`, makes others, or
@@ -184,6 +193,13 @@ fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
     // Not drawn, so that each seed makes the same steps as before.
     if number % 2 == 1 && !NONE_SAYS.with(Cell::get) {
         words.push("says".to_owned());
+    }
+    // Nor is this. An answer that rests on the load names no file, so only that of a `free` unit says that it read there.
+    if LEAVES.with(Cell::get) && !needs.is_empty() {
+        if !words.iter().any(|word| word == "free") {
+            words.push("free".to_owned());
+        }
+        words.extend(needs.iter().map(|need| format!("q:left:u{need}")));
     }
     words
 }
@@ -353,6 +369,17 @@ impl State {
         false
     }
 
+    /// Whether this unit reads the second output of a unit that does not write it any more, while the file is there, or lists its
+    /// directory: it runs in each run until somebody deletes that.
+    fn reads_what_was_left(&self, root: &Path, unit: &str) -> bool {
+        let is_left = |of: &str| !self.has(of, "writes") && root.join(format!("gen/{of}.txt")).exists();
+        let is_one = |word: &String| match word.split_once(":left:") {
+            Some((_, of)) => is_left(of),
+            None => word.ends_with(":gen") && (0..self.units.len()).any(|of| is_left(&format!("u{of}"))),
+        };
+        self.is_free(unit) && self.spec(unit).is_some_and(|spec| spec.words.iter().any(is_one))
+    }
+
     /// Whether a unit reads the output of another, at the load or when the question comes.
     fn reads_output(&self, unit: &str, of: &str) -> bool {
         self.spec(unit).is_some_and(|spec| spec.words.iter().any(|word| word.ends_with(&format!(":out:{of}"))))
@@ -380,20 +407,20 @@ impl State {
         self.has(unit.split('.').next().unwrap_or(unit), "free")
     }
 
-    /// Whether the unit, or a unit that it needs at any depth, reads the output of a unit that it does not need. That
-    /// output can be an old one, as nothing brings that unit up to date first: running the unit now reads it as it is, and
-    /// a build from nothing makes it anew first.
-    fn reads_unneeded(&self, unit: &str) -> bool {
+    /// The units whose output this one reads, itself or through what it needs or reads, and that the one who reads there does
+    /// not need. A run that is not asked for them does not bring them up to date: running the reader now reads their outputs
+    /// as they are, and a build from nothing makes them anew first.
+    fn reads_unneeded(&self, unit: &str) -> BTreeSet<String> {
         let (mut todo, mut seen) = (vec![unit.split('.').next().unwrap_or(unit).to_owned()], BTreeSet::new());
+        let mut unneeded = BTreeSet::new();
         while let Some(name) = todo.pop() {
             let Some(spec) = self.spec(&name).filter(|_| seen.insert(name.clone())) else { continue };
             let needs: Vec<&str> = spec.words.iter().filter_map(|word| word.strip_prefix("needs:")).collect();
-            if spec.words.iter().filter_map(|word| word.split_once(":out:")).any(|(_, of)| !needs.contains(&of)) {
-                return true;
-            }
-            todo.extend(needs.into_iter().map(str::to_owned));
+            let reads: Vec<&str> = spec.words.iter().filter_map(|word| Some(word.split_once(":out:")?.1)).collect();
+            unneeded.extend(reads.iter().filter(|of| !needs.contains(of)).map(|of| (*of).to_owned()));
+            todo.extend(needs.into_iter().chain(reads).map(str::to_owned));
         }
-        false
+        unneeded
     }
 
     /// What each unit of the project at this root writes if it runs now (`loadgen-plugin expect`), with the variables
@@ -637,6 +664,8 @@ struct Said {
     code: Option<i32>,
     /// How each unit ended, or what `status` says of it.
     units: BTreeMap<String, String>,
+    /// The line that standard output has of each unit.
+    lines: BTreeMap<String, String>,
     errors: String,
     /// The units whose param the plug-in itself was asked in this run.
     asked: BTreeSet<String>,
@@ -721,7 +750,7 @@ struct Counts {
     early_ran_again: usize,
     early_kept_otherwise: usize,
     /// Units kept, or that `status` says hold, that are otherwise from nothing and as running them now gives: they read an
-    /// old output of a unit that they do not need ([`State::reads_unneeded`]).
+    /// old output of a unit that they do not need and that the run did not bring up to date ([`Search::as_now`]).
     as_now: usize,
     /// Builds from nothing that never end well, so that running each unit now was the judge.
     judged_now: usize,
@@ -978,10 +1007,11 @@ impl Search {
         });
         let needs = needs.collect();
         let units = ends(&printed);
+        let lines = printed.lines().filter_map(|line| Some((unit_of(line)?, line.to_owned()))).collect();
         let has_result = units.iter().filter(|(_, word)| ["ran", "kept", "restored"].contains(&word.as_str()));
         self.placed.extend(has_result.map(|(unit, _)| unit.clone()));
         let later = later_of(&errors);
-        Said { code, units, errors, asked, ran, wrote, starts, before, second: second > 0, twice, needs, later }
+        Said { code, units, lines, errors, asked, ran, wrote, starts, before, second: second > 0, twice, needs, later }
     }
 
     fn engine(&mut self, verb: &str, words: &[String], jobs: usize) -> Said {
@@ -1096,7 +1126,7 @@ impl Search {
                 continue;
             }
             let now = self.outputs(&self.root(), unit);
-            if now == early.old && self.state == early.state && !self.as_now(unit, &now)? {
+            if now == early.old && self.state == early.state && !self.as_now(said, unit, &now)? {
                 return Err(format!(
                     "{unit}: A WRONG KEEP: it ran or was kept on an early read in step {}, and this run, with nothing changed since, \
                      keeps that output: \"{word}\"; from nothing it was otherwise.\n  here: {now:?}\n  from nothing then: \
@@ -1110,9 +1140,14 @@ impl Search {
     }
 
     /// Whether the unit is as running it now gives (`loadgen-plugin expect`), where a build from nothing gives otherwise as
-    /// it reads an old output of a unit that it does not need ([`State::reads_unneeded`]). Counts each such unit.
-    fn as_now(&mut self, unit: &str, now: &String) -> Result<bool, String> {
-        if !self.state.reads_unneeded(unit) {
+    /// it reads an old output: that of a unit that it does not need ([`State::reads_unneeded`]), and that this run or status
+    /// says nothing good of, as nobody asked for it. Where all units are settled no output is an old one. Counts each such
+    /// unit.
+    fn as_now(&mut self, said: &Said, unit: &str, now: &String) -> Result<bool, String> {
+        let is_settled = |of: &String| {
+            said.units.get(of).is_some_and(|word| ["ran", "kept", "restored", "holds"].contains(&word.as_str()))
+        };
+        if self.state.reads_unneeded(unit).iter().all(is_settled) {
             return Ok(false);
         }
         let same = self.state.expect(&self.root())?.get(unit) == Some(now);
@@ -1243,7 +1278,7 @@ impl Search {
                 }
                 let (step, state) = (self.steps.len().saturating_sub(1), self.state.clone());
                 self.early.insert((*unit).clone(), Early { step, old: now, right: judge, state });
-            } else if judge.as_ref() != Some(&now) && !self.as_now(unit, &now)? {
+            } else if judge.as_ref() != Some(&now) && !self.as_now(said, unit, &now)? {
                 let how = match (check, said.asked.contains(*unit), self.state.is_free(unit)) {
                     (Check::Status, ..) => "status says that it holds",
                     (_, false, _) => "A WRONG KEEP: it was kept on a layer, and the plug-in was not asked its param",
@@ -1251,8 +1286,7 @@ impl Search {
                     (_, true, true) => "A WRONG KEEP: it was kept on its free answer, which the plug-in gave anew",
                 };
                 let from = fresh.get(*unit).map_or("nothing", String::as_str);
-                let also =
-                    if self.state.reads_unneeded(unit) { ", and running it now gives otherwise too" } else { "" };
+                let also = if self.reads_what_was_left(unit) { ", as it read a file that a unit left" } else { "" };
                 differ.push(format!(
                     "{unit}: {how}, and from nothing it is otherwise{also}.\n  here: {now:?}\n  from nothing ({from}): \
                      {judge:?}"
@@ -1301,9 +1335,11 @@ impl Search {
         self.counts.settled += 1;
         let words: Vec<String> = words.iter().filter(|word| *word != "--force").cloned().collect();
         // A unit whose param is another text in each process (`rand`), or that reads such a unit, runs in each run anyway.
-        let state = self.state.clone();
+        // So does one that reads a file that was left.
+        let (state, root) = (self.state.clone(), self.root());
         let owed = |said: &Said| -> BTreeSet<String> {
-            said.later.iter().filter(|unit| !state.always_runs(unit)).cloned().collect()
+            let runs_anyway = |unit: &str| state.always_runs(unit) || state.reads_what_was_left(&root, unit);
+            said.later.iter().filter(|unit| !runs_anyway(unit)).cloned().collect()
         };
         let first = owed(ran);
         if !first.is_empty() {
@@ -1374,12 +1410,16 @@ impl Search {
                 "SETTLED once more: right after a run that ended well, a second run says {}, and a third keeps them",
                 second.join(", ")
             )),
-            (false, each_other) => Err(format!(
-                "SETTLED never{}: right after a run that ended well, a second run says {}, and a third {}",
-                if each_other { " (each reads what another makes)" } else { "" },
-                second.join(", "),
-                still.join(", ")
-            )),
+            (false, each_other) => {
+                let lines = still.iter().filter_map(|one| Some(third.lines.get(one.split(' ').next()?)?.as_str()));
+                Err(format!(
+                    "SETTLED never{}: right after a run that ended well, a second run says {}, and a third {}\n{}",
+                    if each_other { " (each reads what another makes)" } else { "" },
+                    second.join(", "),
+                    still.join(", "),
+                    lines.collect::<Vec<_>>().join("\n")
+                ))
+            }
         }
     }
 
@@ -1391,7 +1431,7 @@ impl Search {
             let mut at = unit.to_owned();
             for _ in 0..=said.units.len() {
                 match said.units.get(&at).map(String::as_str) {
-                    _ if self.state.always_runs(&at) => return true,
+                    _ if self.state.always_runs(&at) || self.reads_what_was_left(&at) => return true,
                     Some("holds" | "unknown") => return true,
                     Some("waits") => match said.needs.get(&at) {
                         Some(need) if !need.is_empty() => at = need.clone(),
@@ -1408,9 +1448,14 @@ impl Search {
 
     /// Each unit, as `unit word`, of which this status or run says another word than these, and that may not by name.
     fn others(&self, said: &Said, words: &[&str]) -> Vec<String> {
-        let units =
-            said.units.iter().filter(|(unit, word)| !words.contains(&word.as_str()) && !self.state.always_runs(unit));
+        let may = |unit: &str| self.state.always_runs(unit) || self.reads_what_was_left(unit);
+        let units = said.units.iter().filter(|(unit, word)| !words.contains(&word.as_str()) && !may(unit));
         units.map(|(unit, word)| format!("{unit} {word}")).collect()
+    }
+
+    /// Whether this unit reads a file that a unit left ([`State::reads_what_was_left`]).
+    fn reads_what_was_left(&self, unit: &str) -> bool {
+        self.state.reads_what_was_left(&self.root(), unit)
     }
 
     /// The output of one unit of the run is edited, which nobody says: a fault that the status after it has to find.
@@ -1535,8 +1580,18 @@ impl Search {
                 format!("u{unit} gets the words {}", words.join(";"))
             }
             2 => {
-                self.state.units[unit].param = format!("p{value}");
-                format!("u{unit} gets the param p{value}")
+                let spec = &mut self.state.units[unit];
+                spec.param = format!("p{value}");
+                let mut said = format!("u{unit} gets the param p{value}");
+                // Not drawn, as in [`words`].
+                if LEAVES.with(Cell::get) {
+                    let had = spec.words.len();
+                    spec.words.retain(|word| word != "writes");
+                    let writes = spec.words.len() == had;
+                    spec.words.extend(writes.then(|| "writes".to_owned()));
+                    said += if writes { ", and writes to gen" } else { ", and writes to gen no more" };
+                }
+                said
             }
             // An input of a unit, which no load reads: the most usual edit. A third of them for an item, where there are.
             3..=5 => {
@@ -1934,25 +1989,28 @@ impl Search {
     }
 }
 
-/// A seed of the search, with two things that the search makes of it: `+` (`shaped`) puts a circle of three units into the
-/// project ([`State::shape`]), and `-` (`none_says`) has no unit say where it writes, as a plug-in may.
+/// A seed of the search, with three things that the search makes of it: `+` (`shaped`) puts a circle of three units into the
+/// project ([`State::shape`]), `-` (`none_says`) has no unit say where it writes, as a plug-in may, and `*` (`leaves`) has
+/// units leave files behind that others read.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Seed {
     number: u64,
     shaped: bool,
     none_says: bool,
+    leaves: bool,
 }
 
 impl Seed {
-    /// As the search takes it. Of each four seeds one has the circle, and of each three one has no unit that says where it
-    /// writes, so that the first eight seeds have both, apart and together.
+    /// As the search takes it. Of each four seeds one has the circle and another one has units that leave files, and of each
+    /// three one has no unit that says where it writes, so that the first eight seeds have each, apart and together.
     fn of_search(number: u64) -> Self {
-        Self { number, shaped: number % 4 == 1, none_says: number % 3 == 2 }
+        Self { number, shaped: number % 4 == 1, none_says: number % 3 == 2, leaves: number % 4 == 3 }
     }
 
     /// The project at its start, and the source of what the steps draw after it.
     fn state(self) -> (State, Random) {
         NONE_SAYS.with(|cell| cell.set(self.none_says));
+        LEAVES.with(|cell| cell.set(self.leaves));
         let mut random = Random(self.number);
         let mut state = State::new(&mut random);
         if self.shaped {
@@ -1964,22 +2022,24 @@ impl Seed {
 
 impl std::fmt::Display for Seed {
     fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let (shaped, none_says) = (if self.shaped { "+" } else { "" }, if self.none_says { "-" } else { "" });
-        write!(out, "{}{shaped}{none_says}", self.number)
+        let marks = [(self.shaped, "+"), (self.none_says, "-"), (self.leaves, "*")];
+        let marks: String = marks.iter().filter(|(is_so, _)| *is_so).map(|(_, mark)| *mark).collect();
+        write!(out, "{}{marks}", self.number)
     }
 }
 
 impl FromStr for Seed {
     type Err = String;
 
-    /// `175`, `175-`, `5+`, `5+-`: the number, and after it the marks that the search prints.
+    /// `175`, `175-`, `5+`, `5+-`, `3*`: the number, and after it the marks that the search prints.
     fn from_str(text: &str) -> Result<Self, String> {
         let marks = text.trim_start_matches(|letter: char| letter.is_ascii_digit());
         let number = text[..text.len() - marks.len()].parse().map_err(|_| format!("no seed: {text}"))?;
-        if marks.chars().any(|mark| !"+-".contains(mark)) {
+        if marks.chars().any(|mark| !"+-*".contains(mark)) {
             return Err(format!("no seed: {text}"));
         }
-        Ok(Self { number, shaped: marks.contains('+'), none_says: marks.contains('-') })
+        let [shaped, none_says, leaves] = ['+', '-', '*'].map(|mark| marks.contains(mark));
+        Ok(Self { number, shaped, none_says, leaves })
     }
 }
 
@@ -2091,7 +2151,8 @@ fn replay(seeds: &str, steps: usize) -> (Counts, Vec<(u64, String)>) {
 }
 
 fn number<T: FromStr>(name: &str, default: T) -> T {
-    std::env::var(name).ok().and_then(|text| text.parse().ok()).unwrap_or(default)
+    let Ok(text) = std::env::var(name) else { return default };
+    text.parse().unwrap_or_else(|_| panic!("{name} is no number: {text}"))
 }
 
 /// Seeds 1 to 8: seeds 1 and 5 have the circle of seed 175 ([`State::shape`]), and seeds 2, 5 and 8 have no unit that says
@@ -2536,6 +2597,29 @@ fn a_layer_of_the_old_process_does_not_hold_after_the_plugin_starts_anew() {
     assert_eq!(said["u1"], "ran", "u1 rests on the load now, and runs in the second pass: {errors}");
     let (said, errors) = case.run();
     assert_eq!(case.out(1), case.built_from_nothing(1), "u1 {}: {errors}", said["u1"]);
+}
+
+/// `u0` wrote a second output, which `u1` reads, and does not write it any more. The file stays, and from nothing it would not be
+/// there. So `u1` is not kept with it: it runs in each run, which names the file, until somebody deletes it.
+#[test]
+fn a_unit_that_reads_what_another_one_left_is_not_kept() {
+    let mut case = Case::new("left", &[("p0", &["writes"]), ("p1", &["free", "q:left:u0", "needs:u0"])]);
+    case.kept_on_its_layer();
+    let had = case.out(1);
+    case.words(0, "p0", &[]);
+    for turn in 0..3 {
+        let (_, printed, _) = finish(case.start());
+        wait_for_programs(&case.root()).unwrap();
+        let said = ends(&printed);
+        assert_eq!((said["u1"].as_str(), case.out(1) == had), ("ran", true), "run {turn}: {printed}");
+        assert_eq!(said["u0"], if turn == 0 { "ran" } else { "kept" }, "run {turn}: {printed}");
+        // In the first run it runs since `u0` did.
+        let why = "it looked where gen/u0.txt is, which a result of u0 left";
+        assert!(turn == 0 || printed.contains(why), "run {turn}: {printed}");
+    }
+    fs::remove_file(case.root().join("gen/u0.txt")).unwrap();
+    case.kept_on_its_layer();
+    assert_eq!(case.out(1), case.built_from_nothing(1));
 }
 
 /// Seeds from `LOAD_SEARCH_SEED` (1) on, until `LOAD_SEARCH_SECONDS` (3600) are over, or `LOAD_SEARCH_SEQUENCES` ran, in
