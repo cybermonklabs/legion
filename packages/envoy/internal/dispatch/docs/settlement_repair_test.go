@@ -103,8 +103,8 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 		}
 		setSettleFailures(service, room, maxSettleFailures-1)
 		go func() { _ = service.srv.Server.CloseRoom(room, true) }()
-		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return service.srv.GetDoc(room) != held }) {
-			t.Error("the room was never closed")
+		if err := testwait.InHelper(t.Name(), "the room to close", func() bool { return service.srv.GetDoc(room) != held }); err != nil {
+			t.Error(err)
 		}
 	}
 	waitForLandedAppends(t, service, artifactID)
@@ -490,7 +490,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 				writeErr = crdt.ApplyUpdateV1(held, update, "peer")
 			}()
 			waitFor(t, 10*time.Second, "the second writer's commit to reach the room's persistence", func() bool {
-				return goroutinesIn("consumeSuppressedPersistence") > 0
+				return len(goroutinetest.Running("consumeSuppressedPersistence")) > 0
 			})
 			pause.let()
 			for _, step := range []struct {
