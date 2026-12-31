@@ -81,6 +81,7 @@ export function DecisionCard({
     route !== undefined && "key" in route ? route.key : undefined
   );
   const {
+    content: headingContent,
     reads,
     taskComments,
     tree: headingTree,
@@ -90,6 +91,7 @@ export function DecisionCard({
     authorLine: false,
     decision: shown,
     heading: {
+      content: headingContent,
       node: (
         <MarkdownBody
           taskComments={taskComments}

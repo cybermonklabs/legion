@@ -353,9 +353,8 @@ func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	retired := "legion-go-" + r.cfg.Project + "-github"
 	for _, row := range rows {
-		if !row.Intake || row.Name == retired {
+		if !row.Intake {
 			continue
 		}
 		testwait.Eventually(r.t, "the scoped daemon to pull from "+row.Name, func() bool {
