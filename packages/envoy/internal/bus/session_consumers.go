@@ -526,8 +526,11 @@ func restartOptionsOf(options []RestartOption) restartOptions {
 // The start's HeldThrough is then pending.LastConsumer: the caller begins its pull with those copies
 // (SessionPull.Adopt). Otherwise the restart does what it does without the option where a message
 // awaits an acknowledgement: it makes the consumer again where a request waits, as a request would
-// take what a short AckWait puts back more than once, and puts them back where none does. The
-// option implies RestartDeferred.
+// take what a short AckWait puts back more than once, and puts them back where none does. A consumer
+// that replicates reports its last delivery as its replicas applied it, which can trail the messages
+// it counts as awaiting an acknowledgement; where the read counts more of them than deliveries above
+// its ack floor, the restart reads the consumer again, every 10 ms for up to 250 ms, before it asks
+// held. The option implies RestartDeferred.
 func RestartAdopting(held func(ctx context.Context, pending PendingDeliveries) bool) RestartOption {
 	return func(opts *restartOptions) { opts.held, opts.deferred = held, true }
 }
@@ -580,8 +583,10 @@ func (s *SessionConsumers) logRecreate(sessionID string, info *jetstream.Consume
 }
 
 const (
-	requeueAckWait = 100 * time.Millisecond
-	requeueWait    = 250 * time.Millisecond
+	requeueAckWait     = 100 * time.Millisecond
+	requeueWait        = 250 * time.Millisecond
+	deliveredApplyWait = 250 * time.Millisecond
+	deliveredApplyPoll = 10 * time.Millisecond
 )
 
 const filterUpdateMark = "filter update "
@@ -702,6 +707,9 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	}
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
+	if err == nil {
+		s.requeueHooksNow().read(info)
+	}
 	var judged *judgedEnd
 	var cause recreateCause
 	pastEnd := s.isPendingPastEnd(name)
@@ -777,6 +785,9 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	if err != nil {
 		return SessionConsumerStart{}, "", nil, err
 	}
+	if opts.held != nil {
+		info = s.appliedInfo(ctx, name, info)
+	}
 	startSeq := ackFloor(info) + 1
 	state, past, err := s.pastStreamEnd(ctx, sessionID, state, max(startSeq, info.Delivered.Stream+1))
 	if err != nil {
@@ -828,6 +839,24 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	}
 	start.Position = position
 	return start, "", nil, nil
+}
+
+func (s *SessionConsumers) appliedInfo(ctx context.Context, name string, info *jetstream.ConsumerInfo) *jetstream.ConsumerInfo {
+	for waited := time.Duration(0); deliveredUnapplied(info) && waited < deliveredApplyWait; waited += deliveredApplyPoll {
+		if clock.Real().Sleep(ctx, deliveredApplyPoll) != nil {
+			return info
+		}
+		next, err := s.info(ctx, name)
+		if err != nil {
+			return info
+		}
+		info = next
+	}
+	return info
+}
+
+func deliveredUnapplied(info *jetstream.ConsumerInfo) bool {
+	return info.Delivered.Consumer < info.AckFloor.Consumer || uint64(info.NumAckPending) > info.Delivered.Consumer-info.AckFloor.Consumer
 }
 
 type judgedEnd struct {

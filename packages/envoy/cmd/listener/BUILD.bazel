@@ -1765,6 +1765,8 @@ go_tagged_test(
 # A time limit of a few seconds, or a slow link beside one, decides these groups' cases, so each runs alone.
 _MULTIPROCESS_ALONE = [
     "connections",
+    "idle_hand_back",
+    "idle_node_loss",
     "kill_delivery",
     "kill_flow",
     "kill_lost_answer",
@@ -1854,6 +1856,14 @@ go_test_part(
         (
             "failing_renewals",
             ["TestTwoPodsFailingRenewalsEndTheOldPodsRelaysBeforeTheTakeover"],
+        ),
+        (
+            "idle_hand_back",
+            ["TestTwoPodsAHandBackTakesNoMessageOfAnIdleSession"],
+        ),
+        (
+            "idle_node_loss",
+            ["TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession"],
         ),
         (
             "kill_delivery",
@@ -1956,36 +1966,6 @@ go_test_part(
         (
             "stop_with_frames",
             ["TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder"],
-        ),
-    ]
-]
-
-# keep
-[
-    go_test_part(
-        name = "listener_multiprocess_" + group + "_test",
-        size = "medium",
-        timeout = "moderate",
-        of = "listener_multiprocess_state_test",
-        args = [
-            "-test.run",
-            anchored(cases),
-        ],
-        deadline = 150,
-        shared = True,
-        tags = [
-            "exclusive-if-local",
-            "x86_64",
-        ],
-    )
-    for group, cases in [
-        (
-            "idle_node_loss",
-            ["TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession"],
-        ),
-        (
-            "idle_hand_back",
-            ["TestTwoPodsAHandBackTakesNoMessageOfAnIdleSession"],
         ),
     ]
 ]

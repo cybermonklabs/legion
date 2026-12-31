@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 func awaitFirstConnectGate() {}
@@ -33,3 +34,5 @@ func (requeueHooks) faulted() bool { return false }
 func (requeueHooks) held(context.Context) (held bool, err error) { return false, nil }
 
 func (requeueHooks) kept(context.Context) error { return nil }
+
+func (requeueHooks) read(*jetstream.ConsumerInfo) {}

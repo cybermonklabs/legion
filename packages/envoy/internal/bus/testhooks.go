@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 var firstConnectGate atomic.Pointer[<-chan struct{}]
@@ -81,6 +82,7 @@ type requeueHooks struct {
 	fault func() bool
 	hold  func(ctx context.Context) error
 	keep  func(ctx context.Context) error
+	reads func(info *jetstream.ConsumerInfo)
 }
 
 func (s *SessionConsumers) SetRequeueHold(hold func(ctx context.Context) error) {
@@ -99,6 +101,12 @@ func (s *SessionConsumers) SetRequeueFault(fault func() bool) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	s.requeueHooks.fault = fault
+}
+
+func (s *SessionConsumers) SetRestartRead(reads func(info *jetstream.ConsumerInfo)) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.requeueHooks.reads = reads
 }
 
 func (s *SessionConsumers) requeueHooksNow() requeueHooks {
@@ -121,4 +129,10 @@ func (h requeueHooks) kept(ctx context.Context) error {
 		return nil
 	}
 	return h.keep(ctx)
+}
+
+func (h requeueHooks) read(info *jetstream.ConsumerInfo) {
+	if h.reads != nil {
+		h.reads(info)
+	}
 }

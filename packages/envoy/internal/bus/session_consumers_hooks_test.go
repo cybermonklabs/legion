@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -290,4 +291,43 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 		t.Fatalf("the restart under which the delete landed = %+v, %v; want the consumer made again at or before %d, the unconfirmed message", start, err, held)
 	}
 	requireNext(t, pullSession(t, consumers, session), held, "the message that awaited its ack when the delete was sent")
+}
+
+func TestAnAdoptingRestartReadsAgainAConsumerWhoseLastDeliveryTrailsItsPendingMessages(t *testing.T) {
+	t.Parallel()
+	r := newAdoptRig(t, "ses_adopt_unapplied")
+	ctx := testwait.Context(t)
+	stored := []uint64{publishStored(t, r.owner, r.filters[0], "first"), publishStored(t, r.owner, r.filters[0], "second")}
+	lost := pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox))
+	for i, seq := range stored {
+		requireNext(t, lost, seq, fmt.Sprintf("message %d the lost relay takes", i+1))
+	}
+	if info := waitForAckPending(t, r.adopter, r.session, 2); info.NumWaiting == 0 {
+		t.Fatal("the lost relay leaves no request waiting, want one: its second asks for two messages")
+	}
+	var trailed int
+	r.adopter.SetRestartRead(func(info *jetstream.ConsumerInfo) {
+		trailed++
+		info.Delivered = info.AckFloor
+	})
+	pull := pullSessionNamed(t, r.adopter, r.session, r.name, PullInbox(r.inbox), PullDeferred())
+	start, err := r.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, RestartAdopting(r.heldCopies))
+	if err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	if trailed != 1 || start.Created || start.HeldThrough != 2 || start.ReadDelivered != 2 {
+		t.Fatalf("the restart whose first read (%d such) reports no delivery above the ack floor while 2 messages await an ack = created %v, held through %d, read delivered %d; want the consumer kept, held through 2, read delivered 2",
+			trailed, start.Created, start.HeldThrough, start.ReadDelivered)
+	}
+	if err := pull.Adopt(ctx, start, r.copiesOf(0, start.HeldThrough)); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	for i, seq := range stored {
+		requireNext(t, pull, seq, fmt.Sprintf("message %d of those stored before the restart", i+1))
+	}
+	quiet, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if msg, err := pull.Next(quiet); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the pull then handed on the message stored at %d (%v), want nothing more", msg.StreamSeq, err)
+	}
 }
