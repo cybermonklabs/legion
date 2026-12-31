@@ -337,6 +337,7 @@ func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, fact
 		return err
 	}
 	person, named := m.credentialProjects(m.principalOf(caller), caller)
+	ctx = m.expectRow(ctx, person, facts.names, facts.sessionProjects, facts.reason)
 	read, cancel := projectaccess.ReadContext(ctx, 0, sessionRuleReserve)
 	defer cancel()
 	may, err := atDecision(read, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {

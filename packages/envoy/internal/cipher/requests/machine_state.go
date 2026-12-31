@@ -1148,6 +1148,7 @@ type createDecisionOptions struct {
 func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, options createDecisionOptions) (Request, error) {
 	enrollmentID := principal.Enrollment
 	var err error
+	ctx = m.expectCredential(ctx, enr, names, m.Policy.Get())
 	if enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
 		return Request{}, err
 	}
@@ -3111,7 +3112,8 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	var facts projectFacts
 	var deciderRestricted bool
 	var deciderUnread error
-	reads, cancel := m.decisionReads(ctx, who)
+	asks := m.expectRow(m.expectCredential(ctx, pre.holder, pre.names, set), who.login, nil, pre.sessionProjects, pre.reason)
+	reads, cancel := m.decisionReads(asks, who)
 	defer cancel()
 	if approve || who.isJudge() && who.denial == DeniedByCheck {
 		if restricted, err = m.restrictedOperator(reads, pre.holder); err != nil {

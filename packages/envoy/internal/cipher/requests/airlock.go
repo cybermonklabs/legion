@@ -741,17 +741,18 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // ErrGrantNotLive as an EndedGrantError, which the proxy answers 407 and which cuts the calls it
 // carries for the grant; an answer that cannot be had is the *projectaccess.MemberKindUncheckable
 // restrictedOperator returns, which the proxy answers 503, so nothing is carried for the person
-// while it cannot be told. The answer is projectaccess's, cached CacheTTL, so most connections ask
-// Dispatch nothing.
+// while it cannot be told. The answer is projectaccess's, kept for CacheTTL while no loss of access
+// concerns it, so most connections ask Dispatch nothing.
 //
 // It applies the project rule as well (projectFacts, policy.Set.Evaluate's project block): when
 // a held name is tagged with a private project the session no longer names, or with one Dispatch
 // does not hold, the grant ends for good (endGrant, errProjectNotNamed) and the connection is
 // refused ErrGrantNotLive, as an EndedGrantError too. That is read only for a grant holding a
 // tagged name, from the K3 client's cache (at most one call to Dispatch per project per
-// projectaccess.CacheTTL), so an untagged grant's connection asks Dispatch nothing.
+// projectaccess.CacheTTL and loss of access), so an untagged grant's connection asks Dispatch nothing.
 //
-// Besides those two questions it is indexed reads alone: the row by its primary key with its
+// Besides those two questions it is indexed reads alone: the counts of the losses of its person and
+// projects (projectaccess.Expect), the row by its primary key with its
 // grant, its enrollment and its request, which says who decided it, joined in, the grant's other
 // placeholders by grant_id, and the enrollment's withheld names by enrollment_id. Each name's type
 // comes from the policy snapshot already in memory, which costs no query. The ends of a grant
@@ -817,6 +818,11 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	}
 	enr.ID = conn.EnrollmentID
 	enr.roster = m.rosterRead(enr)
+	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
+	if err != nil {
+		return AirlockConnection{}, err
+	}
+	ctx = m.expectCredential(ctx, enr, slices.Collect(maps.Keys(held)), set)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
 		return AirlockConnection{}, err
@@ -831,10 +837,6 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, personPodActsForNobody()
 	}
 	conn.Issue = record.IssueKeyInReason(reason)
-	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
-	if err != nil {
-		return AirlockConnection{}, err
-	}
 	withheld, err := m.withheldOf(ctx, conn.EnrollmentID)
 	if err != nil {
 		return AirlockConnection{}, err
@@ -1019,6 +1021,9 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		return nil, err
 	}
 	enr.roster = m.rosterRead(enr)
+	for _, g := range grants {
+		ctx = m.expectCredential(ctx, enr, slices.Collect(maps.Keys(g.held)), set)
+	}
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
 		return nil, err

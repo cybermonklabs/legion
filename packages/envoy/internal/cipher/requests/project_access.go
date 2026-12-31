@@ -76,7 +76,8 @@ func (f projectFacts) requester(r policy.Requester) policy.Requester {
 
 // atDecision is the one rule for how old a project fact a decision rests on may be: younger than
 // projectaccess.CacheTTL when the decision is made, the bound on how long a project turned private,
-// or a person taken off its list, goes on passing a check here. collect reads Dispatch and answers
+// or a person taken off its list, goes on passing a check here where Dispatch has not told the broker
+// of the loss. Where it has, no answer from before the loss passes one. collect reads Dispatch and answers
 // what the decision rests on, the decision itself included, and when the oldest answer under it
 // was asked; collect returning is the moment of the decision, so the age is measured then and
 // never at a read's start. Each answer is young when it is read, from the cache or from Dispatch,
@@ -87,6 +88,7 @@ func (f projectFacts) requester(r policy.Requester) policy.Requester {
 // the bound a second time is ErrProjectAccessUnavailable: it fails closed, and nothing is decided
 // on an aged fact. An error collect answers is answered as it is.
 func atDecision[T any](ctx context.Context, a projectaccess.Access, collect func(ctx context.Context, again bool) (T, time.Time, error)) (T, error) {
+	ctx = projectaccess.Expect(ctx, "")
 	got, asked, err := collect(ctx, false)
 	if err != nil || !projectaccess.Stale(a, asked) {
 		return got, err
@@ -229,6 +231,7 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 		slices.Sort(asking)
 		asking = slices.Compact(asking)
 	}
+	ctx = projectaccess.Expect(ctx, person, asking...)
 	answers, err := m.states(ctx, asking)
 	if err != nil {
 		return projectFacts{}, fmt.Errorf("%w: %v", ErrProjectAccessUnavailable, err)
@@ -669,7 +672,7 @@ func (m *Machine) maySee(ctx context.Context, login string, projects []string, r
 	asking = slices.Compact(asking)
 	person := record.CanonicalLogin(login)
 	seens := make([]projectSeen, len(asking))
-	ctx, hide := context.WithCancel(projectaccess.OrKept(ctx))
+	ctx, hide := context.WithCancel(projectaccess.OrKept(projectaccess.Expect(ctx, person, asking...)))
 	defer hide()
 	var hidden atomic.Bool
 	slots := make(chan struct{}, MaySeeAtOnce)
@@ -1090,6 +1093,20 @@ func (m *Machine) decisionReads(ctx context.Context, who decider) (context.Conte
 	return projectaccess.Fresh(bounded), cancel
 }
 
+// expectRow is ctx for the person rule (maySee) over a row for login (projectaccess.Expect).
+func (m *Machine) expectRow(ctx context.Context, login string, names, sessionProjects []string, reason string) context.Context {
+	return projectaccess.Expect(ctx, login, slices.Concat(taggedProjects(m.Policy.Get(), names), sessionProjects, record.ReasonProjects(reason))...)
+}
+
+// expectCredential is ctx for what a check of e, a credential that asks for names under set, asks
+// Dispatch (projectaccess.Expect): about the person whom its enrollment records (restrictedOperator),
+// and about the one it acts for and the projects (collectProjectFactsFor).
+func (m *Machine) expectCredential(ctx context.Context, e enrollmentRow, names []string, set *policy.Set) context.Context {
+	person, named := m.credentialProjects(m.principalOf(e), e)
+	ctx = projectaccess.Expect(ctx, deref(e.Operator), taggedProjects(set, names)...)
+	return projectaccess.Expect(ctx, person, named...)
+}
+
 // maySeeRecord is the person rule over a record or a grant for login: every private project among
 // the tagged secrets its names carry under the live policy, the projects its credentials name
 // (sessionProjects), and the project of every Dispatch issue key its reason names. A person
@@ -1116,6 +1133,7 @@ func (m *Machine) seenSecrets(ctx context.Context, login string, names, sessionP
 		secrets []SecretProject
 		may     bool
 	}
+	ctx = m.expectRow(ctx, login, names, sessionProjects, reason)
 	got, err := atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (seen, time.Time, error) {
 		secrets, asked, err := m.secretProjects(ctx, names)
 		if err != nil {
