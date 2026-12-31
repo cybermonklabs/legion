@@ -1239,9 +1239,9 @@ const failureNotice = (timestamp: number): AgentStreamEvent => ({
 });
 
 test.each([false, true])(
-  "a failed reply comes in the same answer as it would without its notice, which stands beside it or is left out for lack of room (after a restart: %s)",
+  "failed replies' notices move no other row to another answer, and each stands straight after its reply where the answer has room (after a restart: %p)",
   async (restarted) => {
-    const notice = "e:failed:2";
+    const isNotice = (id: string) => id.startsWith("e:failed:");
     const answers = async (
       rows: readonly (AssistantMessage | AgentStreamEvent)[],
       models: number
@@ -1268,110 +1268,82 @@ test.each([false, true])(
       }
       return read;
     };
-    const sized = (bytes: number) => ({
-      ...assistant(2, ""),
+    const reply = (at: number, bytes: number) => ({
+      ...assistant(at, ""),
       content: Array.from({ length: Math.ceil(bytes / partChars) }, (_, index) => ({
         text: "x".repeat(Math.min(partChars, bytes - index * partChars)),
         type: "text" as const,
       })),
     });
-    const seen = { alone: 0, beside: 0, leftOut: 0 };
-    for (const bytes of [4, 260_000, 490_000, 504_000, 510_000, 518_000, 522_000]) {
-      for (const error of [14, 2_000, 12_000]) {
-        for (const [later, words] of [
-          [0, 0],
-          [1, 4],
-          [1, 8_000],
-          [1, 16_000],
-          [3, 6_000],
-          [32, 16_000],
-          [33, 15_800],
-          [historyMessages - 2, 4],
-          [historyMessages - 1, 4],
-          [historyMessages, 4],
-          [historyMessages * 2 - 1, 4],
-        ] as const) {
-          for (const models of [0, 100]) {
-            const before = [assistant(1, "earlier"), sized(bytes)];
-            const after = Array.from({ length: later }, (_, index) =>
-              assistant(index + 3, "y".repeat(words))
-            );
-            const failure = { ...failureNotice(2), content: "e".repeat(error) };
-            const plain = (await answers([...before, ...after], models)).map(ids);
-            const read = await answers([...before, failure, ...after], models);
-            const pages = read.map(ids);
-            const name = JSON.stringify({ bytes, error, later, models, words });
-            const at = pages.findIndex((page) => page.includes("a2"));
-            expect([name, at]).toEqual([name, plain.findIndex((page) => page.includes("a2"))]);
-            expect([name, pages.slice(1).filter((page) => page.length === 0)]).toEqual([name, []]);
-            expect([
-              name,
-              pages
-                .toReversed()
-                .flat()
-                .filter((id) => id !== notice),
-            ]).toEqual([name, plain.toReversed().flat()]);
-            const page = pages[at] ?? [];
-            if (page.includes(notice)) {
-              expect([name, page[page.indexOf(notice) - 1]]).toEqual([name, "a2"]);
-              seen.beside += 1;
-            } else if (pages.flat().includes(notice)) {
-              expect([name, pages[0], plain[0]]).toEqual([name, [notice], []]);
-              seen.alone += 1;
-            } else {
-              const full =
-                page.length === historyMessages || wireBytes(read[at]) + error + 100 > historyBytes;
-              expect([name, full]).toEqual([name, true]);
-              seen.leftOut += 1;
+    const many = (count: number, bytes: number) => Array.from({ length: count }, () => bytes);
+    const seen = { beside: 0, leftOut: 0 };
+    for (const sizes of [
+      ...[4, 490_000, 510_000, 522_000].flatMap((bytes) =>
+        [
+          [],
+          [4],
+          [8_000],
+          many(3, 6_000),
+          many(32, 16_000),
+          many(historyMessages - 2, 4),
+          many(historyMessages - 1, 4),
+          many(historyMessages * 2 - 1, 4),
+        ].map((later) => [4, 5_200, bytes, ...later])
+      ),
+      many(historyMessages * 2 + 1, 4),
+      many(70, 15_900),
+    ]) {
+      const replies = sizes.map((bytes, index) => reply(index + 1, bytes));
+      const plain = new Map<number, string[][]>();
+      for (const models of [0, 100]) plain.set(models, (await answers(replies, models)).map(ids));
+      for (const [failed, error] of [
+        [[3], 14],
+        [[3], 12_000],
+        [[2, 3], 10_000],
+        [[1, 2, 3, 4], 300],
+        [replies.map((_, index) => index + 1), 2_000],
+      ] satisfies [number[], number][]) {
+        const rows = replies.flatMap((row): (AssistantMessage | AgentStreamEvent)[] =>
+          failed.includes(row.timestamp)
+            ? [row, { ...failureNotice(row.timestamp), content: "e".repeat(error) }]
+            : [row]
+        );
+        for (const [models, expected] of plain) {
+          const read = await answers(rows, models);
+          const name = JSON.stringify({
+            error,
+            failed: failed.length,
+            models,
+            sizes: sizes.slice(2, 5),
+          });
+          expect([name, read.map((page) => ids(page).filter((id) => !isNotice(id)))]).toEqual([
+            name,
+            expected,
+          ]);
+          for (const [answer, page] of read.entries()) {
+            const shown = ids(page);
+            const fullOfRows = answer > 0 && page.length === historyMessages;
+            expect([name, wireBytes(page) <= historyBytes]).toEqual([name, true]);
+            for (const [index, id] of shown.entries()) {
+              if (isNotice(id)) {
+                expect([name, id]).toEqual([name, `e:failed:${shown[index - 1]?.slice(1)}`]);
+                seen.beside += 1;
+              } else if (
+                failed.includes(Number(id.slice(1))) &&
+                !isNotice(shown[index + 1] ?? "")
+              ) {
+                expect([
+                  name,
+                  id,
+                  fullOfRows || wireBytes(page) + error > historyBytes - 200,
+                ]).toEqual([name, id, true]);
+                seen.leftOut += 1;
+              }
             }
           }
         }
       }
     }
-    expect(Math.min(seen.alone, seen.beside, seen.leftOut)).toBeGreaterThan(0);
+    expect(Math.min(seen.beside, seen.leftOut)).toBeGreaterThan(0);
   }
 );
-
-for (const [limit, later, lastFailure, words] of [
-  ["the byte limit", 60, 60, 16_000],
-  ["the row limit", historyMessages * 2 + 20, 40, 4],
-] as const) {
-  test(`${limit} never leaves a failed reply's notice as the oldest row of a replay or of an earlier page, live and after a restart`, async () => {
-    const text = "x".repeat(words);
-    let cuts = 0;
-    for (let failedAt = 1; failedAt <= lastFailure; failedAt += 1) {
-      const rows = Array.from({ length: later + 1 }, (_, index) => assistant(index + 1, text));
-      const transcript: (AssistantMessage | AgentStreamEvent)[] = [
-        ...rows.slice(0, failedAt - 1),
-        assistant(failedAt, text),
-        failureNotice(failedAt),
-        ...rows.slice(failedAt),
-      ];
-      for (const restarted of [false, true]) {
-        const stream = publisher();
-        stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
-        stream.noteViewer();
-        if (restarted) stream.restore(transcript);
-        else for (const row of transcript) stream.record(SUBJECT, row, false);
-        const pages = [];
-        const replay = stream.replay(SESSION);
-        pages.push(ids(replay.frames));
-        let cursor = replay.earlier;
-        while (typeof cursor === "string") {
-          const page = await older(stream, cursor);
-          pages.push(ids(page.frames));
-          cursor = page.earlier;
-        }
-        const notice = `e:failed:${failedAt}`;
-        const holding = pages.find((page) => page.includes(`a${failedAt}`)) ?? [];
-        const beside = holding[holding.indexOf(`a${failedAt}`) + 1] === notice;
-        const shown = pages.reverse().flat();
-        expect(shown.includes(notice)).toBe(beside);
-        expect(shown).toHaveLength(transcript.length - (beside ? 0 : 1));
-        if (!beside) expect(holding).toHaveLength(historyMessages);
-        if (!beside || holding.at(-1) === notice) cuts += 1;
-      }
-    }
-    expect(cuts).toBeGreaterThan(0);
-  });
-}

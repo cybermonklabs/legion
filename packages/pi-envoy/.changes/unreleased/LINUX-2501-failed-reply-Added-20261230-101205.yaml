@@ -8,8 +8,9 @@ body: |-
   wrote in between, and a page of earlier turns does not bring it back; only an attempt that fails
   too shows a notice of its own. A reply whose retry was cancelled before it ran keeps its notice,
   also after a later message or skill. A person's stop and a silent abort show no notice.
-  One answer holds at most 512 KB and 200 rows. When that leaves room for the reply but not for its
-  notice, a reload or a page of earlier turns shows the reply without the notice.
+  A notice never takes the place of another row. One answer holds at most 512 KB, and a page of
+  earlier turns at most 200 rows; where the other rows leave no room, a reload or that page shows the
+  reply without its notice.
 time: 2026-12-30T10:12:05Z
 custom:
   Issue: LINUX-2501

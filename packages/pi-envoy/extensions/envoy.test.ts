@@ -21353,27 +21353,32 @@ describe("envoy OMP extension", () => {
       };
     };
 
-    test("a failed reply's notice whose reply has left the ring stands straight after the reply on an earlier page, and one that would push its reply out is not drawn, live and after a resume", async () => {
-      for (const [later, notices, next] of [
-        [AGENT_STREAM_LIMITS.historyMessages - 1, 0, "e:omp:context-0"],
-        [AGENT_STREAM_LIMITS.historyMessages + 3, 1, "e:omp:failed:a221"],
+    test("a failed reply's notice stands straight after the reply beside a full first screen, and on an earlier page once the reply has left the ring, live and after a resume", async () => {
+      for (const [later, onFirstScreen] of [
+        [AGENT_STREAM_LIMITS.historyMessages - 1, 1],
+        [AGENT_STREAM_LIMITS.historyMessages + 3, 0],
       ] as const) {
         const branch: unknown[] = [];
+        const sent = failures(liveFrames()).length;
         const live = await failedReplyRun(`left-live-${later}`, branch);
         await live.write("asked", { content: "Check the log.", role: "user", timestamp: 220 });
         const failure = reply(221, { errorMessage: "502 Bad Gateway", stopReason: "error" });
         await live.write("failure", failure);
         for (let n = 0; n < later; n += 1) branch.push(runtimeNote(`context-${n}`, 222 + n));
         await live.emit("agent_end", { messages: [failure] });
-        expect(failures(await replayedFrames(`inbox-left-live-${later}`))).toEqual([]);
-        expect(failures(liveFrames())).toEqual([]);
+        expect(failures(await replayedFrames(`inbox-left-live-${later}`))).toHaveLength(
+          onFirstScreen
+        );
+        expect(failures(liveFrames())).toHaveLength(sent + onFirstScreen);
         const shown = besideReply(await placedRows(`inbox-left-live-pages-${later}`), "a221");
-        expect(shown.notices).toBe(notices);
-        expect(shown.shown.map(([id]) => id)).toEqual(["a221", next]);
+        expect(shown.notices).toBe(1);
+        expect(shown.shown.map(([id]) => id)).toEqual(["a221", "e:omp:failed:a221"]);
         await live.emit("session_shutdown", {});
 
         await failedReplyRun(`left-resumed-${later}`, branch);
-        expect(failures(await replayedFrames(`inbox-left-resumed-${later}`))).toEqual([]);
+        expect(failures(await replayedFrames(`inbox-left-resumed-${later}`))).toHaveLength(
+          onFirstScreen
+        );
         const resumed = besideReply(await placedRows(`inbox-left-resumed-pages-${later}`), "a221");
         expect(resumed).toEqual(shown);
       }
