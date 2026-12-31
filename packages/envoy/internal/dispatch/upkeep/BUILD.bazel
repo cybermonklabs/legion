@@ -55,6 +55,7 @@ go_test(
         "mixed_test.go",
         "reconcile_test.go",
         "replay_test.go",
+        "request_writer_test.go",
         "testhelpers_test.go",
         "windows_test.go",
     ],
