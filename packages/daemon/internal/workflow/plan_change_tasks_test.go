@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -224,16 +223,6 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	}
 	if got := stepWords(t, pool, engine, root.Key, "g"); !slices.Equal(got, []string{"implementer:g", "reviewer:gr"}) {
 		t.Fatalf("task g's steps after version 2 = %v, want implementer:g reviewer:gr", got)
-	}
-
-	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
-
-	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
-	}
-	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
-		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)
 	}
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")

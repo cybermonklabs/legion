@@ -15,7 +15,7 @@ export function MetricBlock({ block }: { readonly block: BlockOf<"metric"> }): R
       <div>
         <dt className={`text-xs ${textMutedOnSurface}`}>{label}</dt>
         <dd
-          className={`text-2xl font-semibold ${textPrimaryOnSurface}`}
+          className={`text-xl font-semibold ${textPrimaryOnSurface}`}
           data-testid="going-block-metric-value"
         >
           {cellText(row[field])}
@@ -25,7 +25,7 @@ export function MetricBlock({ block }: { readonly block: BlockOf<"metric"> }): R
         <div>
           <dt className={`text-xs ${textMutedOnSurface}`}>{compareLabel ?? compare}</dt>
           <dd
-            className={`text-lg ${textPrimaryOnSurface}`}
+            className={`text-sm ${textPrimaryOnSurface}`}
             data-testid="going-block-metric-compare"
           >
             {cellText(row[compare])}

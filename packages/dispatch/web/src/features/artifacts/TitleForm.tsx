@@ -11,7 +11,7 @@ import {
 
 import { armHeldClick } from "../../components/held-press";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { dangerText } from "../../theme/shell-classes";
+import { dangerText, pressClearance } from "../../theme/shell-classes";
 
 interface TitleFieldsProps {
   readonly busyLabel: string;
@@ -62,7 +62,7 @@ function TitleFields({
   return (
     <form
       aria-label={formLabel}
-      className="flex w-full min-w-0 flex-wrap items-center gap-2"
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 ${pressClearance}`}
       onSubmit={
         onSubmit ??
         ((event) => {
