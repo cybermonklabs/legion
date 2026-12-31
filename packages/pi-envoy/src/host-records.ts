@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   attemptKey,
@@ -21,8 +20,7 @@ import {
   type FoundRow,
   type HostRead,
   type HostRecord,
-  type HostRecordKind,
-  type HostRecordPayloads,
+  hostRecord,
   type RecordProjection,
   type RecordView,
   type RowReference,
@@ -53,6 +51,10 @@ import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 export type HandledOutcome = ConfirmedOutcome;
 
 export type RecordHost = Pick<PiApi, "appendEntry">;
+
+export type CardIdentity = HandledIdentity & {
+  readonly endedSubagentMessages?: readonly HandledIdentity[];
+};
 
 type SessionManager = SessionContext["sessionManager"];
 
@@ -171,23 +173,6 @@ function storedCardKeys(card: object): readonly string[] {
       })
     ),
   ];
-}
-
-export function hostRecord<Kind extends HostRecordKind>(
-  binding: Binding,
-  kind: Kind,
-  payload: HostRecordPayloads[Kind],
-  recordedAt: number
-): HostRecord<Kind> {
-  return {
-    format: 1,
-    required: kind !== "hand-over",
-    ...binding,
-    id: randomUUID(),
-    recordedAt,
-    kind,
-    payload,
-  } as HostRecord<Kind>;
 }
 
 function isForeign(binding: Binding, record: unknown): boolean {

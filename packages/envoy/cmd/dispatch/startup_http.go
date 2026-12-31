@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -29,6 +32,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/listenfd"
@@ -108,7 +112,34 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		EmbedderIdentity:   state.embedderIdentity(),
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
-	}, state.release.DashboardAssets, state.gate)
+	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
+}
+
+const slashRequeueLine = "dispatch: queued the search items named with a '/' again, for the worker to write as this build names them"
+
+func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error)) func(context.Context, pgx.Tx) (func(), error) {
+	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
+		queued, requeue := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
+		handed, err := cutover(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		var committed func()
+		if queued > 0 || handed != nil {
+			committed = func() {
+				if queued > 0 {
+					slog.Info(slashRequeueLine, "rows", queued)
+				}
+				if handed != nil {
+					handed()
+				}
+			}
+		}
+		if requeue != nil {
+			return committed, fmt.Errorf("%w: %w", startup.ErrAgreedUndone, requeue)
+		}
+		return committed, nil
+	}
 }
 
 func (state *startupState) embedderIdentity() string {
@@ -133,7 +164,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: api.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit),
+		Agreed: agreedOnBuild(buildCommit, api.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit)),
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
@@ -162,8 +193,7 @@ func (state *startupState) prepareServer() {
 				if err := textversions.Run(ctx, textversions.Config{
 					Leases:         leases.keywordFill,
 					Horizon:        background.EventHorizon(),
-					LoadSignal:     textversions.NewLoadSignal(leases.keywordFill),
-					PauseBackends:  boot.TextFillPauseBackends,
+					Pause:          state.fillPause(leases.keywordFill, keywordPauseLines),
 					Serving:        serving,
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,
