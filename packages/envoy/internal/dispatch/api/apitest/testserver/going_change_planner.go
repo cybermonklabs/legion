@@ -24,7 +24,12 @@ import (
 )
 
 func AgentWrites(writer goingagent.Writer) func(*goingagent.Agent, *core.AgentListener) {
-	return func(agent *goingagent.Agent, _ *core.AgentListener) { agent.Writer = writer }
+	return func(agent *goingagent.Agent, _ *core.AgentListener) {
+		agent.Writer, agent.Proser = writer, nil
+		if proser, streams := writer.(goingagent.Proser); streams {
+			agent.Proser = proser
+		}
+	}
 }
 
 func StartChangePlanner(t *testing.T, served *api.ServerForTest, first *apitest.ScriptedDecisions, titles string, limit ...func(*goingagent.Agent, *core.AgentListener)) *atomic.Pointer[apitest.ScriptedDecisions] {

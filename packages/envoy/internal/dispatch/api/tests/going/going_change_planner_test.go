@@ -260,7 +260,8 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 		writes, kills int
 	}{
 		{"within the time of one change", 1, time.Hour, 2, 0},
-		{"after the run went back to the queue, its last try judged by the server", 2, lastTryAtOnce, 3, 1},
+		{"after the run went back to the queue", 1, lastTryAtOnce, 2, 1},
+		{"on its last claim, after two returns to the queue", 2, lastTryAtOnce, 3, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
