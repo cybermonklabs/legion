@@ -120,6 +120,84 @@ func testFinishedAttemptCounts(t *testing.T) {
 	}
 }
 
+func TestFinishedRecordsHideRunsOfARevokedTeam(t *testing.T) {
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	const reader = "reader@example.com"
+	const nativeReason = "Private native retro reason."
+	const positionalReason = "Private positional retro reason."
+	apitest.CreateTestProject(t, handler, "HID")
+	grantPath := "/api/v2/projects/HID/access/persons/reader%40example.com"
+	apitest.SeedExec(t, db, "privatize the executing team", `update projects set visibility = 'private' where key = 'HID'`)
+	apitest.WantStatus(t, "grant the reader private team access", apitest.DispatchRequest(t, handler, http.MethodPut, grantPath, nil, "alice"), http.StatusOK)
+	issues := apitest.CreateListedIssues(t, handler, "LEG", 3)
+	native, positional, local := issues[0], issues[1], issues[2]
+	nativeRun, positionalRun, localRun := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	seedFinishedAttempt(t, db, native, uuid.NewString(), nativeRun, "generated/retro/1/work", "retro", "retro", "pass", "", 1, 3, new(4), new(nativeReason))
+	apitest.SeedExec(t, db, "assign the native run to its private executing team",
+		`update workflow_task_attempts set team_project = 'HID' where issue_key = $1 and id = $2`, native, nativeRun)
+	rateRetro(t, handler, "LEG", positional, positionalRun, 1, 3, positionalReason)
+	apitest.SeedExec(t, db, "retain the positional run as written by the foreign daemon",
+		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = $1`, positionalRun)
+	rateRetro(t, handler, "LEG", local, localRun, 1, 5, "Visible local retro.")
+	for i, key := range issues {
+		closeIssueAt(t, handler, db, key, apitest.At(20+i))
+	}
+
+	read := func(t *testing.T, version, login string, filtered bool) (*httptest.ResponseRecorder, int) {
+		t.Helper()
+		path := "/api/" + version + "/projects/LEG/plans?limit=10"
+		if filtered {
+			path += "&planned_or_rated=true"
+		}
+		response := apitest.WantStatus(t, "read finished issues", apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login), http.StatusOK)
+		totals := apitest.DecodeBody[struct {
+			Total         int `json:"total"`
+			FinishedTotal int `json:"finished_total"`
+		}](t, response)
+		if version == "v1" && totals.FinishedTotal != 3 {
+			t.Errorf("finished_total = %d, want all three closed issues", totals.FinishedTotal)
+		}
+		return response, totals.Total
+	}
+	checkVisible := func(t *testing.T, version, login string) {
+		t.Helper()
+		response, total := read(t, version, login, true)
+		if total != 3 || !strings.Contains(response.Body.String(), nativeReason) || !strings.Contains(response.Body.String(), positionalReason) {
+			t.Fatalf("reader with access did not see both stored ratings and three eligible issues: %s", response.Body)
+		}
+	}
+	for _, version := range []string{"v1", "v2"} {
+		checkVisible(t, version, reader)
+	}
+	apitest.WantStatus(t, "revoke the reader's private team access", apitest.DispatchRequest(t, handler, http.MethodDelete, grantPath, nil, "alice"), http.StatusOK)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			checkVisible(t, version, "alice")
+			response, total := read(t, version, reader, false)
+			for _, private := range []string{nativeReason, positionalReason, nativeRun, positionalRun} {
+				if strings.Contains(response.Body.String(), private) {
+					t.Errorf("finished issues disclosed %q after the grant was revoked", private)
+				}
+			}
+			if total != 3 {
+				t.Errorf("unfiltered total = %d, want 3", total)
+			}
+			for _, key := range []string{native, positional} {
+				row := finishedRow(t, response, key)
+				if len(row.Ratings) != 0 || row.Attempts == nil || *row.Attempts != 0 || row.SetModelSteps.Unknown != 0 || row.StartedAt != nil || row.EndedAt != nil {
+					t.Errorf("issue %s after revocation has private runs in its aggregate: %s", key, apitest.AsJSON(t, row))
+				}
+			}
+
+			response, total = read(t, version, reader, true)
+			rows := finishedRows(t, response)
+			if total != 1 || len(rows) != 1 || rows[0].Issue != local {
+				t.Errorf("filtered finished issues should count only the visible rating and all three closed issues: %s", response.Body)
+			}
+		})
+	}
+}
+
 func testFinishedPlanHistoryVisibility(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)

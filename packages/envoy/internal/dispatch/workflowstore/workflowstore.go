@@ -416,6 +416,8 @@ type PlansFilter struct {
 	PlannedOrRated bool
 	Limit          int
 	Offset         int
+	// Nil allows runs from every project. A non-nil slice lists the projects the reader sees.
+	VisibleProjects []string
 }
 
 // PlansRead is what ProjectPlans answers: the issues it lists, newest close first; Total, every
