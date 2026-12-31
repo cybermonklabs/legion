@@ -2,9 +2,13 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { laneMarks } from "../../../../shared/timeline";
-import Minimap from "./minimap";
+import { registerDom } from "../../../test/dom";
 import { Lane, markerTone } from "./plot";
 import { words } from "./present";
+
+await registerDom("http://activity.test/timeline");
+// echarts must load after the DOM registration: zrender keeps what it finds when it loads.
+const { default: Minimap } = await import("./minimap");
 
 test("native pull request markers use the delivery tone and a readable label", () => {
   expect(markerTone("pull.opened")).toBe("delivery");

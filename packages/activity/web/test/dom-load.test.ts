@@ -10,8 +10,10 @@ import {
   runByBun,
 } from "../../shared/package-files.fixture";
 
+// zrender, which echarts loads, reads window, document and self when it loads and keeps whether it
+// runs in a browser, a worker or Node.
 const readsDocumentOnLoad =
-  /^(?:@base-ui\/|@floating-ui\/react|react-dom\/client$|@testing-library\/react$)/;
+  /^(?:@base-ui\/|@floating-ui\/react|react-dom\/client$|@testing-library\/react$|echarts(?:\/|$)|zrender(?:\/|$))/;
 const loaders = {
   js: "jsx",
   jsx: "jsx",
@@ -156,12 +158,15 @@ test("no test file loads a module that reads the document when it loads before i
   expect(early).toEqual({});
 });
 
-test("the scan follows a page module through the design system and passes over a later import", () => {
+test("the scan follows a page module through the design system and to echarts, and passes over a later import", () => {
   expect(
     documentReads("web/src/receipt.tsx").some((chain) =>
       /^web\/src\/receipt\.tsx -> .* -> @base-ui\//.test(chain)
     )
   ).toBe(true);
+  expect(documentReads("web/src/surfaces/timeline/minimap.tsx")).toContain(
+    "web/src/surfaces/timeline/minimap.tsx -> echarts/core"
+  );
   expect(documentReads("web/test/dom.ts")).toEqual([]);
 });
 
