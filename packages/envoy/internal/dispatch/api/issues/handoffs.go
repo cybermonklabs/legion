@@ -134,7 +134,7 @@ func (s *Server) recordHandoff(ctx context.Context, issueKey, phase, body string
 }
 
 func handoffRecordedEvent(handoff model.HandoffSummary, actor model.Actor, body string) model.Event {
-	return model.HandoffRecorded.New(core.IssueOwner(handoff.IssueKey).Event("", actor, nil), actor, model.HandoffRecordedEventPayload{
+	return model.HandoffRecorded.New(core.IssueOwner(handoff.IssueKey).Event(actor), actor, model.HandoffRecordedEventPayload{
 		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version, WaitsFor: model.HandoffWaitsFor(body),
 	})
 }

@@ -234,7 +234,27 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 			t.Fatalf("/api/v2's answer to ask %s carries event_id %d and through_token %+v, want /api/v1's %d and %+v",
 				askID, event, token, *v1.EventID, v1.ThroughToken)
 		}
+		if old := itemMember[int64](t, item, "answer_event_id"); old != event {
+			t.Fatalf("/api/v2's answer to ask %s carries answer_event_id %d, want its event_id %d", askID, old, event)
+		}
 	}
+
+	v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?token_name=legacy", nil, "alice")
+	if v2.Code != http.StatusOK {
+		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2.Code, v2.Body.String())
+	}
+	v2Page := apitest.DecodeBody[struct {
+		Items []struct {
+			doneRow
+			AnswerEventID *int64 `json:"answer_event_id"`
+		} `json:"items"`
+	}](t, v2)
+	if len(v2Page.Items) != 1 || v2Page.Items[0].AskID != legacyAsk || v2Page.Items[0].AnswerEventID == nil || *v2Page.Items[0].AnswerEventID != *legacyRow.EventID ||
+		v2Page.Items[0].EventID == nil || *v2Page.Items[0].EventID != *legacyRow.EventID {
+		t.Fatalf("/api/v2 lists %s, want the answer of event %d alone", v2.Body.String(), *legacyRow.EventID)
+	}
+	requireThroughToken(t, "the answer whose act recorded no scopes, on /api/v2", v2Page.Items[0].doneRow, "session-legacy", "legacy",
+		[]string{model.ScopePerson, model.ScopeApprove})
 }
 
 type markToken struct {

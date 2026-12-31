@@ -82,6 +82,7 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 Keep a results job behind the broker's proxy placeholder, because the job must not hold a reusable Dispatch credential.
 
 A caller-introspection route also admits the read-only token of the `dispatch-judge` or `legion-full-suite-publisher` service, although each of these two services may otherwise call only the few reads whose declarations state `Judge` or `PublisherReads`.
+On `/api/v2`, `Judge` also lists the whole queries that the `dispatch-judge` token may send, because a query of these reads can ask for another document or for more of an issue or an ask.
 
 ## Deploy tokens
 

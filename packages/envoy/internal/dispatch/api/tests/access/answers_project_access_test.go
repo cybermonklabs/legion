@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -43,14 +45,18 @@ func answersToken(handler http.Handler, token string) answersReader {
 }
 
 type answersAccessFixture struct {
-	handler        http.Handler
-	hidden         []string
-	hiddenEvents   map[int64]bool
-	keeperOpenMark int64
-	keeperHidden   string
-	keeperMark     int64
-	keeperBoth     string
-	keeperOpenOnly string
+	handler         http.Handler
+	database        *store.Store
+	hidden          []string
+	hiddenEvents    map[int64]bool
+	keeperOpenMark  int64
+	keeperHidden    string
+	keeperMark      int64
+	keeperBoth      string
+	keeperOpenOnly  string
+	leaverOpenAsk   string
+	leaverOpenEvent int64
+	leaverHiddenAsk string
 }
 
 func answersAccessPage(t *testing.T, read answersReader, target string) ([]json.RawMessage, int) {
@@ -162,8 +168,10 @@ func newAnswersAccessFixture(t *testing.T) answersAccessFixture {
 			ID string `json:"id"`
 		}](t, replied).ID
 	}
-	f := answersAccessFixture{handler: handler, hiddenEvents: map[int64]bool{}, keeperHidden: keeperHidden}
+	f := answersAccessFixture{handler: handler, database: database, hiddenEvents: map[int64]bool{}, keeperHidden: keeperHidden,
+		leaverOpenAsk: open1, leaverHiddenAsk: hidden1}
 	leaverOpenMark := answer(answersLeaver, open1)
+	f.leaverOpenEvent = leaverOpenMark
 	hidden1Event := answer(answersLeaver, hidden1)
 	answer(answersLeaver, open2)
 	hiddenDocumentEvent := answer(answersLeaver, hiddenDocumentAsk)
@@ -286,5 +294,39 @@ func TestTheAnswersReadsCountAndPageOnlyTheRowsTheReaderSees(t *testing.T) {
 					size, offset, got, pageTotal, want, total)
 			}
 		}
+	}
+}
+
+// An item passes two rules, and this test holds each rule apart from the other: the project that the
+// item's person_answers row names (access.ProjectClause) and the owner of its ask (access.ItemClause).
+// The triggers keep the two in step, so the test sets a row's project apart from its ask's to stand
+// for a row that one rule alone hides.
+func TestARowThatEitherRuleOfTheAnswersReadHidesStaysHidden(t *testing.T) {
+	t.Parallel()
+	f := newAnswersAccessFixture(t)
+	leaver := answersBrowser(f.handler, answersLeaver)
+	if items, total := answersAccessPage(t, leaver, answersAccessPath+"?limit=200"); len(items) != 4 || total != 4 ||
+		!slices.Contains(answersEventsOf(t, items), f.leaverOpenEvent) {
+		t.Fatalf("UNKNOWN: before a row moves, the leaver reads %d items with total %d, want the 4 of OPEN with answer event %d: %s",
+			len(items), total, f.leaverOpenEvent, items)
+	}
+	moveRow := func(ask, project string) {
+		t.Helper()
+		moved, err := f.database.Pool.Exec(context.Background(), `update person_answers set project_key = $2 where ask_id = $1`, ask, project)
+		if err != nil || moved.RowsAffected() != 1 {
+			t.Fatalf("set the project of ask %s's row to %s: %v (%d rows)", ask, project, err, moved.RowsAffected())
+		}
+	}
+	moveRow(f.leaverHiddenAsk, answersOpenProject)
+	items, total := answersAccessPage(t, leaver, answersAccessPath+"?limit=200")
+	if held := f.heldOfHidden(t, items); len(held) != 0 || len(items) != 4 || total != 4 {
+		t.Errorf("the ask's rule alone: with the row of HUSH's ask %s naming OPEN, the leaver reads %v of HUSH in %d items with total %d, want none in the 4 of OPEN: %s",
+			f.leaverHiddenAsk, held, len(items), total, items)
+	}
+	moveRow(f.leaverOpenAsk, answersHiddenProject)
+	items, total = answersAccessPage(t, leaver, answersAccessPath+"?limit=200")
+	if events := answersEventsOf(t, items); slices.Contains(events, f.leaverOpenEvent) || len(items) != 3 || total != 3 {
+		t.Errorf("the row's rule alone: with the row of OPEN's ask %s naming HUSH, the leaver reads answer events %v in %d items with total %d, want the 3 others of OPEN: %s",
+			f.leaverOpenAsk, events, len(items), total, items)
 	}
 }

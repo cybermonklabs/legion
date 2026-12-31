@@ -70,7 +70,7 @@ _EVENT_STORE_PARTS = [
     (
         "event_store_silent_replica_test",
         "TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders",
-        "clickhouse_replicas",
+        "clickhouse_replicas_first_migrated",
         {"tags": [
             "cpu:4",
             "exclusive-if-local",
@@ -1021,6 +1021,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/usecases",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",

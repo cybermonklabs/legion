@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -392,8 +395,15 @@ func TestMyAnswersFiltersByRoot(t *testing.T) {
 	f.require(t, "?root="+f.child+"&through_token=no", 2)
 }
 
-func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
-	t.Parallel()
+type answersOverATree struct {
+	handler  http.Handler
+	database *store.Store
+	recorder *storetest.StatementArgsRecorder
+	root     string
+}
+
+func seedAnswersOverATree(t *testing.T) answersOverATree {
+	t.Helper()
 	recorder := &storetest.StatementArgsRecorder{}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder})
 	root := apitest.CreateInteractionIssue(t, handler, "TEST", "The root of a large tree", "A spec").Key
@@ -415,22 +425,63 @@ func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *
 		where i.number >= 10400 or g = 1`)
 	apitest.SeedExec(t, database, "statistics", `analyze issues, asks, comments, person_answers`)
 
-	const answers, issues = 60 + 1800, 1000
+	return answersOverATree{handler: handler, database: database, recorder: recorder, root: root}
+}
+
+const answersOfTheTree, issuesOfTheTree = 60 + 1800, 1000
+
+// requireBoundedRootPages returns how many rows of issues each page reads.
+func (f answersOverATree) requireBoundedRootPages(t *testing.T, route, statementHolds string) []float64 {
+	t.Helper()
+	var reads []float64
 	for _, offset := range []int{0, 50} {
-		target := fmt.Sprintf("/api/v1/me/answers?root=%s&limit=10&offset=%d", root, offset)
-		listed := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if page := apitest.DecodeBody[testserver.MyAnswersRead](t, listed); listed.Code != http.StatusOK || page.Total != 60 || len(page.Rows) != 10 {
-			t.Fatalf("GET %s: status=%d total=%d rows=%d, want 10 rows of 60", target, listed.Code, page.Total, len(page.Rows))
+		target := fmt.Sprintf("%s?root=%s&limit=10&offset=%d", route, f.root, offset)
+		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice")
+		page := apitest.DecodeBody[struct {
+			Total       int
+			Rows, Items []json.RawMessage
+		}](t, listed)
+		if held := len(page.Rows) + len(page.Items); listed.Code != http.StatusOK || page.Total != 60 || held != 10 {
+			t.Fatalf("GET %s: status=%d total=%d rows=%d, want 10 rows of 60", target, listed.Code, page.Total, held)
 		}
-		sent := recorder.Matching("from person_answers mine")
+		sent := f.recorder.Matching("from person_answers mine")
 		statement := sent[len(sent)-1]
-		plan, explained := apitest.AnalyzePlan(t, database, statement.SQL, statement.Args...)
-		var discarded float64
+		if !strings.Contains(statement.SQL, statementHolds) {
+			t.Fatalf("GET %s: its statement does not hold %s: %s", target, statementHolds, statement.SQL)
+		}
+		plan, explained := apitest.AnalyzePlan(t, f.database, statement.SQL, statement.Args...)
+		var discarded, read float64
 		for _, node := range plan.EveryNode() {
 			discarded += node.Loops * node.RemovedByJoin
+			if node.RelationName == "issues" {
+				read += node.Loops * (node.Rows + node.RemovedByFilter)
+			}
 		}
-		if discarded > answers+issues {
-			t.Errorf("GET %s: its plan discards %.0f compared pairs of rows, want at most %d, the %d answers and the %d issues:\n%s", target, discarded, answers+issues, answers, issues, explained)
+		t.Logf("GET %s: its plan discards %.0f compared pairs of rows and reads %.0f rows of issues in %.1f ms", target, discarded, read, plan.TotalTime)
+		if discarded > answersOfTheTree+issuesOfTheTree {
+			t.Errorf("GET %s: its plan discards %.0f compared pairs of rows, want at most the %d answers and the %d issues:\n%s",
+				target, discarded, answersOfTheTree, issuesOfTheTree, explained)
+		}
+		reads = append(reads, read)
+	}
+	return reads
+}
+
+func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
+	t.Parallel()
+	seedAnswersOverATree(t).requireBoundedRootPages(t, "/api/v1/me/answers", "")
+}
+
+func TestARootPageForAReaderWhoMayNotReadEveryProjectComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
+	t.Parallel()
+	f := seedAnswersOverATree(t)
+	apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec")
+	everyProject := f.requireBoundedRootPages(t, "/api/v2/me/answers", "")
+	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	for index, read := range f.requireBoundedRootPages(t, "/api/v2/me/answers", "'sees'") {
+		if read > everyProject[index]+issuesOfTheTree {
+			t.Errorf("page %d reads %.0f rows of issues, and %.0f for a reader of every project: want at most the %d issues more, so none for each answer",
+				index+1, read, everyProject[index], issuesOfTheTree)
 		}
 	}
 }
@@ -464,11 +515,108 @@ func TestMyAnswersFiltersByTime(t *testing.T) {
 	}
 }
 
+type myAnswersV2Read struct {
+	Items []displaymodel.MyAnswerAsk
+	Total int
+}
+
+func (f answerFilterFixture) requireV2(t *testing.T, query string, indices ...int) {
+	t.Helper()
+	response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: %d %s", query, response.Code, response.Body)
+	}
+	page := apitest.DecodeBody[myAnswersV2Read](t, response)
+	got, want := []string{}, []string{}
+	for _, item := range page.Items {
+		got = append(got, item.AskID)
+	}
+	for _, index := range indices {
+		want = append(want, f.asks[index].ID)
+	}
+	if !slices.Equal(got, want) || page.Total != len(want) {
+		t.Fatalf("%s: asks %v of %d, want %v and that total", query, got, page.Total, want)
+	}
+}
+
+func TestMyAnswersV2TakesTheHistoryFilters(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFilterFixture(t)
+	for _, narrowed := range []struct {
+		query   string
+		indices []int
+	}{
+		{"", []int{4, 3, 2, 1, 0}},
+		{"?project=TEST", []int{2, 1, 0}},
+		{"?project=OTHER", []int{4, 3}},
+		{"?project=TEST&project=OTHER", []int{4, 3, 2, 1, 0}},
+		{"?project=NONE", nil},
+		{"?root=" + f.root, []int{2, 1, 0}},
+		{"?root=" + f.child, []int{2, 1}},
+		{"?root=TEST-999999", nil},
+		{"?through_token=true", []int{3, 1}},
+		{"?through_token=false", []int{4, 2, 0}},
+		{"?token_name=decision-reader", []int{3, 1}},
+		{"?token_name=decision", nil},
+		{"?token_name=decision-reader&through_token=false", nil},
+		{"?from=2026-01-03T12:00:00Z", []int{4, 3, 2}},
+		{"?from=2026-01-03T12:00:00.000000001Z", []int{4, 3}},
+		{"?to=2026-01-03T12:00:00Z", []int{1, 0}},
+		{"?to=2026-01-03T12:00:00.000000001Z", []int{2, 1, 0}},
+		{"?from=2026-01-02T12:00:00Z&to=2026-01-03T12:00:00Z", []int{1}},
+		{"?from=2026-01-03T12:00:00Z&to=2026-01-03T12:00:00Z", nil},
+		{"?project=TEST&root=" + f.child + "&through_token=true&token_name=decision-reader&from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z", []int{1}},
+	} {
+		f.requireV2(t, narrowed.query, narrowed.indices...)
+	}
+
+	for query, held := range map[string]int{"?project=TEST&limit=1&offset=1": 1, "?project=TEST&offset=50": 0} {
+		response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
+		page := apitest.DecodeBody[myAnswersV2Read](t, response)
+		if page.Total != 3 || len(page.Items) != held || held == 1 && page.Items[0].AskID != f.asks[1].ID {
+			t.Errorf("%s: %s, want %d of the 3 answers in TEST", query, response.Body, held)
+		}
+	}
+	for _, query := range []string{
+		"?from=yesterday", "?to=tomorrow", "?from=2026-01-03T12:00:00Z&to=2026-01-02T12:00:00Z",
+		"?from=2026-01-03T12:00:00Z&from=2026-01-03T12:00:00Z", "?to=2026-01-03T12:00:00Z&to=2026-01-03T12:00:00Z",
+		"?through_token=yes", "?project=", "?project=TEST&project=%20", "?root=", "?root=%20", "?token_name=", "?token_name=%20",
+	} {
+		response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
+		if code := apitest.DecodeBody[apitest.ApiErrorBody](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+			t.Errorf("%s: %d %s, want 400 INVALID_QUERY", query, response.Code, response.Body)
+		}
+	}
+}
+
+func TestMyAnswersV2FindsTheTokenOfExactlyThatName(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Tokens named as a filter's words", "A spec")
+	f := answerFilterFixture{handler: handler}
+	names := []string{"yes", "no", "true", "false"}
+	for _, name := range names {
+		token := apitest.MintPersonalToken(t, handler, "alice", name, []string{model.ScopePerson})
+		ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Answered through "+name)
+		if answered := apitest.AnswerAsToken(t, handler, ask.ID, token.Token, "", map[string]any{"text": "An answer"}); answered.Code != http.StatusOK {
+			t.Fatalf("answer through the token %s: %d %s", name, answered.Code, answered.Body)
+		}
+		f.asks = append(f.asks, ask)
+	}
+	for index, name := range names {
+		f.requireV2(t, "?token_name="+name, index)
+		f.requireV2(t, "?through_token=true&token_name="+name, index)
+	}
+	f.requireV2(t, "?token_name=Yes")
+	f.require(t, "?through_token=yes", 3, 2, 1, 0)
+	f.require(t, "?through_token=no")
+}
+
 // v1's rows and v2's items list the same answers in the same order and agree on every member both
 // carry. v2's items hold to the committed /api/v2 document, which settles each member only one side
 // carries: a member v1 carries and v2 does not is one v2's arm of that kind does not declare, and a
 // member v2 carries and v1 does not is null, since v1 omits a member it has no value for and alice
-// made no agree mark.
+// made no agree mark, or is an answer's answer_event_id, which equals its event_id.
 func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFilterFixture(t)
@@ -518,6 +666,10 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 			}
 		}
 		for name, held := range item {
+			// v1 names an answer's id event_id alone; v2 also carries it as answer_event_id.
+			if name == "answer_event_id" && reflect.DeepEqual(held, row["event_id"]) {
+				continue
+			}
 			if _, both := row[name]; !both && held != nil {
 				t.Fatalf("v2's item %d has %s = %v, which v1's row omits as having no value: v1=%s v2=%s", index, name, held, v1.Body, v2.Body)
 			}

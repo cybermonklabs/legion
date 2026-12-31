@@ -182,11 +182,6 @@ func namedAsks(r *http.Request) ([]string, error) {
 	return ids, nil
 }
 
-// MyAnswersV2Query names a page of a person's own answers.
-type MyAnswersV2Query struct {
-	routing.PageQuery
-}
-
 // ListMyAnswers lists what the person who asks answered and replied, on /api/v1.
 func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 	person, ok := h.person(w, r)
@@ -204,10 +199,7 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := asks.Page{Limit: limit, Offset: offset}
-	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, filters, page)
-	if err == nil {
-		err = h.Asks.Reads.ScopeTokens(r.Context(), person, said)
-	}
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, *model.ServerViewer, filters, page)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -229,24 +221,32 @@ func (item MyAnswerItemV2) MarshalJSON() ([]byte, error) {
 	return json.Marshal(item.arm)
 }
 
-// MyAnswerV2 carries the answer and the caller's mark on it, if any.
+// MyAnswerV2 carries the answer and the caller's mark on it, if any. An answer of an issue carries
+// its project and the root above it that the caller reads. AnswerEventID is the member that the list
+// named answer_event_id before it named event_id, and holds the same id.
 type MyAnswerV2 struct {
 	displaymodel.MyAnswerAsk
 	Answer  displaymodel.AskAnswerWithTree `json:"answer"`
 	Current bool                           `json:"current"`
 	model.NamedDocument
+	Project         string               `json:"project,omitempty"`
+	Root            string               `json:"root,omitempty"`
 	EventID         int64                `json:"event_id"`
+	AnswerEventID   *int64               `json:"answer_event_id,omitempty"`
 	ThroughToken    *model.MyAnswerToken `json:"through_token"`
 	Agreement       *MyAgreementV2       `json:"agreement"`
 	WaitingOnPerson *string              `json:"waiting_on_person"`
 }
 
-// MyReplyV2 carries a reply in the caller's answer history.
+// MyReplyV2 carries a reply in the caller's answer history. A reply of an issue carries its project
+// and the root above it that the caller reads.
 type MyReplyV2 struct {
 	displaymodel.MyAnswerAsk
 	Current bool                       `json:"current"`
 	Reply   displaymodel.MyAnswerReply `json:"reply"`
 	model.NamedDocument
+	Project         string  `json:"project,omitempty"`
+	Root            string  `json:"root,omitempty"`
 	WaitingOnPerson *string `json:"waiting_on_person"`
 }
 
@@ -264,8 +264,9 @@ func MyAnswerArms() map[string]reflect.Type {
 	return maps.Clone(myAnswerArms)
 }
 
-// ListMyAnswersV2 reads a page of visible answers, replies and agreement marks.
-func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query MyAnswersV2Query) {
+// ListMyAnswersV2 reads a page of visible answers, replies and agreement marks, as the history
+// filters narrow it.
+func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query ownhistory.V2Query) {
 	person, ok := h.person(w, r)
 	if !ok {
 		return
@@ -274,13 +275,18 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 	if !ok {
 		return
 	}
+	filters, err := query.Filters()
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	credential, err := access.CredentialArgument(caller.Actor)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
 	ctx := r.Context()
-	said, marks, total, err := h.Asks.Reads.SaidAndMarked(ctx, person, credential, asks.Page(query.PageQuery))
+	said, marks, total, err := h.Asks.Reads.SaidAndMarked(ctx, person, credential, filters, asks.Page(query.PageQuery))
 	if err != nil {
 		h.Kit.Refuse(w, r, fmt.Errorf("read my answers: %w", err))
 		return
@@ -305,11 +311,13 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 			}
 			items[index].arm = MyAnswerV2{
 				MyAnswerAsk: row.MyAnswerAsk, Answer: *row.Answer, Current: row.Current, NamedDocument: row.NamedDocument,
-				EventID: *row.EventID, ThroughToken: row.ThroughToken, Agreement: agreement, WaitingOnPerson: waiting,
+				Project: row.Project, Root: row.Root, EventID: *row.EventID, AnswerEventID: row.EventID, ThroughToken: row.ThroughToken,
+				Agreement: agreement, WaitingOnPerson: waiting,
 			}
 		case reflect.TypeFor[MyReplyV2]():
 			items[index].arm = MyReplyV2{
-				MyAnswerAsk: row.MyAnswerAsk, Current: row.Current, Reply: *row.Reply, NamedDocument: row.NamedDocument, WaitingOnPerson: waiting,
+				MyAnswerAsk: row.MyAnswerAsk, Current: row.Current, Reply: *row.Reply, NamedDocument: row.NamedDocument,
+				Project: row.Project, Root: row.Root, WaitingOnPerson: waiting,
 			}
 		default:
 			h.Kit.Refuse(w, r, fmt.Errorf("the answers read gave a row of kind %q, which names no answer history item", row.Kind))

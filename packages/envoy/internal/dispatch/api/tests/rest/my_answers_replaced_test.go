@@ -191,13 +191,11 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 			if err := json.Unmarshal(encoded, &item); err != nil {
 				t.Fatal(err)
 			}
-			delete(item, "project")
-			delete(item, "root")
 			if row.WaitingOnPerson == "" {
 				item["waiting_on_person"] = json.RawMessage("null")
 			}
 			if row.Kind == "answer" {
-				item["agreement"] = json.RawMessage("null")
+				item["agreement"], item["answer_event_id"] = json.RawMessage("null"), item["event_id"]
 				if row.ThroughToken == nil {
 					item["through_token"] = json.RawMessage("null")
 				}

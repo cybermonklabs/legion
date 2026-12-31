@@ -40,7 +40,8 @@ type Said struct {
 	Scope    model.TextScope
 	Issue    *SaidIssue
 	Document *model.OpenAskDocument
-	// Root is the topmost issue above the ask's, or "".
+	// Root is the topmost issue over the ask's that the viewer reaches through issues that they read,
+	// which is the ask's own where they reach none. It is "" for an ask of no issue.
 	Root string
 }
 
@@ -64,33 +65,27 @@ func saidItem(root string) string {
 			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 }
 
+// answerViewer is the visibility argument of a read for a viewer, which its ask_visibility holds.
 const answerViewer = `(select arg from ask_visibility)`
 
-func visibleAnswerRoot(issue string) string {
-	return `(with recursive ancestors as (
-		select seen.key, seen.parent_key from issues seen
-		where seen.key = ` + issue + ` and ` + access.ProjectClause("seen.project_key", answerViewer) + `
-		union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
-		where ` + access.ProjectClause("parent.project_key", answerViewer) + `
-	) select key from ancestors where parent_key is null or parent_key not in (select key from ancestors))`
+// SaidBy reads a page of what who said to asks that viewer reads, newest first, and how many there
+// are, also where the page is past the last. A token has the scopes that its act recorded, else those
+// that it holds now. One that is gone, or that is another person's, then has none.
+func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+	if access.SeesEveryRow(viewer) {
+		return r.saidBy(ctx, who, filters, page, "", nil)
+	}
+	return r.saidBy(ctx, who, filters, page, "$5::jsonb", access.VisibilityArgument(viewer))
 }
 
-// SaidByUnchecked reads a page of what who said to asks, newest first, and how many there are, also
-// where the page is past the last. It checks nobody against the asks: a person reads their own words.
-// A token has the scopes that its act recorded, and ScopeTokens reads the others.
-func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page) ([]Said, int, error) {
-	return r.saidBy(ctx, who, filters, page, nil)
-}
-
-// SaidAndMarked reads a visible page, its total and its marks in one snapshot.
-func (r *Reads) SaidAndMarked(ctx context.Context, who model.Actor, credential []byte, page Page) (said []Said, marks map[int64]model.MyAgreementRow, total int, err error) {
+// SaidAndMarked reads a page of what who said to asks that their credential reads, its total and
+// their marks on its answers in one snapshot. The credential (access.CredentialArgument) is resolved
+// to what it reads in that snapshot too.
+func (r *Reads) SaidAndMarked(ctx context.Context, who model.Actor, credential []byte, filters ownhistory.Filters, page Page) (said []Said, marks map[int64]model.MyAgreementRow, total int, err error) {
 	err = r.Snapshot(ctx, func(tx store.Tx) error {
 		reads := r.InRead(tx)
-		said, total, err = reads.saidBy(ctx, who, ownhistory.Filters{}, page, credential)
+		said, total, err = reads.saidBy(ctx, who, filters, page, access.ResolveArgumentSQL("$5"), credential)
 		if err != nil {
-			return err
-		}
-		if err := reads.ScopeTokens(ctx, who, said); err != nil {
 			return err
 		}
 		var events []int64
@@ -105,24 +100,30 @@ func (r *Reads) SaidAndMarked(ctx context.Context, who model.Actor, credential [
 	return said, marks, total, err
 }
 
-func (r *Reads) saidBy(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page, credential []byte) ([]Said, int, error) {
+// saidBy reads the page for the viewer that viewerSQL makes of the argument viewerArgument, bound as
+// $5, or for every row where viewerArgument is nil. Such a viewer reads an item only while it passes
+// both rules: the project of the item's row (access.ProjectClause) and the ask's owner
+// (access.ItemClause). The walks to an item's root and under root= stop at an issue that it does not read.
+func (r *Reads) saidBy(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page, viewerSQL string, viewerArgument []byte) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
-	const rootIssue = "coalesce(a.issue_key, a.document_issue)"
-	root := refs.TopIssueOf(rootIssue)
-	visibility, visible := "", ""
-	if credential != nil {
-		args = append(args, credential)
-		visibility = `ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$5") + ` as arg),`
-		visible = ` and exists (select from asks owner_ask where owner_ask.id = mine.ask_id
+	visibility, seen, under, topIssue := "", "", refs.IssuesUnder, refs.TopIssueOf
+	if viewerArgument != nil {
+		args = append(args, viewerArgument)
+		visibility = `ask_visibility as materialized (select ` + viewerSQL + ` as arg),`
+		// A viewer that sees every row (access.SeesEveryRow) passes the row's project rule also for an
+		// item of no project. The ask's rule reads the ask of each row that is counted.
+		seen = " and (" + access.ViewerFlag(answerViewer, "open") + " and not " + access.ViewerFlag(answerViewer, "private") +
+			" or " + access.ProjectClause("mine.project_key", answerViewer) + ")" +
+			` and exists (select from asks owner_ask where owner_ask.id = mine.ask_id
 			and ` + access.ItemClause("owner_ask", answerViewer) + `)`
-		root = visibleAnswerRoot(rootIssue)
+		under, topIssue = refs.IssuesUnderSeen(answerViewer), refs.TopIssueSeen(answerViewer)
 	}
 	mine := `
 			from person_answers mine
-			where mine.login = $1` + visible + filters.Where(&args, ownhistory.Columns{
+			where mine.login = $1` + seen + filters.Where(&args, ownhistory.Columns{
 		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
-	}, refs.IssuesUnder)
+	}, under)
 	matched := ""
 	if filters.NamesRoot() {
 		matched = `matched as materialized (
@@ -147,7 +148,7 @@ func (r *Reads) saidBy(ctx context.Context, who model.Actor, filters ownhistory.
 			       c.deleted_at, c.deleted_by,
 			       case when m.event_id is null then c.author->'act'
 			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
-			       `+saidItem(root)+`
+			       `+saidItem(topIssue("coalesce(a.issue_key, a.document_issue)"))+`
 			from page m
 			left join events e on e.id = m.event_id
 			left join comments c on c.id = m.reply_id
@@ -221,6 +222,9 @@ func (r *Reads) saidBy(ctx context.Context, who model.Actor, filters ownhistory.
 	if err := found.Err(); err != nil {
 		return nil, 0, fmt.Errorf("list what a person answered: %w", err)
 	}
+	if err := r.scopeTokens(ctx, who, listed); err != nil {
+		return nil, 0, err
+	}
 	return listed, total, nil
 }
 
@@ -238,9 +242,7 @@ func answeredThrough(act []byte) (*model.MyAnswerToken, string, error) {
 	return &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}, recorded.TokenID, nil
 }
 
-// ScopeTokens gives each token whose act recorded no scopes the scopes that it holds now. A token of who
-// that is gone, or one of another person, gets none.
-func (r *Reads) ScopeTokens(ctx context.Context, who model.Actor, listed []Said) error {
+func (r *Reads) scopeTokens(ctx context.Context, who model.Actor, listed []Said) error {
 	var ids []string
 	for index := range listed {
 		said := &listed[index]
