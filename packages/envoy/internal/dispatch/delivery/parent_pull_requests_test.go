@@ -253,9 +253,10 @@ func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing
 // commit list where the read-through stored the head's commit keys, which credit the issue, and
 // pages it with the parent's token where the read-through stored none, as main's refresh of the
 // row it kept under the fork paged it. The close step's and the merge window's reads of the row's
-// own pull request (ownPullRequest) page no commit list and keep the row's issue, as main's read of
-// that number under the fork was refused and left the row as it was (Gemini's finding 2 on
-// 9344f880).
+// own pull request (ownPullRequest) page no commit list and leave the row as it stood, stamped:
+// its issue, its completeness and its rule. Main's read of that number under the fork was refused
+// and left the row so (Gemini's finding 2 on 9344f880; blockers B2 and B3 of its review of
+// 77ff78bc).
 func TestAnInstalledParentsPullRequestIsReadWithTheParentsToken(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -331,6 +332,10 @@ func TestAnInstalledParentsPullRequestIsReadWithTheParentsToken(t *testing.T) {
 	refresh("the refresh at the read-through's commit keys", "", "[2]", "[2]")
 	refresh("the refresh after a read-through that stored no commit keys",
 		", commit_keys_head = null, commit_keys_base = null, commit_keys = null, commit_trailer_keys = null", "[2 2]", "[2 2]")
+	var rule int
+	if err := pool.QueryRow(ctx, `select attribution_rule from pull_request_heads where repo = $1 and number = 22416`, parentRepo).Scan(&rule); err != nil {
+		t.Fatalf("read the attribution rule of (%s, 22416): %v", parentRepo, err)
+	}
 	for i, own := range []struct {
 		step string
 		read func() error
@@ -359,10 +364,108 @@ func TestAnInstalledParentsPullRequestIsReadWithTheParentsToken(t *testing.T) {
 			t.Fatalf("%s: the parent's #22416 was read %d times and its commits with %s, want %d and [2 2]: no commit list where main's read was refused",
 				own.step, pulls, commits, 3+i)
 		}
-		if row, _ := readParentRow(t, ctx, pool, parentRepo, 22416); creditedTo(row.issueKey) != issue || row.checkedAt == nil {
-			t.Fatalf("%s: (%s, 22416) = %q, read %v; want %s kept and the row stamped, as main's refused read left it",
-				own.step, parentRepo, creditedTo(row.issueKey), row.checkedAt != nil, issue)
+		row, _ := readParentRow(t, ctx, pool, parentRepo, 22416)
+		var after int
+		if err := pool.QueryRow(ctx, `select attribution_rule from pull_request_heads where repo = $1 and number = 22416`, parentRepo).Scan(&after); err != nil {
+			t.Fatalf("%s: read the attribution rule of (%s, 22416): %v", own.step, parentRepo, err)
 		}
+		if creditedTo(row.issueKey) != issue || row.checkedAt == nil || !row.complete || after != rule {
+			t.Fatalf("%s: (%s, 22416) = %q, read %v, complete %v, rule %d; want %s kept, the row stamped, complete and at rule %d, as main's refused read left it",
+				own.step, parentRepo, creditedTo(row.issueKey), row.checkedAt != nil, row.complete, after, issue, rule)
+		}
+	}
+}
+
+// TestAForkKeptRowPagesItsCommitListOnlyWhereMainsRowPagedIt: a refresh of the pull request main
+// kept under its fork (forkKeptRow) pages the commit list only where main's refresh of that row
+// paged it. Main attributed the row as a pull request of its own head, so a title that names the
+// issue credits it and no commit list is paged (titled). A row a parent webhook also made (only_fork
+// false) is the parent's own row, which main did not keep under the fork, so its refresh pages no
+// fork list either. The control, an untitled row only the fork's read made, pages the list once and
+// credits the trailer, as main did.
+//
+// Mutants: drop forkKeptFacts (titled pages the list, Gemini's r18 measure: 2 requests to main's 1);
+// drop the only_fork condition from forkKeptRow (not only the fork's pages the list, blocker B1).
+func TestAForkKeptRowPagesItsCommitListOnlyWhereMainsRowPagedIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		number      int
+		titled      bool
+		parentMade  bool
+		wantCommits int
+		wantSource  attributionSource
+	}{
+		{name: "control: untitled, only the fork's read", number: 22430, wantCommits: 1, wantSource: sourceCommitMessage},
+		{name: "titled", number: 22431, titled: true, wantSource: sourceTitleBody},
+		{name: "not only the fork's read", number: 22432, parentMade: true, wantSource: sourceNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 10)
+			sha := fmt.Sprintf("%040d", tc.number)
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/upstream/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, map[string]any{"id": 2, "app_slug": "delivery-test", "permissions": fake.permissions})
+			})
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			title := "Fix the popup"
+			if tc.titled {
+				title += " " + issue
+			}
+			pull := parentPullJSON(tc.number, title, "popup-fix", sha, "open")
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{pull})
+			})
+			var commitReads, forkCommitReads atomic.Int32
+			fake.handle(fmt.Sprintf("GET /repos/upstream/widgets/pulls/%d/commits", tc.number), func(w http.ResponseWriter, _ *http.Request) {
+				commitReads.Add(1)
+				mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "Draw the popup\n\nDispatch: " + issue}}})
+			})
+			fake.handle(fmt.Sprintf("GET /repos/upstream/widgets/pulls/%d", tc.number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, pull)
+			})
+			fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d/commits", tc.number), func(w http.ResponseWriter, _ *http.Request) {
+				forkCommitReads.Add(1)
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+			})
+			client := fake.newTestClient()
+			if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, sha, time.Now()); err != nil {
+				t.Fatalf("read through the fork's commit: %v", err)
+			}
+			var onlyFork bool
+			if err := pool.QueryRow(ctx, `select coalesce(ci_fork_repair->>'only_fork' = 'true', false) from pull_request_heads
+				where repo = $1 and number = $2`, parentRepo, tc.number).Scan(&onlyFork); err != nil || !onlyFork {
+				t.Fatalf("the read-through stored (%s, %d) with a CI repair naming the fork alone %v, %v; want true", parentRepo, tc.number, onlyFork, err)
+			}
+			clear := `checked_at = null, commit_keys_head = null, commit_keys_base = null, commit_keys = null, commit_trailer_keys = null`
+			if tc.parentMade {
+				clear += `, ci_fork_repair = ci_fork_repair || '{"only_fork":false}'`
+			}
+			if _, err := pool.Exec(ctx, `update pull_request_heads set `+clear+` where repo = $1 and number = $2`, parentRepo, tc.number); err != nil {
+				t.Fatalf("leave (%s, %d) unread with no commit keys: %v", parentRepo, tc.number, err)
+			}
+			commitReads.Store(0)
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, parentRepo, tc.number, time.Now()); err != nil {
+				t.Fatalf("refresh (%s, %d): %v", parentRepo, tc.number, err)
+			}
+			if got := int(commitReads.Load()); got != tc.wantCommits {
+				t.Errorf("the refresh paged the commits of #%d %d times, want %d", tc.number, got, tc.wantCommits)
+			}
+			if got := forkCommitReads.Load(); got != 0 {
+				t.Errorf("the fork's commits route of #%d was read %d times, want never", tc.number, got)
+			}
+			row, _ := readParentRow(t, ctx, pool, parentRepo, tc.number)
+			wantIssue := issue
+			if tc.wantSource == sourceNone {
+				wantIssue = ""
+			}
+			if creditedTo(row.issueKey) != wantIssue || row.source != string(tc.wantSource) {
+				t.Errorf("(%s, %d) = %q by %q, want %q by %q", parentRepo, tc.number, creditedTo(row.issueKey), row.source, wantIssue, tc.wantSource)
+			}
+		})
 	}
 }
 
