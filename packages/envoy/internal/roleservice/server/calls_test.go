@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
@@ -43,7 +44,7 @@ func inMemory(url string, side roleservice.Side) *Shifts {
 	world := storetest.NewWorldOn(time.Now)
 	world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side}, Rest: roleservice.Group{Side: side}})
 	return &Shifts{
-		Calls: dial, Stores: dial, Left: leaves(time.Hour),
+		Calls: dial, Stores: dial, Hub: under(natsversion.HubRule{}), Left: leaves(time.Hour),
 		Open: func(context.Context, *nats.Conn, *rolestore.Seen, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
 			return world.Stores(), func() {}, nil
 		},
@@ -84,7 +85,7 @@ func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.
 	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
 	ended := make(chan error, 1)
 	shifts := &Shifts{
-		Trusted: trusted, Left: left, Open: rolestore.Open,
+		Trusted: trusted, Hub: under(natsversion.HubRule{}), Left: left, Open: rolestore.Open,
 		Calls: func() (*nats.Conn, error) { return nats.Connect(s.url, nats.NoReconnect()) },
 		Stores: func() (*nats.Conn, error) {
 			conn, err := nats.Connect(cluster.URL(), nats.NoReconnect())
