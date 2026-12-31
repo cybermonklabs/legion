@@ -171,7 +171,7 @@ func TestAProjectThatTurnsPrivateBeforeAWorkflowRoutesOwnCheckAnswersItsDeclared
 			if strings.HasPrefix(answer.Session, core.LegionDaemonSessionPrefixForTest) {
 				answer.Session = core.LegionDaemonSessionPrefixForTest + elsewhere
 			}
-			request.As = testserver.TourCaller{Token: request.As.Token + "-elsewhere", Broker: request.As.Broker}
+			request.As = testserver.TourCaller{Token: request.As.Token + "-elsewhere-" + request.Path["key"], Broker: request.As.Broker}
 			tour.BrokerSays(request.As.Token, answer)
 			switch route {
 			case "POST /api/v2/issues/{key}/tasks/{task}/take":
