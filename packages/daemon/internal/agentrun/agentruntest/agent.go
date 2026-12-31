@@ -71,10 +71,13 @@ func (r Request) Text() string {
 	return textOf(prompt.Prompt)
 }
 
-// Copy is a copy of the conversation that session/fork made, or a subagent's session of one.
+// Copy is a copy of the conversation that session/fork made, or a subagent's session of one. Settings are
+// the values that the answer to session/fork has: those of the conversation, and those that the request
+// sets. Agent.Copies can change them.
 type Copy struct {
-	ID     string
-	Prompt string
+	ID       string
+	Prompt   string
+	Settings map[string]string
 
 	live *live
 }
@@ -257,16 +260,24 @@ func (l *live) options() []any {
 }
 
 func (l *live) settings() []any {
+	return optionsOf(l.values())
+}
+
+func (l *live) values() map[string]string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.set == nil {
 		l.set = maps.Clone(l.agent.Settings)
 	}
-	options := make([]any, 0, len(l.set))
-	for _, id := range slices.Sorted(maps.Keys(l.set)) {
+	return maps.Clone(l.set)
+}
+
+func optionsOf(values map[string]string) []any {
+	options := make([]any, 0, len(values))
+	for _, id := range slices.Sorted(maps.Keys(values)) {
 		options = append(options, map[string]any{
-			"id": id, "name": id, "category": id, "type": "select", "currentValue": l.set[id],
-			"options": []any{map[string]any{"name": "Now", "value": l.set[id]}, map[string]any{"name": "Plan", "value": "plan"}},
+			"id": id, "name": id, "category": id, "type": "select", "currentValue": values[id],
+			"options": []any{map[string]any{"name": "Now", "value": values[id]}, map[string]any{"name": "Plan", "value": "plan"}},
 		})
 	}
 	return options
@@ -285,7 +296,7 @@ func (l *live) change(id json.RawMessage, method string, params json.RawMessage)
 	if method == acp.AgentMethodSessionSetMode {
 		asked.Option, asked.Value = "mode", asked.Mode
 	}
-	l.settings()
+	l.values()
 	l.mu.Lock()
 	_, known := l.set[asked.Option]
 	if known {
@@ -323,9 +334,13 @@ func (l *live) offer() {
 
 func (l *live) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var asked struct {
-		Session string             `json:"sessionId"`
-		Prompt  []acp.ContentBlock `json:"prompt"`
-		Client  struct {
+		Session  string             `json:"sessionId"`
+		Prompt   []acp.ContentBlock `json:"prompt"`
+		Settings []struct {
+			Option string `json:"configId"`
+			Value  string `json:"value"`
+		} `json:"configOptions"`
+		Client struct {
 			Session struct {
 				Compaction *struct{} `json:"compaction"`
 			} `json:"session"`
@@ -406,9 +421,12 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodSessionSetMode:
 		l.change(id, method, params)
 	case acp.AgentMethodSessionFork:
-		copied := &Copy{ID: uuid.NewString(), live: l}
+		copied := &Copy{ID: uuid.NewString(), Settings: l.values(), live: l}
+		for _, first := range asked.Settings {
+			copied.Settings[first.Option] = first.Value
+		}
 		l.agent.Copies(copied)
-		l.reply(id, map[string]any{"sessionId": copied.ID, "configOptions": l.options()})
+		l.reply(id, map[string]any{"sessionId": copied.ID, "configOptions": optionsOf(copied.Settings)})
 	case acp.AgentMethodSessionDelete:
 		l.reply(id, map[string]any{})
 	case acp.AgentMethodSessionPrompt:
