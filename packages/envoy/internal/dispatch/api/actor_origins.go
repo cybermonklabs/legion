@@ -68,13 +68,11 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 	return agents.HideOrigins(hides), nil
 }
 
-// originWriter holds an answer that can name an agent the caller does not see. It passes the bytes
-// of a file, which every route that serves one sends as an attachment, and the answer of a route
-// that declares nothing but stored bytes.
 type originWriter struct {
 	http.ResponseWriter
 	ctx    context.Context
 	stored bool
+	passes bool
 	status int
 	held   *bytes.Buffer
 }
@@ -88,7 +86,7 @@ func (w *originWriter) decide(status int) {
 	switch {
 	case read && access.SeesEveryRow(viewer), !compressibleAnswer(w.Header()):
 		return
-	case w.stored && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
+	case (w.stored || w.passes) && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
 		return
 	}
 	w.held = holdAnswer()
@@ -133,5 +131,7 @@ func (w *originWriter) FlushError() error {
 func (w *originWriter) Flush() {
 	_ = w.FlushError()
 }
+
+func (w *originWriter) PassBlocks() { w.passes = true }
 
 func (w *originWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
