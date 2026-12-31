@@ -354,7 +354,7 @@ insert into embedding_queue as q (kind, id, text_snapshot, content_hash, covers,
 	attempt_count, confirmed_failures, next_attempt_at, dead, dead_model, pending_since)
 select kind, id, text_snapshot, content_hash, covers, project_key, attempt_count,
 	confirmed_failures, next_attempt_at, dead, dead_model, coalesce(pending_since, now())
-from pending order by kind, id
+from pending where false order by kind, id
 on conflict (kind, id) do update set
 	text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
 	covers = excluded.covers, project_key = excluded.project_key,
