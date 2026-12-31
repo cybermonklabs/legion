@@ -554,7 +554,7 @@ func (r *gcRig) openBelow() []string {
 // Dispatch names the permission used, and answers its notification.
 func (r *gcRig) localMove(status string, actor dispatch.Actor, statusRole string) intake.IssueHint {
 	r.board.setStatus(gcStopped, status)
-	payload := map[string]any{"key": gcStopped, "title": gcStopped, "status": status, "rank": "V", "labels": []string{},
+	payload := map[string]any{"key": gcStopped, "title": gcStopped, "status": status, "rank": "V", "labels": r.board.labelsOf(gcStopped),
 		"resolved_repo": gcRepo, "changed": []string{"status"}, "parent": gcParent}
 	if statusRole != "" {
 		payload["status_role"] = statusRole
