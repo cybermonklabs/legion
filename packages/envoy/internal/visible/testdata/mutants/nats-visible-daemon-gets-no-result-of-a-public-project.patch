@@ -1,0 +1,14 @@
+# nats-visible-daemon-gets-no-result-of-a-public-project: a Legion daemon does not get a result of a public project.
+# package: ./internal/visible/
+# must fail: TestALegionDaemonGetsAMessageWholeOrNotAtAll/result-of-a-public-project
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -244,7 +244,7 @@
+ // alone, nor a result of a check that does not say which project recorded it. A message of Slack waits as
+ // for a session. An error means what Verdict.Err says.
+ func JudgeHandOff(session string, private PrivateList, copied Copy) (Answer, error) {
+-	daemon := Reader{Session: session, RightsKnown: true, Member: FullMember, ScopeOpensMail: true, NoToken: true, daemon: true}
++	daemon := Reader{Session: session, RightsKnown: true, Member: FullMember, ScopeOpensMail: true, daemon: true}
+ 	verdict := judgeStored(daemon, private, copied, private.sightOf(copied.OriginFamily()))
+ 	if verdict.Answer == Cut {
+ 		return Withheld, nil

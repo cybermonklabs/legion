@@ -364,17 +364,21 @@ func (c *Codex) knows(agent, thread string, since time.Time, ends int) bool {
 		return false
 	}
 	files, err := c.files(agent)
-	waiting, seen, before := make(map[string]bool), make(map[string]bool), make(map[string]bool)
+	waiting, seen, before, turns := make(map[string]bool), make(map[string]bool), make(map[string]bool), false
 	for _, file := range files {
 		if err != nil {
 			return false
 		}
 		_, err = rows.Read(file, 0, results, func(line row) bool {
 			switch {
+			case line.starts():
+				before, turns = maps.Clone(seen), true
 			case line.Type == "compacted":
-				seen = before
+				seen = maps.Clone(before)
 			case line.seen():
-				before = maps.Clone(seen)
+				if !turns {
+					before = maps.Clone(seen)
+				}
 				maps.Copy(seen, waiting)
 			case line.Payload.Type == "agent_message" && line.Payload.Author == path && line.Timestamp.After(since) &&
 				len(line.Payload.Content) > 0 && strings.HasPrefix(line.Payload.Content[0].Text, "Message Type: FINAL_ANSWER"):
@@ -423,7 +427,7 @@ func link(name, uri string) string {
 var (
 	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"UserMessage"`, `"type":"token_usage_record"`, `"type":"task_started"`}
 	after    = []string{`_output"`, `"type":"task_complete"`, `"type":"turn_aborted"`}
-	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"task_started"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
 	// Only at the start of an answer: a command can print these words too.

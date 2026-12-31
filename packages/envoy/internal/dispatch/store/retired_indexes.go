@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -149,14 +148,8 @@ func IndexRetired(qualifiedName string) bool {
 	})
 }
 
-func (s *Store) retiredIndexes() []retiredIndex {
-	return slices.Concat(retiredIndexes, s.retired)
-}
-
 func (s *Store) retires(index IndexName) bool {
-	return IndexRetired(index.String()) || slices.ContainsFunc(s.retired, func(retired retiredIndex) bool {
-		return retired.schema == index.Schema && retired.name == index.Index
-	})
+	return IndexRetired(index.String()) || s.alsoRetires(index)
 }
 
 const IndexRetirementLockKey int64 = 0x5245544952454958
@@ -172,17 +165,14 @@ var ErrIndexRetirementDeferred = errors.New("the retirement of an index is defer
 // it needs no one's attention; the other deferrals can.
 var ErrIndexRetirementBehindBuild = fmt.Errorf("%w, after another index build", ErrIndexRetirementDeferred)
 
-// RetireIndexesOn retires indexes on a copy with the supplied clock and timeout bounds.
-func (s *Store) RetireIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
-	return s.onBounds(c, lockTimeout, statementTimeout).RetireIndexes(ctx)
-}
-
 const deleteRetiredDeclarationsSQL = `delete from public.index_build_declarations d
 	using unnest($1::text[], $2::text[]) r (schema, index_name)
 	where d.schema = r.schema and d.index_name = r.index_name`
 
+func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(retiredIndexes) }
+
 // RetireIndexes deletes the rows of index_build_declarations of the indexes the store retires
-// (RetiredIndexes, WithRetiredIndexes), keyed by each one's schema and name, and then drops each of
+// (RetiredIndexes), keyed by each one's schema and name, and then drops each of
 // those indexes that stands, with the leftovers of its concurrent rebuilds, under
 // IndexRetirementLockKey (store/README.md, "Retired indexes"). It answers each index it dropped, as
 // schema.name.
@@ -218,7 +208,7 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 		retiring = append(retiring, owed...)
 	}
 	for _, index := range retiring {
-		gone, err := retireIndex(ctx, conn, locking, index, s.retirementHooks)
+		gone, err := s.retireIndex(ctx, conn, locking, index)
 		dropped = append(dropped, gone...)
 		if err != nil {
 			return dropped, err
@@ -252,7 +242,7 @@ func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, hooks retirementHooks) (dropped []string, err error) {
+func (s *Store) retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex) (dropped []string, err error) {
 	done := map[string]bool{}
 	for {
 		state, err := readRetirementState(ctx, conn, index)
@@ -287,7 +277,7 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 			return dropped, fmt.Errorf("%w: %s stands again after its drop, so a session is making it again", ErrIndexRetirementDeferred, index.qualified(next.name))
 		}
 		done[next.name] = true
-		skipped, err := dropRetiredIndex(ctx, conn, locking, index, next, hooks.beforeCheck)
+		skipped, err := s.dropRetiredIndex(ctx, conn, locking, index, next)
 		if err != nil {
 			return dropped, err
 		}
@@ -295,15 +285,8 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 			continue
 		}
 		dropped = append(dropped, index.qualified(next.name))
-		if hooks.afterDrop != nil {
-			hooks.afterDrop(ctx, index.qualified(next.name))
-		}
+		s.afterRetirementDrop(ctx, index.qualified(next.name))
 	}
-}
-
-type retirementHooks struct {
-	afterDrop   func(ctx context.Context, index string)
-	beforeCheck func(ctx context.Context, index string)
 }
 
 type retirementDrop struct{ name, what string }
@@ -375,15 +358,13 @@ func readRetirementState(ctx context.Context, conn *pgx.Conn, index retiredIndex
 	return state, nil
 }
 
-func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, next retirementDrop, beforeCheck func(context.Context, string)) (skipped bool, err error) {
+func (s *Store) dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, next retirementDrop) (skipped bool, err error) {
 	qualified := index.qualified(next.name)
 	var started time.Time
 	var notOwed error
 	drop := pgmigrate.IndexDrop{Name: "index retirement " + qualified, Schema: index.schema, Index: next.name,
 		Before: func(ctx context.Context, session *pgx.Conn) error {
-			if beforeCheck != nil {
-				beforeCheck(ctx, qualified)
-			}
+			s.beforeRetirementCheck(ctx, qualified)
 			state, err := readRetirementState(ctx, session, index)
 			if err != nil {
 				return fmt.Errorf("its last check before the drop, which sent no drop: %w", err)

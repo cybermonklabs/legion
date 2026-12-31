@@ -523,6 +523,8 @@ func TestTheEndOfASubagentIsSaidUntilTheModelHasItsResult(t *testing.T) {
 		"a result in a turn that a person stopped":      {1, []string{result, aborted}, false},
 		"a result, and then only a compaction":          {1, []string{answered, result, answered, compacted}, true},
 		"a result that the model has, and a compaction": {1, []string{result, answered, answered, compacted}, false},
+		"a result, and a compaction that asks twice":    {1, []string{answered, result, begun, answered, answered, compacted}, true},
+		"the model has it, and a compaction asks twice": {1, []string{result, answered, begun, answered, answered, compacted}, false},
 		"the result of another subagent":                {1, []string{strings.ReplaceAll(result, "/root/look", "/root/look_again"), answered}, true},
 		"a message of the subagent that is no result":   {1, []string{strings.Replace(result, "FINAL_ANSWER", "MESSAGE", 1), answered}, true},
 		"a result from before this run":                 {1, []string{earlier, answered}, true},
