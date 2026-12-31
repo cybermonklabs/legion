@@ -86,7 +86,6 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 	if _, holds := m.pauseHolds(); !holds {
 		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
 			"pause", pause, "kind", waiting.kind)
-		m.owesNoPauseLaunch()
 		return m.letOutHeldLaunch(ctx)
 	}
 	if errors.Is(owed, ErrPauseEnded) {
@@ -119,25 +118,21 @@ func (m *Machine) owePauseLaunch(ctx context.Context, pause int64) error {
 			return fmt.Errorf("record that pause %d owes %s its launch: %w", pause, m.claim.Token, err)
 		}
 	}
-	live := m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() && !m.processGone
-	m.pauseOwedProcess = live || m.pauseOwedProcess && m.pauseOwed == pause
 	m.pauseOwed = pause
 	return nil
 }
-
-func (m *Machine) owesNoPauseLaunch() { m.pauseOwed, m.pauseOwedProcess = 0, false }
 
 func (m *Machine) withPauseOwed(write func(context.Context) error) func(context.Context) error {
 	pause := m.pauseOwed
 	if pause == 0 || m.claim.State != StateQueued || m.deps.PauseLaunchOwed == nil {
 		return write
 	}
-	c, process := StoredClaim(m.claim), m.pauseOwedProcess
+	c := StoredClaim(m.claim)
 	return func(ctx context.Context) error {
-		if err := m.deps.PauseLaunchOwed(ctx, c, pause, process, write); err != nil {
+		if err := m.deps.PauseLaunchOwed(ctx, c, pause, write); err != nil {
 			return err
 		}
-		m.owesNoPauseLaunch()
+		m.pauseOwed = 0
 		m.log.Info("supervise: the launch owed by the pause was recorded with the claim's end", "pause", pause)
 		return nil
 	}

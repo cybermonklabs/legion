@@ -242,7 +242,7 @@ func TestTheResumeLaunchesAWorkerItsPauseOwesWhoseIssueHadNoRecordInTheResumesTr
 		t.Fatalf("create the worker's machine: %v", err)
 	}
 	held := r.pauseLegion()
-	if err := r.pauses.launchOwed(r.ctx, worker, held.ID, false, func(context.Context) error { return nil }); err != nil {
+	if err := r.pauses.launchOwed(r.ctx, worker, held.ID, func(context.Context) error { return nil }); err != nil {
 		t.Fatalf("record that pause %d owes the worker its launch: %v", held.ID, err)
 	}
 
@@ -262,7 +262,7 @@ func TestATaskThatHoldsADecisionIsWrittenWithTheLaunchAPauseOwes(t *testing.T) {
 	r := newPauseRig(t)
 	architect, confirm, owed := taskThatHoldsADecision(t, r.st, "LEGION-301")
 	held := r.pauseLegion()
-	if err := r.pauses.launchOwed(r.ctx, architect, held.ID, false, confirm); err != nil {
+	if err := r.pauses.launchOwed(r.ctx, architect, held.ID, confirm); err != nil {
 		t.Fatalf("write the confirmation with the launch that pause %d owes: %v", held.ID, err)
 	}
 	var launches int
