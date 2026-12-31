@@ -2010,6 +2010,12 @@ func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot
 }
 
 func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string) (reason, roleType string, err error) {
+	// A session runs as the role its claim had when it started, with that role's prompt and GitHub app. role is the
+	// role runSelectedTask resolved for the task: a joiner runs as an implementer, and the architect's owner task as
+	// the architect.
+	if ran := cmp.Or(worker.SessionRun.Role, worker.Role); ran != "" && ran != role {
+		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, ran), "", nil
+	}
 	requestedModel := launch.Definition.Model
 	var requestedBackend runtime.Backend
 	if resolver, ok := builder.(interface {
