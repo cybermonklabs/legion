@@ -97,8 +97,7 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 		r.on(third)
 		r.walkReview(doneByChecksSprocketPull, doneByChecksSprocketHead)
 		thirdToItsMerge(r, third)
-		fifth := fifthSetBack(r, third)
-		thirdWaitsForTheFifth(r, third, fifth)
+		fifthClosedByItsOwner(r, third)
 		firstThroughItsNextChange(r, first, look)
 		if got := r.d.state().Issues[second]; got.Phase != phase.Done {
 			t.Errorf("%s stands in %s at the run's end, want done since its production check's pass", second, got.Phase)
@@ -128,6 +127,52 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 		t.Logf("%s closed on its checks at %s, at the first read after its merge", fourth, row.ClosedOnChecksAt.UTC().Format(time.RFC3339Nano))
 		sixthHeldByItsOpenChange(r, sixth)
 	})
+}
+
+func TestTheOwningArchitectsDoneClosesAChildWhoseCloseWaits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change bool
+	}{
+		{name: "waiting_in_verifying"},
+		{name: "on_its_next_change", change: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
+				{title: doneByChecksTitle, verification: nextChangeWriteVerification, number: doneByChecksPull, head: stepRecordsHead},
+			}})
+			root := r.key
+			r.walkToMerging(doneByChecksPull, stepRecordsHead)
+			merged := r.mergeOf(root, doneByChecksPull, doneByChecksMergeCommit)
+			r.awaitCloseRead(root, "the root's merge", merged, namesMerge(nextChangeWriteCheck, doneByChecksMergeCommit))
+			r.awaitIssue(root, "the root's merge", inVerifying)
+			child := gearsToItsMerge(r, tc.change)
+			if tc.change {
+				r.on(child)
+				failed := r.awaitResultFact(r.record("fail", r.standIn.commitOnMain(doneByChecksLaterCommit)))
+				r.awaitCloseRead(child, "the fail", failed, func(read doneByChecksRead) error {
+					if block, held := read.check(doneByChecksCheck); !held || block.PassStands.Reason != dispatch.PassStandsReasonFail {
+						return fmt.Errorf("%s answers %+v, want no for reason fail", doneByChecksCheck, block.PassStands)
+					}
+					return nil
+				})
+				r.awaitIssue(child, "the fail: the next change's start", func(issue api.Issue) error {
+					if issue.Generation != 2 || issue.Phase == phase.Verifying || issue.Phase == phase.Done {
+						return fmt.Errorf("it stands at generation %d in %s, want generation 2 at work on its next change", issue.Generation, issue.Phase)
+					}
+					return nil
+				})
+			}
+			waited := r.issueRow(child)
+			if waits := waited.Phase == phase.Verifying || record.OnNextChange(waited); !waits || record.OnNextChange(waited) != tc.change {
+				t.Fatalf("premise: %s stands in %s at generation %d with change %d, want it waiting (on its next change: %t)",
+					child, waited.Phase, waited.Generation, waited.NextChange, tc.change)
+			}
+			ownersDoneCloses(r, root, child)
+		})
+	}
 }
 
 type laterBasisCase struct {
@@ -480,49 +525,89 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
-func fifthSetBack(r *doneByChecksRig, third string) string {
+func gearsToItsMerge(r *doneByChecksRig, completed bool) string {
 	t := r.t
 	t.Helper()
-	r.on(third)
-	fifth := r.childFiled(doneByChecksIssueSpec{title: "Gears mesh with the new axle", verification: doneByChecksVerification,
+	root := r.key
+	gears := r.childFiled(doneByChecksIssueSpec{title: "Gears mesh with the new axle", verification: doneByChecksVerification,
 		number: doneByChecksGearsPull, head: doneByChecksGearsHead})
-	r.stepOf(fifth, claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	r.stepOf(fifth, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksGearsHead}, phase.Testing)
-	r.stepOf(fifth, claim.RoleTester, "test", testCompletion(doneByChecksGearsHead), r.testedInto(fifth))
-	r.reviewOf(fifth, doneByChecksGearsPull, doneByChecksGearsHead, phase.Accepting)
-	r.signOff(fifth)
-	r.stepOf(fifth, claim.RoleImplementer, "", r.retroAt(doneByChecksGearsHead), phase.Merging)
-	merged := r.mergeOf(fifth, doneByChecksGearsPull, doneByChecksGearsMerge)
-	r.awaitCloseRead(fifth, "the fifth issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksGearsMerge))
-	r.awaitIssue(fifth, "its merge", inVerifying)
+	r.stepOf(gears, claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
+	r.stepOf(gears, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksGearsHead}, phase.Testing)
+	r.stepOf(gears, claim.RoleTester, "test", testCompletion(doneByChecksGearsHead), r.testedInto(gears))
+	r.reviewOf(gears, doneByChecksGearsPull, doneByChecksGearsHead, phase.Accepting)
+	r.signOff(gears)
+	r.stepOf(gears, claim.RoleImplementer, "", r.retroAt(doneByChecksGearsHead), phase.Merging)
+	var merged time.Time
+	if completed {
+		r.workerOf(gears, claim.RoleMerger)
+		r.on(gears)
+		var status int
+		var body string
+		if merged, status, body = r.mergeAndComplete(doneByChecksGearsPull, doneByChecksGearsMerge); status != http.StatusOK {
+			t.Fatalf("the merger's completion of %s = %d %s, want 200", gears, status, body)
+		}
+		r.on(root)
+	} else {
+		merged = r.mergeOf(gears, doneByChecksGearsPull, doneByChecksGearsMerge)
+	}
+	r.awaitCloseRead(gears, "the merge of "+gears, merged, namesMerge(doneByChecksCheck, doneByChecksGearsMerge))
+	r.awaitIssue(gears, "its merge", inVerifying)
+	return gears
+}
+
+func fifthClosedByItsOwner(r *doneByChecksRig, third string) {
+	r.t.Helper()
+	r.on(third)
+	fifth := gearsToItsMerge(r, false)
+	thirdNamesTheFifthBeneath(r, third, fifth, true)
+	ownersDoneCloses(r, third, fifth)
+	thirdNamesTheFifthBeneath(r, third, fifth, false)
+}
+
+func ownersDoneCloses(r *doneByChecksRig, root, child string) {
+	t := r.t
+	t.Helper()
 	toldOn := func(key string) int {
 		count := 0
 		for _, notice := range r.architectNotices(key, "close-waits") {
-			if strings.Contains(notice.Payload, fifth) {
+			if strings.Contains(notice.Payload, child) {
 				count++
 			}
 		}
 		return count
 	}
-	before := toldOn(third)
+	before, waited := toldOn(root), r.issueRow(child)
+	r.on(root)
 	architect := r.worker(claim.RoleArchitect)
-	seq := r.sessionStatus(fifth, architect, record.DoneStatus)
-	r.awaitApplied("the owning architect's done on "+fifth, fifth, func(event doneByChecksEvent) bool { return event.Seq == seq })
-	r.awaitIssue(fifth, "the architect's done", inVerifying)
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect of "+third+", which wrote the done, told why "+fifth+" stays open",
-		func() bool { return toldOn(third) > before })
-	var status string
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+fifth+" set back to testing", func() bool {
-		var err error
-		status, err = r.dispatchStatus(fifth)
-		return err == nil && status == "testing"
+	seq := r.sessionStatus(child, architect, record.DoneStatus)
+	r.awaitApplied("the owning architect's done on "+child, child, func(event doneByChecksEvent) bool { return event.Seq == seq })
+	r.awaitIssue(child, "the owning architect's done", func(issue api.Issue) error {
+		if issue.Phase != phase.Done || issue.Status != record.DoneStatus || issue.Generation != waited.Generation {
+			return fmt.Errorf("it stands in %s at status %s and generation %d, want done at status done and generation %d",
+				issue.Phase, issue.Status, issue.Generation, waited.Generation)
+		}
+		return nil
 	})
-	if got := toldOn(fifth); got != 0 {
-		t.Errorf("%s's own architect got %d close-waits notices, want none", fifth, got)
+	if row := r.issueRow(child); row.NextChange != 0 {
+		t.Fatalf("%s after its owning architect's done holds change %d open, want none", child, row.NextChange)
 	}
-	t.Logf("%s's done on %s set back: Dispatch shows it %s, %s holds %d close-waits notices naming it, and %s's own architect %d",
-		architect.token, fifth, status, architect.token, toldOn(third), fifth, toldOn(fifth))
-	return fifth
+	r.awaitCloseMessage(child, "Session "+architect.session)
+	var status string
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+child+" done once the outbox holds no status write of it", func() bool {
+		var queued int
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2`,
+			child, string(record.OutboxKindDispatchStatus)).Scan(&queued); err != nil || queued != 0 {
+			return false
+		}
+		var err error
+		status, err = r.dispatchStatus(child)
+		return err == nil && status == record.DoneStatus
+	})
+	if got := toldOn(root); got != before {
+		t.Errorf("the architect of %s holds %d close-waits notices naming %s after its done, want %d as before it: nothing was set back", root, got, child, before)
+	}
+	t.Logf("%s's done on %s (generation %d, change %d before it) closed it: Dispatch shows it %s, and the daemon set nothing back",
+		architect.token, child, waited.Generation, waited.NextChange, status)
 }
 
 func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook) {
@@ -672,14 +757,18 @@ func thirdToItsMerge(r *doneByChecksRig, third string) {
 	r.awaitIssue(third, "its merge", inVerifying)
 }
 
-func thirdWaitsForTheFifth(r *doneByChecksRig, third, fifth string) {
+func thirdNamesTheFifthBeneath(r *doneByChecksRig, third, fifth string, named bool) {
 	r.t.Helper()
-	r.awaitIssue(third, "the fifth issue beneath it", func(issue api.Issue) error {
+	what := "the fifth issue beneath it"
+	if !named {
+		what = "the close of the fifth issue beneath it"
+	}
+	r.awaitIssue(third, what, func(issue api.Issue) error {
 		if err := inVerifying(issue); err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(issue.CloseWait.Beneath, func(beneath api.CloseWaitIssueView) bool { return beneath.Key == fifth }) {
-			return fmt.Errorf("its closeWait %+v names no %s beneath it", issue.CloseWait, fifth)
+		if slices.ContainsFunc(issue.CloseWait.Beneath, func(beneath api.CloseWaitIssueView) bool { return beneath.Key == fifth }) != named {
+			return fmt.Errorf("its closeWait %+v names %s beneath it: %t, want %t", issue.CloseWait, fifth, !named, named)
 		}
 		return nil
 	})
@@ -1155,15 +1244,15 @@ func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.Produ
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, nil)
 	r.awaitIssue(issue, "a person's done", inPhase(phase.Done))
-	r.awaitCloseMessage(issue)
+	r.awaitCloseMessage(issue, "A person")
 	r.awaitNoRoleHolders(issue)
 	return check
 }
 
-func (r *doneByChecksRig) awaitCloseMessage(issue string) {
+func (r *doneByChecksRig) awaitCloseMessage(issue, closer string) {
 	t := r.t
 	t.Helper()
-	opening := fmt.Sprintf("A person closed %s before the checks of its goal closed it.", issue)
+	opening := fmt.Sprintf("%s closed %s before the checks of its goal closed it.", closer, issue)
 	var why error
 	if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
 		var queued int
@@ -1193,9 +1282,9 @@ func (r *doneByChecksRig) awaitCloseMessage(issue string) {
 		why = fmt.Errorf("Dispatch holds %d messages of %s, none of them the close's", len(threads), issue)
 		return false
 	}) {
-		t.Fatalf("the message of the person's close of %s: %v", issue, why)
+		t.Fatalf("the message of the close of %s by %s: %v", issue, closer, why)
 	}
-	t.Logf("Dispatch holds the message of the person's close of %s, and the outbox holds no message row of it", issue)
+	t.Logf("Dispatch holds the message of the close of %s by %s, and the outbox holds no message row of it", issue, closer)
 }
 
 func (r *doneByChecksRig) awaitNoRoleHolders(issue string) {

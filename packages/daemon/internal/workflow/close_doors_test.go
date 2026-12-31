@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,8 +121,8 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 	})
 }
 
-func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
-	t.Parallel()
+func mergedChildWithTwoArchitects(t *testing.T) *waitRig {
+	t.Helper()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
@@ -137,16 +138,45 @@ func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
 		t.Fatalf("seed the architect claim of %s: %v", waitChild, err)
 	}
 	rig.mergeChild()
+	return rig
+}
+
+func TestTheChildsOwnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
+	t.Parallel()
+	rig := mergedChildWithTwoArchitects(t)
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-architect"})
+		ActorSession: "session-child-architect"})
 	rig.stands(waitChild, phase.Verifying, "testing")
 	if got := rig.statusWrites(waitChild, "testing"); got != 2 {
 		t.Fatalf("the child's testing writes = %d, want the entry's and the set-back's", got)
 	}
 	onChild, onRoot := noticesOfKind(t, rig.pool, waitChild, "close-waits"), noticesOfKind(t, rig.pool, waitRoot, "close-waits")
-	if len(onChild) != 0 || len(onRoot) != 1 {
+	if len(onChild) != 1 || len(onRoot) != 0 {
 		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want only the set-back on the writer's issue",
 			waitChild, onChild, waitRoot, onRoot)
+	}
+}
+
+func TestTheOwningArchitectsDoneOnAMergedChildClosesIt(t *testing.T) {
+	t.Parallel()
+	rig := mergedChildWithTwoArchitects(t)
+	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
+		ActorSession: "session-architect"})
+	if got := rig.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
+		t.Fatalf("%s after its owning architect's done stands in %s with change %d, want done", waitChild, got.Phase, got.NextChange)
+	}
+	if got := rig.statusWrites(waitChild, "testing"); got != 0 {
+		t.Fatalf("the child's testing writes = %d, want none: the done drops the entry's write and nothing sets it back", got)
+	}
+	onChild, onRoot := noticesOfKind(t, rig.pool, waitChild, "close-waits"), noticesOfKind(t, rig.pool, waitRoot, "close-waits")
+	if len(onChild) != 0 || len(onRoot) != 0 {
+		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want none: nothing was set back", waitChild, onChild, waitRoot, onRoot)
+	}
+	closed := "Session session-architect closed " + waitChild + " before the checks of its goal closed it."
+	messages := messageBodies(t, rig.pool)
+	if !slices.ContainsFunc(messages, func(body string) bool { return strings.HasPrefix(body, closed) }) ||
+		slices.ContainsFunc(messages, func(body string) bool { return strings.Contains(body, "A person closed") }) {
+		t.Fatalf("messages = %q, want one that starts %q and none that credits a person", messages, closed)
 	}
 }
 

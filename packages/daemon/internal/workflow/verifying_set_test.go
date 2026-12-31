@@ -557,28 +557,31 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 	}
 }
 
-func TestAnArchitectsDoneOnAChildsNextChangeAfterARelinkedEarlierRunMergeIsSetBack(t *testing.T) {
+func TestAnArchitectsDoneOnAChildsNextChangeAfterARelinkedEarlierRunMergeClosesIt(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
 	r := newRetroRig(t)
 	r.seedOwner(t)
 	relinkedEarlierRunMerge(t, r)
+	if issue := issueRecord(t, r.pool, child); !record.OnNextChange(*issue) {
+		t.Fatalf("premise: %s stands in %s with change %d at generation %d, want it on its next change", child, issue.Phase, issue.NextChange, issue.Generation)
+	}
 
 	r.at(5 * time.Hour)
 	r.owner(t, child, record.DoneStatus)
-	if issue := issueRecord(t, r.pool, child); issue.Phase == phase.Done || issue.Status == record.DoneStatus {
-		t.Fatalf("after the owning architect's done on %s it stands in %s at %s, want it out of done: the owning architect's done on a next change "+
-			"a person's request started is set back, since its checks or a person close it", child, issue.Phase, issue.Status)
+	if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Done || issue.NextChange != 0 {
+		t.Fatalf("after the owning architect's done on %s it stands in %s with change %d open, want done with no change open: the owning architect's done "+
+			"on a child on its next change closes it", child, issue.Phase, issue.NextChange)
 	}
 	told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
-	setBack := 0
-	for _, notice := range told {
-		if strings.Contains(notice.Reason, "The daemon set your done on "+child+" back.") {
-			setBack++
-		}
+	if slices.ContainsFunc(told, func(notice record.Notice) bool {
+		return strings.Contains(notice.Reason, "The daemon set your done on "+child+" back.")
+	}) {
+		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want none that tells its architect its done on %s was set back", told, child)
 	}
-	if setBack != 1 {
-		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
+	closed := "Session " + ownerSession + " closed " + child + " before the checks of its goal closed it."
+	if messages := messageBodies(t, r.pool); !slices.ContainsFunc(messages, func(body string) bool { return strings.HasPrefix(body, closed) }) {
+		t.Fatalf("messages = %q, want one that starts %q", messages, closed)
 	}
 	if check := productionCheck(t, r.pool, child); check != nil {
 		t.Fatalf("after the owning architect's done on %s its check = %+v, want none: GitHub merged #43 before the run began", child, check)
