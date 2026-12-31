@@ -148,6 +148,7 @@ func protectedDeliveryCounts(t *testing.T, database *store.Store, issue string) 
 
 func requireDeliveryCounts(t *testing.T, database *store.Store, what, issue string, integrations, qualified, owed int64) {
 	t.Helper()
+	apitest.CompareDeliveries(t, database)
 	gotIntegrations, gotQualified, gotOwed := protectedDeliveryCounts(t, database, issue)
 	t.Logf("%s: %s reads integrations=%d qualified=%d owed=%d", what, issue, gotIntegrations, gotQualified, gotOwed)
 	if gotIntegrations != integrations || gotQualified != qualified || gotOwed != owed {
