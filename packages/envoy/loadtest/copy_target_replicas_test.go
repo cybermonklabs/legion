@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestTheTargetServerTakesEachReplicasRows writes at multiple 3 the rows whose constraints a plain
@@ -116,8 +117,7 @@ values ('WORK-1', '40000000-0000-4000-8000-000000000009', 1, '{"kind":"user","id
 // TestEachReplicaHoldsItsOwnTaskWork writes at multiple 3 a task's attempt with its launch, failure
 // round, wait, take request and release, and its issue's people wait and close request. The keys of
 // these tables hold the issue beside the id, so nothing in the schema refuses an id that two
-// replicas share. Each replica names its own of each, wherever a row names one, and so does the key
-// that the server's triggers keep of each attempt.
+// replicas share. Each replica names its own of each, wherever a row names one.
 func TestEachReplicaHoldsItsOwnTaskWork(t *testing.T) {
 	t.Parallel()
 	tables := []string{"issues", "workflow_task_slots", "workflow_task_attempts", "workflow_run_launches", "workflow_task_failure_rounds",
@@ -126,7 +126,6 @@ func TestEachReplicaHoldsItsOwnTaskWork(t *testing.T) {
 	writeReplicas(t, mp, tables...)
 	wantReplicas(t, mp, `with held (name, key, id) as (
 			select 'attempt', issue_key, id::text from workflow_task_attempts
-			union all select 'attempt key', issue_key, id::text from workflow_task_attempt_keys
 			union all select 'close request', issue_key, request_id::text from issue_close_requests
 			union all select 'launch run', issue_key, run_id::text from workflow_run_launches
 			union all select 'launch task', issue_key, task from workflow_run_launches
@@ -143,8 +142,31 @@ func TestEachReplicaHoldsItsOwnTaskWork(t *testing.T) {
 		from held h join (values (0, 'WORK-1'), (1, 'WORK-10'), (2, 'WORK-19')) r (n, key) on r.key = h.key
 		join held s on s.name = h.name and s.key = 'WORK-1'
 		group by h.name order by h.name collate "C"`,
-		"attempt 3", "attempt key 3", "close request 3", "launch run 3", "launch task 3", "people wait 3", "round 3", "round member 3",
+		"attempt 3", "close request 3", "launch run 3", "launch task 3", "people wait 3", "round 3", "round member 3",
 		"slot attempt 3", "slot release 3", "take request 3", "taken attempt 3", "task wait 3", "waiting attempt 3")
+}
+
+// TestEachReplicasAttemptHasItsKey writes at multiple 3 a task's attempt on the server's newest schema,
+// which keeps beside each attempt the columns by which an issue list picks one. The copy leaves that
+// table to the server's triggers, and they write there what each replica's own attempt holds.
+func TestEachReplicasAttemptHasItsKey(t *testing.T) {
+	t.Parallel()
+	target := storetest.Open(t)
+	if _, err := target.Pool.Exec(t.Context(), copyReplicaIssueRows+`
+insert into workflow_task_slots (issue_key, task_key, task_id, attempt)
+values ('WORK-1', 'default/build', 'build', '40000000-0000-4000-8000-000000000001');
+insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+values ('WORK-1', '40000000-0000-4000-8000-000000000001', 'default/build', 'build', '40000000-0000-4000-8000-000000000003', 'WORK', 'plan', 1, '{"id":"build"}');`,
+		pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("write the source rows: %v", err)
+	}
+	tables := []string{"issues", "workflow_task_slots", "workflow_task_attempts"}
+	mp := prepareReplicas(t, target, 3, tables...)
+	writeReplicas(t, mp, tables...)
+	wantReplicas(t, mp, `select issue_key || ' ' || ((k.task_id, k.task_key, k.started_at, k.plan_id, k.team_project)
+			is not distinct from (a.task_id, a.task_key, a.started_at, a.plan_id, a.team_project))
+		from workflow_task_attempts a full join workflow_task_attempt_keys k using (issue_key, id) order by length(issue_key), issue_key`,
+		"WORK-1 true", "WORK-10 true", "WORK-19 true")
 }
 
 // TestEachReplicaNamesItsOwnCancellationEvents writes at multiple 3 a plan's cancellation answer,
