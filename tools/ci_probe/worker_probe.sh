@@ -3,6 +3,10 @@ set -uo pipefail
 say() { printf 'probe: %s\n' "$*"; }
 say "nproc $(nproc)"
 say "cpus allowed $(awk '/^Cpus_allowed_list/ {print $2}' /proc/self/status)"
+say "getconf _NPROCESSORS_ONLN $(getconf _NPROCESSORS_ONLN 2> /dev/null || echo none), _NPROCESSORS_CONF $(getconf _NPROCESSORS_CONF 2> /dev/null || echo none)"
+say "/sys/devices/system/cpu/online $(cat /sys/devices/system/cpu/online 2> /dev/null || echo none)"
+say "python os.cpu_count $(python3 -I -c 'import os; print(os.cpu_count(), len(os.sched_getaffinity(0)))' 2> /dev/null || echo none)"
+say "git version $(git version 2> /dev/null || echo none)"
 for file in /sys/fs/cgroup/cpu.max /sys/fs/cgroup/cpu.weight /sys/fs/cgroup/memory.max; do
   say "$file $(cat "$file" 2> /dev/null || echo none)"
 done
