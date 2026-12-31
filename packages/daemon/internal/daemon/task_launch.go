@@ -624,6 +624,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if c.State == supervise.StateWorking {
 		return nil
 	}
+	if waitsForTheSamePod(sup.deps.Runtime, m, c) {
+		// The issue's pod refused this start for want of its slot, and only the pod's update round replaces
+		// that pod, so a start now meets the same refusal. The round's end asks for this task again.
+		return nil
+	}
 	var recoverNotice func(supervise.Claim) bool
 	var adopted string
 	if adoptQueued {
@@ -1012,7 +1017,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
-	if errors.Is(err, runtime.ErrTaskPodHeld) {
+	if errors.Is(err, runtime.ErrTaskPodHeld) || errors.Is(err, runtime.ErrAwaitingPodRound) {
 		if productionInPod && !outsideTask && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
@@ -1051,10 +1056,11 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 }
 
 // taskStartDue reads the claim's task issue again: the wake pacing held its task process start
-// (supervise.ErrTaskStartPaced), and its turn has come. The read is offered at once, since the reconcile
-// loop runs a deferred read only at its retry interval, which is longer than a turn of the pacing. It runs
-// on the claim's machine, so it offers the read on its own goroutine and does not wait for it. A read the
-// queue does not take now waits for that retry (deferRead), as the held pod start does.
+// (supervise.ErrTaskStartPaced) and its turn has come, or the update round its start waited for ended. The
+// read is offered at once, since the reconcile loop runs a deferred read only at its retry interval, which is
+// longer than a turn of the pacing. It runs on the claim's machine, so it offers the read on its own goroutine
+// and does not wait for it. A read the queue does not take now waits for that retry (deferRead), as the held
+// pod start does.
 func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
 	q := w.taskIssues
 	if q == nil || c.Issue == "" {
@@ -1067,6 +1073,21 @@ func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
 			q.deferRead(hint)
 		}
 	}()
+}
+
+// waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
+// is still the issue's live pod: a pod gets its slots when it is built, so a start now meets the same refusal.
+func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Claim) bool {
+	if c.State != supervise.StateQueued || c.Locator != nil && c.ProcessEndedAt().IsZero() {
+		return false
+	}
+	awaited, _ := m.AwaitsPod()
+	pods, ok := rt.(runtime.IssuePodReader)
+	if awaited == nil || !ok {
+		return false
+	}
+	live, read := pods.IssuePod(c.Issue)
+	return read && live != "" && live == podOf(awaited)
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
