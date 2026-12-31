@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -125,7 +126,13 @@ func receiptWithoutItsReport(body string) string {
 	var receipt report.Receipt
 	_ = json.Unmarshal([]byte(body), &receipt)
 	receipt.Facts = report.Facts{}
-	short, _ := json.Marshal(receipt)
+	short, _ := json.Marshal(struct {
+		report.Receipt
+		Summary *string `json:"summary,omitempty"`
+		Body    *string `json:"body,omitempty"`
+		LeftOut string  `json:"facts_left_out"`
+	}{Receipt: receipt, LeftOut: fmt.Sprintf("Dispatch has the facts of this report. The whole receipt was too long to pass on. "+
+		"The facts are in the saved report beside this answer, and at GET /api/v2/issues/%s/runs/%s/reports/%s.", receipt.Issue, receipt.Run, receipt.ID)})
 	return string(short)
 }
 

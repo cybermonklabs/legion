@@ -278,31 +278,6 @@ func (feedsNothing) BeginRead(kvwatch.Read)            {}
 func (feedsNothing) Apply(kvwatch.Entry, kvwatch.Read) {}
 func (feedsNothing) CompleteRead(kvwatch.Read)         {}
 
-func requireRolesOrUnanswered(t *testing.T, what string, recorder *httptest.ResponseRecorder, want, kept []string, rolesOf func([]byte) []string) bool {
-	t.Helper()
-	switch recorder.Code {
-	case http.StatusOK:
-		got := rolesOf(recorder.Body.Bytes())
-		switch {
-		case slices.Equal(got, want):
-			return true
-		case slices.Equal(got, kept):
-			return false
-		default:
-			t.Fatalf("%s answered 200 with roles %v, want %v, the copy the view had (%v), or the bus-unavailable 503: a holder reported without its role", what, got, want, kept)
-			return false
-		}
-	case http.StatusServiceUnavailable:
-		if !roleViewUnanswered(recorder) {
-			t.Fatalf("%s answered 503 with Retry-After %q and body %s, want the bus-unavailable 503 naming the role claim view's refusal", what, recorder.Header().Get("Retry-After"), recorder.Body.String())
-		}
-		return false
-	default:
-		t.Fatalf("%s answered %d %s, want 200 with roles %v or the bus-unavailable 503", what, recorder.Code, recorder.Body.String(), want)
-		return false
-	}
-}
-
 func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t *testing.T) {
 	t.Parallel()
 	const (
