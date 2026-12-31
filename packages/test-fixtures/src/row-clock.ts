@@ -186,7 +186,7 @@ function timeoutOf(wait: Wait, running: Clock | undefined): Bound {
   if (end !== undefined) {
     const left = Math.floor(end.leftMs);
     if (left < timeout) {
-      timeout = left;
+      timeout = 1;
       of = undefined;
       budget = end.source;
     }
