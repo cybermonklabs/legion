@@ -164,10 +164,36 @@ func (b *codegraphBackend) chainObservationBuckets(ctx context.Context, chain co
 }
 
 func (b *codegraphBackend) readBucketStates(ctx context.Context, chain codegraphsched.Chain, buckets codegraphbases.BucketPair) ([2]codegraphsched.BucketState, error) {
+	indexes, err := b.readChainIndexes(ctx, chain, buckets)
+	if err != nil {
+		return [2]codegraphsched.BucketState{}, err
+	}
+	return b.bucketStates(ctx, chain, buckets, indexes, codegraphWithdrawals{indexes.Withdrawals})
+}
+
+// readChainIndexes reads the chain's index once in each bucket of the pair.
+func (b *codegraphBackend) readChainIndexes(ctx context.Context, chain codegraphsched.Chain, buckets codegraphbases.BucketPair) (codegraphbases.RepositoryIndexes, error) {
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	return b.store.ReadRepositoryIndexes(read, buckets, chain.Source.Repo, chain.Source.RepositoryID, chain.Engine.Hash)
+}
+
+// codegraphWithdrawals is the withdrawal set of one chain observation: every withdrawal that
+// parsed in every index the observation read, also in an index read only partly (rulings 196,
+// 196b and 196c). Selection, currency and lag all follow each bucket's newest generation
+// outside this set.
+type codegraphWithdrawals []codegraphbases.Withdrawals
+
+func (w codegraphWithdrawals) withdrawn(generation string) bool {
+	return slices.ContainsFunc(w, func(set codegraphbases.Withdrawals) bool { return set.Withdrawn(generation) })
+}
+
+func (b *codegraphBackend) bucketStates(ctx context.Context, chain codegraphsched.Chain, buckets codegraphbases.BucketPair, indexes codegraphbases.RepositoryIndexes, withdrawals codegraphWithdrawals) ([2]codegraphsched.BucketState, error) {
 	var states [2]codegraphsched.BucketState
 	var errs []error
 	for i, region := range codegraphRegions {
-		state, err := b.readBucketState(ctx, buckets[region], chain)
+		bucket := buckets[region]
+		state, err := b.readBucketState(ctx, bucket, chain, indexes.Buckets[bucket], unreadIndexReason(indexes.Withdrawals, bucket), withdrawals)
 		states[i] = state
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", region, err))
@@ -175,6 +201,35 @@ func (b *codegraphBackend) readBucketStates(ctx context.Context, chain codegraph
 	}
 	return states, errors.Join(errs...)
 }
+
+// unreadIndexReason returns the typed reason that names bucket's index object when that index
+// was read only partly or could not be read.
+func unreadIndexReason(withdrawals codegraphbases.Withdrawals, bucket string) string {
+	for _, reason := range withdrawals.Unread {
+		if strings.Contains(reason, ": gs://"+bucket+"/") {
+			return reason
+		}
+	}
+	return ""
+}
+
+// unreadIndexError is a region's error for an index read only partly or not at all. For a
+// partial read its text is the typed reason alone, because the read's own error can quote the
+// index (ruling 196b item 2). An unread index returned no bytes, so its storage error follows
+// the reason.
+type unreadIndexError struct {
+	reason string
+	err    error
+}
+
+func (e *unreadIndexError) Error() string {
+	if e.err == nil || errors.Is(e.err, codegraphbases.ErrIndexPartial) {
+		return e.reason
+	}
+	return e.reason + ": " + e.err.Error()
+}
+
+func (e *unreadIndexError) Unwrap() error { return e.err }
 
 func (b *codegraphBackend) ReadSeedReceipts(ctx context.Context, chain codegraphsched.Chain) (codegraphsched.SeedReceipts, error) {
 	buckets, err := b.chainObservationBuckets(ctx, chain)
@@ -209,12 +264,23 @@ func (b *codegraphBackend) indexObservation(bucket string, source codegraphsched
 	}
 }
 
-func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, chain codegraphsched.Chain) (codegraphsched.BucketState, error) {
+func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, chain codegraphsched.Chain, indexRead codegraphbases.BucketIndexRead, unread string, withdrawals codegraphWithdrawals) (codegraphsched.BucketState, error) {
 	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
-	index, readErr := b.store.ReadIndexForEngine(read, bucket, chain.Source.Repo, chain.Source.RepositoryID, storedCodegraphEngine(chain.Engine))
+	index, readErr := indexRead.Index, indexRead.Err
+	if unread != "" {
+		return codegraphsched.BucketState{}, &unreadIndexError{reason: unread, err: readErr}
+	}
+	if !indexRead.Complete && readErr == nil {
+		return codegraphsched.BucketState{}, fmt.Errorf("index in %s was read only partly", bucket)
+	}
 	if readErr != nil && !errors.Is(readErr, storage.ErrObjectNotExist) {
 		return codegraphsched.BucketState{}, readErr
+	}
+	if readErr == nil {
+		if err := codegraphbases.CheckIndexEngine(bucket, index, storedCodegraphEngine(chain.Engine)); err != nil {
+			return codegraphsched.BucketState{}, err
+		}
 	}
 	state, err := indexSequenceState(index)
 	if readErr == nil {
@@ -227,7 +293,7 @@ func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, c
 	state.IndexMissing = errors.Is(readErr, storage.ErrObjectNotExist)
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]
-		if codegraphbases.EntryWithdrawn(index, entry) {
+		if withdrawals.withdrawn(entry.Generation) {
 			continue
 		}
 		err = b.store.CheckEntry(read, bucket, chain.Source.Repo, chain.Source.RepositoryID, chain.Engine.Hash, entry)

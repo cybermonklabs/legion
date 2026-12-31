@@ -539,13 +539,13 @@ func TestCodegraphSequenceFloorIncludesRetiredEntriesAndRefusesMalformedIndex(t 
 	}}
 	request := receiptRequest()
 	chain := codegraphsched.Chain{Source: request.Source, Engine: request.Engine}
-	index, err := f.backend.readBucketState(t.Context(), receiptCenter, chain)
-	if err != nil || !index.Readable || index.HighestRunSequence != 42 || index.Newest == nil || index.Newest.RunSequence != 7 {
+	states, err := f.backend.readBucketStates(t.Context(), chain, f.backend.config.test)
+	if index := states[1]; err != nil || !index.Readable || index.HighestRunSequence != 42 || index.Newest == nil || index.Newest.RunSequence != 7 {
 		t.Errorf("state did not retain the retired sequence floor: %+v, %v; want floor 42 and usable sequence 7", index, err)
 	}
 	f.centralIndexEntriesField = "Entries"
-	index, err = f.backend.readBucketState(t.Context(), receiptCenter, chain)
-	if err == nil || index.Readable || index.HighestRunSequence != 0 || index.Newest != nil {
+	states, err = f.backend.readBucketStates(t.Context(), chain, f.backend.config.test)
+	if index := states[1]; err == nil || index.Readable || index.HighestRunSequence != 0 || index.Newest != nil {
 		t.Fatalf("malformed index yielded a sequence floor or predecessor: %+v, %v", index, err)
 	}
 }

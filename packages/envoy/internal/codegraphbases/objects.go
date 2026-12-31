@@ -1,6 +1,7 @@
 package codegraphbases
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"slices"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -55,7 +57,7 @@ const (
 // ReadIndex returns the complete chain index and its Cloud Storage generation.
 // Administrative callers use this reader before rewriting the index or deleting objects.
 func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, int64, error) {
-	index, generation, _, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexAdministrative)
+	index, generation, _, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexAdministrative, nil)
 	return index, generation, err
 }
 
@@ -65,17 +67,25 @@ func (s Store) ReadIndexForEngine(ctx context.Context, bucket, repo string, repo
 	if err != nil {
 		return Index{}, err
 	}
-	if index.Engine.Release != engine.Release || !maps.Equal(index.Engine.Settings, engine.Settings) {
-		return Index{}, fmt.Errorf("%w: index in %s disagrees with the registered engine row", ErrObjectIntegrity, bucket)
+	if err := CheckIndexEngine(bucket, index, engine); err != nil {
+		return Index{}, err
 	}
 	return index, nil
+}
+
+// CheckIndexEngine reports an index whose release or settings disagree with the registered engine.
+func CheckIndexEngine(bucket string, index Index, engine Engine) error {
+	if index.Engine.Release != engine.Release || !maps.Equal(index.Engine.Settings, engine.Settings) {
+		return fmt.Errorf("%w: index in %s disagrees with the registered engine row", ErrObjectIntegrity, bucket)
+	}
+	return nil
 }
 
 // ReadParentCandidates reads the index for builder parent selection.
 // If it skips invalid entries, it returns the remaining entries with ErrObjectIntegrity.
 // Call Download to verify a candidate's objects before installing it.
 func (s Store) ReadParentCandidates(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, error) {
-	index, _, complete, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexParent)
+	index, _, complete, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexParent, nil)
 	if err == nil && !complete {
 		err = fmt.Errorf("%w: parent index in %s contains invalid entries", ErrObjectIntegrity, bucket)
 	}
@@ -84,18 +94,23 @@ func (s Store) ReadParentCandidates(ctx context.Context, bucket, repo string, re
 
 // readCandidateIndex returns whether every listed entry had a valid generation.
 func (s Store) readCandidateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (index Index, complete bool, err error) {
-	index, _, complete, err = s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexConsumer)
+	index, _, complete, err = s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexConsumer, nil)
 	return index, complete, err
 }
 
-func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, mode indexReadMode) (Index, int64, bool, error) {
+// readIndex reads and checks the index. When body is not nil, it records whether the object
+// answered and the bytes it returned, so a caller can salvage withdrawals from a failed read.
+func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, mode indexReadMode, body *indexBody) (Index, int64, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
 	defer cancel()
 	name, err := IndexObjectName(repo, repositoryID, engineHash)
 	if err != nil {
 		return Index{}, 0, false, err
 	}
-	stored, generation, err := readStoreJSON[storedIndex](ctx, s, bucket, name)
+	stored, generation, data, answered, err := readStoreJSONBody[storedIndex](ctx, s, bucket, name, 0)
+	if body != nil {
+		*body = indexBody{data: data, answered: answered}
+	}
 	if err != nil {
 		return Index{}, 0, false, err
 	}
@@ -316,36 +331,42 @@ func readStoreJSON[T any](ctx context.Context, s Store, bucket, name string) (re
 	return readStoreJSONVersion[T](ctx, s, bucket, name, 0)
 }
 
-func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name string, objectGeneration int64) (result T, generation int64, err error) {
+func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name string, objectGeneration int64) (T, int64, error) {
+	result, generation, _, _, err := readStoreJSONBody[T](ctx, s, bucket, name, objectGeneration)
+	return result, generation, err
+}
+
+// readStoreJSONBody also returns the bytes it read and whether the object answered.
+func readStoreJSONBody[T any](ctx context.Context, s Store, bucket, name string, objectGeneration int64) (result T, generation int64, body []byte, answered bool, err error) {
 	o, err := s.bucketObject(bucket, name)
 	if err != nil {
-		return result, 0, err
+		return result, 0, nil, false, err
 	}
 	if objectGeneration > 0 {
 		o = o.Generation(objectGeneration)
 	}
 	r, err := o.NewReader(ctx)
 	if err != nil {
-		return result, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+		return result, 0, nil, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
 	defer func() { err = errors.Join(err, r.Close()) }()
 	if r.Attrs.Generation <= 0 {
-		return result, 0, fmt.Errorf("read gs://%s/%s: response omitted the object generation", bucket, name)
+		return result, 0, nil, true, fmt.Errorf("read gs://%s/%s: response omitted the object generation", bucket, name)
 	}
 	if objectGeneration > 0 && r.Attrs.Generation != objectGeneration {
-		return result, 0, fmt.Errorf("%w: gs://%s/%s returned generation %d, expected %d", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, objectGeneration)
+		return result, 0, nil, true, fmt.Errorf("%w: gs://%s/%s returned generation %d, expected %d", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, objectGeneration)
 	}
-	body, err := io.ReadAll(io.LimitReader(r, maxObjectJSON+1))
+	body, err = io.ReadAll(io.LimitReader(r, maxObjectJSON+1))
 	if err != nil {
-		return result, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+		return result, 0, body, true, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
 	if len(body) > maxObjectJSON {
-		return result, 0, fmt.Errorf("read gs://%s/%s: exceeds %d JSON bytes", bucket, name, maxObjectJSON)
+		return result, 0, body, true, fmt.Errorf("read gs://%s/%s: exceeds %d JSON bytes", bucket, name, maxObjectJSON)
 	}
 	if err := jsonv2.Unmarshal(body, &result); err != nil {
-		return result, 0, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
+		return result, 0, body, true, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
 	}
-	return result, r.Attrs.Generation, nil
+	return result, r.Attrs.Generation, body, true, nil
 }
 
 // CheckEntry checks both immutable objects' metadata at their exact named versions.
@@ -412,4 +433,162 @@ func validateObjectDigest(d Digest, name string) error {
 		return fmt.Errorf("%w: invalid SHA-256 or size for %s", ErrObjectIntegrity, name)
 	}
 	return nil
+}
+
+// The declarations from here to the end of the file stand in for s2's store API, which this
+// branch does not contain yet: ErrIndexPartial and the withdrawal salvage (s2 4657d0c4bed3),
+// Withdrawals (s2 db7f2d793058) and ReadRepositoryIndexes (announced by S2Lead-9). Drop them
+// when s2 lands, together with indexBody and the body parameter of readIndex.
+
+// ErrIndexPartial means a consumer read only part of an index: the read failed
+// after the object answered, or entries were skipped. Withdrawals that parsed on
+// their own still count.
+var ErrIndexPartial = errors.New("index-partial")
+
+type partialIndexRead struct{ err error }
+
+func (e *partialIndexRead) Error() string        { return e.err.Error() }
+func (e *partialIndexRead) Unwrap() error        { return e.err }
+func (e *partialIndexRead) Is(target error) bool { return target == ErrIndexPartial }
+
+// indexBody is what an index read received: whether the object answered and its bytes.
+type indexBody struct {
+	data     []byte
+	answered bool
+}
+
+// Withdrawals is the withdrawal set of one repository that a consumer reading every
+// bucket's index honours. Unread holds one typed reason for each index object that
+// was read only partly or could not be read.
+type Withdrawals struct {
+	listed map[string][]string
+	Unread []string
+}
+
+// Withdrawn reports whether an index that was read, also only partly, withdraws generation.
+func (w Withdrawals) Withdrawn(generation string) bool { return len(w.listed[generation]) != 0 }
+
+// ListedBy returns the sorted gs:// names of the index objects that withdraw generation.
+func (w Withdrawals) ListedBy(generation string) []string { return slices.Clone(w.listed[generation]) }
+
+// BucketIndexRead is one read of a bucket's index. Complete is false when the read failed.
+// After a partial read, Index holds only the withdrawals that parsed and Err wraps ErrIndexPartial.
+type BucketIndexRead struct {
+	Index    Index
+	Complete bool
+	Err      error
+}
+
+// RepositoryIndexes holds one read of the repository's index in each bucket, keyed by bucket
+// name, and every withdrawal that parsed in them.
+type RepositoryIndexes struct {
+	Buckets     map[string]BucketIndexRead
+	Withdrawals Withdrawals
+}
+
+// ReadRepositoryIndexes reads the repository's index once in each bucket. A withdrawal that
+// parsed counts, also from an index read only partly, and an entry that did not parse counts
+// for nothing. A missing index withdraws nothing and gives no reason.
+func (s Store) ReadRepositoryIndexes(ctx context.Context, buckets BucketPair, repo string, repositoryID int64, hash string) (RepositoryIndexes, error) {
+	name, err := IndexObjectName(repo, repositoryID, hash)
+	if err != nil {
+		return RepositoryIndexes{}, err
+	}
+	indexes := RepositoryIndexes{
+		Buckets:     make(map[string]BucketIndexRead, len(buckets)),
+		Withdrawals: Withdrawals{listed: make(map[string][]string)},
+	}
+	for _, region := range buckets.Regions() {
+		bucket := buckets[region]
+		object := "gs://" + bucket + "/" + name
+		var body indexBody
+		index, _, _, err := s.readIndex(ctx, bucket, repo, repositoryID, hash, indexAdministrative, &body)
+		read := BucketIndexRead{Index: index, Complete: err == nil, Err: err}
+		switch {
+		case err == nil, errors.Is(err, storage.ErrObjectNotExist):
+		case body.answered:
+			read.Index, read.Err = Index{Withdrawn: salvageWithdrawals(body.data, repositoryID)}, &partialIndexRead{err: err}
+			indexes.Withdrawals.Unread = append(indexes.Withdrawals.Unread, ErrIndexPartial.Error()+": "+object)
+		default:
+			indexes.Withdrawals.Unread = append(indexes.Withdrawals.Unread, "index-unreadable: "+object)
+		}
+		indexes.Buckets[bucket] = read
+		listed := make(map[string]bool)
+		for _, id := range read.Index.Withdrawn {
+			listed[id] = true
+		}
+		for _, entry := range read.Index.Entries {
+			if entry.Withdrawn {
+				listed[entry.Generation] = true
+			}
+		}
+		for id := range listed {
+			indexes.Withdrawals.listed[id] = append(indexes.Withdrawals.listed[id], object)
+		}
+	}
+	for _, by := range indexes.Withdrawals.listed {
+		slices.Sort(by)
+	}
+	return indexes, nil
+}
+
+func canonicalWithdrawal(raw jsontext.Value, repositoryID int64) string {
+	var mark struct {
+		RepositoryID int64  `json:"repositoryId"`
+		Generation   string `json:"generation"`
+		Withdrawn    bool   `json:"withdrawn"`
+	}
+	if err := jsonv2.Unmarshal(raw, &mark); err != nil || !mark.Withdrawn ||
+		mark.RepositoryID != repositoryID || !ValidGeneration(mark.Generation) {
+		return ""
+	}
+	return mark.Generation
+}
+
+func salvageWithdrawals(body []byte, repositoryID int64) []string {
+	var withdrawn []string
+	decoder := jsontext.NewDecoder(bytes.NewReader(body))
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != '{' {
+		return nil
+	}
+	for decoder.PeekKind() == '"' {
+		name, err := decoder.ReadToken()
+		if err != nil {
+			break
+		}
+		member := name.String()
+		if (member != "withdrawn" && member != "entries") || decoder.PeekKind() != '[' {
+			if decoder.SkipValue() != nil {
+				break
+			}
+			continue
+		}
+		if _, err := decoder.ReadToken(); err != nil {
+			break
+		}
+		for decoder.PeekKind() != ']' {
+			value, err := decoder.ReadValue()
+			if err != nil {
+				return withdrawn
+			}
+			if id := salvagedWithdrawal(member, value, repositoryID); id != "" {
+				withdrawn = append(withdrawn, id)
+			}
+		}
+		if _, err := decoder.ReadToken(); err != nil {
+			break
+		}
+	}
+	return withdrawn
+}
+
+func salvagedWithdrawal(member string, value jsontext.Value, repositoryID int64) string {
+	if member == "entries" {
+		return canonicalWithdrawal(value, repositoryID)
+	}
+	var id string
+	if value.Kind() != '"' || jsonv2.Unmarshal(value, &id) != nil || !ValidGeneration(id) {
+		return ""
+	}
+	return id
 }

@@ -38,9 +38,21 @@ func (b *codegraphBackend) readGroupedInitializerState(ctx context.Context, chai
 			return states, err
 		}
 	}
+	// One withdrawal set covers every index this observation reads, in every sealed pair.
+	reads := make([]codegraphbases.RepositoryIndexes, len(pairs))
+	readErrs := make([]error, len(pairs))
+	var withdrawals codegraphWithdrawals
+	for n, buckets := range pairs {
+		reads[n], readErrs[n] = b.readChainIndexes(ctx, chain, buckets)
+		withdrawals = append(withdrawals, reads[n].Withdrawals)
+	}
 	var histories [2][]*codegraphsched.IndexObservation
 	for n, buckets := range pairs {
-		observed, err := b.readBucketStates(ctx, chain, buckets)
+		var observed [2]codegraphsched.BucketState
+		err := readErrs[n]
+		if err == nil {
+			observed, err = b.bucketStates(ctx, chain, buckets, reads[n], withdrawals)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("sealed pair %s=%s, %s=%s: %w",
 				codegraphRegions[0], buckets[codegraphRegions[0]], codegraphRegions[1], buckets[codegraphRegions[1]], err))
