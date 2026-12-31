@@ -131,9 +131,9 @@ func (c backgroundCopy) bindCIRepairDurable(t *testing.T) {
 
 func (c backgroundCopy) bindIntakeDurables(t *testing.T) {
 	t.Helper()
-	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
-		if _, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy, DeliverPolicy: natsgo.DeliverNewPolicy,
-			FilterSubject: contracts.GithubTopicPrefix + durable + ".>"}); err != nil {
+	for _, consumer := range slices.Concat(loopDef(t, "delivery intakes").consumers, loopDef(t, "Legion state intake").consumers) {
+		if _, err := c.js.AddConsumer(consumer.stream, &natsgo.ConsumerConfig{Durable: consumer.durable, AckPolicy: natsgo.AckExplicitPolicy, DeliverPolicy: natsgo.DeliverNewPolicy,
+			FilterSubject: contracts.GithubTopicPrefix + consumer.durable + ".>"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -745,7 +745,6 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 		messages         int
 	}{
 		{bus.DispatchDeliveryDurable, base + ".loadtest.github", 3},
-		{bus.DispatchJobDurable, base + ".loadtest.jobs", 2},
 		{bus.DispatchLegionStateDurable, base + ".loadtest.legion", 4},
 	}
 	for _, consumer := range consumers {
@@ -815,7 +814,7 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 	}
 
 	_, loops := c.run(t, backgroundPhaseEnd, "1")
-	for loop, want := range map[string]int64{"delivery intakes": 5, "Legion state intake": 4, "CI verify": int64(listed)} {
+	for loop, want := range map[string]int64{"delivery intakes": 3, "Legion state intake": 4, "CI verify": int64(listed)} {
 		if got := loops[loop].Owed; got != want {
 			t.Errorf("%s owes %d, want %d (%s)", loop, got, want, loops[loop].How)
 		}

@@ -651,7 +651,7 @@ cp -- "$run_dir/state.json" "$tmp/prewindow-all-state.json" || fail "could not k
 jq '.layout = "split"' "$tmp/prewindow-all-state.json" >"$run_dir/state.json" || fail "could not mark the run's layout split in state.json"
 run_cluster replay-mix --namespace "$ns" nofake --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" \
   --background-multiple 2 --phase-duration 1m --embed-pending 1500
-{ ((RC != 0)) && grep -qF -- "and run $run names no --github-fake: with no GitHub App Dispatch binds neither (delivery.StartIntakes)" "$tmp/out"; } ||
+{ ((RC != 0)) && grep -qF -- "and run $run names no --github-fake: with no GitHub App Dispatch binds none of them (delivery.StartIntakes)" "$tmp/out"; } ||
   fail "a pre-window phase on a split copy with no GitHub fake was not refused naming why its delivery intakes could not be counted: exit $RC: $(tail -n 3 "$tmp/out")"
 { [ ! -d "$run_dir/steps/nofake" ] && ! grep -qE '^background-before-nofake ' "$fake/runner-starts"; } || fail "replay-mix started something of a pre-window phase with no GitHub fake"
 mv -- "$tmp/prewindow-all-state.json" "$run_dir/state.json" || fail "could not put the run's state.json back"
