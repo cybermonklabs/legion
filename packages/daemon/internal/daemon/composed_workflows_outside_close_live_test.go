@@ -127,7 +127,7 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	}
 	recordCheck := func(label, commit, observed string) {
 		t.Helper()
-		status, answer := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+source.Key+"/results", map[string]any{
+		status, answer := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v2/issues/"+source.Key+"/results", map[string]any{
 			"check": check, "verdict": "pass", "commit": commit, "observed": observed,
 			"negative_control": "Record the pass on the pull head instead of the protected merge. The issue must stay open.",
 		}, asPerson)

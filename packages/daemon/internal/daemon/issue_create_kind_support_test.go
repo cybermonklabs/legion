@@ -134,9 +134,9 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	}
 
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps", map[string]any{"steps": []string{"spec"}}, nil)
-	var projects json.RawMessage
-	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v1/projects", nil, &projects)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"gated_steps": []string{"spec"}}, nil)
+	var projects wholeList[json.RawMessage]
+	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v2/projects?limit=200", nil, &projects)
 	row := issueCreateProject(t, projects, r.cfg.Project)
 	var settings struct {
 		GatedSteps     []string `json:"gated_steps"`
@@ -146,14 +146,14 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 		t.Fatalf("project %s reads %s, want gated_steps [spec] and proven_sessions false (%v)", r.cfg.Project, row, err)
 	}
 	r.note("the project as Dispatch reads it: %s", row)
-	if _, err := personGet(scratchDispatchClient, r.scratch.base, in.person, "/api/v1/whoami"); err != nil {
+	if _, err := personGet(scratchDispatchClient, r.scratch.base, in.person, "/api/v2/me"); err != nil {
 		t.Fatalf("sign %s in to scratch Dispatch: %v", in.person, err)
 	}
 
 	var issue string
 	if !arm.controllerOnly {
 		issue = firstMessageIssue(t, r, "Production issue creation proof", false)
-		dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+		dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	}
 
 	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, in.host, in.image, in.kubeconfig, in.kubecontext,
@@ -314,18 +314,8 @@ func issueCreateDaemonIdentity(environ []string, broker, tokenFile string) []str
 	return append(kept, "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE="+tokenFile)
 }
 
-func issueCreateProject(t *testing.T, answer json.RawMessage, key string) string {
+func issueCreateProject(t *testing.T, rows []json.RawMessage, key string) string {
 	t.Helper()
-	var rows []json.RawMessage
-	if json.Unmarshal(answer, &rows) != nil {
-		var wrapped struct {
-			Projects []json.RawMessage `json:"projects"`
-		}
-		if err := json.Unmarshal(answer, &wrapped); err != nil {
-			t.Fatalf("read GET /api/v1/projects: %v", err)
-		}
-		rows = wrapped.Projects
-	}
 	for _, row := range rows {
 		var project struct {
 			Key string `json:"key"`
@@ -334,7 +324,7 @@ func issueCreateProject(t *testing.T, answer json.RawMessage, key string) string
 			return string(row)
 		}
 	}
-	t.Fatalf("GET /api/v1/projects holds no project %s", key)
+	t.Fatalf("GET /api/v2/projects holds no project %s", key)
 	return ""
 }
 
