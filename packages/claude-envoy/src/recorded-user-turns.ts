@@ -34,7 +34,14 @@ import {
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import { ChangedWordsError } from "./claude-record-delivery"
 import { ModRequestUnansweredError } from "./mod-link"
-import { type DeliveredMessage, MessageWithdrawn, NoteRefused, PromptDropped } from "./mod-session"
+import {
+  ComposerSendUnsure,
+  type DeliveredMessage,
+  MessageStopped,
+  MessageWithdrawn,
+  NoteRefused,
+  PromptDropped,
+} from "./mod-session"
 import { StartupDeferral } from "./startup-deferral"
 import type {
   PersonWriteOutcome,
@@ -183,7 +190,14 @@ export function createRecordedUserTurns<Effort>(
       const key = attemptKey(identity)
       const words = wordsKey(identity)
       const takenAt = key === undefined ? undefined : view.attempts.get(key)?.payload.acceptedAt
-      const waitedMs = takenAt === undefined ? 0 : runtime.now() - takenAt
+      const hasRow = words !== undefined && view.personAttributions.has(words)
+      const sinceTakenMs = takenAt === undefined ? 0 : runtime.now() - takenAt
+      const waitsOnlyForTurn =
+        sinceTakenMs >= COMMAND_START_LIMIT_MS &&
+        !inPane &&
+        !hasRow &&
+        (await mod.isUnread(delivery.id))
+      const waitedMs = waitsOnlyForTurn ? 0 : sinceTakenMs
       const silentSince = runtime.now()
       const isLate = (): boolean =>
         waitedMs + runtime.silentMs(silentSince) >= COMMAND_START_LIMIT_MS
@@ -243,7 +257,7 @@ export function createRecordedUserTurns<Effort>(
           if (!shown.body.startsWith("/") && (inPane || isLate())) return undefined
           turn = { messageId: delivery.id, body: shown.body, mode: delivery.mode }
           body = turn.body
-          losesRow = words !== undefined && view.personAttributions.has(words)
+          losesRow = hasRow
         }
       }
       if (turn === undefined) {
@@ -400,7 +414,7 @@ export function createRecordedUserTurns<Effort>(
               }
               const mayWrite = async (): Promise<void> => {
                 checked()
-                if (isStopped) throw new Error("a Stop ended this message")
+                if (isStopped) throw new MessageStopped()
               }
               try {
                 const delivered = await mod.deliver({
@@ -444,6 +458,10 @@ export function createRecordedUserTurns<Effort>(
                 if (error instanceof ModRequestUnansweredError) {
                   admit()
                   return "taken"
+                }
+                if (error instanceof ComposerSendUnsure) {
+                  admit()
+                  return { outcome: "not-known", reason: error.message }
                 }
                 if (mod.turnRefused(error) || error instanceof PromptDropped) {
                   admit()
