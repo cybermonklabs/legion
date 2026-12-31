@@ -6,6 +6,7 @@ const only = (name: string, expects: RegExp, ...edits: Control["edits"]): Contro
   expects,
 });
 const LOST_LIST = /^follows: a heartbeat-confirmed list was lost, and the host saved no gap/;
+const GOES_EARLY = /^receipts: a place that an answer showed lower goes again before its pause/;
 const WIRE = "../../test/native/session-orders/wire.ts";
 
 const hidesGaps = (when: string): Control["edits"] => [
@@ -99,6 +100,24 @@ export const GAP_CONTROLS: readonly Control[] = [
     ["follows.ts", "followsOfKnownTopics(state).filter(({ topic }) => !kept.includes(topic))", "[]"]
   ),
   only(
+    "276 a remembered list takes each follow along that waits",
+    /^follows: a whole list on a known base takes a new follow along/,
+    [
+      "session-changes.ts",
+      "newest.some((word) => isOfKnownTopic(word) || isOwnFollow(word, topic))",
+      "newest.length > 0",
+    ]
+  ),
+  only(
+    "277 a remembered list asks only the last word on a topic whether the session had it",
+    /^follows: a whole list leaves out a follow that waits for its answer/,
+    [
+      "session-changes.ts",
+      "    return newest.some((word)",
+      "    return newest.slice(-1).some((word)",
+    ]
+  ),
+  only(
     "258 a list that only calls removals saved has no pause",
     /^calls: a list that only calls removals saved goes again before its pause/,
     ["session-answers.ts", "        pace: overtaken({}, tries + 2, turn.now, turn.random),\n", ""]
@@ -138,8 +157,51 @@ export const GAP_CONTROLS: readonly Control[] = [
     ...hidesGaps("stay.cameBy !== undefined")
   ),
   only(
+    "275 a gap that the end of the old stay has noted is dropped after the move",
+    LOST_LIST,
+    ...hidesGaps("stay.cameBy !== undefined")
+  ),
+  only(
     "269 a list that is lost without a move brings the host no gap",
     LOST_LIST,
     ...hidesGaps("stay.cameBy === undefined")
+  ),
+  only("280 a gap that a receipt has named goes again at once after a lower place", GOES_EARLY, [
+    "session-calls.ts",
+    "receipt.gaps.some((gap) => isGapNew(state.mailbox, gap))",
+    "receipt.gaps.length > 0",
+  ]),
+  only(
+    "288 a gap that a receipt has named goes again at once after a lower place, once a heartbeat has ended the pauses",
+    GOES_EARLY,
+    [
+      "session-calls.ts",
+      "receipt.gaps.some((gap) => isGapNew(state.mailbox, gap))",
+      "receipt.gaps.length > 0",
+    ]
+  ),
+  only(
+    "297 a gap that a receipt has named goes again at once after a lower answer to a receipt that named no place",
+    /^receipts: a gap that a receipt has named goes again before its pause/,
+    [
+      "session-calls.ts",
+      "receipt.gaps.some((gap) => isGapNew(state.mailbox, gap))",
+      "receipt.gaps.length > 0",
+    ]
+  ),
+  only(
+    "281 a gap that a page named while its receipt was out goes again at once after a lower place",
+    GOES_EARLY,
+    [
+      "mailbox.ts",
+      "export const isGapNew = ({ namedGaps }: Mailbox, gap: SessionGapId): boolean =>\n  !isAmong(namedGaps, gap);",
+      "export const isGapNew = ({ confirmedGaps }: Mailbox, gap: SessionGapId): boolean =>\n  !isAmong(confirmedGaps, gap);",
+    ]
+  ),
+  only(
+    "282 a gap that no receipt has named waits with a place that was answered lower",
+    /^receipts: a gap that the host has saved does not go at once/,
+    ["session-calls.ts", "      receipt.gaps.some((gap) => isGapNew(state.mailbox, gap)) ||\n", ""],
+    ["session-calls.ts", "  isGapNew,\n", ""]
   ),
 ];
