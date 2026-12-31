@@ -1245,6 +1245,33 @@ fn a_run_reads_the_c_compiler_once() {
     }
 }
 
+/// Somebody builds with another mask of rights, and then with another limit. A native step whose C compiler is known counts neither. The
+/// control is the same program under a name that nobody knows: its steps count both, as each record does that an earlier version made.
+#[test]
+fn a_native_step_of_a_known_c_compiler_does_not_run_again_for_who_starts_it() {
+    for (name, is_known) in [("gcc", true), ("own-gcc-wrapper", false)] {
+        let project = Project::of(&format!("who-{name}"), "-- one\n", 4, 2);
+        let tools = project.0.join("tools/bin");
+        fs::create_dir_all(&tools).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_stand-in"), tools.join(name)).unwrap();
+        project.uses(&json!({"cc": tools.join(name)}));
+        let native = |before: &str| -> Vec<String> {
+            let mut command = Command::new("sh");
+            command.args(["-c", &format!("{before}; exec \"$@\""), "sh", env!("CARGO_BIN_EXE_leanplug")]);
+            let run = project.with(&mut command, &[], &[]).output().unwrap();
+            let [ends, said] = [run.stdout, run.stderr].map(|said| String::from_utf8_lossy(&said).into_owned());
+            assert!(run.status.success(), "{name}, {before}: {ends}{said}");
+            let steps = ends.lines().filter(|line| line.starts_with("ran ") && line.contains(':'));
+            steps.map(str::to_owned).collect()
+        };
+        assert!(native("umask 022").len() > 2, "{name}: its first build makes all");
+        assert_eq!(native("umask 022"), [""; 0], "{name}");
+        assert_eq!(native("umask 027").is_empty(), is_known, "{name}: another mask of rights");
+        assert_eq!(native("umask 027"), [""; 0], "{name}");
+        assert_eq!(native("umask 027; ulimit -St 100000").is_empty(), is_known, "{name}: another limit");
+    }
+}
+
 /// What else Lake makes is said once, also where the run fails.
 #[test]
 fn what_else_lake_makes_is_said_once() {

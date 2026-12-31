@@ -917,6 +917,36 @@ fn hides(text: &str) -> bool {
     text.split([',', '=', ' ']).any(|part| hiding.contains(&part))
 }
 
+/// What the C tools of a step ask about the machine that says nothing of what they write ([`record::BESIDE`]), by the arguments of the
+/// step. That holds for the tools' own code and for arguments that can be read here, so it is nothing where one of them stands in a
+/// file (`@file`, `-specs`), names another program or where to look for one (`-wrapper`, `-B`, `-fuse-ld` and `--ld-path` with a path),
+/// or loads code into a tool (`-fplugin`, `-fpass-plugin`, `-Xclang`, `-plugin`, the variables `LD_PRELOAD` and `LD_AUDIT`). With
+/// `-flto` the number of processors can say into how many parts the work is cut, so there it counts.
+pub fn beside(project: &Project, step: &Step) -> Vec<&'static str> {
+    let mut env = project.native.iter().flat_map(|tools| &tools.env);
+    if env.any(|(name, _)| ["LD_PRELOAD", "LD_AUDIT"].contains(&name.as_str())) {
+        return Vec::new();
+    }
+    let args = command(project, step, &step.output, Paths::FromRoot);
+    args.map_or_else(|_| Vec::new(), |args| of_machine(&args))
+}
+
+fn of_machine(args: &[String]) -> Vec<&'static str> {
+    let begins = |text: &str, names: &[&str]| names.iter().any(|name| text.starts_with(name));
+    let is_other = |arg: &String| {
+        let names_a_path = |part: &str| begins(part, &["-fuse-ld=", "--ld-path"]) && part.contains('/');
+        let is_one =
+            |part: &str| begins(part, &["@", "-plugin", "--plugin"]) && !begins(part, &["-plugin-opt", "--plugin-opt"]);
+        begins(arg, &["-wrapper", "-B", "-specs", "--specs", "-fplugin", "-fpass-plugin", "-Xclang"])
+            || arg.split([',', ' ']).any(|part| is_one(part) || names_a_path(part))
+    };
+    if args.iter().any(is_other) {
+        return Vec::new();
+    }
+    let counts = |one: &str| one == "cpus" && args.iter().any(|arg| arg.starts_with("-flto"));
+    record::BESIDE.into_iter().filter(|one| !counts(one)).collect()
+}
+
 /// A file that another unit made, as a run gets it. The engine can not always tell that itself: other steps write into the same
 /// directories while this one runs, and it then has to take the directory for another one.
 pub(crate) struct Input<'p> {
@@ -1046,6 +1076,37 @@ mod tests {
             }
         }
         assert!(several > 1000, "{several}");
+    }
+
+    /// The arguments with which what the C tools ask of the machine counts, and those with which only the number of processors does.
+    #[test]
+    fn an_argument_that_brings_another_program_or_code_lets_all_count_that_a_step_asks_of_the_machine() {
+        let of = |args: &str| of_machine(&args.split(' ').map(str::to_owned).collect::<Vec<_>>());
+        let plain =
+            ["-c -o a.o a.c -O3", "-shared -o a.so a.o -fuse-ld=lld -Wl,-rpath,/lib", "-shared -L /b -Wl,--threads=4"];
+        for args in plain {
+            assert_eq!(of(args), record::BESIDE, "{args}");
+        }
+        for args in ["-c a.c -flto=auto", "-shared -flto a.o", "-flto=4 a.c"] {
+            assert_eq!(of(args), ["memory", "limits", "identity", "terminal"], "{args}");
+        }
+        for args in [
+            "-c a.c -wrapper gdb,--args",
+            "-c a.c -B/tools",
+            "-c a.c -B tools",
+            "-c a.c -specs=own",
+            "-c a.c --specs=own",
+            "-c a.c -fplugin=own.so",
+            "-c a.c -fpass-plugin=own.so",
+            "-c a.c -Xclang -load",
+            "-shared a.o -fuse-ld=/own/ld.lld",
+            "-shared a.o --ld-path=/own/ld.lld",
+            "-shared a.o -Wl,-plugin,own.so",
+            "-shared a.o -Wl,@more",
+            "-shared @more",
+        ] {
+            assert_eq!(of(args), [""; 0], "{args}");
+        }
     }
 
     /// Debug sections that are compressed hide the place of the project in an output from the look for it.

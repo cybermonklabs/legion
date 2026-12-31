@@ -316,7 +316,7 @@ fn main() {
     match Path::new(&args[0]).file_name().and_then(|name| name.to_str()) {
         Some("lakeside") => lakeside(),
         Some("lean") => lean(&args[1..]),
-        Some("cc") => cc(&args[1..]),
+        Some("cc" | "gcc" | "own-gcc-wrapper") => cc(&args[1..]),
         // The assembler that a compile runs: what it is matters, and not what it does.
         Some("as") => {}
         Some("counted") => counted(&args[1..]),

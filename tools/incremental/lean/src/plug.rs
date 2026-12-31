@@ -251,7 +251,9 @@ impl Shared {
             let (root, scratch) = (&self.project.root, native::scratch(&self.project));
             let installed = native::installed(&self.project);
             let hides = native::paths_of(&self.project, step_of) == native::Paths::Whole;
-            let mut record = native::record::Record::new(process, root, &scratch, &step_of.output, installed, hides);
+            let beside = native::beside(&self.project, step_of);
+            let output = &step_of.output;
+            let mut record = native::record::Record::new(process, root, &scratch, output, installed, hides, beside);
             let mut events = VecDeque::new();
             let places: BTreeMap<String, String> = self.project.places.iter().cloned().collect();
             let reading = Instant::now();

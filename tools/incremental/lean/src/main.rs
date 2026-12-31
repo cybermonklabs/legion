@@ -111,7 +111,7 @@ fn run(options: Options) -> Result<u8> {
     }
     let open = profile::Span::new(profile::Class::Open);
     let root = options.root.canonicalize().on(options.root.display())?;
-    let world = World::new(root.clone());
+    let world = World::new(root.clone()).accepting(leanplug::native::record::accepted());
     let _lock = world.lock()?;
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
     let (lakeside, cache) = (beside("lakeside", "LAKESIDE")?, options.cache.clone());

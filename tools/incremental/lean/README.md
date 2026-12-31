@@ -135,6 +135,14 @@ Any other program, a script or a wrapper such as `ccache` for example, can use t
 A compiled program that somebody names like one of these tools, and that writes where it runs into its output in another form, is not noticed.
 What the plug-in does to start a step's tool, before that program runs, is not the step's.
 
+What those tools ask of the machine and write nothing of does not count where no other program ran in the step: how much memory there is, the limits of the process, who runs them and with which mask of rights, whether their errors go to a terminal, and how many processors they may use.
+Each of these was changed alone for the objects and links of a large project, and no byte was another one: with gcc 16.2.0 and with clang 23.1.1, each with LLD 23.1. Other versions were not tried, nor the limits for `nice` and for the priority in real time.
+The mask of rights changes the mode of the files alone, and Lake makes nothing anew for that.
+A limit that is too low lets a step fail, and nothing is kept of that.
+All of it counts where an argument brings another program or code into the step (`-wrapper`, `-B`, `-specs`, `-fplugin`, `-Xclang`, `-fuse-ld` with a path, `@file`), and the number of processors with `-flto`.
+The names of the machine and of its system count always, and so does the processor where a program reads `/proc/cpuinfo`.
+A compiled program that somebody names like one of these tools, and that writes one of these answers into its output, is not noticed.
+
 ## What it does not do
 
 It builds what `lake build` builds when you name no target, as far as that is modules: a program counts as the module at its root, with what that imports.
