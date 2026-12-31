@@ -236,13 +236,14 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		disk, store    int
 		memory         string
 	}{
-		{"notification limit about 17.5 GiB", 18839288366, nil, 54, 48, "2Gi"},
-		{"INFRA-546's limit", infra546StreamMaxBytes, nil, 83, 74, "5Gi"},
-		{"an explicit store at the minimum", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(74) }, 83, 74, "5Gi"},
-		{"an explicit store above the minimum sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(80) }, 89, 80, "5Gi"},
-		{"a preallocated volume stays at its configured size", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(90) }, 90, 74, "5Gi"},
-		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4.5Gi") }, 83, 74, "4.5Gi"},
-		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4410Mi") }, 83, 74, "4410Mi"},
+		{"S = 20.3 GiB", 18839288366, nil, 24, 21, "2Gi"},
+		{"INFRA-546's limit", infra546StreamMaxBytes, nil, 53, 47, "5Gi"},
+		{"an explicit store at ⌈S⌉", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(47) }, 53, 47, "5Gi"},
+		{"an explicit store above S sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(50) }, 56, 50, "5Gi"},
+		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(48) }, 48, 47, "5Gi"},
+		{"a preallocated volume stays at its configured size", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(90) }, 90, 47, "5Gi"},
+		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4.5Gi") }, 53, 47, "4.5Gi"},
+		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4410Mi") }, 53, 47, "4410Mi"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()

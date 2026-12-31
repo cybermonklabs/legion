@@ -21,7 +21,9 @@ import (
 
 var declaredSteps = []Step{StepFirstHold, StepContainment}
 
-var containmentHolders = withTopologyStores(map[string]string{
+const handledWebhookStream = "KV_envoy_webhook_handled"
+
+var containmentHolders = map[string]string{
 	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
 	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
 	"ENVOY_MAILBOXES":             "MAILBOXES",
@@ -61,15 +63,6 @@ var containmentHolders = withTopologyStores(map[string]string{
 	"KV_envoy_transfers":          "STORE",
 	"KV_envoy_sender_budget":      "STORE",
 	"ENVOY_CONTROL":               "STORE",
-})
-
-func withTopologyStores(holders map[string]string) map[string]string {
-	for _, store := range topology.Declared() {
-		if name := store.Name(); holders[name] == "" {
-			holders[name] = StoreAccount
-		}
-	}
-	return holders
 }
 
 var containmentWords = map[string]string{
@@ -246,12 +239,30 @@ func TestOnlyStoreAccountsHoldJetStream(t *testing.T) {
 			}
 			require.ElementsMatch(t, row.stores, withJetStream)
 			require.ElementsMatch(t, row.stores, stores)
-			require.ElementsMatch(t, every, held, "each store is held once")
+			require.ElementsMatch(t, append(slices.Clone(every), handledWebhookStream), held, "each store is held once")
 			for _, stream := range every {
 				require.Equal(t, row.holder(stream), holderOf(l, stream), "the holder of %s", stream)
 			}
 		})
 	}
+}
+
+func TestClientsCannotPullHandledWebhookRecords(t *testing.T) {
+	t.Parallel()
+	l := declared(t, StepContainment, Inputs{})
+	clients := mustAccount(t, l, "CLIENTS")
+	imports := func(subject string) bool {
+		return slices.ContainsFunc(clients.ServiceImports, func(service ServiceImport) bool {
+			return natsgrant.SubjectsOverlap(service.LocalSubject(), subject)
+		})
+	}
+	holder := holderOf(l, handledWebhookStream)
+	require.NotEmpty(t, holder, "the handled records must have a store account")
+	require.True(t, slices.ContainsFunc(clients.ServiceImports, func(service ServiceImport) bool {
+		return service.From == holder && natsgrant.SubjectsOverlap(service.LocalSubject(), "$KV.envoy_webhook_handled.github.fixture")
+	}), "handled-ID writes must reach the account holding the bucket")
+	require.True(t, imports("$JS.API.CONSUMER.MSG.NEXT.KV_envoy_interests.fixture"), "the layout must still route a pull on an existing client store")
+	require.False(t, imports("$JS.API.CONSUMER.MSG.NEXT.KV_envoy_webhook_handled.fixture"), "CLIENTS must have no pull route to handled records")
 }
 
 // Each store account of each step places its own operator user in it, operator-<account word>,
@@ -863,12 +874,23 @@ func TestEachStepDeclaresItsMoves(t *testing.T) {
 			contained = append(contained, Move{Store: stream, From: "JETSTREAM", To: account})
 		}
 	}
+	first = append(first, Move{Store: handledWebhookStream, From: SourceGlobal, To: "JETSTREAM"})
 	require.ElementsMatch(t, first, declared(t, StepFirstHold, Inputs{}).Moves)
-	moves := declared(t, StepContainment, Inputs{}).Moves
-	require.ElementsMatch(t, contained, moves)
-	for _, m := range moves {
+	layout := declared(t, StepContainment, Inputs{})
+	var existing []Move
+	handledMoves := 0
+	for _, m := range layout.Moves {
 		require.NotEqual(t, SourceGlobal, m.From)
+		if m.Store == handledWebhookStream {
+			handledMoves++
+			require.Equal(t, "JETSTREAM", m.From)
+			require.Equal(t, holderOf(layout, handledWebhookStream), m.To)
+		} else {
+			existing = append(existing, m)
+		}
 	}
+	require.Equal(t, 1, handledMoves, "the handled bucket moves once at containment")
+	require.ElementsMatch(t, contained, existing)
 }
 
 func TestHolderAtNamesTheAccountOfEachDeclaredStream(t *testing.T) {
@@ -892,7 +914,7 @@ func TestGlobalSourceStoresAreTheMovesOutOfG(t *testing.T) {
 	for stream := range containmentHolders {
 		every = append(every, stream)
 	}
-	require.ElementsMatch(t, every, declared(t, StepFirstHold, Inputs{}).GlobalSourceStores())
+	require.ElementsMatch(t, append(every, handledWebhookStream), declared(t, StepFirstHold, Inputs{}).GlobalSourceStores())
 	require.Empty(t, declared(t, StepContainment, Inputs{}).GlobalSourceStores())
 	require.Empty(t, Layout{}.GlobalSourceStores())
 	mixed := Layout{Moves: []Move{

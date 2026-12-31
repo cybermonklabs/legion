@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/intake/delivery"
@@ -53,6 +57,44 @@ func TestIntakeResendCountsOnlyItsWorkPublish(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIntakeResendCanAcknowledgeAfterALateWorkPublish(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		item := resendFixture(t, "push", time.Now())
+		failed := &resendTestQueue{t: t, batch: []queue.Taken{resendDelayedAcknowledgement{item}}}
+		work := &resendTestQueue{t: t, put: func(delivery.Message) error { return nil }}
+		var stderr bytes.Buffer
+		exit := resendBatch(t.Context(), failed, map[delivery.Lane]queue.Queue{
+			delivery.LaneOther: resendLatePublish{work},
+		}, 1, io.Discard, &stderr, nil)
+		if exit != 0 || !item.confirmed || item.pause != 0 {
+			t.Fatalf("confirmed publish lost its acknowledgement budget: exit %d, confirmed %t, pause %v, stderr %q", exit, item.confirmed, item.pause, &stderr)
+		}
+	})
+}
+
+type resendLatePublish struct{ queue.Queue }
+
+func (q resendLatePublish) Put(ctx context.Context, message delivery.Message) error {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return errors.New("test publish has no deadline")
+	}
+	time.Sleep(time.Until(deadline) - time.Millisecond)
+	return q.Queue.Put(ctx, message)
+}
+
+type resendDelayedAcknowledgement struct{ queue.Taken }
+
+func (item resendDelayedAcknowledgement) Confirm(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(2 * time.Millisecond):
+		return item.Taken.Confirm(ctx)
 	}
 }
 

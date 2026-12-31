@@ -9,10 +9,11 @@ body: |-
   to send those deliveries through the queues again.
   For Pub/Sub work queues, the receiver, listener and resend command write count-only JSON
   records to standard output. Definite publish failures correct the store's original minute.
-  The listener tracks handled delivery IDs for 72 hours in `envoy_webhook_handled`, including
-  deliveries from its direct HTTP routes. Reserve 25 GiB per JetStream replica for the bucket.
-  Before enabling queue reading on an operator-managed hub, run `envoy-infra topology apply`
-  and deploy the webhook-listener grant. The listener refuses startup when it cannot open
+  With cloud intake enabled, the listener tracks handled delivery IDs for 72 hours in
+  `envoy_webhook_handled`, including deliveries from its direct HTTP routes.
+  Use `envoy-infra topology list --json --webhook-intake` to budget 25 GiB plus Raft headroom
+  per JetStream replica. Deploy the webhook-listener grant and run `envoy-infra topology apply
+  --webhook-intake` before enabling the reader. The listener refuses startup when it cannot open
   the bucket with the required retention and capacity.
 time: 2026-12-31T00:52:31Z
 custom:

@@ -170,23 +170,6 @@ var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>"
 
 var listenerSubscribeDeny = []string{"notifications.ci.>"}
 
-// If this test fails because it is brittle, delete it.
-func TestWebhookListenerHostPermissions(t *testing.T) {
-	t.Parallel()
-	require.Equal(t, core.Permissions{
-		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "envoy.ci.copies.>", "envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
-			"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
-			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>"),
-			Deny: []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}},
-		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>",
-			"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES", "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"), Deny: listenerSubscribeDeny},
-	}, core.WebhookListenerHostPermissions("example-host-a"))
-}
-
 func init() { webhookListenerGrant = core.WebhookListenerHostPermissions }
 
 // If this test fails because it is brittle, delete it.

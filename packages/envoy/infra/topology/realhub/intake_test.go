@@ -33,6 +33,7 @@ const (
 	bodyStream     = "OBJ_" + bodyBucket
 	githubDurable  = "envoy-intake-github"
 	slackDurable   = "envoy-intake-slack"
+	handledStream  = "KV_envoy_webhook_handled"
 	intakeAudience = "https://nats.example.invalid/topology"
 	googleWriter   = "topology@example-project.iam.gserviceaccount.com"
 	googleReceiver = "receiver@example-project.iam.gserviceaccount.com"
@@ -71,15 +72,19 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 	}
 	writerToken := mint(googleWriter, intakeAudience, signing)
 	receiverToken := mint(googleReceiver, intakeAudience, signing)
-	apply := func(token string) result {
+	apply := func(token string, extra ...string) result {
 		env := append(cleanEnvironment(), googleMetadataSetting(t, token))
-		return runCommand(t, h.bin.infra, []string{"topology", "apply", "--servers", h.urls[0], "--google-audience", intakeAudience, "--placement-wait", "40s"}, env, nil)
+		args := []string{"topology", "apply", "--servers", h.urls[0], "--google-audience", intakeAudience, "--placement-wait", "40s"}
+		return runCommand(t, h.bin.infra, append(args, extra...), env, nil)
 	}
 	admin := h.open(t, user("admin")).conn
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	writes := make(chan *nats.Msg, 64)
-	for _, subject := range []string{"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.CONSUMER.CREATE.>", "$JS.API.CONSUMER.DURABLE.CREATE.>"} {
+	for _, subject := range []string{
+		"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>",
+		"$JS.API.CONSUMER.CREATE.>", "$JS.API.CONSUMER.DURABLE.CREATE.>", "$JS.API.CONSUMER.DELETE.>",
+	} {
 		_, err := admin.ChanSubscribe(subject, writes)
 		require.NoError(t, err)
 	}
@@ -96,11 +101,11 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 		{"receiver grant", receiverToken, "Permissions Violation"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got := apply(row.token)
+			got := apply(row.token, "--webhook-intake")
 			got.want(t, 1)
 			require.Contains(t, got.stderr, row.refusal)
 			noWrites(t)
-			for _, stream := range []string{"ENVOY_CI_EVENTS", intakeStream, bodyStream} {
+			for _, stream := range []string{"ENVOY_CI_EVENTS", intakeStream, bodyStream, handledStream} {
 				_, err := js.StreamInfo(stream)
 				require.ErrorIs(t, err, nats.ErrStreamNotFound)
 			}
@@ -111,10 +116,22 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 	h.settle(t)
 	require.NoError(t, admin.Flush())
 	require.Len(t, writes, len(created), "watch must see the first apply's writes")
+	_, err = js.StreamInfo(handledStream)
+	require.ErrorIs(t, err, nats.ErrStreamNotFound)
 	for len(writes) > 0 {
 		<-writes
 	}
 	apply(writerToken).want(t, 0)
+	noWrites(t)
+
+	apply(writerToken, "--webhook-intake").want(t, 0, "made stream "+handledStream)
+	handled := testnats.AwaitStreamCopies(t, js, handledStream, len(h.members))
+	require.Equal(t, int64(25<<30), handled.Config.MaxBytes)
+	require.Equal(t, 72*time.Hour, handled.Config.MaxAge)
+	require.NoError(t, admin.Flush())
+	require.Len(t, writes, 1)
+	require.Equal(t, "$JS.API.STREAM.CREATE."+handledStream, (<-writes).Subject)
+	apply(writerToken, "--webhook-intake").want(t, 0)
 	noWrites(t)
 
 	const eventSubject = "notifications.ci.example.widgets.workflow_job"

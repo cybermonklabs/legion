@@ -237,11 +237,12 @@ On Amazon Web Services, use the HTTPS URL of each Simple Queue Service (SQS) que
 Give the receiver publish access to the two work queues, the listener read access to the two work queues and publish access to the failed queue, and the operator read access to the failed queue and publish access to the work queues.
 
 To serve webhooks directly over HTTP, leave `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` unset on the listener.
-Before enabling the reader on an operator-managed hub, deploy the webhook-listener grant and provision `envoy_webhook_handled` with `envoy-infra topology apply`.
-The listener requires 72-hour retention, room for at least 25 GiB per JetStream replica, and a bucket that refuses new writes at capacity while preserving the records it already holds.
-Use `fileStore` from `envoy-infra topology list --json` to size each server before applying. The bucket adds 27.5 GiB per server including Raft headroom.
-On an existing Google clustered hub, use the [disk-growth order above](#waiting-items-store) if the retained claims need more room. Plan the change so the preview keeps the StatefulSet and its volumes.
+Before enabling the reader, deploy the webhook-listener grant and provision `envoy_webhook_handled` with `envoy-infra topology apply --webhook-intake`.
+The listener requires 72-hour retention, room for 25 GiB per JetStream replica, and a bucket that refuses new writes at capacity while preserving the records it already holds.
+Use `fileStore` from `envoy-infra topology list --json --webhook-intake` to size each server before applying. The bucket adds 27.5 GiB per server including Raft headroom.
+On a Google clustered hub, set `maxFileStoreGb` explicitly for the intake capacity. Keep the existing claim template size and use the [disk-growth order above](#waiting-items-store) if the retained claims need more room. Check that the preview preserves the StatefulSet and volumes.
 Amazon's `aws:NatsService` uses elastic file storage. If your server configuration sets a separate `max_file_store` limit, give it the capacity from the topology list before applying.
+Use `envoy-infra topology check --webhook-intake` to check the bucket configuration after provisioning.
 
 If a prerelease created the bucket without a byte limit, pause the webhook writers and inspect `KV_envoy_webhook_handled` in the account that owns it.
 Once retained bytes are below 25 GiB and the servers have room, update the existing stream's byte limit to `26843545600` in place. Keep its retention, history, replica count, and discard policy.

@@ -26,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>]
-       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
-       envoy-infra topology list --json
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>] [--webhook-intake]
+       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>] [--webhook-intake]
+       envoy-infra topology list --json [--webhook-intake]
   apply makes missing stores and their declared consumers, and updates toward the declared
     settings without deleting anything or lowering a limit. While every failure of a run is a
     create, or an update that raises a stream's replicas, answered "no suitable peers for
@@ -43,11 +43,13 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
-  Neither reads, reports or changes a stream the table does not declare.
-  list prints the declared table as one JSON object without connecting: fileStore (the bytes
+  apply and check act only on the selected rows.
+  list prints the selected rows as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
     message limits, age, copies and durables.
+  --webhook-intake includes KV_envoy_webhook_handled, the bucket for the webhook repeat guard.
+    It adds the bucket's 25 GiB byte limit plus Raft room to list's fileStore.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
@@ -114,6 +116,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
 	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
+	webhookIntake := flags.Bool("webhook-intake", false, "include the webhook repeat guard's bucket")
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
 		stderrf(stderr, "%s", usageText)
@@ -173,7 +176,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return admitted(ctx, c, *servers, *seedFile, readToken, *admitWait, end, stderr, bounded)
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, webhookIntake: *webhookIntake}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -195,7 +198,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	defer held.close()
-	differences, err := reconcile.Check(held.work, held, topology.Declared())
+	differences, err := reconcile.Check(held.work, held, selectedStores(*webhookIntake))
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -211,6 +214,16 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	return 0
+}
+
+func selectedStores(webhookIntake bool) []topology.Store {
+	rows := topology.Declared()
+	if webhookIntake {
+		return rows
+	}
+	return slices.DeleteFunc(rows, func(row topology.Store) bool {
+		return row.Bucket != nil && row.Bucket.Bucket == topology.WebhookHandledBucket
+	})
 }
 
 type attempt struct {
@@ -310,17 +323,19 @@ func (a *attempt) refused() (string, bool) {
 }
 
 type grantWait struct {
-	admit       func(context.Context, bool) (*attempt, error)
-	clock       waitClock
-	bound       time.Duration
-	end         time.Time
-	stderr      io.Writer
-	held        *attempt
-	lastSubject string
-	lastRefusal error
+	admit         func(context.Context, bool) (*attempt, error)
+	clock         waitClock
+	bound         time.Duration
+	end           time.Time
+	stderr        io.Writer
+	webhookIntake bool
+	held          *attempt
+	lastSubject   string
+	lastRefusal   error
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
+	rows := selectedStores(g.webhookIntake)
 	var made []reconcile.Change
 	for {
 		if g.held == nil {
@@ -338,7 +353,7 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			}
 			g.held = held
 		}
-		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
+		changes, err := reconcile.Apply(g.held.work, g.held, rows)
 		made = append(made, changes...)
 		subject, refused := g.held.refused()
 		if err == nil || !refused {

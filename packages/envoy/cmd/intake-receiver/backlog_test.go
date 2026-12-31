@@ -97,6 +97,57 @@ func TestReceiverReportsOneBacklogStartAcrossPublishAttempts(t *testing.T) {
 	}
 }
 
+func TestReceiverCorrectsAPermissionRefusalNearItsDeadline(t *testing.T) {
+	t.Parallel()
+	var attempts, refusals atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(ctx context.Context, operation, _ string) error {
+		if operation != "Publish" {
+			return nil
+		}
+		delay := 250 * time.Millisecond
+		if attempts.Add(1) == 1 {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				return status.Error(codes.Internal, "test needs the provider deadline")
+			}
+			// A single refusal leaves enough time for the backoff, but too little
+			// to observe the answer to a retry with the provider's current latency.
+			delay = time.Until(deadline) - 180*time.Millisecond
+		}
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			refusals.Add(1)
+			return status.Error(codes.PermissionDenied, "publish denied")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	process, public, observations := shortBoundsProcess(t, fixture)
+	awaitCLIHealth(t, process, observations, "/readyz", http.StatusOK)
+	request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "denied-write", []byte(`{}`), nil)
+	require.Equal(t, http.StatusServiceUnavailable, intaketest.Send(t, request))
+	require.Equal(t, int32(1), refusals.Load(), "the provider must send a definite denial")
+	require.Eventually(t, func() bool {
+		return strings.Contains(process.Output.String(), `"operation":"not_stored"`)
+	}, time.Second, 5*time.Millisecond, "a last retry with too little time lost the definite denial's correction")
+	lines := receiverBacklogRecords(t, process.Output.String())
+	require.Len(t, lines, 2)
+	require.Equal(t, "store_started", lines[0]["operation"])
+	require.Equal(t, "not_stored", lines[1]["operation"])
+	require.Equal(t, lines[0]["time"], lines[1]["time"])
+	require.Equal(t, int32(1), attempts.Load(), "a second publish has too little time to receive its answer")
+	require.Eventually(t, func() bool {
+		for _, line := range strings.Split(process.Output.String(), "\n") {
+			if strings.Contains(line, `"msg":"intake refused"`) && strings.Contains(line, "publish denied") {
+				return true
+			}
+		}
+		return false
+	}, time.Second, 5*time.Millisecond, "the refusal log lost the provider's answer")
+}
+
 func receiverBacklogRecords(t *testing.T, output string) []map[string]string {
 	t.Helper()
 	var lines []map[string]string

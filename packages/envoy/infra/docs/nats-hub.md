@@ -2228,6 +2228,7 @@ An edge listener hands waiting items to cluster listeners through `CLIENTS`-loca
 For installations with the hub intake login, `INTAKE` has no JetStream, and its publishes and store calls cross from the account holding the two intake stores.
 With cloud intake enabled, webhook listeners reach the `envoy_webhook_handled` bucket for delivery claims and handled IDs.
 At the first hold the bucket sits in `JETSTREAM`, and at the containment cut it sits in `STORE`.
+Use the [cloud intake provisioning steps](../../deploy/README.md#cloud-webhook-intake) from the account that owns the bucket.
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
 

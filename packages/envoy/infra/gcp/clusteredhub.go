@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const clusteredHubType = "envoy-infra:gcp:ClusteredNatsHub"
@@ -43,11 +42,10 @@ const (
 )
 
 var (
-	clusteredHubMeanMessageBytes    = big.NewRat(1682300, 809)
-	clusteredHubMessageIDBytes      = big.NewRat(1729, 10)
-	clusteredHubKVBytes             = new(big.Rat).SetInt64(1 << 30)
-	clusteredHubWebhookHandledBytes = new(big.Rat).SetInt64(topology.WebhookHandledMaxBytes)
-	clusteredHubRaftHeadroom        = big.NewRat(1, 10)
+	clusteredHubMeanMessageBytes = big.NewRat(1682300, 809)
+	clusteredHubMessageIDBytes   = big.NewRat(1729, 10)
+	clusteredHubKVBytes          = new(big.Rat).SetInt64(1 << 30)
+	clusteredHubRaftHeadroom     = big.NewRat(1, 10)
 )
 
 var (
@@ -533,8 +531,8 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d must be at least 1", size.maxFileStoreGb)
 		}
 		if storeGiB != nil && new(big.Rat).SetInt64(int64(size.maxFileStoreGb)).Cmp(storeGiB) < 0 {
-			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d is below the %s GiB that streamMaxBytes %d needs: the notification stream, the %s bucket, 10%% Raft headroom on both and 1 GiB for other KV buckets; leave it unset for %d",
-				size.maxFileStoreGb, ceilDecimals(storeGiB, 1), *args.StreamMaxBytes, topology.WebhookHandledBucket, storeGb)
+			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d is below the %s GiB that streamMaxBytes %d needs: the stream at that limit, the KV buckets' 1 GiB and the Raft log's 10%% of the limit, and JetStream refuses to create a stream past max_file_store; leave it unset for %d",
+				size.maxFileStoreGb, ceilDecimals(storeGiB, 1), *args.StreamMaxBytes, storeGb)
 		}
 	case storeGiB != nil:
 		size.maxFileStoreGb = storeGb
@@ -572,9 +570,8 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 }
 
 func clusteredHubStoreBytes(limit *big.Rat) *big.Rat {
-	stores := new(big.Rat).Add(limit, clusteredHubWebhookHandledBytes)
-	raft := new(big.Rat).Mul(stores, clusteredHubRaftHeadroom)
-	return stores.Add(stores, raft).Add(stores, clusteredHubKVBytes)
+	store := new(big.Rat).Mul(limit, clusteredHubRaftHeadroom)
+	return store.Add(store, limit).Add(store, clusteredHubKVBytes)
 }
 
 func clusteredHubMemoryFloor(limit *big.Rat) *big.Rat {

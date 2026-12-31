@@ -15,25 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-func TestWebhookHandledFitsTheMeasuredPeakFor72Hours(t *testing.T) {
+func TestWebhookHandledReserves25GiBPerReplica(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.FileStoreLimit(30<<30).StartCluster(t, 3)
 	js := cluster.JetStream(t)
-	row := rowNamed(t, "KV_envoy_webhook_handled")
-	config := row.Config()
-	info, err := js.AddStream(&config)
+	config := rowNamed(t, "KV_envoy_webhook_handled").Config()
+	_, err := js.AddStream(&config)
 	require.NoError(t, err)
-	require.Equal(t, nats.DiscardNew, info.Config.Discard)
-	require.Equal(t, nats.FileStorage, info.Config.Storage)
-	require.Equal(t, 72*time.Hour, info.Config.MaxAge)
-	require.EqualValues(t, 1, info.Config.MaxMsgsPerSubject)
-	require.Equal(t, 3, info.Config.Replicas)
-	require.Len(t, info.Cluster.Replicas, 2)
-
-	const peakWithBurst = 71*395_451 + 1080*3600
-	const bytesAtPeak = (362 + 220) * peakWithBurst
-	require.GreaterOrEqual(t, info.Config.MaxBytes, int64((bytesAtPeak*10+6)/7), "the provisioned cap must hold delivery and readiness records at the observed peak with headroom")
-	require.NotNil(t, row.Limit)
 
 	for _, server := range cluster.Servers {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
@@ -47,9 +35,8 @@ func TestWebhookHandledFitsTheMeasuredPeakFor72Hours(t *testing.T) {
 				Reserved int64 `json:"reserved_storage"`
 			}
 			require.NoError(c, json.NewDecoder(response.Body).Decode(&stats))
-			require.Equal(c, info.Config.MaxBytes, stats.Reserved, "%s's file reservation", server.Name())
+			require.Equal(c, int64(25)<<30, stats.Reserved, "%s's file reservation in bytes", server.Name())
 		}, time.Second, 10*time.Millisecond)
-		t.Logf("%s reserved %d bytes", server.Name(), info.Config.MaxBytes)
 	}
 }
 

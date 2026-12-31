@@ -7,7 +7,6 @@ import (
 	"io"
 
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/topology"
 )
 
 type listing struct {
@@ -31,6 +30,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	asJSON := flags.Bool("json", false, "print the table as JSON")
+	webhookIntake := flags.Bool("webhook-intake", false, "include the webhook repeat guard's bucket")
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
 		stderrf(stderr, "%s", usageText)
@@ -41,7 +41,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 			stderrf(stderr, "%s", usageText)
 			return 0
 		}
-		return usage("a flag it does not take")
+		return usage("a flag it does not take, or a value it cannot parse")
 	}
 	if flags.NArg() > 0 {
 		return usage("it takes no words after its flags")
@@ -49,7 +49,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
-	rows := topology.Declared()
+	rows := selectedStores(*webhookIntake)
 	out := listing{
 		FileStore: reconcile.FileStore(rows),
 		Stores:    make([]listedStore, 0, len(rows)),

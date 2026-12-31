@@ -30,14 +30,12 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	command "github.com/sjawhar/envoy/infra/topology"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -717,10 +715,37 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	}
 }
 
-func webhookCreates() bool {
-	grant := natsgrant.WebhookListener(webhookHost, natslayout.StoreAccountWords())
-	admits := func(pattern string) bool { return bus.SubjectContains(pattern, createSubject) }
-	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
+func (p *probe) streamNames(t *testing.T) []string {
+	t.Helper()
+	var inventory struct {
+		Total   int      `json:"total"`
+		Streams []string `json:"streams"`
+	}
+	p.api(t, jsAPI+"STREAM.NAMES", nil, &inventory)
+	require.Len(t, inventory.Streams, inventory.Total)
+	return inventory.Streams
+}
+
+var defaultDurables = map[string][]string{
+	"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
+	"ENVOY_CI_COPIES":   {"dispatch-ci"},
+	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
+	intakeStream:        {githubDurable, slackDurable},
+}
+
+func (h *hub) settle(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	js, err := admin.conn.JetStream()
+	require.NoError(t, err)
+	names := admin.streamNames(t)
+	require.NotEmpty(t, names, "apply left no streams to settle")
+	for _, name := range names {
+		testnats.AwaitStreamCopies(t, js, name, len(h.members))
+		for _, durable := range defaultDurables[name] {
+			testnats.AwaitConsumerCopies(t, js, name, durable, len(h.members))
+		}
+	}
 }
 
 func cleanEnvironment() []string {

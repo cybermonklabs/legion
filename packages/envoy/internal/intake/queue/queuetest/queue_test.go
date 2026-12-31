@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -246,18 +245,22 @@ func TestQueueKeepAndGiveBackChangeVisibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			msg := takeOne(t, reader)
-			offset.Store(int64(45 * time.Second))
+			leaseSeconds := initialLeaseSeconds(t, fixture, c)
+			lease := time.Duration(leaseSeconds) * time.Second
+			offset.Store(int64(lease / 2))
+			assertNotVisible(t, reader)
 			if err := msg.Keep(ctx); err != nil {
 				t.Fatal(err)
 			}
-			offset.Store(int64(61 * time.Second))
+			afterExpiry := lease + time.Millisecond
+			offset.Store(int64(afterExpiry))
 			assertNotVisible(t, reader)
 			if err := msg.GiveBack(ctx, 8*time.Second+time.Nanosecond); err != nil {
 				t.Fatal(err)
 			}
-			offset.Store(int64(69*time.Second + time.Millisecond))
+			offset.Store(int64(afterExpiry + 8*time.Second + time.Millisecond))
 			assertNotVisible(t, reader)
-			offset.Store(int64(71 * time.Second))
+			offset.Store(int64(afterExpiry + 10*time.Second))
 			msg = takeOne(t, reader)
 			if err := msg.GiveBack(ctx, 11*time.Minute); err != nil {
 				t.Fatal(err)
@@ -268,12 +271,12 @@ func TestQueueKeepAndGiveBackChangeVisibility(t *testing.T) {
 					deadlines = append(deadlines, call.visibilitySeconds)
 				}
 			}
-			want := "[60 9 600]"
+			want := []int32{leaseSeconds, 9, 600}
 			if c.name == "PubSub" {
-				want = "[60 60 9 60 600]"
+				want = []int32{leaseSeconds, leaseSeconds, 9, leaseSeconds, 600}
 			}
-			if got := fmt.Sprint(deadlines); got != want {
-				t.Fatalf("lease changes = %s, want %s seconds", got, want)
+			if !slices.Equal(deadlines, want) {
+				t.Fatalf("lease changes = %v, want %v seconds", deadlines, want)
 			}
 		})
 	}
@@ -294,10 +297,11 @@ func TestQueueConfirmAndImmediateGiveBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			msg = takeOne(t, reader)
+			lease := time.Duration(initialLeaseSeconds(t, fixture, c)) * time.Second
 			if err := msg.Confirm(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			offset.Store(int64(61 * time.Second))
+			offset.Store(int64(lease + time.Second))
 			assertNotVisible(t, reader)
 		})
 	}
@@ -319,17 +323,22 @@ func TestQueueTakeBoundsFirstWaitAndRequestCount(t *testing.T) {
 				return nil
 			})
 			writer, reader := fixture.Queue(t, "work")
-			for range 12 {
-				if err := writer.Put(t.Context(), delivery.Message{Data: []byte("queued")}); err != nil {
+			const queued = 12
+			for id := range queued {
+				if err := writer.Put(t.Context(), delivery.Message{Data: []byte{byte(id)}}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if got, err := reader.Take(t.Context(), 0); err != nil || len(got) != 0 {
 				t.Fatalf("Take(0) returned %d messages, %v", len(got), err)
 			}
-			got, err := reader.Take(t.Context(), 40)
-			if err != nil || len(got) != 10 {
-				t.Fatalf("Take(40) returned %d messages, %v, want 10", len(got), err)
+			most := 3
+			if c.name == "SQS" {
+				most = 40
+			}
+			got, err := reader.Take(t.Context(), most)
+			if err != nil || len(got) == 0 || len(got) > most {
+				t.Fatalf("Take(%d) returned %d messages, %v, want a nonempty batch within the requested limit", most, len(got), err)
 			}
 			var receives []callRecord
 			for _, call := range fixture.calls() {
@@ -337,8 +346,14 @@ func TestQueueTakeBoundsFirstWaitAndRequestCount(t *testing.T) {
 					receives = append(receives, call)
 				}
 			}
-			if len(receives) != 1 || receives[0].maximum != 10 {
-				t.Fatalf("receive requests = %+v, want one request for at most 10", receives)
+			if len(receives) != 1 {
+				t.Fatalf("receive requests = %+v, want one request", receives)
+			}
+			if maximum := int(receives[0].maximum); maximum < len(got) || maximum > most {
+				t.Fatalf("requested up to %d messages on the wire, returned %d of at most %d requested by the caller", maximum, len(got), most)
+			}
+			if c.name == "SQS" && (receives[0].maximum != 10 || len(got) != 10) {
+				t.Fatalf("SQS requested up to %d and returned %d messages, want its wire limit of 10", receives[0].maximum, len(got))
 			}
 			if c.name == "SQS" && receives[0].waitSeconds != 20 {
 				t.Fatalf("first SQS wait = %d seconds, want 20", receives[0].waitSeconds)
@@ -348,6 +363,21 @@ func TestQueueTakeBoundsFirstWaitAndRequestCount(t *testing.T) {
 			}
 			if c.name == "PubSub" && (initialHold.Load() <= 0 || initialHold.Load() > wait.Load()) {
 				t.Fatalf("initial Pub/Sub lease deadline in %v, want the remaining Take budget", time.Duration(initialHold.Load()))
+			}
+
+			var seen [queued]bool
+			for i := range queued {
+				var item queue.Taken
+				if i < len(got) {
+					item = got[i]
+				} else {
+					item = takeOne(t, reader)
+				}
+				data := item.Message().Data
+				if len(data) != 1 || int(data[0]) >= queued || seen[data[0]] {
+					t.Fatalf("delivery %d of %d has unexpected or repeated body %v", i+1, queued, data)
+				}
+				seen[data[0]] = true
 			}
 		})
 	}
@@ -373,6 +403,20 @@ func TestQueueTakeCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func initialLeaseSeconds(t *testing.T, fixture *Fixture, c transportCase) int32 {
+	t.Helper()
+	want := c.receive
+	if c.name == "PubSub" {
+		want = c.renew
+	}
+	calls := fixture.calls()
+	lease := calls[len(calls)-1]
+	if lease.operation != want || lease.visibilitySeconds <= 0 {
+		t.Fatalf("Take's last call = %s with a %d-second lease, want %s with a positive lease", lease.operation, lease.visibilitySeconds, want)
+	}
+	return lease.visibilitySeconds
 }
 
 func takeOne(t *testing.T, reader queue.Queue) queue.Taken {

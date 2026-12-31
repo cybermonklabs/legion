@@ -265,7 +265,10 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	case errors.Is(err, queue.ErrTooLarge):
 		refuse(TooLarge, queue.ErrTooLarge)
 		return
-	case err != nil || ctx.Err() != nil || r.config.Clock.Now().Sub(start) >= bound:
+	case err != nil:
+		refuse(StoreTimeout, err)
+		return
+	case ctx.Err() != nil || r.config.Clock.Now().Sub(start) >= bound:
 		refuse(StoreTimeout, ctx.Err())
 		return
 	}
@@ -322,15 +325,28 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 			r.config.Backlog.Record(backlog.NotStored, lane, started)
 		}
 	}()
-	backoff := 50 * time.Millisecond
+	backoff, replyRoom := 50*time.Millisecond, 200*time.Millisecond
+	deadline, bounded := ctx.Deadline()
 	for ctx.Err() == nil {
-		err := out.Put(ctx, msg)
-		mayBeStored = mayBeStored || (err != nil && !queue.DefinitelyNotStored(err))
+		attemptedAt := r.config.Clock.Now()
+		if err != nil && !mayBeStored && bounded && deadline.Sub(attemptedAt) < replyRoom {
+			return err
+		}
+		err = out.Put(ctx, msg)
 		if err == nil || errors.Is(err, queue.ErrTooLarge) {
 			return err
 		}
-		if err := r.config.Clock.Sleep(ctx, backoff); err != nil {
-			return err
+		mayBeStored = mayBeStored || !queue.DefinitelyNotStored(err)
+		if !mayBeStored && bounded {
+			now := r.config.Clock.Now()
+			replyRoom = max(replyRoom, now.Sub(attemptedAt))
+			// Keep a definite refusal if another publish would start too late to hear its answer.
+			if deadline.Sub(now) < backoff+replyRoom {
+				return err
+			}
+		}
+		if pauseErr := r.config.Clock.Sleep(ctx, backoff); pauseErr != nil {
+			return pauseErr
 		}
 		backoff = min(2*backoff, 500*time.Millisecond)
 	}
