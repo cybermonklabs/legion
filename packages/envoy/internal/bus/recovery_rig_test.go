@@ -1,6 +1,7 @@
 package bus_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -99,8 +100,16 @@ func deliverSubjectOf(t *testing.T, client *bus.Client, durable string) string {
 
 func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
 	t.Helper()
+	failIfReturnedWithin(context.Background(), t, call, what, answered)
+}
+
+func failIfReturnedWithin[A any](ctx context.Context, t *testing.T, call, what string, answered <-chan A) {
+	t.Helper()
 	select {
 	case answer := <-answered:
+		if testwait.PastGiveUp(ctx) {
+			return
+		}
 		t.Fatalf("%s returned before %s, and answered %+v", call, what, answer)
 	default:
 	}

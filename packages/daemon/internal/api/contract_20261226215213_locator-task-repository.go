@@ -1,5 +1,7 @@
 package api
 
+import "github.com/sjawhar/legion/daemon/internal/runtime"
+
 // 20261226215213 locator-task-repository: every claim view of `GET /legion/v1/state` and of `GET
 // /legion/v1/issues/{key}/record` (`api.ClaimView.Locator`), and the claim the operator's claim
 // routes answer (`api.OperatorClaim.Locator`), gain `locator.sandbox.taskRepository`: the
@@ -12,11 +14,12 @@ package api
 // said the claim views carried no such key while the daemon could write it.
 //
 // Why: a reader of an older contract parses a claim view with a strict schema and refuses the
-// whole body for a key it does not name, so a caller whose contract (the one it states, else its
-// pod's) is below this entry is served every claim view of both state routes without the key
-// (the entry's band, `withoutLocatorTaskRepository`). The operator's claim routes answer the
-// operator's own `legion` of the same release, which reads the key. The value is a repository's
-// `owner/name`, which no reader enumerates, so the entry adds no enumerated field.
+// whole body for a key it does not name, so a caller whose contract (the one it states, else the
+// daemon's own) is below this entry is served every claim view of both state routes without the
+// key (the entry's band, `withoutLocatorTaskRepository`). The operator's claim routes leave the
+// key out for a caller that states no contract or one below this entry since entry
+// 20261231152433 (operator-claim-locator-keys). The value is a repository's `owner/name`, which
+// no reader enumerates, so the entry adds no enumerated field.
 // `packages/contracts/src/legion-api.ts` mirrors the key on the locator's sandbox member,
 // optional and a non-empty string. No route, no request field and no other key or value of any
 // answer moves.
@@ -34,14 +37,18 @@ func init() {
 
 func withoutLocatorTaskRepository(issue Issue) (Issue, bool) {
 	return withEachClaimView(issue, func(view ClaimView) ClaimView {
-		if view.Locator == nil || view.Locator.Sandbox == nil || view.Locator.Sandbox.TaskRepository == "" {
-			return view
-		}
-		locator := *view.Locator
-		sandbox := *locator.Sandbox
-		sandbox.TaskRepository = ""
-		locator.Sandbox = &sandbox
-		view.Locator = &locator
+		view.Locator = locatorWithoutTaskRepository(view.Locator)
 		return view
 	})
+}
+
+func locatorWithoutTaskRepository(locator *runtime.Locator) *runtime.Locator {
+	if locator == nil || locator.Sandbox == nil || locator.Sandbox.TaskRepository == "" {
+		return locator
+	}
+	narrowed := *locator
+	sandbox := *narrowed.Sandbox
+	sandbox.TaskRepository = ""
+	narrowed.Sandbox = &sandbox
+	return &narrowed
 }
