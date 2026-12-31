@@ -75,6 +75,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "dismissed", Scopes: core.V2PersonScope},
 		},
 		CreatesCredentialStates: []string{"approved", "denied"},
+		ApproveOnly:             true,
+		ApproveStates:           []string{"approved", "denied"},
 		Scope:                   core.ScopeDeploymentForAPI,
 		IDs:                     &core.IdRoute{Reason: "a credential request id"},
 		Refusals:                core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, scopesWithoutApprovalRefusal}, brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
