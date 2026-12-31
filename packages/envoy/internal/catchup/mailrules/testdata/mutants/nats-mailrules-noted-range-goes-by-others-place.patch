@@ -1,0 +1,14 @@
+# nats-mailrules-noted-range-goes-by-others-place: noted ranges go by others_place instead of the mailbox's own handled place.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANotedRangeStaysUntilThePlacePassedItAndTheMailboxBeginsAboveThePlace/only_another_reader_passed_it
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -251,7 +251,7 @@
+ 		return slices.ContainsFunc(named, func(lost NumberRange) bool { return lost.From <= each.To && each.From <= lost.To })
+ 	}
+ 	for _, older := range record.NotedLost {
+-		if older.To > place || f.First <= place || restsOn(older) {
++		if older.To > record.OthersPlace.Seq || f.First <= place || restsOn(older) {
+ 			noted = append(noted, older)
+ 		}
+ 	}

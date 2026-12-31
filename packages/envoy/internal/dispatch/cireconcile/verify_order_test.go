@@ -375,7 +375,8 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 		r.VerifyLeases = lease
 		r.passClock, r.now, r.VerifyPace = paced, paced.Now, VerifyRequestPace
 		r.GitHub = h.github.clientAt("https://github.test", r.Limits, githubapp.WithHTTPClient(&http.Client{Transport: calls}))
-		r.hooks = &passHooks{answersWait: paced.answersWait, takenUp: paced.takenUp}
+		setBeforeAnswerWait(t, r, paced.answersWait)
+		setAfterTakenUp(t, r, paced.takenUp)
 	}
 	older := make([]fakePull, verifyAnswerConcurrency)
 	for i := range older {
@@ -402,10 +403,10 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 	}
 	cachedAt := paced.Now()
 	var admit sync.Once
-	h.reconciler.hooks.takenUp = func(head contracts.CIHead, read bool) {
+	setAfterTakenUp(t, h.reconciler, func(head contracts.CIHead, read bool) {
 		admit.Do(func() { paced.Advance(12 * time.Second) })
 		paced.takenUp(head, read)
-	}
+	})
 
 	paced.run(t, func() { h.reconciler.Verify(h.ctx) }, nil)
 
@@ -474,13 +475,13 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 		t.Fatalf("process B's local retry = %+v, remembered %v; want a held-answer delay that process A does not share", failed, local)
 	}
 	var started []string
-	h.reconciler.hooks.takenUp = func(head contracts.CIHead, read bool) {
+	setAfterTakenUp(t, h.reconciler, func(head contracts.CIHead, read bool) {
 		started = append(started, head.Number)
 		if read != (head != ciHeadOf(held)) {
 			t.Errorf("head %+v starts as read=%v, want only H to start as a verify request", head, read)
 		}
 		paced.takenUp(head, read)
-	}
+	})
 
 	paced.run(t, func() { h.reconciler.Verify(h.ctx) }, nil)
 
@@ -958,7 +959,7 @@ func (h *harness) hangPastItsBudget(hung fakePull) {
 
 func (h *harness) takeUpOrder() *[]contracts.CIHead {
 	order := &[]contracts.CIHead{}
-	h.reconciler.hooks = &passHooks{takenUp: func(head contracts.CIHead, _ bool) { *order = append(*order, head) }}
+	setAfterTakenUp(h.t, h.reconciler, func(head contracts.CIHead, _ bool) { *order = append(*order, head) })
 	return order
 }
 

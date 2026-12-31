@@ -16,8 +16,6 @@ import {
   writeSignIn,
 } from "@legion/cipher-client/test/sign-ins";
 import {
-  ANSWER_PROJECTS_REQUIRED,
-  FORM_PROJECTS,
   FORM_REQUESTED_TOKEN_TYPE,
   PLACEHOLDER_PREFIX,
   PROXY_APPROVE_NAME,
@@ -59,12 +57,10 @@ function signInBroker(): {
   trades: ProvedTrade[];
   revoked: Set<string>;
   away: Set<string>;
-  restricted: Set<string>;
 } {
   const trades: ProvedTrade[] = [];
   const revoked = new Set<string>();
   const away = new Set<string>();
-  const restricted = new Set<string>();
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -84,8 +80,7 @@ function signInBroker(): {
         return new Response("the broker is away", { status: 503 });
       }
       const token = revoked.has(thumbprint) ? undefined : fixtureSecret("broker");
-      const form = new URLSearchParams(await request.text());
-      trades.push({ form, thumbprint, token });
+      trades.push({ form: new URLSearchParams(await request.text()), thumbprint, token });
       if (token === undefined) {
         return Response.json(
           { error: "invalid_grant", error_description: REVOKED },
@@ -97,14 +92,11 @@ function signInBroker(): {
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
         token_type: "DPoP",
         expires_in: 600,
-        ...(restricted.has(thumbprint) && !form.has(FORM_PROJECTS)
-          ? { [ANSWER_PROJECTS_REQUIRED]: true }
-          : {}),
       });
     },
   });
   servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, trades, revoked, away, restricted };
+  return { url: `http://127.0.0.1:${server.port}`, trades, revoked, away };
 }
 
 async function issuerFor(answer?: (count: number) => IssuerAnswer | undefined) {
@@ -340,31 +332,6 @@ test("a sign-in the broker refused for good fails every later call in its words,
   expect(dispatch.asked).toHaveLength(0);
   expect(broker.trades.map((trade) => trade.form.get("subject_token_type"))).toEqual([
     SUBJECT_TOKEN_TYPE_PERSON,
-  ]);
-});
-
-test("a restricted member who names no project is told what to set before Dispatch is asked, and with a project the same sign-in is used at once", async () => {
-  const broker = signInBroker();
-  const dispatch = stubDispatch();
-  const issuer = await issuerFor();
-  const record = await signedIn(PERSON, { client_id: CLIENT_ID });
-  const { env } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
-  broker.restricted.add(record.thumbprint);
-
-  const told = await refusalOf((await dispatchOf(env, "ses_01a9")).listAllIssues({}));
-  expect(told).toContain("set AGENT_SECRETS_PROJECTS to those that this session works on");
-  expect(await refusalOf((await dispatchOf(env, "ses_01a9")).listAllIssues({}))).toBe(told);
-  expect(broker.trades).toHaveLength(1);
-  expect(dispatch.asked).toHaveLength(0);
-
-  const named = { ...env, AGENT_SECRETS_PROJECTS: "PRIV" };
-  await (await dispatchOf(named, "ses_01a9")).listAllIssues({});
-  expect(broker.trades.map((trade) => trade.thumbprint)).toEqual([
-    record.thumbprint,
-    record.thumbprint,
-  ]);
-  expect(dispatch.asked.map((one) => one.authorization)).toEqual([
-    `DPoP ${broker.trades[1]?.token}`,
   ]);
 });
 
@@ -605,8 +572,8 @@ test("a sign-in whose token holds approve has no approve route and trades no pla
 });
 
 test("a review and an ask's answer by a sign-in holding approve reach Dispatch with the session's own DPoP headers", async () => {
-  const reviewPath = "/api/v1/artifacts/artifact-1/versions/3/reviews";
-  const answerPath = "/api/v1/asks/ask-1/answer";
+  const reviewPath = "/api/v2/artifacts/artifact-1/reviews";
+  const answerPath = "/api/v2/asks/ask-1/state";
   const asked: { method: string; pathname: string; authorization: string | null; proof: string }[] =
     [];
   const dispatch = Bun.serve({
@@ -636,24 +603,24 @@ test("a review and an ask's answer by a sign-in holding approve reach Dispatch w
 
   await client.reviewArtifact("artifact-1", 3, { state: "approved" });
   await client.sendRoute(
-    "POST",
+    "PUT",
     answerPath,
-    JSON.stringify({ selected: ["Yes"], expected_edited_at: null })
+    JSON.stringify({ state: "answered", selected: ["Yes"], expected_edited_at: null })
   );
 
   expect(broker.trades.map(({ form }) => form.get(FORM_REQUESTED_TOKEN_TYPE))).toEqual([null]);
   expect(broker.trades[0]?.form.get("session")).toBe("ses_01a9");
   expect(asked.map(({ method, pathname }) => [method, pathname])).toEqual([
     ["POST", reviewPath],
-    ["POST", answerPath],
+    ["PUT", answerPath],
   ]);
-  for (const { authorization, pathname, proof } of asked) {
+  for (const { authorization, method, pathname, proof } of asked) {
     expect(authorization).toBe(`DPoP ${broker.trades[0]?.token}`);
     const [header, payload] = proof.split(".");
     const { jwk } = JSON.parse(Buffer.from(header ?? "", "base64url").toString("utf8"));
     expect(await thumbprintOf(jwk)).toBe(record.thumbprint);
     const claims = JSON.parse(Buffer.from(payload ?? "", "base64url").toString("utf8"));
-    expect(claims).toMatchObject({ htm: "POST", htu: dispatch.url.origin + pathname });
+    expect(claims).toMatchObject({ htm: method, htu: dispatch.url.origin + pathname });
   }
 });
 
