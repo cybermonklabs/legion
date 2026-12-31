@@ -426,7 +426,10 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}),
 				githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			deps.ConflictWorker = h.Evaluator.Worker
+			// The served routes read the setting too (core.Deps.WorkflowContext), so the merger's
+			// readiness they answer agrees with the gate's and the settler's.
 			deps.ForwardMergeManualResults = !tc.reuse
+			api.ServerDepsForTest(f.Served).ForwardMergeManualResults = !tc.reuse
 			ownerName, repositoryName, _ := strings.Cut(repo, "/")
 			token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), ownerName, repositoryName)
 			if err != nil {
@@ -1606,6 +1609,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					if tc.land == "after switch on" {
 						on := deps
 						on.ForwardMergeManualResults = true
+						api.ServerDepsForTest(f.Served).ForwardMergeManualResults = true
 						land(apiMoveDelivery.NewGateReader(on, on.ConflictWorker))
 						return
 					}
