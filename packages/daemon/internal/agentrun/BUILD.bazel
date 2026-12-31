@@ -45,6 +45,7 @@ go_test(
         "refused_test.go",
         "restart_test.go",
         "rig_test.go",
+        "saved_key_test.go",
         "saved_test.go",
         "socket_test.go",
         "start_test.go",

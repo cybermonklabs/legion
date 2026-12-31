@@ -21,9 +21,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
-	"os"
 	"slices"
 	"sync"
 	"time"
@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 const (
@@ -63,7 +64,7 @@ const (
 // Its file stays after Run, and the caller removes it with the directory of the start.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
 	return run(ctx, settings, program, host, daemon, func() (net.Listener, error) {
-		if err := os.Remove(settings.Socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := rolefile.Remove(settings.Socket); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("remove the old socket: %w", err)
 		}
 		listener, err := net.Listen("unix", settings.Socket)
