@@ -468,12 +468,16 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	}
 
 	keys := map[string]string{"/api/v1/messages/": uuid.NewString(), "/api/v2/messages/": uuid.NewString()}
-	retry := func(path string) (*httptest.ResponseRecorder, model.MessageDelivery) {
+	type retried struct {
+		model.MessageDelivery
+		Recipients *model.WriteRecipients `json:"write_recipients"`
+	}
+	retry := func(path string) (*httptest.ResponseRecorder, retried) {
 		t.Helper()
 		response := asking(http.MethodPost, path+toHidden.id+"/deliveries", keys[path], map[string]any{"delivery": "btw", "actor": map[string]any{"kind": "session", "id": askingAgent}})
-		var attempt model.MessageDelivery
-		if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &attempt) != nil {
-			t.Fatalf("one more attempt by %s: %d %s, want 201", path, response.Code, response.Body.String())
+		var attempt retried
+		if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &attempt) != nil || attempt.Recipients == nil {
+			t.Fatalf("one more attempt by %s: %d %s, want 201 and its recipients", path, response.Code, response.Body.String())
 		}
 		return response, attempt
 	}
@@ -481,19 +485,23 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 		_, first := retry(path)
 		stored, err := f.Rig.Database.Pool.Exec(t.Context(), `
 			update request_keys set response = convert_to((convert_from(response, 'UTF8')::jsonb || jsonb_build_object(
-				'state', 'failed', 'error', $2::text, 'session_id', $3::text, 'envelope_id', 'the-hidden-envelope'))::text || E'\n', 'UTF8')
-			where idempotency_key = $1`, key, title+" did not take it", apitest.SightHiddenSession)
+				'state', 'failed', 'error', $2::text, 'session_id', $3::text, 'envelope_id', 'the-hidden-envelope', 'write_recipients', jsonb_build_object(
+					'known', true, 'items', '[]'::jsonb, 'event_ids', (select jsonb_agg(id) from events where type = 'message.created' and payload->>'id' = $4))))::text || E'\n', 'UTF8')
+			where idempotency_key = $1`, key, title+" did not take it", apitest.SightHiddenSession, toHidden.id)
 		if err != nil || stored.RowsAffected() != 1 {
 			t.Fatalf("keep an answer that names the hidden agent: %s, %v, want one", stored, err)
 		}
-		if response, _ := retry(path); !strings.Contains(response.Body.String(), title) {
+		if response, whole := retry(path); !strings.Contains(response.Body.String(), title) || len(whole.Recipients.EventIDs) != 1 {
 			t.Errorf("once HIDDEN is public, the repeat by %s answers %s, want the kept answer whole", path, response.Body.String())
 		}
 		turn(model.ProjectPrivate)
 		response, again := retry(path)
-		committed := model.MessageDelivery{MessageID: first.MessageID, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending, CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy}
+		committed := retried{
+			model.MessageDelivery{MessageID: first.MessageID, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending, CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy},
+			&model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}},
+		}
 		if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || !reflect.DeepEqual(again, committed) {
-			t.Errorf("HIDDEN is private again: the repeat by %s answers %s, want the attempt as it was committed", path, response.Body.String())
+			t.Errorf("HIDDEN is private again: the repeat by %s answers %s, want the attempt as it was committed and no recipient", path, response.Body.String())
 		}
 		turn(model.ProjectPublic)
 	}

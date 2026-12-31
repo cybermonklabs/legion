@@ -98,19 +98,22 @@ func AttemptsAsCommitted(deliveries []model.MessageDelivery) []model.MessageDeli
 	}}
 }
 
-// ProjectKeptAttempt is the kept answer of one more attempt, as it was committed for a caller who may not read what became of it
-// (AttemptsWithheld), and whether that is so. An agent goes on reading the message that it wrote once the one that it wrote to is
-// hidden, so a repeat reaches the answer that was kept before.
-func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) (answer []byte, withheld bool, err error) {
+// ProjectKeptAttempt is the kept answer of one more attempt. A caller who may not read what became of it (AttemptsWithheld) gets the
+// attempt as it was committed, with no recipient, as their first answer would be now. An agent goes on reading the message that it
+// wrote once the one that it wrote to is hidden, so its repeat reaches the answer that was kept before.
+func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) ([]byte, error) {
 	var attempt model.MessageDelivery
 	if err := json.Unmarshal(stored, &attempt); err != nil {
-		return nil, false, fmt.Errorf("decode a kept attempt: %w", err)
+		return nil, fmt.Errorf("decode a kept attempt: %w", err)
 	}
-	if withheld, err = AttemptsWithheld(ctx, q, attempt.MessageID); err != nil || !withheld {
-		return stored, false, err
+	if withheld, err := AttemptsWithheld(ctx, q, attempt.MessageID); err != nil || !withheld {
+		return stored, err
 	}
-	answer, err = json.Marshal(AttemptsAsCommitted([]model.MessageDelivery{attempt})[0])
-	return answer, true, err
+	committed, err := json.Marshal(AttemptsAsCommitted([]model.MessageDelivery{attempt})[0])
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(RecipientJSON{Body: committed, Recipients: &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}})
 }
 
 // LoadMessageDeliveries reads the attempts of each message. A caller who may not read what became of them (access.AttemptClause)

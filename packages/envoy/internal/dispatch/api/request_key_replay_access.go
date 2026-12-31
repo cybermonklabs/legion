@@ -353,31 +353,24 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 // keptAnswerFor is a kept answer less the hidden issues that its own members name, and less what became of a message that went to
 // an agent whose answers the caller may not read. What the stored answer has behind its last brace stays, since the encoder of a
 // cut one leaves it out and the repeat would tell by that that it was cut.
-func (s *server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) (core.HeldRequestKey, error) {
+func (s *server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
 	ctx, stored := r.Context(), held.StoredSuccess()
 	route, mounted := core.MountedRoute(ctx)
 	if stored == nil || !mounted || !core.ViewerHidesRows(ctx) {
-		return held, nil
+		return held.Response, nil
 	}
 	var cut []byte
-	var withheld bool
 	var err error
 	switch route.Shape.Response.(type) {
 	case model.PlanRecord:
 		cut, err = core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
 	case model.MessageDelivery:
-		cut, withheld, err = core.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
+		cut, err = core.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
 	default:
 		cut, err = (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, *route, stored)
 	}
-	if err != nil {
-		return held, err
+	if err != nil || bytes.Equal(cut, stored) {
+		return cut, err
 	}
-	if withheld {
-		held.Recipients = nil
-	}
-	if !bytes.Equal(cut, stored) {
-		held.Response = slices.Concat(cut, stored[bytes.LastIndexByte(stored, '}')+1:])
-	}
-	return held, nil
+	return slices.Concat(cut, stored[bytes.LastIndexByte(stored, '}')+1:]), nil
 }
