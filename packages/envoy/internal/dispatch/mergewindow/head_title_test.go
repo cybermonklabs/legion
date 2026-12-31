@@ -292,10 +292,10 @@ func TestAReplayConflictFactKeepsTheNumberOfItsLayer(t *testing.T) {
 // not created again: the conclusion stands, and only a new run's CI settlement wakes a merger.
 func TestTheNewWordsOfANotJudgedTitlePatchThePostedRun(t *testing.T) {
 	t.Parallel()
-	v := HeadVerdict{Head: "h", Conclusion: "failure", Summary: "the lines of h",
+	v := HeadVerdict{Head: "h", Conclusion: "action_required", Summary: "the lines of h",
 		PullRequests: []PullRequestVerdict{{Number: 15268, Kind: NotJudged, Unread: []string{"the checks of #6887 at 534ef73"}}}}
 	v.Title = headTitle(v.PullRequests, "main", nil)
-	rows := map[string]verdictRow{"h": {id: 7, conclusion: "failure", title: "Not judged: the checks of #6887 at 534ef73", summary: summarySHA(v.Summary), confirmed: true}}
+	rows := map[string]verdictRow{"h": {id: 7, conclusion: "action_required", title: "Not judged: the checks of #6887 at 534ef73", summary: summarySHA(v.Summary), confirmed: true}}
 	creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, nil)
 	if len(creates) != 0 || len(patches) != 1 || patches[0].row.id != 7 || patches[0].verdict.Title != "Not judged: #15268 waits for the checks of #6887 at 534ef73" {
 		t.Fatalf("the plan creates %+v and patches %+v, want one patch of run 7 to the new title and no create", creates, patches)

@@ -31,6 +31,10 @@ const priorityNoneWritten = "No priority is live now, so the list is empty. Writ
 
 var priorityProjectFilter = priorityProjectFilterOn("i")
 
+// noPriorityProject is the key of no project. A caller who sees none of the projects asked for is
+// read with it, since the filter takes an empty list as every project.
+const noPriorityProject = ""
+
 func priorityProjectFilterOn(issue string) string {
 	return `(cardinality($2::text[]) = 0 or ` + issue + `.project_key = any($2::text[]))`
 }
@@ -226,7 +230,25 @@ var prioritySummaryQuery = `with ` + priorityStoredFaultTerms + `
 	select (select count(*) from unplaced),
 	       (select count(distinct key) from backlog_origins)`
 
+func seenPriorityProjects(ctx context.Context, asked []string) []string {
+	if !core.ViewerHidesRows(ctx) {
+		return asked
+	}
+	viewer, _ := core.ViewerFrom(ctx)
+	seen := viewer.Sees
+	if len(asked) > 0 {
+		seen = slices.DeleteFunc(slices.Clone(asked), func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+	}
+	if len(seen) == 0 {
+		return []string{noPriorityProject}
+	}
+	return seen
+}
+
+// readPriorities counts and lists the work of the projects that the caller of ctx sees, and of the
+// named ones alone where projects names any.
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
+	projects = seenPriorityProjects(ctx, projects)
 	nodes, err := prioritystore.List(ctx, s.Deps.Store.Pool)
 	if err != nil {
 		return displaymodel.Priorities{}, 0, err
