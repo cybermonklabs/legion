@@ -21,6 +21,9 @@ cleanup() {
   if declare -p names >/dev/null 2>&1; then
     for name in "${names[@]}"; do drop_db "$name" >/dev/null 2>&1 || true; done
   fi
+  if declare -p role >/dev/null 2>&1; then
+    admin_psql -v "role=$role" -f - <<<'drop role if exists :"role"' >/dev/null 2>&1 || true
+  fi
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -108,6 +111,23 @@ else
     fail "under LC_ALL=C.UTF-8 pg_url_tail wrote the database U+00E9 as [$got], want [$pg_host:$pg_port/%C3%A9?sslmode=disable]"
 fi
 passed "$mark" "pg_url_tail writes each byte of a UTF-8 database name under a UTF-8 locale"
+
+readonly role='vm_sql u@'
+readonly role_password=$'p@ss/w:rd?#[]%41 it\'s "q" a\\b'
+admin_psql -v "role=$role" -v "password=$role_password" -f - <<<"set client_min_messages = warning; drop role if exists :\"role\"; create role :\"role\" login password :'password'"
+jq --arg user "$role" --arg password "$role_password" '.cloudsql.user = $user | .cloudsql.password = $password' "$CONFIG" >"$tmp/role.json"
+CONFIG=$tmp/role.json
+cfg_load
+
+mark=$failures
+got=$(psql_at postgres 'select current_user' 2>&1) || true
+[ "$got" = "$role" ] || fail "psql_at as the user '$role' connected as [${got//$'\n'/ }], want '$role'"
+got=$(psql "$(pg_url postgres)" -X -w -qAt -c 'select current_user' 2>&1) || true
+[ "$got" = "$role" ] || fail "the URL of pg_url for the user '$role' connected as [${got//$'\n'/ }], want '$role'"
+passed "$mark" "psql_at and pg_url connect as the user they name, with the password they name"
+
+CONFIG=$tmp/deployment.json
+cfg_load
 
 arm() {
   local setting=$1 name probe before after want mark got
