@@ -33,6 +33,7 @@ env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=d
   DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
   HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e_migrated template dispatch_e2e allow_connections false'
+"${psql[@]}" -d postgres -c 'drop database dispatch_e2e_migrated'
 "$pgbin/pg_ctl" -D "$data" -m fast -w stop
 printf '%s\n%s\n' "$built_from" "$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)" \
   >"$data/dispatch-e2e-archive-clock"
