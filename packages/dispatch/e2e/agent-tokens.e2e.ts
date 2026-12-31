@@ -1751,6 +1751,10 @@ async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<vo
   expect(ring?.[1], `the panel's focus ring (box-shadow ${shadow})`).toBeDefined();
   expect(ring?.[1], "the ring's colour").not.toBe("rgba(0, 0, 0, 0)");
   await expect(value, "the one-time value in the viewport").toBeInViewport({ ratio: 1 });
+  await expect(
+    panel.getByRole("button", { name: "Copy token" }),
+    "Copy token in the viewport"
+  ).toBeInViewport({ ratio: 1 });
   const panelBox = await panel.boundingBox();
   const listBox = await tokenList(page).boundingBox();
   if (panelBox === null || listBox === null) throw new Error("the panel or the list is not drawn");
@@ -2460,6 +2464,64 @@ test("at 390 px a token's card writes its days left in full where its own line h
   await expectDays("Second six days", shortLine, "in 6 days");
   expect(page.viewportSize(), "the window kept its size").toEqual(window);
   await assertPageFits(page);
+});
+
+test("the last line of a card with a plain expiry date stands uncut in tighter letters where it needs more room than it has, and in normal letters where it fits @phone @phone-only", async ({
+  page,
+}, testInfo) => {
+  const yearAgo = new Date(Date.now() - 359 * DAY_MS).toISOString();
+  const token = await mintAsAlice({ name: "Plain date" });
+  await listTokensWith(page, new Map([[token.id, { created_at: yearAgo, last_used_at: yearAgo }]]));
+  await page.goto("/settings");
+  await expect(tokenList(page)).toBeVisible();
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  await framesPassed(page);
+  const facts = tokenCard(page, "Plain date").locator(":scope > p");
+  await expect(facts).toHaveText(
+    /^Created 12mo ago · Used 12mo ago · Expires [A-Z][a-z]{2} \d{1,2}$/,
+    { useInnerText: true }
+  );
+  const drawn: object[] = [];
+  const read = async (where: string) => {
+    const line = await facts.evaluate((shown) => {
+      const copy = shown.cloneNode(true) as HTMLElement;
+      copy.style.letterSpacing = "normal";
+      shown.after(copy);
+      const words = document.createRange();
+      words.selectNodeContents(copy);
+      const needs = words.getBoundingClientRect().width;
+      copy.remove();
+      return {
+        cut: shown.scrollWidth > shown.clientWidth,
+        needs,
+        normal: getComputedStyle(shown).letterSpacing === "normal",
+        room: shown.getBoundingClientRect().width,
+      };
+    });
+    drawn.push({ where, ...line });
+    writeFileSync(testInfo.outputPath("plain-date-line.json"), JSON.stringify(drawn, null, 2));
+    return line;
+  };
+  const first = await read("at 390 px");
+  expect(first.cut, "the line at 390 px is cut").toBe(false);
+  expect(first.normal, "the line at 390 px has normal letters where it fits").toBe(
+    first.needs <= first.room
+  );
+  const list = tokenList(page);
+  const besideLine = (await list.evaluate((node) => node.getBoundingClientRect().width)) - first.room;
+  for (const spare of [-8, 2, -8]) {
+    const where = `with ${spare} px to spare`;
+    await list.evaluate((node, width) => {
+      node.style.width = `${width}px`;
+    }, first.needs + spare + besideLine);
+    await framesPassed(page);
+    const line = await read(where);
+    expect(line.room - line.needs, `the room ${where}`).toBeCloseTo(spare, 0);
+    expect(line.normal, `normal letters ${where}`).toBe(spare > 0);
+    expect(line.cut, `the line is cut ${where}`).toBe(false);
+  }
 });
 
 function shownOnce(page: Page): Locator {

@@ -56,8 +56,6 @@ The person whose token, sign-in or login it is has to send each of the first thr
   That second route refuses a credential that lists projects, an administrator's own included.
   The token's owner then sees in Settings who revoked it and when.
   The read role finds the id by the token's first characters after `dsp_`: `select id, owner, name from agent_tokens where prefix = '<8 characters>'`, and the same on `agent_read_tokens`.
-  A personal token that lists projects cannot make itself one that the second route takes: it makes no writing token without `projects`, and gives a token that lists none no new scope.
-  Both answer `400 PROJECTS_REQUIRED`.
 
 - One the broker narrowed from a person's sign-in: the sign-in's revoke (`DELETE /api/v2/me/signins/{id}`).
 
@@ -123,6 +121,8 @@ The parent-status rule also covers child status and root backlog moves in listed
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
 A personal token that lists one project, or a person's own broker token of project scope `person`, is not refused there.
+A personal token that lists projects cannot make itself a token without that limit: it makes no writing token without `projects`, and gives a token that lists none no new scope.
+Both answer `400 PROJECTS_REQUIRED`.
 The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
 The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that the body adds gets one answer, private or missing, whatever else the body holds.
