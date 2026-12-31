@@ -1904,7 +1904,7 @@ type ReferenceLink struct {
 // reads `?to=` and `?from=` of its Ref.
 //
 // Kind is one of the node kinds a read of the graph answers - the kinds the read registry holds a
-// loader for (refs.ResolvableKinds) - and the OpenAPI document closes it over them: a kind a later
+// loader for (refs.ResolvesNodeKind) - and the OpenAPI document closes it over them: a kind a later
 // build resolves is a member that build adds, and api's TestTheGraphNodeKindEnumIsTheRegistrysKinds
 // holds the tag to the registry. A kind the registry holds a predicate for and no loader, a
 // supertag or an attribute of the block schema, is the kind of no node an answer carries, so the
