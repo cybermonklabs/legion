@@ -89,8 +89,14 @@ export function heardOf(
       if (!later && !notCarried.includes(words)) notCarried.push(words);
     }
   }
+  // The turns shown above a run this card did not send are the turns that run continued, as the
+  // conversation it came from holds them: the words carry them with it.
+  const last = chain.at(-1);
+  const unsentAt =
+    last?.asked === UNSENT_HERE && last.id !== undefined ? above.indexOf(last.id) : -1;
   return {
-    lostAbove: above.filter((one) => !chain.some((link) => link.id === one)).length,
+    lostAbove: above.filter((one, at) => at > unsentAt && !chain.some((link) => link.id === one))
+      .length,
     notCarried,
     said,
   };

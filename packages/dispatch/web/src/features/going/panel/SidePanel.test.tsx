@@ -363,6 +363,8 @@ test("a conversation continued from History shows its earlier turns, and a follo
     await shell.user.keyboard("{Enter}");
     await flush();
     expect((runsStarted(shell).at(-1) as { continues?: string }).continues).toBe("run-2");
+    await answered(shell, "run-3", "Nobody holds it yet.");
+    expect(panel().querySelector("[data-plan-carried]")?.textContent).toBeUndefined();
   } finally {
     shell.restore();
   }
