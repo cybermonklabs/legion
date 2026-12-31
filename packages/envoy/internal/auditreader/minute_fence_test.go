@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -177,8 +179,17 @@ func runFenceClockInOwnProcess(t *testing.T, exercise func(testing.TB)) {
 	for i, part := range parts {
 		parts[i] = "^" + regexp.QuoteMeta(part) + "$"
 	}
-	cmd := exec.CommandContext(testwait.Context(t), binary, "-test.run="+strings.Join(parts, "/"), "-test.v")
-	cmd.Env = append(os.Environ(), childCase+"="+t.Name())
+	args := []string{
+		"-test.run=" + strings.Join(parts, "/"),
+		"-test.v",
+		"-test.timeout=" + flag.Lookup("test.timeout").Value.String(),
+		fmt.Sprintf("-test.cpu=%d", runtime.GOMAXPROCS(0)),
+	}
+	if coverDir := flag.Lookup("test.gocoverdir"); coverDir != nil && coverDir.Value.String() != "" {
+		args = append(args, "-test.gocoverdir="+coverDir.Value.String())
+	}
+	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	cmd.Env = append(os.Environ(), "TEST_TOTAL_SHARDS=", childCase+"="+t.Name())
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 	require.Contains(t, string(output), "--- PASS: "+t.Name()+" (")
