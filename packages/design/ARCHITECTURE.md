@@ -100,6 +100,8 @@ This package has no `AGENTS.md`.
 - A module of this package only defines its exports when it loads: `sideEffects` in `package.json` lists the stylesheets alone, and a bundler drops every other module that a page does not use.
   A module that must act when it loads joins that list.
 
+- The name of a `ToggleIconButton` says what a press does, such as "Pin issue" and "Unpin issue": the button announces no pressed state, so a fixed name would tell a screen reader nothing about it.
+
 - The Envoy image builds Dispatch's web app from a copy of this package's `src` alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing of this package outside `src`, the checks included.
 
 ## Build and run

@@ -30,8 +30,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).putDecisionStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{"kept": reflect.TypeFor[keepDecisionStateInput]()}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: model.DecisionKeep{}},
+		Body:        core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{"kept": reflect.TypeFor[keepDecisionStateInput]()}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.DecisionKeep{}},
+		ApproveOnly: true, ApproveStates: []string{"kept"},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		IDs: &core.IdRoute{Reason: "a decision's block id, which names a block of one of the issue's documents; " +
 			"the path names no document to resolve a prefix within"},
