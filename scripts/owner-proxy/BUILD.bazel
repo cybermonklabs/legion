@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _DATA = glob(
@@ -66,8 +66,9 @@ bun_script_test(
         "-p",
         "scripts/owner-proxy",
     ],
-    data = _CHECK_DATA,
+    data = _CHECK_DATA + ["//packages/envoy-client:srcs"],
     directory = "",
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 

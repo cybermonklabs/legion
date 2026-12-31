@@ -1,4 +1,5 @@
 import { field } from "./json.ts";
+import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { timestampMicros } from "./timestamp.ts";
 
 export function requestMicros(value: unknown): bigint | undefined {
@@ -28,7 +29,7 @@ export function projectedApprovalRequest(
     !Number.isSafeInteger(request_seq) ||
     request_seq < 1
   ) {
-    throw new Error("Dispatch returned an invalid approval request binding");
+    throw new UnreadableJudgeFact("Dispatch returned an invalid approval request binding");
   }
   return { arrived, request_seq };
 }

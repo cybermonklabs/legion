@@ -126,7 +126,12 @@ export async function judgeCommand<WorkItem>(
         (latest.type === "judging" || latest.type === "verdict_before") &&
         typeof latest.judge_session === "string"
       ) {
-        const { session, pid } = await resumeJudge(latest.judge_session, config, prepare);
+        const dispatch = work.kind === "questions" || work.kind === "approvals";
+        const { session, pid } = await resumeJudge(
+          latest.judge_session,
+          config,
+          dispatch ? prepare : undefined
+        );
         return { session, pid };
       }
     }

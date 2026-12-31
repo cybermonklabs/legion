@@ -2,7 +2,8 @@ import type { WakeEntry, WakeState } from "./wake-state.ts";
 
 export function administrativeAskFilter(
   records: readonly WakeEntry[],
-  askRefs: readonly string[] = []
+  askRefs: readonly string[] = [],
+  ownerHolds: WakeState["ownerHolds"] = []
 ) {
   const refs = new Set(askRefs);
   const ids = new Set<string>();
@@ -17,6 +18,7 @@ export function administrativeAskFilter(
     }
   }
   return (kind: string, item: string) => {
+    if (ownerHolds.some((holds) => holds(kind, item))) return true;
     if (kind !== "questions") return false;
     const id = /\/ask\/([^/]+)$/.exec(item)?.[1];
     return refs.has(item) || (id !== undefined && ids.has(id));

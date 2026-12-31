@@ -5,6 +5,9 @@ import { trackPacketReads } from "./judge-dispatch-reads.ts";
 import { type PrepareJudgePackets, prepareJudgePacket, readJudgeFacts } from "./judge-files.ts";
 import {
   claimAndLaunchJudge,
+  holdBeforeJudgeLaunch,
+  type JudgeLaunchResult,
+  type JudgePrelaunch,
   judgeDirectory,
   loadJudgeJob,
   type RunningJudge,
@@ -28,7 +31,13 @@ import {
 import { withIndependentWakeDeadline } from "./wake-deadline.ts";
 
 export { RequiredReadFailed, trackDispatchRead } from "./judge-dispatch-reads.ts";
-export { judgeDirectory, loadJudgeJob, type RunningJudge } from "./judge-process.ts";
+export {
+  type JudgeLaunchResult,
+  type JudgePrelaunch,
+  judgeDirectory,
+  loadJudgeJob,
+  type RunningJudge,
+} from "./judge-process.ts";
 export { resumeJudge } from "./judge-resume.ts";
 
 export async function withJudgeLedger(session: string, run: (job: JudgeJob) => Promise<void>) {
@@ -48,14 +57,32 @@ export function loadActiveJudgeConfig(job: JudgeJob): ProxyConfig {
   return config;
 }
 
+export function startJudge(
+  input: unknown,
+  config: ProxyConfig,
+  preparePackets?: PrepareJudgePackets,
+  ledgerOverride?: string,
+  started?: string,
+  replayGuidance?: JudgeReplayGuidance
+): Promise<RunningJudge>;
+export function startJudge(
+  input: unknown,
+  config: ProxyConfig,
+  preparePackets: PrepareJudgePackets | undefined,
+  ledgerOverride: string | undefined,
+  started: string | undefined,
+  replayGuidance: JudgeReplayGuidance | undefined,
+  prelaunch: JudgePrelaunch | undefined
+): Promise<JudgeLaunchResult>;
 export async function startJudge(
   input: unknown,
   config: ProxyConfig,
   preparePackets?: PrepareJudgePackets,
   ledgerOverride?: string,
   started = new Date().toISOString(),
-  replayGuidance?: JudgeReplayGuidance
-): Promise<RunningJudge> {
+  replayGuidance?: JudgeReplayGuidance,
+  prelaunch?: JudgePrelaunch
+): Promise<JudgeLaunchResult> {
   const work = readWork(input);
   const standalone = work.entry_id === null;
   const dispatch = work.kind === "approvals" || work.kind === "questions";
@@ -149,10 +176,13 @@ export async function startJudge(
         job.work.request_seq = item.request_seq;
       }
     }
+    return prelaunch && holdBeforeJudgeLaunch(job, config, ledger, latest, prelaunch);
   };
-  if (standalone) {
-    const deadlineMs = Date.parse(job.started) + JUDGE_TIMEOUT_MS - Date.now();
-    await withIndependentWakeDeadline({ deadlineMs }, prepare);
-  } else await prepare();
-  return claimAndLaunchJudge(job, ledger, latest?.id ?? null);
+  const held = standalone
+    ? await withIndependentWakeDeadline(
+        { deadlineMs: Date.parse(job.started) + JUDGE_TIMEOUT_MS - Date.now() },
+        prepare
+      )
+    : await prepare();
+  return held ?? claimAndLaunchJudge(job, ledger, latest?.id ?? null);
 }

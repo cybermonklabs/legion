@@ -1,21 +1,33 @@
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { markRow } from "@legion/test-fixtures/deadline";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { settled } from "@legion/test-fixtures/wait";
 
 const probe = join(import.meta.dir, "fixtures/t2-dispatch-claim.ts");
 
+beforeEach(markRow);
+
 const kinds = ["approvals", "questions"] as const;
-type Scenario = "bound" | "unreadable" | "transport" | "deadline";
+type Scenario =
+  | "bound"
+  | "unreadable"
+  | "transport"
+  | "deadline"
+  | "owner-wait"
+  | "resume-owner-wait"
+  | "stale-owner-wait";
 
 async function runProbe(kind: (typeof kinds)[number], scenario: Scenario) {
-  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-dispatch-claim-"));
+  const directory = await mkdtemp(join(memoryRoot(), "owner-proxy-dispatch-claim-"));
   try {
     const model = join(directory, "model");
     await writeFile(model, '#!/bin/sh\n: > "$0.started"\nexit 1\n', { mode: 0o700 });
     const child = Bun.spawn([process.execPath, "--no-env-file", probe, kind, directory, scenario], {
+      cwd: directory,
       env: {
-        PATH: process.env.PATH,
+        PATH: "/usr/bin:/bin",
         LANG: "C.UTF-8",
         HOME: directory,
         TMPDIR: directory,
@@ -25,11 +37,17 @@ async function runProbe(kind: (typeof kinds)[number], scenario: Scenario) {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [exit, out, err] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
+    const [exit, out, err] = await settled(
+      `the ${kind} ${scenario} claim probe to exit`,
+      Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ])
+    ).finally(async () => {
+      if (child.exitCode === null) child.kill("SIGKILL");
+      await child.exited;
+    });
     expect(exit, err || out).toBe(0);
     expect(await Bun.file(`${model}.started`).exists()).toBe(false);
     const row = JSON.parse(out);
@@ -52,9 +70,19 @@ test.each([...kinds])(
       refusedWithout: kind === "approvals" ? "request_seq" : "revision_arrived",
     });
     expect(row.claim).not.toBe(row.found);
-  },
-  60_000
+  }
 );
+
+test.each(["owner-wait", "resume-owner-wait"] as const)(
+  "the %s prelaunch hook records only the bound owner hold",
+  async (scenario) => {
+    expect(await runProbe("approvals", scenario)).toMatchObject({ ownerWait: expect.any(String) });
+  }
+);
+
+test("a newer approval claim prevents a prelaunch owner hold", async () => {
+  expect(await runProbe("approvals", "stale-owner-wait")).toMatchObject({ stale: true });
+});
 
 test.each([...kinds])(
   "a renewed %s request with unreadable dated wording reaches a final cannot_judge",
@@ -66,8 +94,7 @@ test.each([...kinds])(
       judge: expect.any(String),
       verdict: expect.any(String),
     });
-  },
-  60_000
+  }
 );
 
 test.each(["transport", "deadline"] as const)(
@@ -79,6 +106,5 @@ test.each(["transport", "deadline"] as const)(
       verdict: expect.any(String),
       verdictNotice: expect.any(String),
     });
-  },
-  60_000
+  }
 );

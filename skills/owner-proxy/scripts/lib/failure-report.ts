@@ -13,6 +13,7 @@ import { assertFailureReportDestination, reportFilePath } from "./report-destina
 import { deliverReportDocument, type ReportDocument } from "./report-document.ts";
 import { reportFields, writeFailureCheckpoint, writeNamedReport } from "./report-records.ts";
 import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
+import { reserveWakeReportSlot } from "./report-wake-queue.ts";
 import { appendRunReport, appendRunReportOnce } from "./run-report-file.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
@@ -82,7 +83,7 @@ export async function deliverFailure(
   config: ReportConfig,
   failure: ProxyFailure,
   _parent: string | undefined,
-  send: (delivery: ReportDelivery) => Promise<unknown>,
+  send: (delivery: ReportDelivery, reserveReplacement?: () => boolean) => Promise<unknown>,
   previous?: ReportProgress
 ): Promise<ReportAttempt> {
   const destination = previous?.destination ?? config.report_to;
@@ -147,7 +148,7 @@ export async function deliverFailure(
     if (problem) return { ...attempt, ...problem, ownerUnknown: undefined };
   }
   try {
-    const receipt = await send(delivery);
+    const receipt = await send(delivery, () => reserveWakeReportSlot(config));
     return {
       ...attempt,
       ownerDelivered: true,

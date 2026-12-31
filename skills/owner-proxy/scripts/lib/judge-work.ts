@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Mode } from "./config.ts";
-import { type ProxyEntry, utcTime } from "./entry.ts";
+import { isLifecycleEntry, type ProxyEntry, utcTime } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Revision } from "./judge-packet.ts";
 import { requestMicros } from "./judge-request.ts";
@@ -38,6 +38,7 @@ export interface JudgeJob {
   started: string;
   standalone: boolean;
   standaloneLedgerBase?: string;
+  sealedPacketLost?: true;
   replayGuidance?: JudgeReplayGuidance;
 }
 
@@ -124,7 +125,7 @@ export function readWork(value: unknown): JudgeWork {
 
 export function matchesWork(entry: ProxyEntry, work: JudgeWork) {
   return (
-    entry.type !== "sample_draw" &&
+    isLifecycleEntry(entry) &&
     entry.kind === work.kind &&
     entry.item === work.item &&
     isDeepStrictEqual(entry.revision, work.revision)

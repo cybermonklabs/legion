@@ -1,20 +1,15 @@
-import { existsSync } from "node:fs";
 import { captureCommand, captureKeyedDispatchCreate, dispatchApiAnswer } from "./commands.ts";
 import {
-  dispatchCreateAttempt,
+  type DispatchCreateAttempt,
   isDispatchCreateReplayable,
-  withDispatchCreateLock,
+  recoverDispatchCreate,
+  savedDispatchCreateAttempts,
 } from "./dispatch-create-attempt.ts";
-import { attemptsByKey, type CreateBody } from "./dispatch-create-journal.ts";
-import {
-  DispatchCreateRefused,
-  decodeDispatchCreateOutcome,
-  matchesDispatchCreateActor,
-} from "./dispatch-create-outcome.ts";
+import { savedDispatchCreateKeys } from "./dispatch-create-journal.ts";
+import { matchesDispatchCreateActor } from "./dispatch-create-outcome.ts";
 import type { ReportDelivery } from "./failure-report.ts";
 import { field, stringField } from "./json.ts";
 import { assertReportDestination, REPORT_ISSUE } from "./report-destination.ts";
-import { runReportPath, withRunReport } from "./run-report-file.ts";
 
 export class DispatchCreateUnknown extends Error {
   override name = "DispatchCreateUnknown";
@@ -47,24 +42,20 @@ export async function savedFailurePost(
   resource: "comments" | "artifacts" = "comments"
 ): Promise<SavedFailurePost | undefined> {
   const issue = destination ? REPORT_ISSUE.exec(destination)?.[1] : undefined;
-  const journal = `${runReportPath()}.dispatch-creates.jsonl`;
-  if (!issue || !key || !existsSync(journal)) return;
+  if (!issue || !key) return;
   const path = `/api/v1/issues/${issue}/${resource}`;
-  return withRunReport(
-    true,
-    async (file) => {
-      const attempts = await attemptsByKey(file, process.env.DISPATCH_URL ?? "", path);
-      const saved = attempts.get(key);
-      if (saved?.firstPostAt === undefined) return;
-      return saved.committed ||
-        saved.confirmed ||
-        saved.refusal ||
-        !isDispatchCreateReplayable(saved.firstPostAt)
-        ? "read-only"
-        : "may-create";
-    },
-    journal
-  );
+  const attempts = await savedDispatchCreateAttempts(path);
+  const latest = savedDispatchCreateKeys(path, key, attempts).at(-1) ?? key;
+  const saved = attempts?.get(latest);
+  if (saved?.firstPostAt === undefined) {
+    return latest !== key && saved?.request ? "may-create" : undefined;
+  }
+  return saved.committed ||
+    saved.confirmed ||
+    saved.refusal ||
+    !isDispatchCreateReplayable(saved.firstPostAt)
+    ? "read-only"
+    : "may-create";
 }
 
 export async function hasSavedFailurePost(
@@ -75,39 +66,8 @@ export async function hasSavedFailurePost(
   return (await savedFailurePost(destination, key, resource)) !== undefined;
 }
 
-export async function postFailure(
-  path: string,
-  key: string,
-  body: CreateBody,
-  directReceipt: (row: unknown, saved: Record<string, unknown>, session: string) => string,
-  readBack: (saved: Record<string, unknown>, session: string) => Promise<string | null>
-) {
-  const attempt = await dispatchCreateAttempt(path, key, body);
-  if (
-    "name" in body &&
-    (attempt.body.name !== body.name || attempt.body.content !== body.content)
-  ) {
-    throw new Error(`The full-list document differs from the saved request ${key}`);
-  }
-  if (attempt.refusal) throw new DispatchCreateRefused(attempt.refusal);
-  if (attempt.committed || attempt.confirmed || !attempt.replayable) return { attempt };
-  if (attempt.started) {
-    const receipt = await readBack(attempt.body, attempt.actor.id);
-    if (receipt) {
-      await attempt.recordConfirmed();
-      return { attempt, receipt };
-    }
-    if (receipt === null) {
-      return {
-        attempt,
-        outcome: {
-          status: "uncertain" as const,
-          detail: "The saved report receipt could not be read",
-        },
-      };
-    }
-  }
-  const result = await captureKeyedDispatchCreate(
+export function postReportCreate(path: string, attempt: DispatchCreateAttempt) {
+  return captureKeyedDispatchCreate(
     path,
     attempt.key,
     { ...attempt.body, actor: attempt.actor },
@@ -117,36 +77,17 @@ export async function postFailure(
       beforeSpawn: attempt.beforeSpawn,
     }
   );
-  if (result.dispatchRefusal) throw new Error(result.dispatchRefusal.reason);
-  const outcome = decodeDispatchCreateOutcome(result);
-  if (outcome.status === "refused") {
-    await attempt.recordRefusal(outcome.code);
-    throw new DispatchCreateRefused(outcome.code);
-  }
-  if (outcome.status === "created" || outcome.status === "replayed") {
-    await attempt.recordCommitted();
-    return {
-      attempt,
-      outcome,
-      receipt: directReceipt(outcome.receipt, attempt.body, attempt.actor.id),
-    };
-  }
-  if (outcome.status === "committed_no_receipt") await attempt.recordCommitted();
-  if (outcome.status === "uncertain" && result.code === 77) {
-    const current = await dispatchCreateAttempt(path, key, body);
-    if (current.refusal) throw new DispatchCreateRefused(current.refusal);
-    if (current.committed || current.confirmed) return { attempt: current };
-  }
-  return { attempt, outcome };
 }
 
-export async function sendFailure(delivery: ReportDelivery): Promise<string> {
+export async function sendFailure(
+  delivery: ReportDelivery,
+  reserveReplacement: () => boolean = () => true
+): Promise<string> {
   assertReportDestination({ report_to: delivery.issue });
   const issue = REPORT_ISSUE.exec(delivery.issue)?.[1];
   if (!issue) throw new Error("A failure report requires a Dispatch issue");
   const path = `/api/v1/issues/${issue}/comments`;
-  const { key } = delivery;
-  const request = { body: failureCommentBody(delivery) };
+  const logicalKey = delivery.key;
   function matchedReceipt(
     row: unknown,
     saved: Record<string, unknown>,
@@ -173,43 +114,48 @@ export async function sendFailure(delivery: ReportDelivery): Promise<string> {
       timeoutMs: 30_000,
     });
     const history = dispatchApiAnswer(read.code, read.stdout, read.stderr);
-    if (history.status !== 200 || !Array.isArray(history.body)) return null;
+    if (
+      history.status !== 200 ||
+      !Array.isArray(history.body) ||
+      history.body.some((row) => typeof field(row, "body") !== "string")
+    )
+      return null;
+    const body = normalizeDispatchCommentBody(stringField(saved, "body"));
+    if (
+      history.body.some(
+        (row) =>
+          normalizeDispatchCommentBody(stringField(row, "body")) === body &&
+          (!stringField(row, "id") ||
+            !stringField(row, "issue_key") ||
+            field(row, "artifact_id") === undefined ||
+            !stringField(field(row, "author"), "id") ||
+            field(field(row, "author"), "proven") !== true)
+      )
+    )
+      return null;
     const matches = history.body
       .map((row) => matchedReceipt(row, saved, session, true))
       .filter(Boolean);
     return matches.length > 1 ? null : (matches[0] ?? "");
   }
-  const posted = await withDispatchCreateLock(path, key, () =>
-    postFailure(
-      path,
-      key,
-      request,
-      (row, saved, session) => matchedReceipt(row, saved, session, false),
-      readReceipt
-    )
+  const result = await recoverDispatchCreate(
+    path,
+    logicalKey,
+    { body: failureCommentBody(delivery) },
+    {
+      readReceipt: ({ body, actor }) => readReceipt(body, actor.id),
+      post: (attempt) => postReportCreate(path, attempt),
+      directReceipt: (row, { body, actor }) => matchedReceipt(row, body, actor.id, false),
+      readConfirmed: true,
+      reserveReplacement,
+    }
   );
-  const { attempt, outcome, receipt } = posted;
-  if (receipt) return receipt;
-  let detail =
-    attempt.committed || outcome?.status === "committed_no_receipt"
-      ? "Dispatch committed the failure report without a receipt"
-      : "The failure report replay window has expired";
-  if (outcome?.status === "created" || outcome?.status === "replayed") {
-    detail = "Dispatch returned no matching failure report receipt";
-  } else if (outcome?.status === "in_flight") {
-    throw new Error("Dispatch is still creating the failure report");
-  } else if (outcome?.status === "uncertain") {
-    detail = outcome.detail;
+  if (result.status === "sent") return result.receipt;
+  const detail = "detail" in result ? `: ${result.detail}` : "";
+  const error = `Dispatch failure report has no confirmed receipt${detail}`;
+  if (result.status === "unknown") {
+    if (result.committed) throw new DispatchCreateCommittedUnattributed(error);
+    throw new DispatchCreateUnknown(error);
   }
-  const confirmed = await readReceipt(attempt.body, attempt.actor.id);
-  if (confirmed) {
-    await attempt.recordConfirmed();
-    return confirmed;
-  }
-  const error = `Dispatch failure report has no confirmed receipt${detail ? `: ${detail}` : ""}`;
-  const current = attempt.replayable ? await dispatchCreateAttempt(path, key, request) : attempt;
-  if (current.refusal) throw new DispatchCreateRefused(current.refusal);
-  if (current.committed) throw new DispatchCreateCommittedUnattributed(error);
-  if (!current.replayable) throw new DispatchCreateUnknown(error);
   throw new Error(error);
 }

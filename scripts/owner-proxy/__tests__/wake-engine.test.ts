@@ -10,6 +10,7 @@ import {
   type WakeRuntime,
   type WakeScope,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { withReceiptConfig } from "./fixtures/t2-source-inputs.ts";
 
 const at = "2026-12-29T10:00:00.000Z";
 const waited = "2026-12-29T09:58:00.000Z";
@@ -48,6 +49,7 @@ function fixture(
     alwaysAsk?: string[];
     judgeRunning?(session: string): boolean;
     source?: Partial<WakeScope>;
+    config?: WakeRuntime["config"];
     otherSources?: WakeScope[];
     sendReport?: WakeRuntime["report"];
     reportActiveGrants?: WakeRuntime["reportActiveGrants"];
@@ -80,6 +82,7 @@ function fixture(
     runWake({
       now: new Date(now),
       clock: options.clock,
+      config: options.config,
       records: [...records],
       sources: options.active === false ? [] : [scope, ...(options.otherSources ?? [])],
       dispatch: {
@@ -158,6 +161,21 @@ test.each([
   });
 });
 
+test.each([
+  ["different precision for one instant", "2026-12-29T10:00:00Z", at],
+  ["different instants within one millisecond", at, "2026-12-29T10:00:00.000001Z"],
+] as const)("selects the newest wake state with %s", async (_, priorAt, currentAt) => {
+  const found = { ...first, kind: "questions", type: "found", id: "first", at: priorAt };
+  const later = { ...found, id: "second", type: "retry", at: currentAt };
+  const run = fixture({
+    records: [...fakeRecords, found, later],
+    beforeWork: async ({ latest }) => {
+      expect(latest.get(JSON.stringify([found.kind, found.item]))?.id).toBe(later.id);
+    },
+  });
+  await run.execute();
+});
+
 test("a beforeWork receipt excludes only its exact question reference", async () => {
   const sameIdElsewhere = { ...first, item: "dispatch://SAMPLE-2/ask/first" };
   const run = fixture({
@@ -169,6 +187,109 @@ test("a beforeWork receipt excludes only its exact question reference", async ()
     },
   });
   expect((await run.execute()).work.map(({ item }) => item)).toEqual([sameIdElsewhere.item]);
+});
+
+test("a learning approval hold is confined to its kind and exact reference", async () => {
+  const held = { ...first, item: "dispatch://SAMPLE-1/ask/learning-approval" };
+  const independent = { ...second, item: "dispatch://SAMPLE-1/ask/independent-approval" };
+  const run = fixture({
+    waiting: [{ ok: true, count: 1, items: [held] }],
+    otherSources: [
+      {
+        kind: "approvals",
+        mode: () => "shadow",
+        waiting: async () => ({ ok: true, count: 2, items: [held, independent] }),
+        full: async () => ({ ok: true, count: 2, items: [held, independent] }),
+      },
+    ],
+    beforeWork: async (state) => {
+      state.ownerHolds?.push((kind, item) => kind === "approvals" && item === held.item);
+    },
+  });
+  const work = (await run.execute()).work.map(({ kind, item }) => `${kind} ${item}`).sort();
+  expect(work).toEqual([`approvals ${independent.item}`, `questions ${held.item}`]);
+  expect(
+    run.records.some(
+      ({ type, kind, item }) => type === "verdict" && kind === "approvals" && item === held.item
+    )
+  ).toBe(false);
+});
+
+test("a configured sample waits for the durable draw for this revision", async () => {
+  const verdict = {
+    ...first,
+    id: "verdict-1",
+    at,
+    type: "verdict",
+    kind: "questions",
+    mode: "decide",
+    verdict: "act",
+  };
+  const unselected = {
+    ...first,
+    id: "draw-1",
+    at,
+    type: "sample_draw",
+    kind: "questions",
+    sampled: false,
+    rate: 0.1,
+  };
+  await withReceiptConfig(async (config) => {
+    const run = fixture({
+      records: [...fakeRecords, verdict, { ...unselected, id: "prior-draw", revision: 0 }],
+      config,
+      source: { mode: () => "decide" },
+    });
+    expect((await run.execute()).work).toEqual([]);
+    expect(run.records.at(-1)).toMatchObject({
+      type: "wake",
+      sample_pending: [
+        {
+          kind: "questions",
+          item: first.item,
+          revision: 1,
+          reason: expect.stringContaining("draw"),
+        },
+      ],
+    });
+    expect(run.records.filter(({ type }) => type === "sample_draw")).toHaveLength(1);
+    run.records.push(unselected);
+    expect((await run.execute()).work).toMatchObject([
+      { item: first.item, entry_id: verdict.id, revision: 1, reason: "intent", mode: "decide" },
+    ]);
+  });
+});
+
+test("a durable selected sample keeps the final verdict out of the action queue", async () => {
+  await withReceiptConfig(async (config) => {
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        {
+          ...first,
+          id: "draw",
+          at,
+          type: "sample_draw",
+          kind: "questions",
+          rate: 0.1,
+          sampled: true,
+        },
+        {
+          ...first,
+          id: "verdict",
+          at,
+          type: "verdict",
+          kind: "questions",
+          mode: "decide",
+          verdict: "act",
+        },
+      ],
+      config,
+      source: { mode: () => "decide" },
+    });
+    expect((await run.execute()).work).toEqual([]);
+    expect(run.records.at(-1)?.sample_pending).toBeUndefined();
+  });
 });
 
 describe("one owner-proxy wake", () => {

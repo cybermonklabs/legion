@@ -17,7 +17,6 @@ const allowed: Record<string, true> = {
   OWNER_PROXY_C1_CLAUDE_SKILL: true,
   OWNER_PROXY_C1_GITHUB: true,
   OWNER_PROXY_C1_PI_SKILL: true,
-  OWNER_PROXY_TRANSCRIPT_AGENT_INFRA: true,
   PATH: true,
   TMPDIR: true,
   TZ: true,

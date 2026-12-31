@@ -128,7 +128,7 @@ export async function runWakeCommand(
             const askRefs: string[] = [];
             for (const hook of wakeHooks) {
               checkWakeDeadline();
-              const refs = await hook.beforeWork?.(active);
+              const refs = await hook.beforeWork?.(active, state);
               if (refs) askRefs.push(...refs);
             }
             checkWakeDeadline();

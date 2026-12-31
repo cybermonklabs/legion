@@ -11,7 +11,7 @@ import {
 } from "./fixtures/private-judge-environment.ts";
 
 const repo = "example/repo";
-const checkout = "/fixture/repo";
+const temporaryDirectory = temporaryDirectories("owner-proxy-architecture");
 const revision = "a".repeat(40);
 const earlier = "b".repeat(40);
 const changedAt = "2026-05-14T12:00:00.000Z";
@@ -44,6 +44,7 @@ function git(files: Record<string, string>) {
 }
 
 test("fallback architecture records each file's commit and blob at the selected snapshot", async () => {
+  const checkout = temporaryDirectory();
   const root = "# Architecture\n\nKeep the production queue.\n";
   const component = "# Processor\n\nUse the rollback drill.\n";
   expect(
@@ -76,6 +77,7 @@ test("fallback architecture records each file's commit and blob at the selected 
 });
 
 test("a failed architecture enumeration stays a failed read", async () => {
+  const checkout = temporaryDirectory();
   await expect(
     readRepositoryArchitecture({ repo, checkout, cutoff }, async (args) => {
       if (args[0] === "ls-tree") throw new Error("Tree unreachable");
@@ -84,7 +86,6 @@ test("a failed architecture enumeration stays a failed read", async () => {
   ).rejects.toThrow("Tree unreachable");
 });
 
-const temporaryDirectory = temporaryDirectories("owner-proxy-architecture");
 const modules = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
 const owner = { email: "owner@example.test", github: "fixture-owner" };
 const principles = "Keep the queue within its documented capacity.";
@@ -161,7 +162,7 @@ function approvedSpecRoutes() {
 }
 
 async function writeFixtureInstructions(
-  scenario: "failed tree" | "empty tree" | "approved spec",
+  scenario: "failed origin" | "failed history" | "failed tree" | "empty tree" | "approved spec",
   priorFailure = false
 ) {
   const directory = temporaryDirectory();
@@ -176,6 +177,7 @@ async function writeFixtureInstructions(
   await mkdir(history, { recursive: true, mode: 0o700 });
   await Promise.all([
     Bun.write(trace, ""),
+    Bun.write(join(directory, "gh-reads"), ""),
     Bun.write(
       configPath,
       JSON.stringify({
@@ -200,11 +202,20 @@ printf '%s\\n' "$*" >> "$ARCHITECTURE_FIXTURE/git-reads"
 [ "$1" = -C ] && [ "$2" = "$ARCHITECTURE_FIXTURE" ] || exit 93
 shift 2
 case "$#:$*" in
-  "3:${resolveOrigin}") printf '%s\\n' 'https://github.com/${repo}.git' ;;
-  "4:${resolveRevision}") printf '%s\\n' '${revision}' ;;
+  "3:${resolveOrigin}") ${scenario === "failed origin" ? "exit 74" : `printf '%s\\n' 'https://github.com/${repo}.git'`} ;;
+  "4:${resolveRevision}") ${scenario === "failed history" ? "exit 74" : `printf '%s\\n' '${revision}'`} ;;
   "4:${enumerateTree}") ${tree} ;;
   *) printf 'unexpected git read: %s\\n' "$*" >&2; exit 93 ;;
 esac
+`,
+      { mode: 0o700 }
+    ),
+    writeFile(
+      join(directory, "gh"),
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "$ARCHITECTURE_FIXTURE/gh-reads"
+printf 'HTTP/2.0 404 Not Found\\r\\n\\r\\n{}'
+exit 1
 `,
       { mode: 0o700 }
     ),
@@ -267,7 +278,9 @@ parentPort.postMessage(outcome);`,
     seededAt,
     packet: Bun.file(join(directory, "instructions.json")),
     gitReads: (await Bun.file(trace).text()).trimEnd(),
+    githubReads: await Bun.file(join(directory, "gh-reads")).text(),
     expectedGitReads: [resolveOrigin, resolveRevision, enumerateTree]
+      .slice(0, scenario === "failed origin" ? 1 : scenario === "failed history" ? 2 : 3)
       .map((command) => `-C ${directory} ${command}`)
       .join("\n"),
     histories: await Promise.all(histories.map((name) => Bun.file(join(history, name)).json())),
@@ -293,6 +306,23 @@ test.each([
     },
   ]);
 });
+
+test.each([
+  { scenario: "failed origin", read: resolveOrigin },
+  { scenario: "failed history", read: resolveRevision },
+] as const)(
+  "architecture guidance retries a $scenario without trying GitHub",
+  async ({ scenario, read }) => {
+    const result = await writeFixtureInstructions(scenario);
+    expect(result.failure?.message).toContain(read);
+    expect(await result.packet.exists()).toBe(false);
+    expect(result.gitReads).toBe(result.expectedGitReads);
+    expect(result.githubReads).toBe("");
+    expect(result.histories).toEqual([
+      { read: readName, first_failure_at: expect.any(String), last_failure_at: expect.any(String) },
+    ]);
+  }
+);
 
 test("architecture guidance records an empty enumeration and uses principles alone", async () => {
   const result = await writeFixtureInstructions("empty tree");

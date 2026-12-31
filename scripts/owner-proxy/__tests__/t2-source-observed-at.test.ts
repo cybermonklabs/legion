@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../../../packages/envoy-client/src/dispatch-cli.ts";
 import { createDispatchKindSources } from "../../../skills/owner-proxy/scripts/kinds/dispatch/source.ts";
+import { readAsDispatchOwner } from "../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts";
 import type {
   SourceResult,
   SourceScope,
@@ -22,7 +27,10 @@ const sourceTime = "2026-12-29T09:01:02.123456Z";
 const workerStart = "2026-12-29T09:02:00.000Z";
 const workerFinish = "2026-12-29T09:03:00.000Z";
 const whoami = { kind: "user", login: "owner@example.org" };
-const config = { owner: { email: whoami.login } } as SourceScope["config"];
+const config = {
+  owner: { email: whoami.login },
+  credentials: { dispatch: { read: "READER" }, grant_ttl: 60_000 },
+} as SourceScope["config"];
 const ask = {
   id: "dd644a53-7d4d-44ed-bf53-6dee0a80bcd0",
   kind: "question",
@@ -36,6 +44,65 @@ const inbox = "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=TEST"
 const waiting = `${inbox}&view=keys&confirm_empty=true`;
 const full = `${inbox}&confirm_empty=true`;
 const empty: SourceResult = { ok: true, count: 0, items: [], emptyConfirmed: true };
+
+const directory = temporaryDirectory("t2-source-observed-at");
+const dispatchCli = new URL("../../../packages/envoy-client/bin/dispatch.ts", import.meta.url)
+  .pathname;
+const fixtureToken = "fixture-owner-bearer";
+
+async function withDispatchBroker(origin: string, command: string, run: () => Promise<void>) {
+  const bin = mkdtempSync(join(directory, "bin-"));
+  writeFileSync(
+    join(bin, "agent-secrets"),
+    `#!/bin/sh
+[ "$1" = READER=DISPATCH_TOKEN ] || exit 91
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+[ "$1" = -- ] && [ "$2" = dispatch ] || exit 92
+shift 2
+${command}
+`,
+    { mode: 0o700 }
+  );
+  const restore = captureEnvironment([
+    "PATH",
+    "DISPATCH_URL",
+    "DISPATCH_API_RESPONSE_TIME",
+    "FIXTURE_OWNER_READ_BUN",
+    "FIXTURE_OWNER_READ_CLI",
+  ]);
+  try {
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    process.env.DISPATCH_URL = origin;
+    delete process.env.DISPATCH_API_RESPONSE_TIME;
+    process.env.FIXTURE_OWNER_READ_BUN = process.execPath;
+    process.env.FIXTURE_OWNER_READ_CLI = dispatchCli;
+    await run();
+  } finally {
+    restore();
+  }
+}
+
+async function withDispatchResponse(respond: (path: string) => Response, run: () => Promise<void>) {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (request.headers.get("Authorization") !== `Bearer ${fixtureToken}`)
+        return new Response(null, { status: 401 });
+      const { pathname, search } = new URL(request.url);
+      return pathname === "/auth/whoami" ? Response.json(whoami) : respond(`${pathname}${search}`);
+    },
+  });
+  try {
+    await withDispatchBroker(
+      server.url.origin,
+      `DISPATCH_TOKEN=${fixtureToken} exec "$FIXTURE_OWNER_READ_BUN" "$FIXTURE_OWNER_READ_CLI" "$@"`,
+      run
+    );
+  } finally {
+    await server.stop(true);
+  }
+}
 
 async function wake(options: Pick<WakeRuntime, "sources" | "githubDelivery">) {
   let clock = new Date(workerStart);
@@ -87,58 +154,131 @@ async function wake(options: Pick<WakeRuntime, "sources" | "githubDelivery">) {
 }
 
 test("the scoped Dispatch Inbox read preserves its precise timestamp through the found row and WorkItem", async () => {
-  const [, source] = createDispatchKindSources(async (_config, path, _cut, onObservedAt) => {
-    if (path !== waiting && path !== full) throw new Error(`Unexpected Dispatch read ${path}`);
-    onObservedAt?.(path === waiting ? sourceTime : "2026-12-29T09:02:59.654321Z");
-    return [ask];
-  });
-  const scope = { config, projects: ["TEST"] };
-  const { result, records } = await wake({
-    sources: [
-      {
-        kind: source.kind,
-        mode: () => "shadow",
-        waiting: () => source.readWaiting(scope),
-        full: () => source.readFull(scope),
-      },
-    ],
-  });
-  expect(result.sources.questions?.at).toBe(workerFinish);
-  expect(result.work).toHaveLength(1);
-  expect(result.work[0]?.source_observed_at).toBe(sourceTime);
-  expect(records.find(({ type }) => type === "found")).toMatchObject({
-    at: workerFinish,
-    found_at: workerFinish,
-    arrived,
-    source_observed_at: sourceTime,
-  });
+  await withDispatchResponse(
+    (path) => {
+      if (path !== waiting && path !== full) throw new Error(`Unexpected Dispatch read ${path}`);
+      return Response.json([ask], {
+        headers: {
+          "Dispatch-As-Of": path === waiting ? sourceTime : "2026-12-29T09:02:59.654321Z",
+        },
+      });
+    },
+    async () => {
+      const [, source] = createDispatchKindSources(readAsDispatchOwner);
+      const scope = { config, projects: ["TEST"] };
+      const { result, records } = await wake({
+        sources: [
+          {
+            kind: source.kind,
+            mode: () => "shadow",
+            waiting: () => source.readWaiting(scope),
+            full: () => source.readFull(scope),
+          },
+        ],
+      });
+      expect(result.sources.questions?.at).toBe(workerFinish);
+      expect(result.work).toHaveLength(1);
+      expect(result.work[0]?.source_observed_at).toBe(sourceTime);
+      expect(records.find(({ type }) => type === "found")).toMatchObject({
+        at: workerFinish,
+        found_at: workerFinish,
+        arrived,
+        source_observed_at: sourceTime,
+      });
+    }
+  );
 });
 
 test("scoped Dispatch event detail uses the response time instead of the event time", async () => {
-  const [, source] = createDispatchKindSources(async (_config, path, _cut, onObservedAt) => {
-    expect(path).toBe("/api/v2/events/42?assignee=me&kind=ask&project=TEST");
-    onObservedAt?.(sourceTime);
-    return {
-      id: 42,
-      type: "ask.opened",
-      project: "TEST",
-      created_at: arrived,
-      payload: { ...ask, state: "open", waiting_on: "human" },
-    };
-  });
-  const event = await source.fromEvents?.(
-    { id: 42, project: "TEST", type: "ask.opened", kind: "question" },
-    { config, projects: ["TEST"] }
+  const route = "/api/v2/events/42?assignee=me&kind=ask&project=TEST";
+  await withDispatchResponse(
+    (path) => {
+      if (path !== route) throw new Error(`Unexpected Dispatch read ${path}`);
+      return Response.json(
+        {
+          id: 42,
+          type: "ask.opened",
+          project: "TEST",
+          created_at: arrived,
+          payload: { ...ask, state: "open", waiting_on: "human" },
+        },
+        { headers: { Date: "Tue, 29 Dec 2026 09:01:02 GMT" } }
+      );
+    },
+    async () => {
+      const [, source] = createDispatchKindSources(readAsDispatchOwner);
+      const event = await source.fromEvents?.(
+        { id: 42, project: "TEST", type: "ask.opened", kind: "question" },
+        { config, projects: ["TEST"] }
+      );
+      expect(event).toMatchObject({
+        at: arrived,
+        item: { source_observed_at: "2026-12-29T09:01:02.000Z" },
+      });
+    }
   );
-  expect(event).toMatchObject({ at: arrived, item: { source_observed_at: sourceTime } });
 });
 
 test.each([
-  ["response Date", "Tue, 29 Dec 2026 09:01:02 GMT", "2026-12-29T09:01:02.000Z"],
-  ["legacy fixtures", undefined, undefined],
+  ["accepts the exact response cut", sourceTime, { ask }, [sourceTime]],
+  ["refuses a response cut one microsecond away", "2026-12-29T09:01:02.123457Z", undefined, []],
+] as const)("the scoped Dispatch read %s", async (_, cut, body, timestamps) => {
+  const route = `/api/v1/asks/${ask.id}?as_of=${encodeURIComponent(sourceTime)}`;
+  await withDispatchResponse(
+    (path) => {
+      if (path !== route) throw new Error(`Unexpected Dispatch read ${path}`);
+      return Response.json({ ask }, { headers: { "Dispatch-As-Of": cut } });
+    },
+    async () => {
+      const observed: string[] = [];
+      expect(
+        await readAsDispatchOwner(config, route, sourceTime, (at) => observed.push(at))
+      ).toEqual(body);
+      expect(observed).toEqual([...timestamps]);
+    }
+  );
+});
+
+test("the scoped Dispatch read uses its confirmed cut when the CLI omits the response time", async () => {
+  const route = `/api/v1/asks/${ask.id}?as_of=${encodeURIComponent(sourceTime)}`;
+  await withDispatchBroker(
+    "http://127.0.0.1:1",
+    `[ "$#" -eq 5 ] && [ "$1" = api ] && [ "$5" = '${route}' ] || exit 93
+[ "$DISPATCH_API_RESPONSE_TIME" = 1 ] || exit 94
+printf '%s\\n' '{"ask":${JSON.stringify(ask)}}'
+printf '%s\\n' 'Left out at ${sourceTime}: nothing' >&2`,
+    async () => {
+      const observed: string[] = [];
+      expect(
+        await readAsDispatchOwner(config, route, sourceTime, (at) => observed.push(at))
+      ).toEqual({ ask });
+      expect(observed).toEqual([sourceTime]);
+    }
+  );
+});
+
+test("the scoped Dispatch read rejects malformed JSON even when there is no confirmed cut", async () => {
+  const route = `/api/v1/asks/${ask.id}?as_of=${encodeURIComponent(sourceTime)}`;
+  await withDispatchBroker(
+    "http://127.0.0.1:1",
+    `[ "$#" -eq 5 ] && [ "$1" = api ] && [ "$5" = '${route}' ] || exit 93
+printf '%s\\n' '{"ask":'`,
+    async () => {
+      const observed: string[] = [];
+      await expect(
+        readAsDispatchOwner(config, route, sourceTime, (at) => observed.push(at))
+      ).rejects.toThrow("Dispatch owner read did not return JSON");
+      expect(observed).toEqual([]);
+    }
+  );
+});
+
+test.each([
+  ["observed source", "2026-12-29T09:01:02.000Z"],
+  ["legacy source", undefined],
 ] as const)(
-  "the scoped GitHub delivery preserves source time for %s",
-  async (_, date, expected) => {
+  "the scoped GitHub delivery preserves observation metadata for a %s",
+  async (_, expected) => {
     const delivery = {
       repository: "example/queue",
       number: 7,
@@ -155,14 +295,12 @@ test.each([
           full: async () => empty,
           async readGitHubEvent(event) {
             expect(event).toEqual(delivery);
-            const response = new Response(null, { headers: date ? { Date: date } : {} });
-            const sourceDate = response.headers.get("Date");
             return {
               item: "https://github.com/example/queue/pull/7",
               project: "TEST",
               revision: "12345",
               arrived,
-              ...(sourceDate && { source_observed_at: new Date(sourceDate).toISOString() }),
+              ...(expected && { source_observed_at: expected }),
             };
           },
         },

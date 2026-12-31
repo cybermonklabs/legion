@@ -82,6 +82,8 @@ test.each(["approved Spec", "cited decision"] as const)(
             code_owner_reviews: "decide",
             deployments: "off",
           },
+          github: { orgs: ["fixture"] },
+          credentials: { github: "FIXTURE_GITHUB" },
           specs: { LAB: ["dispatch://LAB/artifact/spec-md"] },
         })
       );
@@ -102,11 +104,18 @@ const work = {
   kind: "code_owner_reviews", item: "https://github.com/fixture/queue/pull/7",
   project: "LAB", revision: "1111111111111111111111111111111111111111", mode: "decide",
 };
+const start = newEntry({ actor: "fixture", session: "fixture", at, kind: "proxy", type: "start" });
+const grant = newEntry({
+  actor: "fixture", session: "fixture", at, kind: "proxy", type: "grant_status",
+  start_id: start.id, config_at: config.changed_at, write_holds: {},
+  read_grants: { FIXTURE_GITHUB: "fixture-grant" }, read_grant_expiries: { FIXTURE_GITHUB: null },
+  write_grants: { FIXTURE_GITHUB: "fixture-grant" }, write_grant_expiries: { FIXTURE_GITHUB: null },
+});
 const round = newEntry({
   actor: "fixture", session: "fixture", at, kind: work.kind, type: "round",
   state: "met", measurement: "shadow", owner_answers: 20, report: "dispatch://LAB-2",
 });
-const records = [round, newEntry({
+const records = [start, grant, round, newEntry({
   actor: "fixture", session: "fixture", at, kind: work.kind, type: "shadow_report",
   answered_at: at, round_id: round.id, report: round.report,
 })];

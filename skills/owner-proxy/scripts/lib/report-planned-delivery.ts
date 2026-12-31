@@ -7,7 +7,7 @@ import { planCauseNotices } from "./report-cause-journal.ts";
 import { REPORT_ISSUE, reportFilePath } from "./report-destination.ts";
 import type { Notice } from "./report-notice.ts";
 import { retryDeferredUnknownCreateNotices } from "./report-unknown-create.ts";
-import { reserveWakeReportReplay, wakeReportQueue } from "./report-wake-queue.ts";
+import { reserveWakeReportSlot, wakeReportQueue } from "./report-wake-queue.ts";
 import { appendRunReportOnce, runReportPath, withRunReport } from "./run-report-file.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 import { activeJudgmentFailures } from "./wake-judgment-failures.ts";
@@ -48,13 +48,7 @@ export async function flushWakeReports(
       if (!reportFilePath(config.report_to)) {
         for (const { failure, previous, retryOf } of queue.savedReplays.values()) {
           try {
-            const saved = await savedFailurePost(previous.destination, previous.deliveryKey);
-            if (
-              !saved ||
-              (saved === "may-create" &&
-                !reserveWakeReportReplay(config, previous.destination, previous.deliveryKey))
-            )
-              continue;
+            if (!(await savedFailurePost(previous.destination, previous.deliveryKey))) continue;
             await sendWakeReport(state, failure, previous, retryOf);
           } catch (error) {
             if (error instanceof WakeDeadlineExceeded) throw error;
@@ -123,7 +117,6 @@ async function deliverWakePlan(
     queue.at,
     healthy,
     activeJudgmentFailures(state),
-    Math.max(0, (config.report_ceiling ?? 3) - queue.creatingReplays.size),
     send
   );
   for (const { failure, id, cause, notice } of plan.observations) {
@@ -150,6 +143,9 @@ async function deliverWakePlan(
       break;
     }
   }
-  for (const report of plan.notices) await send(report);
+  for (const report of plan.saved) await send(report);
+  for (const report of plan.notices) {
+    if (reserveWakeReportSlot(config)) await send(report);
+  }
   if (appendError) throw appendError;
 }

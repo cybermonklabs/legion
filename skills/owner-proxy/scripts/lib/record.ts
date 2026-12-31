@@ -1,20 +1,26 @@
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { loadConfig } from "./config.ts";
 import { type ProxyEntry, parseEntry } from "./entry.ts";
-import { type Ledger, openLedger } from "./ledger.ts";
+import {
+  isLedgerAuthorityEntry,
+  type Ledger,
+  type LedgerAppendOptions,
+  LedgerConflictError,
+  openLedger,
+} from "./ledger.ts";
+import { matchesLifecycleItem } from "./ledger-order.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 
-export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyEntry[]) {
+export function appendVerdict(
+  ledger: Ledger,
+  entry: ProxyEntry,
+  records: readonly ProxyEntry[],
+  validateSnapshot?: LedgerAppendOptions["validateSnapshot"]
+) {
   if (entry.mode === "decide" && !entry.instructions_revision) {
     throw new Error("A deciding verdict requires its instruction revision");
   }
-  const matching = records.filter(
-    (record) =>
-      record.type !== "sample_draw" &&
-      record.item === entry.item &&
-      record.kind === entry.kind &&
-      isDeepStrictEqual(record.revision, entry.revision)
-  );
+  const matching = records.filter((record) => matchesLifecycleItem(record, entry));
   const session = entry.judge_session ?? entry.session;
   const first = matching.findLast(
     (record) =>
@@ -46,10 +52,33 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
   ) {
     throw new Error("The item has no current judgement claim for this verdict");
   }
-  return ledger.append(entry, { ifLatest: latest?.id ?? null, ifRunning: true });
+  const authority = records.filter(isLedgerAuthorityEntry);
+  return ledger.append(entry, {
+    ifLatest: latest?.id ?? null,
+    ifRunning: true,
+    async validateSnapshot(snapshot) {
+      await validateSnapshot?.(snapshot);
+      if (!isDeepStrictEqual(authority, snapshot.filter(isLedgerAuthorityEntry))) {
+        throw new LedgerConflictError(
+          "The owner proxy authority changed before recording the verdict"
+        );
+      }
+    },
+  });
 }
 
-export async function recordCommand(args: string[], configPath?: string) {
+interface RecordCommandDeps {
+  verdictValidator?: (
+    entry: ProxyEntry,
+    configPath?: string
+  ) => LedgerAppendOptions["validateSnapshot"];
+}
+
+export async function recordCommand(
+  args: string[],
+  configPath?: string,
+  { verdictValidator }: RecordCommandDeps = {}
+) {
   const { values } = parseArgs({
     args,
     options: {
@@ -66,7 +95,12 @@ export async function recordCommand(args: string[], configPath?: string) {
   return {
     entry:
       entry.type === "verdict"
-        ? await appendVerdict(ledger, entry, await ledger.readDays())
+        ? await appendVerdict(
+            ledger,
+            entry,
+            await ledger.readDays(),
+            verdictValidator?.(entry, configPath)
+          )
         : await ledger.append(entry),
   };
 }

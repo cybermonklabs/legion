@@ -418,4 +418,4 @@ test.each(
 
 test.each(
   createCases.flatMap(({ name, run }) => faultNames.map((fault) => ({ name, fault, run })))
-)("$name after $fault", ({ run, fault }) => run(fault), 30_000);
+)("$name after $fault", ({ run, fault }) => run(fault));

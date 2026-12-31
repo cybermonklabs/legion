@@ -8,7 +8,7 @@ Use this reference in the parent session when it receives `owner-proxy wake <RFC
 
 3. **Read one wake.** Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path>`. Check `stopped`, `error` and `deadline_exceeded` before using its work. A stopped result ends this wake. A `deadline_exceeded` result leaves saved observations for the next wake. A source failure is in `sources` and `reports`. For an active wake, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" heartbeat --config <path>` when the heartbeat command is installed.
 
-4. **Start or resume the eligible judges.** Use the returned work order. An item with a `slot` is ready to start. Give its complete JSON work row to `bun "$SKILL_DIR/scripts/owner-proxy.ts" judge --config <path> --work-json -`. A `resume` row with `judge_session` continues that session. Keep each in-flight session on its own item. Act recovery and follow-through work use their owning commands and ledger entries.
+4. **Start or resume the eligible judges.** Use the returned work order. An item with a `slot` is ready to start. Give its complete JSON work row to `bun "$SKILL_DIR/scripts/owner-proxy.ts" judge --config <path> --work-json -`. A `resume` row with `judge_session` continues that session. If it reports `Judge session <id> is already running`, leave that judge in flight and continue with the next work row. Keep each in-flight session on its own item. Act recovery and follow-through work use their owning commands and ledger entries.
 
 5. **Route the other work.** A `review` row uses `owner-proxy review` and `owner-proxy report`. A `teach` row uses the learning command. For an `overdue` row, start a fresh worker with `owner-proxy follow --entry <entry_id>`. An `intent` row uses the act command for its kind and phase.
 

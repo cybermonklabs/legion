@@ -1,6 +1,7 @@
 import type { JsonValue, SourceItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
 import { compareDispatchRequests } from "./judge-request.ts";
+import { ordered } from "./ledger-order.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 import { sendWakeReport } from "./wake-reports.ts";
 import { SourceReadFailures } from "./wake-source-failures.ts";
@@ -63,6 +64,7 @@ export class WakeState {
   readonly found = new Map<string, WakeEntry>();
   readonly handledEvents = new Set<number>();
   readonly reports: ProxyFailure[] = [];
+  readonly ownerHolds: ((kind: string, item: string) => boolean)[] = [];
   readonly sourceFailures = new SourceReadFailures();
   readonly at: string;
   firstSourceObservation?: (
@@ -78,8 +80,7 @@ export class WakeState {
   }
 
   refresh(records: readonly WakeEntry[]): void {
-    const ordered = [...records].sort((a, b) => a.at.localeCompare(b.at));
-    this.records.splice(0, this.records.length, ...ordered);
+    this.records.splice(0, this.records.length, ...ordered([...records]));
     this.latest.clear();
     this.found.clear();
     this.handledEvents.clear();

@@ -12,6 +12,9 @@ const ask = "00000000-0000-4000-8000-000000000001";
 const current = "00000000-0000-4000-8000-000000000002";
 const unavailable = "00000000-0000-4000-8000-000000000003";
 const sibling = "00000000-0000-4000-8000-000000000004";
+const malformed = "00000000-0000-4000-8000-000000000005";
+const linked = "00000000-0000-4000-8000-000000000006";
+const priorAsk = "00000000-0000-4000-8000-000000000007";
 const cut = "2026-04-01T00:00:00.000Z";
 
 const fakeDispatch = `#!${process.execPath}
@@ -24,11 +27,17 @@ if (url.pathname === "/api/v1/search") {
     row(${JSON.stringify(current)}, "current ask text"),
     row(${JSON.stringify(unavailable)}, "unverified snippet"),
     row(${JSON.stringify(sibling)}, "prior evidence"),
+    row(${JSON.stringify(malformed)}, "unverified association"),
+    row(${JSON.stringify(linked)}, "previous ask evidence"),
   ] }));
 } else if (url.pathname === ${JSON.stringify(`/api/v1/comments/${current}`)}) {
   console.log(JSON.stringify({ comment: { id: ${JSON.stringify(current)}, ask_id: ${JSON.stringify(ask)} } }));
 } else if (url.pathname === ${JSON.stringify(`/api/v1/comments/${sibling}`)}) {
   console.log(JSON.stringify({ comment: { id: ${JSON.stringify(sibling)}, ask_id: null } }));
+} else if (url.pathname === ${JSON.stringify(`/api/v1/comments/${malformed}`)}) {
+  console.log(JSON.stringify({ comment: { id: ${JSON.stringify(malformed)}, ask_id: "", body: "unverified detail" } }));
+} else if (url.pathname === ${JSON.stringify(`/api/v1/comments/${linked}`)}) {
+  console.log(JSON.stringify({ comment: { id: ${JSON.stringify(linked)}, ask_id: ${JSON.stringify(priorAsk)} } }));
 } else {
   console.error("Dispatch unavailable");
   process.exitCode = 1;
@@ -47,8 +56,13 @@ test("the decision reader reports unavailable comment provenance while redacting
       import register from ${JSON.stringify(reader.href)};
       const tools = new Map();
       register({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
-      const reply = await tools.get("decision_dispatch_read").execute("search", { path: "/api/v1/search?q=build" });
-      console.log(reply.content[0].text);
+      const tool = tools.get("decision_dispatch_read");
+      const reply = await tool.execute("search", { path: "/api/v1/search?q=build" });
+      const direct = await tool.execute("comment", { path: ${JSON.stringify(`/api/v1/comments/${malformed}`)} }).then(
+        (result) => JSON.parse(result.content[0].text),
+        (error) => ({ error: error.message })
+      );
+      console.log(JSON.stringify({ ...JSON.parse(reply.content[0].text), direct }));
     `,
       ],
       {
@@ -70,7 +84,10 @@ test("the decision reader reports unavailable comment provenance while redacting
         { withheld: true },
         { withheld: true, evidence_limit: expect.stringContaining("comment") },
         { kind: "comment", id: sibling, snippet: "prior evidence" },
+        { withheld: true, evidence_limit: expect.stringContaining("comment") },
+        { kind: "comment", id: linked, snippet: "previous ask evidence" },
       ],
+      direct: { error: expect.stringContaining("Dispatch returned no matching comment") },
     });
   } finally {
     await rm(directory, { recursive: true, force: true });

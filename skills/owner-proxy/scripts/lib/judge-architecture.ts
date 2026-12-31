@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import { captureCommand } from "./commands.ts";
 import {
   type ArchitecturePullRequest,
@@ -30,6 +31,16 @@ export function githubRepositoryFromOrigin(origin: string): string | undefined {
     .toLowerCase();
 }
 
+async function checkoutAbsent(checkout: string): Promise<boolean> {
+  try {
+    await lstat(checkout);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw error;
+  }
+}
+
 export async function readRepositoryArchitecture(
   { repo, checkout, cutoff, revision: pinned, pullRequest }: JudgeArchitectureSource,
   git = async (args: string[]) => {
@@ -51,19 +62,17 @@ export async function readRepositoryArchitecture(
     return files.sort(comparePaths);
   }
 
-  const remote = await git(["remote", "get-url", "origin"]).catch(() => "");
-  if (githubRepositoryFromOrigin(remote) !== repository) {
+  if (
+    (await checkoutAbsent(checkout)) ||
+    githubRepositoryFromOrigin(await git(["remote", "get-url", "origin"])) !== repository
+  ) {
     const files = await readGitHubArchitecture(repository, cutoff, pinned);
     return files.sort(comparePaths);
   }
 
   const snapshot =
     pinned ??
-    (
-      await git(["rev-list", "-1", `--before=${cutoff}`, "refs/remotes/origin/HEAD"]).catch(
-        () => ""
-      )
-    ).trim();
+    (await git(["rev-list", "-1", `--before=${cutoff}`, "refs/remotes/origin/HEAD"])).trim();
   if (!snapshot) {
     const files = await readGitHubArchitecture(repository, cutoff);
     return files.sort(comparePaths);

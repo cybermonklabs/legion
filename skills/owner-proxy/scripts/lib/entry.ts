@@ -4,6 +4,7 @@ import { KINDS, PROJECT_KEY } from "./config.ts";
 import { markedEntry } from "./entry-format.ts";
 import type { InstructionSeal } from "./instruction-seal.ts";
 import { asObject } from "./json.ts";
+import { proxyEntryTypes } from "./proxy-entry-types.ts";
 
 type Revision = string | number | null | Record<string, unknown>;
 
@@ -48,63 +49,32 @@ const itemTypes = [
   "next_due",
   "followed",
   "owner_answer",
+  "cover_act",
   "decision_observed",
   "deployment_pending",
   "follow_claim",
 ];
-const proxyTypes = [
-  "start",
-  "stop",
-  "ledger_switch",
-  "cursor",
-  "wake",
-  "report",
-  "grant_status",
-  "grant_request",
-  "principle_line",
-  "principle_retired",
-  "principle_file_change",
-  "principle_file_restored",
-  "principle_target",
-  "principle_update",
-  "learning_skipped",
-  "learning_attribution",
-  "learning_source",
-  "learning_day",
-  "learning_batch",
-  "learning_proposal",
-  "learning_edit",
-  "learning_draft_decision",
-  "learning_spec_notice_plan",
-  "learning_spec_followup",
-  "mode_hold",
-  "mode_hold_cleared",
-  "round",
-  "shadow_report",
-  "handled",
-  "event_wait",
-  "source_read",
-  "cover_cutoff",
-  "daily_report",
-  "daily_review",
-  "review_comment",
-  "review_comment_done",
-  "review_unreviewed",
-  "review_withdrawn",
-  "review_repaired",
-  "review_repair_attempt",
-  "mode_hold_ask",
-  "mode_hold_notice",
-];
-const registered = new Map<string, (entry: ProxyEntry) => Record<string, unknown> | undefined>();
+interface EntryType {
+  parse: (entry: ProxyEntry) => Record<string, unknown> | undefined;
+  lifecycle: boolean;
+}
+
+const registered = new Map<string, EntryType>();
 const ulid = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 
 export function registerEntryType(
   type: string,
-  parse: (entry: ProxyEntry) => Record<string, unknown> | undefined
+  parse: EntryType["parse"],
+  { lifecycle = true }: { lifecycle?: boolean } = {}
 ): void {
   if (registered.has(type)) throw new Error(`Entry type already registered: ${type}`);
-  registered.set(type, parse);
+  registered.set(type, { parse, lifecycle });
+}
+
+registerEntryType("cover_act", () => undefined, { lifecycle: false });
+
+export function isLifecycleEntry({ type }: Pick<ProxyEntry, "type">): boolean {
+  return type !== "sample_draw" && registered.get(type)?.lifecycle !== false;
 }
 
 function text(value: unknown, field: string): string {
@@ -131,9 +101,9 @@ export function parseEntry(value: unknown): ProxyEntry {
   if (!isDeepStrictEqual(raw, JSON.parse(JSON.stringify(raw))))
     throw new Error("An entry must contain JSON values");
   const type = text(raw.type, "type");
-  const validator = registered.get(type);
+  const validator = registered.get(type)?.parse;
   const itemType = itemTypes.includes(type);
-  if (!itemType && !proxyTypes.includes(type) && !validator)
+  if (!itemType && !proxyEntryTypes.includes(type) && !validator)
     throw new Error(`Unknown entry type: ${type}`);
   const kind = text(raw.kind, "kind");
   if (!/^[a-z][a-z0-9_]*$/.test(kind)) throw new Error("Invalid entry.kind");
@@ -173,6 +143,8 @@ export function parseEntry(value: unknown): ProxyEntry {
       );
     }
   }
+  if (type === "cover_act" && actor !== "manual_cover")
+    throw new Error("entry.actor needs manual_cover");
   if (itemType || raw.item !== undefined) {
     const item = text(raw.item, "item");
     if (!/^dispatch:\/\/|^https:\/\/github\.com\//i.test(item))

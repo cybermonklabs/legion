@@ -46,6 +46,10 @@ export async function withoutAskSearchSnippets(
 ): Promise<unknown> {
   const page = asObject(value);
   if (!page || !Array.isArray(page.results)) return value;
+  const unavailableComment = {
+    withheld: true,
+    evidence_limit: "Could not verify comment provenance",
+  };
   const results = await Promise.all(
     page.results.map(async (hit: unknown) => {
       const row = asObject(hit);
@@ -55,11 +59,10 @@ export async function withoutAskSearchSnippets(
       }
       if (row?.kind !== "comment") return hit;
       const id = stringField(row, "id");
-      if (!/^[a-f0-9-]{36}$/.test(id)) return { withheld: true };
+      if (!/^[a-f0-9-]{36}$/.test(id)) return unavailableComment;
       const comment = asObject(field(await readComment(id).catch(() => null), "comment"));
-      return comment && comment.id === id && "ask_id" in comment && !belongsToAsk(comment, askId)
-        ? hit
-        : { withheld: true };
+      if (!comment || comment.id !== id || !("ask_id" in comment)) return unavailableComment;
+      return belongsToAsk(comment, askId) ? { withheld: true } : hit;
     })
   );
   return { ...page, results };

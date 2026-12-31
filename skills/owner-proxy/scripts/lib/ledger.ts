@@ -4,6 +4,7 @@ import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import {
   entrySection,
   graphRecordFormat,
+  isLifecycleEntry,
   type ProxyEntry,
   parseEntry,
   renderEntry,
@@ -13,7 +14,9 @@ import { DispatchLedgerCreateUnknown } from "./ledger-day-create.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
 import {
+  compareEntryTimes,
   latestForItem,
+  ledgerAppendId,
   matchesBoundContinuation,
   matchesLifecycleItem,
   ordered,
@@ -41,6 +44,7 @@ export interface LedgerBackend {
   reuseWriteSnapshot?: boolean;
   days(from?: string, to?: string): Promise<string[]>;
   read(day: string): Promise<LedgerSnapshot>;
+  serializeControl?<T>(action: () => Promise<T>, waitForRelease: boolean): Promise<T>;
   insert(
     snapshot: LedgerSnapshot,
     day: string,
@@ -50,11 +54,15 @@ export interface LedgerBackend {
   insertBatch?(snapshot: LedgerSnapshot, inserts: readonly LedgerInsert[]): Promise<InsertResult>;
 }
 
+export interface LedgerAppendOptions {
+  ifLatest?: string | null;
+  ifRunning?: boolean;
+  preserveAppendOrder?: boolean;
+  validateSnapshot?: (records: readonly ProxyEntry[]) => void | Promise<void>;
+}
+
 export interface Ledger {
-  append(
-    entry: ProxyEntry,
-    options?: { ifLatest?: string | null; ifRunning?: boolean }
-  ): Promise<ProxyEntry>;
+  append(entry: ProxyEntry, options?: LedgerAppendOptions): Promise<ProxyEntry>;
   appendBatch(entries: readonly ProxyEntry[]): Promise<ProxyEntry[]>;
   readDays(from?: string, to?: string): Promise<ProxyEntry[]>;
   openEntries(now?: Date | string): Promise<ProxyEntry[]>;
@@ -62,6 +70,46 @@ export interface Ledger {
 
 export class LedgerConflictError extends Error {
   override name = "LedgerConflictError";
+}
+
+type LocatedEntry = { day: string; entry: ProxyEntry };
+
+function ordersAcrossDays(entry: ProxyEntry): boolean {
+  return entry.kind === "code_owner_reviews" && !!entry.item && isLifecycleEntry(entry);
+}
+
+function sameEntry(input: ProxyEntry, saved: ProxyEntry): boolean {
+  if (ledgerAppendId(input) || !ledgerAppendId(saved)) return isDeepStrictEqual(input, saved);
+  const { ledger_append_id: _id, ...payload } = saved;
+  return isDeepStrictEqual(input, payload);
+}
+
+function prepareStoredEntry(
+  entry: ProxyEntry,
+  day: string,
+  history: Iterable<LocatedEntry>,
+  preserveAppendOrder = false
+): ProxyEntry {
+  const provided = ledgerAppendId(entry);
+  if (preserveAppendOrder || (!provided && !ordersAcrossDays(entry))) return entry;
+  const { ledger_append_id: _id, ...payload } = entry;
+  if (!ordersAcrossDays(entry)) return provided ? payload : entry;
+  let newest = 0;
+  let needsOrder = false;
+  for (const row of history) {
+    const id = ledgerAppendId(row.entry);
+    newest = Math.max(newest, id);
+    needsOrder ||=
+      row.day !== day
+        ? matchesLifecycleItem(row.entry, entry)
+        : id > 0 &&
+          row.entry.kind === entry.kind &&
+          row.entry.item !== undefined &&
+          compareEntryTimes(row.entry, entry) === 0;
+  }
+  if (!needsOrder) return provided ? payload : entry;
+  if (newest === Number.MAX_SAFE_INTEGER) throw new Error("Ledger append order exhausted");
+  return { ...payload, ledger_append_id: newest + 1 };
 }
 
 function checkSampleDraw(entry: ProxyEntry, records: readonly ProxyEntry[]) {
@@ -92,7 +140,11 @@ function entriesOf(backend: LedgerBackend, snapshot: LedgerSnapshot, day: string
     const result = readMarkedEntries(
       text,
       section,
-      parseEntry,
+      (raw) => {
+        const entry = parseEntry(raw);
+        ledgerAppendId(entry);
+        return entry;
+      },
       (raw) => section !== "graph_items" || graphRecordFormat(raw) !== "legacy"
     );
     if (result.bad.length) throw new Error(`Ledger ${day} ${section}: ${result.bad[0]?.why}`);
@@ -103,6 +155,22 @@ export function stopIsCurrent(entries: readonly ProxyEntry[]): boolean {
   return (
     entries.findLast((entry) => entry.type === "start" || entry.type === "stop")?.type === "stop"
   );
+}
+
+const authorityEntries: Record<string, true> = {
+  start: true,
+  stop: true,
+  grant_status: true,
+  round: true,
+  shadow_report: true,
+  mode_hold: true,
+  mode_hold_cleared: true,
+  principle_line: true,
+  principle_retired: true,
+};
+
+export function isLedgerAuthorityEntry({ type }: Pick<ProxyEntry, "type">): boolean {
+  return authorityEntries[type] === true;
 }
 
 export function createLedger(backend: LedgerBackend): Ledger {
@@ -116,6 +184,28 @@ export function createLedger(backend: LedgerBackend): Ledger {
       (
         await Promise.all(days.map(async (day) => entriesOf(backend, await backend.read(day), day)))
       ).flat()
+    );
+  }
+
+  async function authoritySnapshot(snapshot: LedgerSnapshot, day: string): Promise<ProxyEntry[]> {
+    if (backend.dated)
+      return ordered(
+        datedDays(snapshot.markdown).flatMap((date) => entriesOf(backend, snapshot, date))
+      );
+    const otherDays = (await backend.days()).filter((date) => date !== day);
+    const otherEntries = await Promise.all(
+      otherDays.map(async (date) => entriesOf(backend, await backend.read(date), date))
+    );
+    return ordered([...entriesOf(backend, snapshot, day), ...otherEntries.flat()]);
+  }
+
+  async function writeDays(day: string, snapshot: LedgerSnapshot) {
+    const dates = backend.dated ? datedDays(snapshot.markdown) : await backend.days();
+    return Promise.all(
+      [...new Set([...dates, day])].map(async (date) => {
+        const source = backend.dated || date === day ? snapshot : await backend.read(date);
+        return { day: date, snapshot: source, entries: entriesOf(backend, source, date) };
+      })
     );
   }
 
@@ -195,10 +285,11 @@ export function createLedger(backend: LedgerBackend): Ledger {
     }
     return staged[0]?.day ?? "";
   }
-  return {
+  const ledger: Ledger = {
     readDays,
     async append(input, options) {
       const entry = parseEntry(input);
+      const scoped = ordersAcrossDays(entry);
       const sampleDraw = entry.type === "sample_draw";
       const projectDraw = sampleDraw && !backend.dated;
       let day = projectDraw
@@ -212,13 +303,14 @@ export function createLedger(backend: LedgerBackend): Ledger {
       const canReuse =
         prior?.day === day &&
         !projectDraw &&
+        !scoped &&
         !options &&
         !prior.entries.some((record) => record.id === entry.id) &&
         (!findOriginalDay ||
           (entry.arrived != null &&
             prior.entries.some((record) => matchesLifecycleItem(record, entry))));
       let firstSnapshot = canReuse ? prior.snapshot : undefined;
-      if (findOriginalDay && !firstSnapshot) {
+      if (findOriginalDay && !scoped && !firstSnapshot) {
         if (entry.arrived != null) firstSnapshot = await backend.read(day);
         if (
           !firstSnapshot ||
@@ -235,36 +327,73 @@ export function createLedger(backend: LedgerBackend): Ledger {
         }
       }
       for (let attempt = 0; attempt < 5; attempt++) {
-        const snapshot = firstSnapshot ?? (await backend.read(day));
+        const initial = firstSnapshot ?? (await backend.read(day));
         firstSnapshot = undefined;
-        if (options?.ifRunning && stopIsCurrent(await readDays())) {
+        const days = scoped ? await writeDays(day, initial) : undefined;
+        const history = days?.flatMap(({ day, entries }) =>
+          entries.map((entry) => ({ day, entry }))
+        );
+        const allEntries = history && ordered(history.map(({ entry }) => entry));
+        let selected = days?.find((date) => date.day === day);
+        if (
+          findOriginalDay &&
+          selected &&
+          (entry.arrived == null ||
+            !selected.entries.some((record) => matchesLifecycleItem(record, entry)))
+        ) {
+          const first = allEntries?.find((record) => matchesLifecycleItem(record, entry));
+          const original = history?.find(({ entry }) => entry === first);
+          selected = days?.find((date) => date.day === original?.day) ?? selected;
+        }
+        const destination = selected?.day ?? day;
+        const snapshot = selected?.snapshot ?? initial;
+        const records = selected?.entries ?? entriesOf(backend, snapshot, destination);
+        const validate = options?.validateSnapshot;
+        const checked = validate
+          ? (allEntries ?? (await authoritySnapshot(snapshot, destination)))
+          : undefined;
+        if (options?.ifRunning && stopIsCurrent(checked ?? allEntries ?? (await readDays()))) {
           throw new LedgerConflictError("The proxy stopped before recording the judgement");
         }
-        const records = entriesOf(backend, snapshot, day);
         const compared =
-          sampleDraw && backend.dated
+          allEntries ??
+          (sampleDraw && backend.dated
             ? datedDays(snapshot.markdown).flatMap((date) =>
-                date === day ? records : entriesOf(backend, snapshot, date)
+                date === destination ? records : entriesOf(backend, snapshot, date)
               )
-            : records;
+            : records);
         const existing = compared.find((record) => record.id === entry.id);
         if (existing) {
-          if (!isDeepStrictEqual(entry, existing))
-            throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
+          const exact = options?.preserveAppendOrder
+            ? isDeepStrictEqual(entry, existing)
+            : sameEntry(entry, existing);
+          if (!exact) throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
           return existing;
         }
         if (sampleDraw) checkSampleDraw(entry, compared);
         if (options?.ifLatest !== undefined) {
-          const latest = latestForItem(records, entry);
+          const latest = latestForItem(allEntries ?? records, entry);
           if (
             (latest?.id ?? null) !== options.ifLatest ||
             (latest && !matchesBoundContinuation(latest, entry))
           )
             throw new LedgerConflictError(`Ledger claim conflict for ${entry.item}`);
         }
+        if (checked) await validate?.(checked);
+        const stored = prepareStoredEntry(
+          entry,
+          destination,
+          history ?? [],
+          options?.preserveAppendOrder
+        );
         let result: InsertResult;
         try {
-          result = await backend.insert(snapshot, day, entrySection(entry), renderEntry(entry));
+          result = await backend.insert(
+            snapshot,
+            destination,
+            entrySection(stored),
+            renderEntry(stored)
+          );
         } catch (error) {
           if (
             error instanceof WakeDeadlineExceeded ||
@@ -279,15 +408,17 @@ export function createLedger(backend: LedgerBackend): Ledger {
         let after: LedgerSnapshot;
         let entries: ProxyEntry[];
         try {
-          after = await backend.read(day);
-          entries = entriesOf(backend, after, day);
+          after = await backend.read(destination);
+          entries = entriesOf(backend, after, destination);
         } catch (error) {
           if (error instanceof WakeDeadlineExceeded) throw error;
           throw new Error(`Ambiguous ledger write ${entry.id}: ${String(error)}`);
         }
         const returned = entries.find((record) => record.id === entry.id);
-        if (returned && isDeepStrictEqual(entry, returned)) {
-          if (backend.reuseWriteSnapshot) verifiedWrite = { day, snapshot: after, entries };
+        if (returned && isDeepStrictEqual(stored, returned)) {
+          if (backend.reuseWriteSnapshot) {
+            verifiedWrite = { day: destination, snapshot: after, entries };
+          }
           return returned;
         }
 
@@ -302,25 +433,34 @@ export function createLedger(backend: LedgerBackend): Ledger {
       const entries = input.map(parseEntry);
       if (!entries.length) return [];
       if (!backend.insertBatch) throw new Error("This ledger does not support atomic batches");
+      const scoped = !backend.dated && entries.some(ordersAcrossDays);
       verifiedWrite = undefined;
       const firstDay = backend.dated
         ? (entries[0].arrived ?? entries[0].at).slice(0, 10)
         : await projectBatchDay(entries);
-      const readBatch = (snapshot: LedgerSnapshot) =>
+      const readBatch = (snapshot: LedgerSnapshot, date = firstDay) =>
         new Map(
-          (backend.dated ? datedDays(snapshot.markdown) : [firstDay]).flatMap((day) =>
+          (backend.dated ? datedDays(snapshot.markdown) : [date]).flatMap((day) =>
             entriesOf(backend, snapshot, day).map((entry) => [entry.id, { entry, day }] as const)
           )
         );
       for (let attempt = 0; attempt < 5; attempt++) {
         const snapshot = await backend.read(firstDay);
-        const existing = readBatch(snapshot);
+        const existing = scoped
+          ? new Map(
+              (await writeDays(firstDay, snapshot)).flatMap(({ day, entries }) =>
+                entries.map((entry) => [entry.id, { day, entry }] as const)
+              )
+            )
+          : readBatch(snapshot);
         const inserts: LedgerInsert[] = [];
+        const replayDays = new Set([firstDay]);
         for (const entry of entries) {
           const saved = existing.get(entry.id);
           if (saved) {
-            if (!isDeepStrictEqual(saved.entry, entry))
+            if (!sameEntry(entry, saved.entry))
               throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
+            if (scoped) replayDays.add(saved.day);
             continue;
           }
           if (entry.type === "sample_draw") {
@@ -339,10 +479,11 @@ export function createLedger(backend: LedgerBackend): Ledger {
               if (first) day = (first.arrived ?? first.at).slice(0, 10);
             }
           }
-          inserts.push({ day, section: entrySection(entry), rendered: renderEntry(entry) });
-          existing.set(entry.id, { day, entry });
+          const stored = prepareStoredEntry(entry, day, existing.values());
+          inserts.push({ day, section: entrySection(stored), rendered: renderEntry(stored) });
+          existing.set(entry.id, { day, entry: stored });
         }
-        if (!inserts.length) return entries;
+        if (!inserts.length) return entries.map((entry) => existing.get(entry.id)?.entry ?? entry);
         let result: InsertResult;
         try {
           result = await backend.insertBatch(snapshot, inserts);
@@ -359,18 +500,25 @@ export function createLedger(backend: LedgerBackend): Ledger {
         if (result.status === "rejected") throw new Error(result.reason || "Ledger batch rejected");
         let stored: ReturnType<typeof readBatch>;
         try {
-          stored = readBatch(await backend.read(firstDay));
+          stored = new Map(
+            (
+              await Promise.all(
+                [...replayDays].map(async (day) => [...readBatch(await backend.read(day), day)])
+              )
+            ).flat()
+          );
         } catch (error) {
           if (error instanceof WakeDeadlineExceeded) throw error;
           throw new Error(`Ambiguous ledger batch: ${String(error)}`);
         }
         return entries.map((entry) => {
+          const expected = existing.get(entry.id)?.entry;
           const saved = stored.get(entry.id)?.entry;
           if (!saved)
             throw new Error(
               `Ambiguous ledger write ${entry.id}: ${result.reason ?? "entry did not read back"}`
             );
-          if (!isDeepStrictEqual(entry, saved))
+          if (!isDeepStrictEqual(expected, saved))
             throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
           return saved;
         });
@@ -381,7 +529,7 @@ export function createLedger(backend: LedgerBackend): Ledger {
       const cutoff = new Date(now).valueOf();
       const latest: ProxyEntry[] = [];
       for (const entry of await readDays(undefined, new Date(cutoff).toISOString().slice(0, 10))) {
-        if (entry.type === "sample_draw" || !entry.item || Date.parse(entry.at) > cutoff) continue;
+        if (!isLifecycleEntry(entry) || !entry.item || Date.parse(entry.at) > cutoff) continue;
         const index = latest.findIndex((older) => matchesLifecycleItem(older, entry));
         if (index < 0) latest.push(entry);
         else latest[index] = entry;
@@ -400,6 +548,30 @@ export function createLedger(backend: LedgerBackend): Ledger {
             ].includes(entry.type) && entry.state !== "final"
         )
       );
+    },
+  };
+
+  const serialize = backend.serializeControl;
+  if (!serialize) return ledger;
+  return {
+    ...ledger,
+    append(input, options) {
+      const control =
+        options?.ifRunning ||
+        options?.validateSnapshot ||
+        isLedgerAuthorityEntry(input) ||
+        ordersAcrossDays(input);
+      return control
+        ? serialize(() => ledger.append(input, options), input.type === "stop")
+        : ledger.append(input, options);
+    },
+    appendBatch(input) {
+      return input.some((entry) => isLedgerAuthorityEntry(entry) || ordersAcrossDays(entry))
+        ? serialize(
+            () => ledger.appendBatch(input),
+            input.some(({ type }) => type === "stop")
+          )
+        : ledger.appendBatch(input);
     },
   };
 }

@@ -1,6 +1,7 @@
-import { captureCommand, dispatchApiAnswer } from "../../lib/commands.ts";
+import { dispatchApiHttpFailure } from "../../lib/command-answers.ts";
+import { captureCommand } from "../../lib/commands.ts";
 import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
-import { requireDispatchReadAnswer } from "../../lib/judge-read-failures.ts";
+import { JudgeReadHttpAnswer, requireDispatchReadAnswer } from "../../lib/judge-read-failures.ts";
 
 export type DispatchRead = (
   config: ProxyConfig,
@@ -66,30 +67,36 @@ export const readAsDispatchOwner: DispatchRead = async (config, path, asOf, onOb
   );
   if (result.timedOut) throw new Error("Dispatch owner read timed out");
   if (result.code !== 0) {
+    const answer = dispatchApiHttpFailure(result.code, result.stdout, result.stderr);
     const detail = result.stdout.trim();
-    if (
-      path.startsWith("/api/v2/events/") &&
-      result.code === 1 &&
-      detail === "NOT_FOUND: event not found" &&
-      /^dispatch: status: 404\r?$/m.test(result.stderr)
-    ) {
-      return undefined;
+    if (!answer) {
+      throw new Error(
+        `Dispatch owner read failed (exit ${result.code}): ${detail || result.stderr.trim()}`
+      );
     }
-    const answer = dispatchApiAnswer(result.code, result.stdout, result.stderr);
-    if ([400, 404, 409, 410, 422].includes(answer.status)) requireDispatchReadAnswer(path, answer);
-    throw new Error(
-      `Dispatch owner read failed (exit ${result.code}): ${detail || result.stderr.trim()}`
-    );
-  }
-  const cut = /^Left out at (\S+): /m.exec(result.stderr)?.[1];
-  if (asOf && (!cut || !Number.isFinite(Date.parse(cut)) || cutKey(cut) !== cutKey(asOf))) {
-    return undefined;
+    try {
+      return requireDispatchReadAnswer(path, answer);
+    } catch (error) {
+      if (
+        error instanceof JudgeReadHttpAnswer &&
+        error.status === 404 &&
+        path.startsWith("/api/v2/events/") &&
+        detail === "NOT_FOUND: event not found"
+      ) {
+        return undefined;
+      }
+      throw error;
+    }
   }
   let body: unknown;
   try {
     body = JSON.parse(result.stdout);
   } catch {
     throw new Error("Dispatch owner read did not return JSON");
+  }
+  const cut = /^Left out at (\S+): /m.exec(result.stderr)?.[1];
+  if (asOf && (!cut || !Number.isFinite(Date.parse(cut)) || cutKey(cut) !== cutKey(asOf))) {
+    return undefined;
   }
   const receipt = /^Dispatch response time: (\S+)\r?$/m.exec(result.stderr)?.[1] ?? cut;
   if (onObservedAt && receipt && Number.isFinite(Date.parse(receipt))) onObservedAt(receipt);

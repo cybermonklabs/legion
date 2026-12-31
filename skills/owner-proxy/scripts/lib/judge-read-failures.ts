@@ -13,36 +13,47 @@ const retryWindowMs = 30 * 60_000;
 type ReadConfig = Pick<ProxyConfig, "path" | "owner">;
 type ReadRequest = RequestBinding & { revision_arrived?: string };
 type ReadFailure = { first_failure_at: string; last_failure_at: string };
+type ReadSource = "Dispatch" | "GitHub";
 
 export class UnreadableJudgeFact extends Error {}
 
 export class JudgeReadHttpAnswer extends UnreadableJudgeFact {
   constructor(
     readonly read: string,
-    readonly status: 404 | 410
+    readonly status: 404 | 410,
+    readonly source: ReadSource = "Dispatch"
   ) {
-    super(`Dispatch answered ${status} for ${read}`);
+    super(`${source} answered ${status} for ${read}`);
   }
 }
 
 export class JudgeReadHttpFailure extends Error {
   constructor(
     read: string,
-    readonly status: number
+    readonly status: number,
+    readonly source: ReadSource = "Dispatch"
   ) {
-    super(`Dispatch answered ${status} for ${read}`);
+    super(`${source} answered ${status} for ${read}`);
   }
+}
+
+export function requireJudgeReadAnswer(
+  path: string,
+  answer: { status: number; body: unknown },
+  source: ReadSource
+): unknown {
+  if (answer.status === 404 || answer.status === 410)
+    throw new JudgeReadHttpAnswer(path, answer.status, source);
+  if (answer.status < 200 || answer.status >= 300)
+    throw new JudgeReadHttpFailure(path, answer.status, source);
+  return answer.body;
 }
 
 export function requireDispatchReadAnswer(
   path: string,
   answer: { status: number; body: unknown }
 ): unknown {
-  if (answer.status === 404 || answer.status === 410)
-    throw new JudgeReadHttpAnswer(path, answer.status);
-  if (answer.status < 200 || answer.status >= 300)
-    throw new JudgeReadHttpFailure(path, answer.status);
-  return answer.body;
+  return requireJudgeReadAnswer(path, answer, "Dispatch");
 }
 
 export class PersistentJudgeReadFailure extends Error {
@@ -50,13 +61,20 @@ export class PersistentJudgeReadFailure extends Error {
     readonly read: string,
     readonly firstFailureAt: string,
     readonly lastFailureAt: string,
-    readonly status?: number
+    readonly status?: number,
+    readonly source: ReadSource = "Dispatch"
   ) {
     super(
       `The required read ${read} has failed since ${firstFailureAt}, most recently at ${lastFailureAt}.` +
-        (status === undefined ? "" : ` Dispatch answered ${status}.`)
+        (status === undefined ? "" : ` ${source} answered ${status}.`)
     );
   }
+}
+
+export function isUnreadableJudgeRead(
+  error: unknown
+): error is UnreadableJudgeFact | PersistentJudgeReadFailure {
+  return error instanceof UnreadableJudgeFact || error instanceof PersistentJudgeReadFailure;
 }
 
 function failurePath(config: ReadConfig, work: ReadRequest, read: string): string {
@@ -189,13 +207,16 @@ export async function withJudgeRead<T>(
         first_failure_at: firstFailureAt,
         last_failure_at: lastFailureAt,
       });
-      if (Date.parse(lastFailureAt) - Date.parse(firstFailureAt) >= retryWindowMs)
+      if (Date.parse(lastFailureAt) - Date.parse(firstFailureAt) >= retryWindowMs) {
+        const http = error instanceof JudgeReadHttpFailure ? error : undefined;
         throw new PersistentJudgeReadFailure(
           read,
           firstFailureAt,
           lastFailureAt,
-          error instanceof JudgeReadHttpFailure ? error.status : undefined
+          http?.status,
+          http?.source
         );
+      }
       throw error;
     }
     await clearFailure(path);

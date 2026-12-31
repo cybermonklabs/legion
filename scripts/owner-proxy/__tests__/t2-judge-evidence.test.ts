@@ -218,11 +218,18 @@ const architectureModules = new URL("../../../skills/owner-proxy/scripts/lib/", 
 async function architectureFixture(directory: string) {
   const checkout = join(directory, "checkout");
   await mkdir(join(checkout, "worker"), { recursive: true });
-  git(checkout, "init", "--quiet");
-  git(checkout, "remote", "add", "origin", "https://github.com/example/service.git");
+  git(checkout, "init", "--quiet", "--template=", "--initial-branch=main");
   const remote = join(checkout, ".git", "refs", "remotes", "origin");
   await mkdir(remote, { recursive: true });
-  await writeFile(join(remote, "HEAD"), "ref: refs/remotes/origin/main\n");
+  const gitConfig = join(checkout, ".git", "config");
+  const settings = await readFile(gitConfig, "utf8");
+  await Promise.all([
+    writeFile(join(remote, "HEAD"), "ref: refs/remotes/origin/main\n"),
+    writeFile(
+      gitConfig,
+      `${settings}\n[remote "origin"]\n\turl = https://github.com/example/service.git\n`
+    ),
+  ]);
   const configPath = join(directory, "config.yaml");
   await writeFile(
     configPath,
@@ -261,39 +268,76 @@ async function architectureFixture(directory: string) {
   };
 }
 
+async function architectureHistory(checkout: string, changedPath: string) {
+  const changes = [
+    ["ARCHITECTURE.md", "Keep the rollback path readable."],
+    ["worker/ARCHITECTURE.md", "Drain before replacing a worker."],
+    [changedPath, "Check for in-flight jobs before moving the queue."],
+  ] as const;
+  const at = Date.parse(createdAt) / 1_000;
+  const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
+  const stream = changes
+    .map(
+      ([path, principle], index) =>
+        `commit refs/heads/main\nmark :${index + 1}\n` +
+        `committer Fixture author <fixture@example.test> ${at} +0000\n${data(principle)}` +
+        `M 100644 inline ${path}\n${data(`## Design principles\n\n- ${principle}\n`)}\n`
+    )
+    .join("");
+  const marks = join(checkout, ".git", "fixture-marks");
+  const imported = Bun.spawnSync(["git", "fast-import", "--quiet", `--export-marks=${marks}`], {
+    cwd: checkout,
+    stdin: Buffer.from(stream),
+  });
+  if (imported.exitCode !== 0) throw new Error(imported.stderr.toString());
+  const [rootHead, componentHead, newHead] = (await readFile(marks, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => line.split(" ")[1]);
+  if (!rootHead || !componentHead || !newHead)
+    throw new Error("Fixture history has no commit marks");
+  const select = (revision: string) =>
+    Promise.all([
+      writeFile(join(checkout, ".git", "refs", "heads", "main"), `${revision}\n`),
+      writeFile(join(checkout, ".git", "refs", "remotes", "origin", "main"), `${revision}\n`),
+    ]);
+  return { rootHead, componentHead, newHead, select };
+}
+
 test.each(["ARCHITECTURE.md", "worker/ARCHITECTURE.md"])(
   "editing %s changes the revision written by the judge and read by the sender",
   async (changedPath) => {
     const directory = await mkdtemp(join(tmpdir(), "owner-proxy-architecture-"));
     try {
-      const { change, config, scope, checkout, repo } = await architectureFixture(directory);
-      const rootHead = await change("ARCHITECTURE.md", "Keep the rollback path readable.");
-      const componentHead = await change(
-        "worker/ARCHITECTURE.md",
-        "Drain before replacing a worker."
+      const { config, scope, checkout, repo } = await architectureFixture(directory);
+      const { rootHead, componentHead, newHead, select } = await architectureHistory(
+        checkout,
+        changedPath
       );
-      const { guidanceRevision: judged } = await writeJudgeInstructions(
-        directory,
-        config,
-        "LAB",
-        [],
-        undefined,
-        undefined,
-        undefined,
-        scope
+      await select(componentHead);
+      const originalReads = [
+        writeJudgeInstructions(
+          directory,
+          config,
+          "LAB",
+          [],
+          undefined,
+          undefined,
+          undefined,
+          scope
+        ),
+        readJudgeInstructions(config, "LAB", [], undefined, scope),
+      ] as const;
+      const [{ guidanceRevision: judged }, original] = await Promise.all(originalReads).finally(
+        () => Promise.allSettled(originalReads)
       );
-      expect((await readJudgeInstructions(config, "LAB", [], undefined, scope)).revision).toBe(
-        judged
-      );
-      const newHead = await change(
-        changedPath,
-        "Check for in-flight jobs before moving the queue."
-      );
+      expect(original.revision).toBe(judged);
+      await select(newHead);
       const reader = new URL(
         "../../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts",
         import.meta.url
       );
-      const child = Bun.spawnSync(
+      const child = Bun.spawn(
         [
           process.execPath,
           "--eval",
@@ -321,15 +365,22 @@ test.each(["ARCHITECTURE.md", "worker/ARCHITECTURE.md"])(
           stderr: "pipe",
         }
       );
-      expect(child.exitCode, child.stderr.toString()).toBe(0);
-      expect(JSON.parse(child.stdout.toString())).toMatchObject({
+      const revisedReads = [
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        readJudgeInstructions(config, "LAB", [], undefined, scope),
+      ] as const;
+      const [status, stdout, stderr, revised] = await Promise.all(revisedReads).finally(() =>
+        Promise.allSettled(revisedReads)
+      );
+      expect(status, stderr).toBe(0);
+      expect(JSON.parse(stdout)).toMatchObject({
         path: changedPath,
         revision: newHead,
         text: expect.stringContaining("Check for in-flight jobs before moving the queue."),
       });
-      expect((await readJudgeInstructions(config, "LAB", [], undefined, scope)).revision).not.toBe(
-        judged
-      );
+      expect(revised.revision).not.toBe(judged);
       const report = await readFile(join(directory, "instructions.json"), "utf8");
       expect(report).toContain(rootHead);
       expect(report).toContain(componentHead);
