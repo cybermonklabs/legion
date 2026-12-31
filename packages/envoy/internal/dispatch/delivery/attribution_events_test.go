@@ -66,6 +66,7 @@ func attributedHeadRow(number int, issue *string, source attributionSource) Pull
 		AttributionSource: string(source), AttributionComplete: true, Title: "feat: the work",
 		AttributionReason: noAttributionReason,
 		URL:               "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
+		PullRepositoryID:  testRepositoryID("acme/widgets"), PullRequestID: testPullRequestID("acme/widgets", number),
 	}
 	if source == sourceBranch {
 		head.AttributionReason = "the head branch " + head.HeadRef
@@ -346,7 +347,7 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 				return err
 			}
 			defer tx.Rollback(ctx)
-			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true); err != nil {
+			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, false, true); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)

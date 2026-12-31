@@ -111,7 +111,7 @@ func TestMigrationTimeoutSendsPostgresCancelRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	conn, unmark, err := st.PG().Acquire(ctx)
+	conn, unmark, err := st.PG().AcquireUngated(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

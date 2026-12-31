@@ -36,6 +36,7 @@ type Server struct {
 	heartbeatDone        chan struct{}
 	errors               chan error
 	opened               bool
+	publicListener       net.Listener
 }
 
 func NewServer(public, observations string, registry *metrics.Registry, logger *slog.Logger, c clock.Clock) *Server {
@@ -80,6 +81,7 @@ func (s *Server) Open() error {
 	public = &requestListener{Listener: public, clock: s.clock}
 	s.mu.Lock()
 	s.opened = true
+	s.publicListener = public
 	s.mu.Unlock()
 	for _, listener := range []struct {
 		server   *http.Server
@@ -98,6 +100,17 @@ func (s *Server) Open() error {
 }
 
 func (s *Server) Errors() <-chan error { return s.errors }
+
+// CloseListener closes the public socket without a shutdown, as a fault of the socket would: its
+// Serve ends with an error on Errors. Only a test build of the receiver calls it.
+func (s *Server) CloseListener() {
+	s.mu.RLock()
+	public := s.publicListener
+	s.mu.RUnlock()
+	if public != nil {
+		_ = public.Close()
+	}
+}
 
 func (s *Server) heartbeat() {
 	defer close(s.heartbeatDone)

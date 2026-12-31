@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -10,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 )
@@ -17,13 +20,13 @@ import (
 type safeDeleteSwitchesInput safedeletehooks.Settings
 
 func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
-	if s.deps.SafeDeleteHooks == nil {
-		writeError(w, r, apicode.TestHooksOff, "this server holds no switches of the safe delete")
+	if s.Deps.TestHooks.SafeDelete == nil {
+		core.WriteError(w, r, apicode.TestHooksOff, "this server holds no switches of the safe delete")
 		return
 	}
 	var input safeDeleteSwitchesInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSONTestHook(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	for _, span := range []struct {
@@ -34,7 +37,7 @@ func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
 		{"observer_delay_ms", input.ObserverDelayMS},
 	} {
 		if span.value < 0 {
-			writeError(w, r, apicode.InvalidBody, span.member+" must be 0 or more")
+			core.WriteError(w, r, apicode.InvalidBody, span.member+" must be 0 or more")
 			return
 		}
 	}
@@ -52,12 +55,12 @@ func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
 		}
 		parsed, err := uuid.Parse(*document.id)
 		if err != nil {
-			writeError(w, r, apicode.InvalidBody, document.member+" must be a uuid, a document's id, or empty for none")
+			core.WriteError(w, r, apicode.InvalidBody, document.member+" must be a uuid, a document's id, or empty for none")
 			return
 		}
 		*document.id = parsed.String()
 	}
-	s.deps.SafeDeleteHooks.Set(safedeletehooks.Settings(input))
+	s.Deps.TestHooks.SafeDelete.Set(safedeletehooks.Settings(input))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -71,16 +74,22 @@ const deleteMarkHookStatement = `
 	on conflict (artifact_id) do update
 		set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = d.delete_count + 1`
 
-const clearMarkHookStatement = `update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1`
+const clearMarkHookStatement = `
+	with cleared as (
+		update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1
+		returning artifact_id
+	)
+	update doc_room_state as state set removed = false, removed_at = null
+	from cleared where state.artifact_id = cleared.artifact_id`
 
 func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	var input deleteMarkInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSONTestHook(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
@@ -90,12 +99,12 @@ func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if artifact.Kind != "doc" || (artifact.IssueKey == nil && artifact.Project == "") {
-		writeError(w, r, apicode.ArtifactKindMismatch, fmt.Sprintf(
+		core.WriteError(w, r, apicode.ArtifactKindMismatch, fmt.Sprintf(
 			"artifact %s (%s) is no document of an issue or a project; only such a document is marked deleted", artifact.Slug, artifact.Name))
 		return
 	}
 	if input.Action != "mark" && input.Action != "clear" {
-		writeError(w, r, apicode.InvalidBody, `action must be "mark" or "clear"`)
+		core.WriteError(w, r, apicode.InvalidBody, `action must be "mark" or "clear"`)
 		return
 	}
 	mark := input.Action == "mark"
@@ -104,31 +113,33 @@ func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
+	var signals docs.RoomSignals
 	if mark {
-		deletedBy, err := encodeJSON(actor)
+		deletedBy, err := core.EncodeJSON(actor)
 		if err == nil {
 			_, err = tx.Exec(ctx, deleteMarkHookStatement, artifact.ID, deletedBy)
 		}
 		if err == nil {
-			err = docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+			signals, err = docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
+			s.WriteHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
 			return
 		}
 	} else if _, err := tx.Exec(ctx, clearMarkHookStatement, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("clear the delete mark of the document %s: %w", artifact.ID, err))
+		s.WriteHandlerError(w, r, fmt.Errorf("clear the delete mark of the document %s: %w", artifact.ID, err))
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Deps.Docs.PublishRoomSignals(signals)
 	if mark {
-		if err := s.deps.Docs.CloseDeletedRoom(context.WithoutCancel(ctx), artifact.ID); err != nil {
+		if err := s.Deps.Docs.CloseDeletedRoom(context.WithoutCancel(ctx), artifact.ID); err != nil {
 			slog.Error("dispatch: close the editor room of a document the delete-mark hook marked", "artifact", artifact.ID, "error", err)
 		}
 	}
@@ -142,15 +153,15 @@ type socketPauseState struct {
 func socketPauseBody(parked bool) any { return socketPauseState{Parked: parked} }
 
 func (s *server) armSocketPause(w http.ResponseWriter, r *http.Request) {
-	armPauseHook(s, w, r, documentTestHooks.ArmSocketPause)
+	armPauseHook(s, w, r, core.DocumentTestHooks.ArmSocketPause)
 }
 
 func (s *server) awaitSocketParked(w http.ResponseWriter, r *http.Request) {
-	awaitPauseHook(s, w, r, documentTestHooks.AwaitSocketParked, socketPauseBody)
+	awaitPauseHook(s, w, r, core.DocumentTestHooks.AwaitSocketParked, socketPauseBody)
 }
 
 func (s *server) releaseSocketPause(w http.ResponseWriter, r *http.Request) {
-	releasePauseHook(s, w, r, documentTestHooks.ReleaseSocketPause, socketPauseBody)
+	releasePauseHook(s, w, r, core.DocumentTestHooks.ReleaseSocketPause, socketPauseBody)
 }
 
 type testEventInput struct {
@@ -164,13 +175,13 @@ const (
 )
 
 func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	var input testEventInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSONTestHook(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var eventType string
@@ -180,7 +191,7 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 	case testEventArtifactRestored:
 		eventType = testEventArtifactRestored
 	default:
-		writeError(w, r, apicode.InvalidBody, `type must be "artifact.removed" or "artifact.restored"`)
+		core.WriteError(w, r, apicode.InvalidBody, `type must be "artifact.removed" or "artifact.restored"`)
 		return
 	}
 	payload := input.Payload
@@ -189,29 +200,29 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	err = refuseMissingIssue(ctx, tx, key)
+	err = core.RefuseMissingIssue(ctx, tx, key)
 	if err == nil {
-		_, _, err = issueStatus(ctx, key, lockedOwnerRead(tx))
+		_, _, err = core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(key).event(eventType, actor, payload))
+	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(key).Event(eventType, actor, payload))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, event)
-	WriteJSON(w, http.StatusCreated, event)
+	s.Publish(ctx, event)
+	core.WriteJSON(w, http.StatusCreated, event)
 }

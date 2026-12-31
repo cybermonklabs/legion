@@ -25,8 +25,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -70,6 +73,9 @@ func unavailableStatus(code int, err error) error {
 // paths return ErrReceiptTimeout (Send, PublishToRole); a resolution lookup that times out sent
 // nothing.
 var ErrReceiptTimeout = errors.New("envoy listener did not answer the send in time")
+
+// ErrSendLimit reports a send whose deadline passed before its next HTTP request started.
+var ErrSendLimit = errors.New("envoy listener send limit passed before the request started")
 
 // ErrNotFound reports that the listener has no record of the requested session.
 var ErrNotFound = errors.New("envoy listener: session not found")
@@ -126,6 +132,19 @@ func HandsOff(err error) bool {
 // reaches it. Every such error matches it under errors.Is and reads as the listener's own reason,
 // which the delivery attempt records.
 var ErrRoleNotKept = errors.New("envoy listener: a send for a role no session holds live was not kept")
+
+// ErrTooLarge reports the listener's 413 to a send or a role publish: the message leaves too little room
+// under the message bus's max payload, or its request is past what the listener reads. Send and
+// PublishToRole then send the frame's stand-in once under the same key, so a caller that gets it knows
+// that the stand-in was refused too. It reads as the listener's own reason, which the delivery attempt
+// records.
+var ErrTooLarge = errors.New("envoy listener: the message is too large")
+
+type tooLargeError struct{ text string }
+
+func (e tooLargeError) Error() string { return e.text }
+
+func (e tooLargeError) Is(target error) bool { return target == ErrTooLarge }
 
 type noSessionError struct{ text string }
 
@@ -243,7 +262,10 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 	return session
 }
 
-// SendInput is a targeted Dispatch delivery through the listener.
+// SendInput is a targeted Dispatch delivery through the listener. Project is the event's project,
+// empty for no project; the client's SessionCopyForm chooses whether the send names it.
+// LimitPassed, when non-nil, is asked after identity acquisition before each request starts;
+// the caller judges the limit on its own clock, without cancelling a request already started.
 type SendInput struct {
 	TargetSession  string
 	Message        string
@@ -254,6 +276,8 @@ type SendInput struct {
 	ConnectedOnly  bool
 	DirectSend     *listenerwire.DirectSend
 	Role           string
+	Project        string
+	LimitPassed    func() bool
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -283,14 +307,15 @@ type SendResult struct {
 
 // Client reads live session metadata from the Envoy listener.
 type Client struct {
-	baseURL      string
-	apiToken     string
-	identity     listenerIdentity
-	httpClient   *http.Client
-	window       time.Duration
-	clock        clock.Clock
-	callDeadline clock.Deadline
-	logger       *slog.Logger
+	baseURL         string
+	apiToken        string
+	identity        listenerIdentity
+	httpClient      *http.Client
+	window          time.Duration
+	clock           clock.Clock
+	callDeadline    clock.Deadline
+	logger          *slog.Logger
+	sessionCopyForm subjectnames.SessionCopyForm
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -318,6 +343,31 @@ func (e callWindowError) Error() string {
 
 func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow} }
 
+// EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
+// where err holds the call's window error, or is a request's transport failure whose wording
+// dropped it, which windowNamed carries, as a read's and an unsubscribe's do. A window that ends
+// while a response body is read, which its caller formats with %v, is not read back. It is
+// Dispatch's own bound, so a refusal may name it, where the call's error may carry the listener's
+// text.
+func EndedWindow(err error) (string, bool) {
+	var named windowNamed
+	if errors.As(err, &named) {
+		return named.window, true
+	}
+	var ended callWindowError
+	if errors.As(err, &ended) {
+		return ended.window, true
+	}
+	return "", false
+}
+
+type windowNamed struct {
+	error
+	window string
+}
+
+func (e windowNamed) Unwrap() error { return e.error }
+
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
 
@@ -325,7 +375,7 @@ func (e callWindowError) Timeout() bool { return true }
 func (e callWindowError) Temporary() bool { return true }
 
 func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
-	if err == nil || err == io.EOF || ctx.Err() == nil || parent.Err() != nil {
+	if err == nil || err == io.EOF || !c.windowPassed(ctx, parent) || parent.Err() != nil {
 		return err
 	}
 	window := c.window.String()
@@ -333,6 +383,20 @@ func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
 		window = "the end " + c.callDeadline.String()
 	}
 	return callWindowError{err: err, window: window}
+}
+
+func (c *Client) windowPassed(ctx, parent context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	end, bounded := ctx.Deadline()
+	if !bounded {
+		return false
+	}
+	if callerEnd, ok := parent.Deadline(); ok && !callerEnd.After(end) {
+		return false
+	}
+	return !c.clock.Now().Before(end)
 }
 
 // Option configures a Client.
@@ -409,10 +473,17 @@ func WithLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
 }
 
+// WithSessionCopyForm configures whether Send names a project on each send so the listener stores
+// the copy on Dispatch's own per-session form (subjectnames.SessionCopyForm.SendProject).
+func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
+	return func(c *Client) { c.sessionCopyForm = form }
+}
+
 // New returns a client for an Envoy listener's HTTP control API. Unless WithHTTPClient names an
 // HTTP client, it builds its own, on a transport of its own (listenerTransport) that keeps
-// listenerIdleConnections idle connections to the listener. That transport is built once every
-// option has run, so its timeouts read the final window, clock and call deadline.
+// listenerIdleConnections idle connections to the listener, each for listenerconn.ClientIdleLimit.
+// That transport is built once every option has run, so its timeouts read the final window, clock and
+// call deadline.
 func New(baseURL string, options ...Option) *Client {
 	client := &Client{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
@@ -438,6 +509,7 @@ const defaultDialKeepAlive = 30 * time.Second
 func (c *Client) listenerTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = listenerIdleConnections
+	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
 	if c.clock != clock.Real() || !c.callDeadline.IsZero() {
 		return transport
 	}
@@ -478,7 +550,7 @@ func (b windowedBody) Close() error {
 	return err
 }
 
-func (c *Client) do(ctx context.Context, route string, identityAlone bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
+func (c *Client) do(ctx context.Context, route string, identityAlone bool, limitPassed func() bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
 	began := c.clock.Now()
 	try := func(shared bool) (*http.Response, error) {
 		request, err := build()
@@ -488,9 +560,16 @@ func (c *Client) do(ctx context.Context, route string, identityAlone bool, build
 		if err := c.authorize(request, shared); err != nil {
 			return nil, fmt.Errorf("%s: %w", route, err)
 		}
+		if limitPassed != nil && limitPassed() {
+			return nil, ErrSendLimit
+		}
 		response, err := c.roundTrip(request)
 		if err != nil {
-			return nil, transport(c.transportCause(err))
+			cause := c.transportCause(err)
+			if ended, ok := cause.(callWindowError); ok {
+				return nil, windowNamed{error: transport(cause), window: ended.window}
+			}
+			return nil, transport(cause)
 		}
 		return response, nil
 	}
@@ -691,10 +770,9 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 // for one outside nats.go's key alphabet or holding an empty token, a 413 for one too long), under
 // which no read finds a record. A subscriber removal names whatever id the dashboard listed, and
 // the listener lists an interest a direct bucket write stored under such a key until an operator
-// purges it, so a removal left pending on one completes once the interest is gone. A non-empty
-// subject asks for the record's topics that deliver a message published on subject, by the rule
-// of ListInterests, and the record then answers no topic where none does; an older listener
-// answers every topic whole.
+// purges it. A non-empty subject asks for the record's topics that deliver a message published on
+// subject, by the rule of ListInterests, and the record then answers no topic where none does; an
+// older listener answers every topic whole.
 func (c *Client) Interest(ctx context.Context, sessionID, subject string) (listenerwire.InterestRow, error) {
 	route := "/v1/interests/" + url.PathEscape(sessionID)
 	query := ""
@@ -725,14 +803,15 @@ func (c *Client) Interest(ctx context.Context, sessionID, subject string) (liste
 }
 
 // Unsubscribe removes topics from a session's persisted interests and
-// returns the topics the listener actually removed.
-func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string) ([]string, error) {
+// returns the topics the listener actually removed. The asker goes nowhere: the listener's route
+// has no field for it.
+func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string, _ Asker) ([]string, error) {
 	body, err := json.Marshal(listenerwire.UnsubscribeRequest{SessionID: sessionID, Topics: topics})
 	if err != nil {
 		return nil, fmt.Errorf("encode POST /v1/interests/unsubscribe body: %w", err)
 	}
 	const route = "POST /v1/interests/unsubscribe"
-	response, err := c.do(ctx, route, false, func() (*http.Request, error) {
+	response, err := c.do(ctx, route, false, nil, func() (*http.Request, error) {
 		request, err := http.NewRequestWithContext(
 			ctx, http.MethodPost, c.baseURL+"/v1/interests/unsubscribe", bytes.NewReader(body),
 		)
@@ -893,7 +972,8 @@ func (c *Client) Session(ctx context.Context, sessionID string) (Session, error)
 // the record holds none, and a session that is not running has no address to be reached at, so
 // a caller that needs one of those needs a running session.
 //
-// A delivery reads this one, and nothing else does. The listener takes a message for a stopped
+// A delivery reads this one, and so does the subscriber list for a session with an open unsubscribe
+// request; nothing else does. The listener takes a message for a stopped
 // session it knows, stores it for the session's own consumer and hands it over when that session
 // runs again, so refusing such a session here would throw a person's message away for a session
 // that is only suspended. StateStopped is never a registry state: Session, Sessions and Role
@@ -1001,7 +1081,7 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 }
 
 func (c *Client) get(ctx context.Context, route, query string) (*http.Response, error) {
-	return c.do(ctx, "GET "+route, false, func() (*http.Request, error) {
+	return c.do(ctx, "GET "+route, false, nil, func() (*http.Request, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+route+query, nil)
 		if err != nil {
 			return nil, fmt.Errorf("%w: build GET %s request: %v", ErrUnavailable, route, err)
@@ -1086,7 +1166,20 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // listener call (ErrNoListenerIdentity, logged at Error): the listener refuses the source dispatch
 // from every other credential, and a send for a role made unmarked would not reach the session
 // that takes the role from the target.
+//
+// A send that the listener refuses for its size (ErrTooLarge) goes out once more with the frame's
+// stand-in as its payload (model.StandInFrame), under the same key.
 func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) {
+	sent, err := c.send(ctx, input)
+	if !errors.Is(err, ErrTooLarge) {
+		return sent, err
+	}
+	c.warnStandIn(input.described(), input.IdempotencyKey, err)
+	input.Payload = standInPayload(input.Payload)
+	return c.send(ctx, input)
+}
+
+func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) {
 	message := input.EnvelopeMessage()
 	body, err := deliveryBody(message.Source, message.Text, message.Payload, input.IdempotencyKey, message.Urgency, message.ExpectsReply)
 	if err != nil {
@@ -1098,12 +1191,13 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
-	response, err := c.post(ctx, sendRoute, listenerwire.SendRequest{
+	response, err := c.post(ctx, sendRoute, input.LimitPassed, listenerwire.SendRequest{
 		MessageBody:   body,
 		TargetSession: input.TargetSession,
 		ConnectedOnly: input.ConnectedOnly,
 		DirectSend:    input.DirectSend,
 		Role:          input.Role,
+		Project:       c.sessionCopyForm.SendProject(input.Project),
 	})
 	if err != nil {
 		return SendResult{}, err
@@ -1137,6 +1231,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 // (SendInput), addressed to the role token rather than to a session, and the post the delivery is
 // of (Post: the comment whose mention, or the message, it delivers), which the listener writes
 // into the copy it keeps and names back to Dispatch when the copy's hour ends.
+// Its optional LimitPassed has SendInput's request-start semantics.
 type RolePublishInput struct {
 	Role           string
 	Post           listenerwire.DispatchPost
@@ -1145,6 +1240,7 @@ type RolePublishInput struct {
 	IdempotencyKey string
 	Urgency        string
 	ExpectsReply   contracts.ExpectsReply
+	LimitPassed    func() bool
 }
 
 func (input RolePublishInput) described() string {
@@ -1172,7 +1268,7 @@ type RolePublishResult struct {
 	Session    string
 }
 
-// PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopicPrefix + role)
+// PublishToRole publishes a Dispatch frame on a role's topic (subjectnames.RoleTopic)
 // through the listener's publish route (cmd/listener/api.go publishHandler), asking it to keep the
 // message for the role's next holder when no live session holds the role (keep true, the route's
 // own default written out), and naming the post the publish delivers
@@ -1195,7 +1291,29 @@ type RolePublishResult struct {
 // (neither WithAccountTokenFile nor WithGoogleIdentity) refuses it before any listener call
 // (ErrNoListenerIdentity, logged at Error). A listener of an earlier release ignores the post and
 // answers the publish its 404, which keeps nothing: the attempt fails with the listener's text.
+//
+// A publish that the listener refuses for its size goes out once more with the frame's stand-in, as
+// Send's does.
 func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error) {
+	published, err := c.publishToRole(ctx, input)
+	if !errors.Is(err, ErrTooLarge) {
+		return published, err
+	}
+	c.warnStandIn(input.described(), input.IdempotencyKey, err)
+	input.Payload = standInPayload(input.Payload)
+	return c.publishToRole(ctx, input)
+}
+
+func standInPayload(frame json.RawMessage) json.RawMessage {
+	return json.RawMessage(model.StandInFrame(string(frame)))
+}
+
+func (c *Client) warnStandIn(send, key string, refusal error) {
+	c.logger.Warn("dispatch: the listener refused a message for its size, so it goes out again with the payload left out",
+		"send", send, "idempotency_key", key, "error", refusal.Error())
+}
+
+func (c *Client) publishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error) {
 	payload := string(input.Payload)
 	body, err := deliveryBody(sendSource, input.Message, &payload, input.IdempotencyKey, input.Urgency, input.ExpectsReply)
 	if err != nil {
@@ -1209,9 +1327,9 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	}
 	keep := true
 	post := input.Post
-	response, err := c.post(ctx, publishRoute, listenerwire.PublishRequest{
+	response, err := c.post(ctx, publishRoute, input.LimitPassed, listenerwire.PublishRequest{
 		MessageBody:  body,
-		Topic:        contracts.RoleTopicPrefix + input.Role,
+		Topic:        subjectnames.RoleTopic(input.Role),
 		Keep:         &keep,
 		DispatchPost: &post,
 	})
@@ -1244,7 +1362,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	return result, nil
 }
 
-func (c *Client) post(ctx context.Context, route string, body any) (*http.Response, error) {
+func (c *Client) post(ctx context.Context, route string, limitPassed func() bool, body any) (*http.Response, error) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode POST %s body: %v", ErrUnavailable, route, err)
@@ -1253,7 +1371,7 @@ func (c *Client) post(ctx context.Context, route string, body any) (*http.Respon
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
 	})
-	return c.do(ctx, "POST "+route, true, func() (*http.Request, error) {
+	return c.do(ctx, "POST "+route, true, limitPassed, func() (*http.Request, error) {
 		written.Store(false)
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+route, bytes.NewReader(encoded))
 		if err != nil {
@@ -1314,6 +1432,9 @@ var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send 
 
 func listenerRefusal(response *http.Response, reason string) error {
 	code := response.StatusCode
+	if code == http.StatusRequestEntityTooLarge {
+		return tooLargeError{text: cmp.Or(reason, fmt.Sprintf("listener returned %d", code))}
+	}
 	if reason != "" {
 		if listenerwire.Outage(code) {
 			return unreachable(fmt.Errorf("%w: listener returned %d: %s", ErrUnavailable, code, reason))

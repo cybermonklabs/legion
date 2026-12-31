@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Caller: callerRule{Kind: callerStepWriter, Record: "a step record"},
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Caller: core.CallerRule{Kind: core.CallerStepWriterForAPI, Record: "a step record"},
+		Sight: core.SightPathForAPI,
 		Description: "Write the commits of one run of one step {actor, start_commit?, end_commit?, fix_check?, task?, " +
 			"step?, kind?, role?, type?, agent?, generation?}, one declaration that /api/v1 and /api/v2 serve and " +
 			"answer alike: start_commit and end_commit are the commits the run's task's head was at when the run " +
@@ -33,12 +34,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"fix_check holding U+0000 is 400 NUL_CHARACTER; an id whose record is a run of another issue is 409 " +
 			"STEP_OTHER_ISSUE, a write that names no identity to an id no record has 404 STEP_NOT_FOUND, and an " +
 			"issue that does not exist 404 ISSUE_NOT_FOUND.",
-		Handler:  s.putIssueStepCommits,
-		Resource: "commit-set", Kind: kindSingleton,
-		Body:  requestBody{Kind: bodyJSON, Type: stepCommitsInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: model.StepRecord{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
-		IDs:      &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+		Handler:     (&server{Server: s}).putIssueStepCommits,
+		GoingExempt: goingWriteLegionRecord,
+		Resource:    "commit-set", Kind: core.KindSingletonForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: stepCommitsInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		IDs:      &core.IdRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 		Refusals: stepWriteRefusals(),
 	}
 })

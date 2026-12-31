@@ -2,29 +2,52 @@
 title: API errors
 ---
 
-A standard Dispatch API refusal is a JSON object with `code` to identify the refusal and `error` to describe it for a person.
-Clients should branch on `code`, not the message in `error`.
+Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
+A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.
 
-The codes, their HTTP statuses and their meanings are defined in [`packages/envoy/internal/dispatch/api/apicode/codes.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go).
-Each code that needs more than its name has a doc comment.
-From `packages/envoy`, run `go doc ./internal/dispatch/api/apicode` for the package documentation.
-A v2 operation that lists its refusal codes and their statuses does so in `x-refusal-codes`, in its file under [`packages/contracts/schemas/dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
+For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
+For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes`, or where it has none its description, in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
+
+Never change the name or the status that a code answers under `/api/v1`, because clients of that version read both.
+The Legion daemon ends some outbox rows by status and code together, for example on `STEP_WRITER` at 403 and on `STEP_OTHER_ISSUE` or `PLAN_OTHER_ISSUE` at 409 (`recordRefused` in `packages/daemon/internal/daemon/outbox.go`).
+It shares the names as constants but not the statuses, so a changed status breaks the daemon.
+
+A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
+
+For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key: the old key replays its refusal.
+The wait is the reconciliation period, not a promise that the index finishes by then.
+For `ID_AMBIGUOUS`, supply more of the ID before retrying.
+After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body` again and edit that body so a stale editor does not overwrite another save.
+
+## Document repair
+
+For `DOC_NEWER_CONTENT`, retry in one minute, a keyed write under a new key; replacing or rebuilding the document can lose an element that a newer build wrote.
+Retry `DOC_SERVICE_UNAVAILABLE` before you consider a rebuild: an unavailable room or store does not establish that the stored history needs repair.
+Rebuilding a `DOCUMENT_UNLOADABLE` document from its latest saved version discards every later edit; a person decides whether to rebuild.
+Try an ordinary edit of a `409 DOC_SCHEMA` document first: it repairs one whose only fault is a typed block with no id.
+The other repair of the present document, which mends no read at a past time, uploads Markdown under the same document name and discards everything that Markdown omits, so a person decides whether to replace it.
+A rebuild and a replacement both also take every open comment, suggestion and ask out of its place, even where the text stays, and the replacement can delete an element that a newer build wrote, which `DOC_SCHEMA` can hide.
+That Markdown must keep the block of every open ask, and each of its ask blocks must meet the rules for a new document, or Dispatch refuses the upload.
+An agent without `person` scope must keep each answered ask's block too: `409 ANSWERED_ASK_KEPT` refuses an upload that drops one, unless the block index no longer holds that block.
+On `/api/v1`, do not replace the document for a `500 DOC_SCHEMA`.
+For `DOCUMENT_LOADS`, stop and ask a person what to do rather than trying another rebuild.
+For `DOCUMENT_LIVE` because a room still holds the document, stop and ask a person whether to rebuild after two minutes.
+If the refusal instead says the head moved, read again first because another rebuild may have repaired it.
+While a rebuild is in progress, start no second one, and read the document again after it: it can fail.
+
+When an `INSERT_DOES_NOT_FIT` refusal offers no anchor because block IDs are missing or duplicated, read the document again after it settles those IDs.
+A document at its item limit gets its IDs only once it has room again.
+Deleting text makes no room at once: the document keeps the deleted items, and a later compaction only merges neighbouring ones.
+Close it in every browser, wait two minutes, then edit it through the API: an edit that would pass the limit rebuilds the document's history without the deleted items and gives each block its ID.
+Dispatch itself opens such a document every ten minutes to try again, so if the edit is refused because the document is open, wait the two minutes that the refusal names and send the edit again.
 
 ## Closing issues with merged work
 
-- `409 ISSUE_CHECKS_NOT_PASSING`: read the checks named in the refusal with `dispatch results --issue <KEY>`.
+For `409 ISSUE_CHECKS_NOT_PASSING`, read the checks named in the refusal with `dispatch results --issue <KEY>`.
+Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED`.
+If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
 
-- `503 ISSUE_CHECKS_UNREADABLE`: retries can succeed once the failed reads recover.
-
-- `503 ISSUE_CHECKS_CHANGED`: retry the close; the stored inputs changed during each attempt.
-
-- `409 ISSUE_CLOSE_BASIS_CHANGED`: the same request would change the basis for judging the close.
-  Save the issue's links, repository, or parent in a separate write before you retry.
-
-For a close sent with an `Idempotency-Key`, retry a 503 with the same key.
-A 409 refusal is replayed under that key; after you fix the cause, send the close with a new key.
-Saving pull request facts during a check read does not commit the close.
-
-A refusal leaves the issue status unchanged.
-If Dispatch saved pending document edits before a recheck, the new document versions stay saved.
+For a close sent with an `Idempotency-Key`, retry a `503` or `409 KEY_IN_FLIGHT` with the same key.
+After `409 KEY_COMMITTED` the close was made and only its answer was lost, so read the issue instead of sending the close again.
+A `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
 See [Statuses](/legion/dispatch/issues-and-projects/#statuses).

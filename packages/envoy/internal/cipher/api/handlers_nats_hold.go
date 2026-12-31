@@ -24,7 +24,7 @@ import (
 )
 
 // NATSHold is what the NATS writer hold's routes need: the store of the tables they write
-// (internal/cipher/natshold, migration 0044_nats_hold), the operator's public keys every write
+// (internal/cipher/natshold, made by internal/cipher/logindb), the operator's public keys every write
 // must be signed by, the one writer they admit, the operator entry of BROKER_NATS_SERVICES, and
 // the Google callers of BROKER_NATS_HOLD_READERS, which they admit on GET /v1/nats-hold alone.
 // The routes are the only writer of those tables a deployment runs: the operator's commands
@@ -58,9 +58,10 @@ type NATSHold struct {
 	RowFloor *signedrecord.Floor
 }
 
-// longestOperatorToken is the longest life the operator's token may have from its issue, the bound
-// the auth service holds every service's platform token to (natscallout's longestServiceToken): a
-// token login's, beside the proof clock skew. The operator's commands mint ten minutes.
+// longestOperatorToken is the longest life the operator's or the move tool's token may have from its
+// issue, the bound the auth service holds every service's platform token to (natscallout's
+// longestServiceToken): a token login's, beside the proof clock skew. The operator's commands mint
+// ten minutes.
 const longestOperatorToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
@@ -72,12 +73,12 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 	return caller{operator: verified.Account.Address}, true
 }
 
-func (s *server) verifyHoldOperator(r *http.Request) (identity.Caller, error) {
-	hold := s.deps.NATSHold
-	if hold.OperatorToken == nil || hold.OperatorAccount.Address == "" {
-		return identity.Caller{}, errors.New("this broker admits no operator: BROKER_NATS_SERVICES lists no operator entry, or no NATS audience verifies its token")
-	}
-	verified, err := hold.OperatorToken(r.Context(), bearer(r))
+func (h NATSHold) namesOperator(c identity.Caller) bool {
+	return h.OperatorAccount.Address != "" && c.Account == h.OperatorAccount && oidc.NamesIssuer(h.OperatorIssuers, c.Issuer)
+}
+
+func verifyPlatformToken(r *http.Request, verify func(ctx context.Context, raw string) (identity.Caller, error)) (identity.Caller, error) {
+	verified, err := verify(r.Context(), bearer(r))
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		return identity.Caller{}, err
@@ -87,7 +88,20 @@ func (s *server) verifyHoldOperator(r *http.Request) (identity.Caller, error) {
 		return identity.Caller{}, errors.New("the caller's token names no issue time or lives longer than an hour from it")
 	case !verified.Expiry.After(time.Now()):
 		return identity.Caller{}, errors.New("the caller's token has expired")
-	case verified.Account != hold.OperatorAccount || !oidc.NamesIssuer(hold.OperatorIssuers, verified.Issuer):
+	}
+	return verified, nil
+}
+
+func (s *server) verifyHoldOperator(r *http.Request) (identity.Caller, error) {
+	hold := s.deps.NATSHold
+	if hold.OperatorToken == nil || hold.OperatorAccount.Address == "" {
+		return identity.Caller{}, errors.New("this broker admits no operator: BROKER_NATS_SERVICES lists no operator entry, or no NATS audience verifies its token")
+	}
+	verified, err := verifyPlatformToken(r, hold.OperatorToken)
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	if !hold.namesOperator(verified) {
 		return identity.Caller{}, errors.New("the caller's token names an account other than the operator entry's")
 	}
 	return verified, nil
@@ -185,13 +199,7 @@ func (s *server) writeHoldConflict(w http.ResponseWriter, status int, code, mess
 // answering in the hold routes' refusal, whose message names the field and the kind of failure
 // (holdBodyFault), never a value the body holds.
 func readHoldBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(v)
-	if err == nil && decoder.More() {
-		err = errors.New("body must contain one JSON value")
-	}
+	err := decodeJSONBody(w, r, v)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case err == nil:

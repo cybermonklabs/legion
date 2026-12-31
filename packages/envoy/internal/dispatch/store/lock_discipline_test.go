@@ -11,7 +11,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -53,7 +53,7 @@ func movePastEveryPause(t *testing.T, fake *clocktest.Fake) {
 
 func watchReadsTheWait(t *testing.T, store *Store, fake *clocktest.Fake, relation, mode string) {
 	t.Helper()
-	waitForQueuedLock(t, store, relation, mode)
+	waitForQueuedLock(t, store, migrationLockKey, relation, mode)
 	armed := fake.AwaitArmed(t, "the lock watch's first tick", 1)
 	fake.Set(armed[0])
 }
@@ -237,10 +237,9 @@ func TestOnBoundsStatementTimeoutEndsAMigrationStatement(t *testing.T) {
 	migration := pgmigrate.Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "select pg_sleep(30)"}
 	err = locking.Exec(ctx, tx, migration, nil)
 	returned := time.Now()
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" ||
-		!strings.Contains(pgErr.Message, "statement timeout") || !strings.Contains(err.Error(), migration.Name) {
-		t.Fatalf("the planted migration returned %v; want Postgres's statement timeout (SQLSTATE 57014) naming %s", err, migration.Name)
+	if state := ReadSQLState(err); !state.Is(pgerrcode.QueryCanceled) ||
+		!strings.Contains(state.PgError().Message, "statement timeout") || !strings.Contains(err.Error(), migration.Name) {
+		t.Fatalf("the planted migration returned %v; want Postgres's statement timeout (SQLSTATE %s) naming %s", err, pgerrcode.QueryCanceled, migration.Name)
 	}
 	if at := giveUp.Add(testwait.CleanupShare()); returned.Before(at) {
 		t.Errorf("the migration ended %v before CleanupShare past the give-up", at.Sub(returned))
@@ -273,7 +272,7 @@ func TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(cut, set) }()
 
-	runner := waitForQueuedLock(t, store, "things", "AccessExclusiveLock")
+	runner := waitForQueuedLock(t, store, migrationLockKey, "things", "AccessExclusiveLock")
 	t.Cleanup(func() {
 		_, _ = store.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", runner)
 	})

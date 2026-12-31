@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"os"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -9,5 +10,5 @@ import (
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultDecorators(asof.Decorate)
-	storetest.Main(m)
+	os.Exit(storetest.Main(m))
 }

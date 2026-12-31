@@ -64,7 +64,7 @@ def _clickhouse_state_impl(ctx):
 clickhouse_state = rule(
     implementation = _clickhouse_state_impl,
     attrs = {
-        "base": attr.label(allow_single_file = True, doc = "A change_base: the state holds the migrations whose versions the base has, or all but the newest where the change adds none or the run has no base."),
+        "base": attr.label(allow_single_file = True, doc = "A change_base: the state holds the migrations whose versions the base has, less its newest where the change adds fewer than two or the run has no base (telemetry.MigrateBase)."),
         "before": attr.string(),
         "fill": attr.label(allow_single_file = True),
         "memory": attr.string(mandatory = True, values = sorted(_SERVER_RESOURCES)),

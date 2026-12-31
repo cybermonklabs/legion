@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -21,68 +21,72 @@ import (
 
 const readTimeout = 2 * time.Second
 
+// KeyReads is the connection Buckets reads its buckets on: a *bus.Client's, or a *bus.ReplyPath's
+// own.
+type KeyReads interface {
+	OpenKeyReader(ctx context.Context, bucket string) (*bus.KeyReader, error)
+	BoundKeyRead(ctx context.Context, read func() (nats.KeyValueEntry, error)) (nats.KeyValueEntry, bool, error)
+}
+
 type Buckets struct {
 	Windows
 
-	client *bus.Client
-	clock  clock.Clock
+	reads KeyReads
+	clock clock.Clock
 
 	mu       sync.Mutex
-	js       nats.JetStreamContext
-	roles    *bus.KeyValue
-	sessions *bus.KeyValue
+	roles    *bus.KeyReader
+	sessions *bus.KeyReader
 }
 
-func NewBuckets(client *bus.Client, windows Windows) *Buckets {
-	return &Buckets{Windows: windows, client: client}
+func NewBuckets(reads KeyReads, windows Windows) *Buckets {
+	return &Buckets{Windows: windows, reads: reads}
 }
 
-var openBucketHook atomic.Pointer[func()]
-
-func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error) {
-	js := b.client.JS()
-	b.mu.Lock()
-	if js != b.js {
-		b.js, b.roles, b.sessions = js, nil, nil
-	}
-	handle := &b.roles
+func (b *Buckets) bucket(ctx context.Context, name string) (*bus.KeyReader, error) {
+	cached := &b.roles
 	if name == bus.SessionBucket {
-		handle = &b.sessions
+		cached = &b.sessions
 	}
-	if *handle != nil {
-		kv := **handle
-		b.mu.Unlock()
-		return kv, nil
-	}
+	b.mu.Lock()
+	reader := *cached
 	b.mu.Unlock()
-	conn := b.client.Connection()
-	if hook := openBucketHook.Load(); hook != nil {
-		(*hook)()
+	if reader.Current() {
+		return reader, nil
 	}
-	kv, err := bus.OpenKeyValue(ctx, conn, js, name)
+	beforeOpenBucket()
+	opened, err := b.reads.OpenKeyReader(ctx, name)
 	if err != nil {
-		return bus.KeyValue{}, err
+		return nil, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if js == b.js && *handle == nil {
-		*handle = &kv
+	if *cached == reader {
+		*cached = opened
 	}
-	return kv, nil
+	return opened, nil
 }
 
-func within[T any](ctx context.Context, b *Buckets, what string, read func() (T, error)) (T, error) {
+func (b *Buckets) read(ctx context.Context, what, bucket, key string) (nats.KeyValueEntry, error) {
 	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
 	defer cancel()
 	for {
-		value, answered, err := bus.BoundedOnConnection(ctx, b.client, read)
+		entry, answered, err := b.reads.BoundKeyRead(ctx, func() (nats.KeyValueEntry, error) {
+			reader, err := b.bucket(ctx, bucket)
+			if err != nil {
+				return nil, err
+			}
+			entry, err := reader.Get(key)
+			eventline.APIError("Buckets.read", "DIRECT.GET", err)
+			return entry, err
+		})
 		if answered {
-			return value, err
+			return entry, err
 		}
 		if bus.Reconnected(ctx, err) {
 			continue
 		}
-		return value, fmt.Errorf("%s: %w", what, err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 }
 
@@ -93,10 +97,14 @@ func (b *Buckets) timeouts() clock.Clock {
 	return b.clock
 }
 
-func (b *Buckets) WatchControllerClaims(ctx context.Context, wake func(project string)) error {
+// WatchControllerClaims calls wake with a project for each claim of that project's controller role
+// that client's role bucket holds or takes and that names a holder, until ctx ends or the watch
+// does.
+func WatchControllerClaims(ctx context.Context, client *bus.Client, wake func(project string)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	kv, err := b.bucket(ctx, bus.RoleClaimBucket)
+	js, conn := client.JS(), client.Connection()
+	kv, err := bus.OpenKeyValue(ctx, conn, js, bus.RoleClaimBucket)
 	if err != nil {
 		return err
 	}
@@ -104,7 +112,7 @@ func (b *Buckets) WatchControllerClaims(ctx context.Context, wake func(project s
 	if err != nil {
 		return err
 	}
-	defer func() { _ = watcher.Stop() }()
+	defer func() { eventline.APIError("WatchControllerClaims", "CONSUMER.DELETE", watcher.Stop()) }()
 	for {
 		select {
 		case <-ctx.Done():
@@ -129,38 +137,23 @@ func (b *Buckets) WatchControllerClaims(ctx context.Context, wake func(project s
 }
 
 func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
-	return within(ctx, b, "read role "+role+"'s claim", func() (store.RoleClaim, error) {
-		kv, err := b.bucket(ctx, bus.RoleClaimBucket)
-		if errors.Is(err, nats.ErrBucketNotFound) {
-			return store.RoleClaim{}, nil
-		}
-		if err != nil {
-			return store.RoleClaim{}, err
-		}
-		entry, err := kv.Get(role)
-		if errors.Is(err, nats.ErrKeyNotFound) {
-			return store.RoleClaim{}, nil
-		}
-		if err != nil {
-			return store.RoleClaim{}, err
-		}
-		claim, err := store.DecodeRoleClaim(entry.Value())
-		if err != nil {
-			return store.RoleClaim{}, err
-		}
-		claim.Revision = entry.Revision()
-		return claim, nil
-	})
+	entry, err := b.read(ctx, "read role "+role+"'s claim", bus.RoleClaimBucket, role)
+	if errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, nats.ErrKeyNotFound) {
+		return store.RoleClaim{}, nil
+	}
+	if err != nil {
+		return store.RoleClaim{}, err
+	}
+	claim, err := store.DecodeRoleClaim(entry.Value())
+	if err != nil {
+		return store.RoleClaim{}, err
+	}
+	claim.Revision = entry.Revision()
+	return claim, nil
 }
 
 func (b *Buckets) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
-	entry, err := within(ctx, b, "read session "+sessionID, func() (nats.KeyValueEntry, error) {
-		kv, err := b.bucket(ctx, bus.SessionBucket)
-		if err != nil {
-			return nil, err
-		}
-		return kv.Get(sessionID)
-	})
+	entry, err := b.read(ctx, "read session "+sessionID, bus.SessionBucket, sessionID)
 	if errors.Is(err, bus.ErrRefused) {
 		return session.SessionEntry{}, fmt.Errorf("%w: %w", nats.ErrKeyNotFound, err)
 	}

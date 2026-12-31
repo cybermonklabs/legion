@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -68,7 +69,7 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 
 			timers := clocktest.New(time.Time{})
 			_, atRest := rig.runRelay(t, timers)
-			key := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer")
+			key := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer", 1)
 			if row.holds {
 				atRest("the intent pass resting with the mention's intent behind the earlier event")
 				if sends := listener.sendsUnder(key); len(sends) > 0 {
@@ -87,8 +88,8 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			})
 
 			if sends := listener.sendsUnder(key); len(sends) != 1 || sends[0].role != role || sends[0].session != "" ||
-				sends[0].answered != sendKeptPrefix+roleTopic {
-				t.Fatalf("the listener took %v under the mention's key, want one publish kept on %s (it took %v in all)", sends, roleTopic, listener.allSends())
+				sends[0].answered != sendKeptPrefix+subjectnamestest.RoleTopic(role) {
+				t.Fatalf("the listener took %v under the mention's key, want one publish kept on %s (it took %v in all)", sends, subjectnamestest.RoleTopic(role), listener.allSends())
 			}
 			attempt := commentAttempt(t, rig.database, comment, "role:"+role, 1)
 			if attempt.state != model.DeliveryStateQueued || attempt.sessionID != nil {

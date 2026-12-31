@@ -82,12 +82,12 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 	taken := takenRoles(ctx, cfg)
 	if len(taken) != 0 {
-		mail, err := listFormMail(ctx, cfg.client)
+		mail, err := listAllMail(ctx, cfg.client)
 		if err != nil && ctx.Err() == nil {
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not list the per-session forms that hold a message, so its takeover passes read each form",
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not list the subjects that hold a session's mail, so each of its takeover passes lists its own former holder's",
 				slog.String("error", err.Error()))
 		}
-		cfg.formMail = mail
+		cfg.mailList = mail
 	}
 	roleNames := make([]string, 0, len(walk.lanes)+len(taken))
 	for role := range walk.lanes {
@@ -182,7 +182,7 @@ type keptCopyWalk struct {
 
 func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64, end bus.KeptPosition) (keptCopyWalk, error) {
 	var walk keptCopyWalk
-	filter := bus.KeptTopicPrefix + ">"
+	filter := bus.KeptFilter()
 	if end.Sequence == 0 || end.Sequence < from {
 		return walk, nil
 	}

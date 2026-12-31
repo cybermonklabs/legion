@@ -1,3 +1,4 @@
+import { holdModal, innermostModal, moveAcrossModal } from "@legion/design/ui";
 import {
   type RefObject,
   useEffect,
@@ -18,14 +19,16 @@ import {
   returnFromPlaceOf,
 } from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
-import { selectionBarKeys } from "../threads/quote-reply";
-import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
+import { DIALOG_SCOPE, takesText, useKeymap, useKeymapScope } from "./keymap";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
 export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-height: 500px)`;
 export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
 export const READING_PANE_QUERY = "(min-width: 80rem)";
+export const INBOX_SPLIT_WIDTH = 1024;
+export const INBOX_PHONE_VIEWPORT_QUERY = "(width < 1024px)";
+export const INBOX_TIGHT_HEAD_QUERY = "(width >= 1024px) and (width < 80rem)";
 
 function isTextField(element: HTMLElement): boolean {
   return takesText(element) || element.matches("[role=searchbox],[role=textbox]");
@@ -57,25 +60,8 @@ const scrollLock = {
   },
 };
 
-const openDialogs = new Set<HTMLElement | null>();
-
-function innermostOpenDialog(): HTMLElement | null | undefined {
-  let innermost: HTMLElement | null | undefined;
-  for (const container of openDialogs) {
-    const containerIsAncestorOfInnermost =
-      container !== null &&
-      innermost !== null &&
-      innermost !== undefined &&
-      container.contains(innermost);
-    if (innermost === undefined || !containerIsAncestorOfInnermost) {
-      innermost = container;
-    }
-  }
-  return innermost;
-}
-
 export function dialogOpen(): boolean {
-  return openDialogs.size > 0;
+  return innermostModal() !== null;
 }
 
 export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
@@ -227,26 +213,8 @@ export function useDialog<T extends HTMLElement>({
             keys: "Escape",
             label: "Close dialog",
             run: () => onCloseRef.current(),
-            when: () => innermostOpenDialog() === containerRef.current,
+            when: () => innermostModal() === containerRef.current,
           },
-          ...selectionBarKeys().map(
-            (binding): KeyBinding => ({
-              ...binding,
-              fallback: true,
-              when: () => {
-                const container = containerRef.current;
-                const selection = window.getSelection();
-                return (
-                  container !== null &&
-                  innermostOpenDialog() === container &&
-                  selection !== null &&
-                  selection.rangeCount > 0 &&
-                  container.contains(selection.getRangeAt(0).commonAncestorContainer) &&
-                  binding.when?.() !== false
-                );
-              },
-            })
-          ),
         ]
       : []
   );
@@ -342,10 +310,15 @@ export function useDialog<T extends HTMLElement>({
       }
     });
 
-    openDialogs.add(container);
+    const releaseModal = container === null ? undefined : holdModal(container);
 
     const handleTab = (event: KeyboardEvent) => {
-      if (event.key !== "Tab" || container === null) {
+      if (event.key !== "Tab" || event.defaultPrevented || container === null) {
+        return;
+      }
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && moveAcrossModal(container, active, event.shiftKey)) {
+        event.preventDefault();
         return;
       }
       const elements = focusableIn(container);
@@ -355,22 +328,19 @@ export function useDialog<T extends HTMLElement>({
         event.preventDefault();
         return;
       }
-      if (document.activeElement === container) {
+      const [end, further] = event.shiftKey
+        ? [first, Node.DOCUMENT_POSITION_PRECEDING]
+        : [last, Node.DOCUMENT_POSITION_FOLLOWING];
+      if (active === container || ((active?.compareDocumentPosition(end) ?? 0) & further) === 0) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
-      } else if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
       }
     };
     container?.addEventListener("keydown", handleTab);
 
     return () => {
       window.cancelAnimationFrame(initialFocusFrame);
-      openDialogs.delete(container);
+      releaseModal?.();
       container?.removeEventListener("keydown", handleTab);
       stopBeingFocusable();
       scrollLock.release();

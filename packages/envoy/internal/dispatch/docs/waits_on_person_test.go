@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -8,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -281,7 +284,7 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 				t.Errorf("after the spec's settlement its newest version holds no reading %q in %s:\n%s", test.reading, block, markdown)
 			}
 			rows := askRowsOn(t, issue.service, issue.spec)
-			at := slices.IndexFunc(rows, func(row model.Ask) bool { return blockOf(row) == block })
+			at := slices.IndexFunc(rows, func(row asks.Ask) bool { return blockOf(row) == block })
 			if at < 0 || rows[at].State != test.state || held != "" && rows[at].ID != held {
 				t.Errorf("the spec's asks are %s, want an %s ask on %s (%q where its row was)", askRowSummaries(rows), test.state, block, held)
 			}
@@ -307,7 +310,7 @@ func TestTheRestoreLeavesAnIssueUnappliedWhenItsBlockBuiltFromARowAloneHasNoType
 		t.Errorf("the spec has %d versions after the refused restore, want the %d it had", after, before)
 	}
 	rows := askRowsOn(t, issue.service, issue.spec)
-	if at := slices.IndexFunc(rows, func(row model.Ask) bool { return blockOf(row) == block }); at < 0 || rows[at].State != "answered" || rows[at].ID != held {
+	if at := slices.IndexFunc(rows, func(row asks.Ask) bool { return blockOf(row) == block }); at < 0 || rows[at].State != "answered" || rows[at].ID != held {
 		t.Errorf("the spec's asks are %s, want an answered ask on %s (%q where its row was)", askRowSummaries(rows), block, held)
 	}
 }

@@ -51,6 +51,8 @@ export const commentDeliveryFields = /* @__PURE__ */ lazySchema("commentDelivery
   resolve_error: z.string().nullable(),
   reply_id: z.string().nullable(),
   created_at: z.string(),
+  first_tried_at: z.string().optional(),
+  stopped_at: z.string().optional(),
 }));
 
 export const WrittenCommentDeliverySchema = /* @__PURE__ */ lazySchema(
@@ -132,6 +134,7 @@ export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
     ...referenceChangesFields,
     ...threadLoginsFields,
     ...carriedBodyFields,
+    under: z.string().optional(),
   })
 );
 
@@ -181,6 +184,7 @@ export const CommentEventPayloadSchema = /* @__PURE__ */ lazySchema(
         thread_logins: threadLoginsFields.thread_logins,
         body_truncated: carriedBodyFields.body_truncated,
         payload_omitted: carriedBodyFields.payload_omitted,
+        under: commentEventPayloadFields.under,
       })
       .passthrough()
 );
@@ -210,7 +214,7 @@ export const threadFollowerEventPayloadFields = /* @__PURE__ */ lazySchema(
   "threadFollowerEventPayloadFields",
   () => ({
     comment_id: z.string(),
-    session_id: z.string(),
+    session_id: z.string().optional(),
     by: ActorSchema,
   })
 );
@@ -227,7 +231,7 @@ export const ThreadFollowerEventPayloadSchema = /* @__PURE__ */ lazySchema(
   () =>
     z.object({
       comment_id: threadFollowerEventPayloadFields.comment_id.optional(),
-      session_id: threadFollowerEventPayloadFields.session_id.optional(),
+      session_id: threadFollowerEventPayloadFields.session_id,
       by: InboundBySchema.optional(),
     })
 );

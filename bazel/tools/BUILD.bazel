@@ -52,9 +52,17 @@ go_stdlib_cache(
     packages = [
         "encoding/json",
         "testing",
+        "testing/internal/testdeps",
     ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
-    visibility = ["//tools/moves:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+        "//tools/moves:__subpackages__",
+    ],
 )
 
 go_cgo_stdlib_cache(
@@ -211,10 +219,10 @@ linux_tool(
     target = "nats-server",
 )
 
-linux_tool(
+alias(
     name = "nats_server_2_15_4",
-    repository = "nats_server",
-    target = "nats-server",
+    actual = "@com_github_nats_io_nats_server_v2//:v2",
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(
@@ -268,6 +276,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "docker",
+    repository = "docker",
+    target = "docker",
+)
+
+linux_tool(
     name = "docker_compose_2_12_2",
     repository = "docker_compose_2_12_2",
     target = "docker-compose",
@@ -298,6 +312,36 @@ linux_tool(
 linux_tool(
     name = "lean_toolchain",
     repository = "lean",
+    row = False,
+    target = "toolchain",
+)
+
+linux_tool(
+    name = "lean_machcsl_r24",
+    arm64 = False,
+    repository = "lean_machcsl_r24",
+    target = "bin/lean",
+)
+
+linux_tool(
+    name = "lean_machcsl_r24_toolchain",
+    arm64 = False,
+    repository = "lean_machcsl_r24",
+    row = False,
+    target = "toolchain",
+)
+
+linux_tool(
+    name = "lean_machcsl_r26",
+    arm64 = False,
+    repository = "lean_machcsl_r26",
+    target = "bin/lean",
+)
+
+linux_tool(
+    name = "lean_machcsl_r26_toolchain",
+    arm64 = False,
+    repository = "lean_machcsl_r26",
     row = False,
     target = "toolchain",
 )
@@ -416,6 +460,20 @@ linux_tool(
     name = "yq",
     repository = "yq",
     target = "yq",
+)
+
+# codegraph on a test's PATH (the codegraph tool of defs.bzl): codegraph-cli.sh with this launcher's
+# own runfiles path and the runfiles path of the CodeGraph CLI's declared install written in.
+genrule(
+    name = "codegraph",
+    srcs = [
+        "codegraph-cli.sh",
+        "@codegraph_cli_checkout//:members.txt",
+    ],
+    outs = ["codegraph-cli/codegraph"],
+    cmd = "sed -e 's|@SELF@|_main/bazel/tools/codegraph-cli/codegraph|' -e 's|@MEMBERS@|$(rlocationpath @codegraph_cli_checkout//:members.txt)|' $(execpath codegraph-cli.sh) >$@",
+    executable = True,
+    visibility = ["//visibility:public"],
 )
 
 all_files()

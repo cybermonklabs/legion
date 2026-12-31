@@ -11,10 +11,11 @@
 // disables JIT on one admin connection. Open's template is the server's (serverTemplate): its
 // name, dispatch_shared_v1_<16 hex>_<12 hex> (templateName), holds the digest of the embedded
 // migration files and of the steps storetest adds to them (templateDigest), and the login's key
-// (loginKey). The first test process to look for a template no process has made makes it, with
-// this tree's runner, under the build lock, an exclusive advisory lock in the server's postgres
-// database; every other finds it. This tree's runner migrates it on a clock whose bounds end at
-// the test binary's give-up (templateClock; its lock_timeout ends there too,
+// (loginKey), and ends in _no_owable where the template lacks the owable indexes
+// (store.WithoutOwableIndexesEnv). The first test process to look for a template no process has made
+// makes it, with this tree's runner, under the build lock, an exclusive advisory lock in the
+// server's postgres database; every other finds it. This tree's runner migrates it on a clock
+// whose bounds end at the test binary's give-up (templateClock; its lock_timeout ends there too,
 // testdb.LockTimeoutUntil). Each process keeps the hold, a shared advisory lock, on the template it
 // resolved for as long as it runs (templateConn), and resolves it again where it lost the hold and
 // a sweep dropped the template (createFrom). A test process drops a server template in two places
@@ -126,11 +127,40 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
 // DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
-// //packages/envoy/internal/dispatch/api:api_pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
+// //packages/envoy/internal/dispatch/api/tests/issues:pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
 // the URL its service gives of a Postgres of its own that preloads pg_stat_statements. Where the
 // variable it names is unset or empty, the server is DatabaseURLEnv's, so a run that sets only
 // DatabaseURLEnv still chooses the server.
 const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
+
+// WithoutOwableIndexes reports whether store.WithoutOwableIndexesEnv is 1 in this process, for a harness
+// that starts processes on its databases: cmd/dispatch's starts each with the index build job off,
+// so no process builds the dropped indexes again. In a build without testhooks it is false, and every
+// index stands.
+func WithoutOwableIndexes() bool { return withoutOwableIndexes }
+
+// DropOwableIndexes restores the index-free fixture state after a test applies more migrations.
+// With store.WithoutOwableIndexesEnv unset it changes nothing; otherwise it drops every standing index
+// of the store's owable set and verifies that none remains before the test reads the database.
+func DropOwableIndexes(t testing.TB, database *store.Store) {
+	t.Helper()
+	if !withoutOwableIndexes {
+		return
+	}
+	if err := dropOwableIndexes(t.Context(), database); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkNoOwableIndexStands(t.Context(), database); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var templateSuffix = func() string {
+	if withoutOwableIndexes {
+		return "_no_owable"
+	}
+	return ""
+}()
 
 var shared struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
@@ -190,7 +220,8 @@ func Open(t testing.TB) *store.Store {
 // end there too; transactional statements' and standalone drops' statement_timeout ends testwait.CleanupShare after it
 // (templateBounds, store.Store.MigrateOn). Concurrent builds keep statement_timeout and
 // transaction_timeout at 0 through the runner's existing build path. Each store copy keeps the
-// MainGiveUpAt Deadline throughStore set for session-settings restore and holder diagnosis.
+// MainGiveUpAt Deadline throughStore set (WithBuildDeadline) for session-settings restore and holder
+// diagnosis.
 // The partition step ends at the give-up on the same clock.
 // The pool closes before this returns, so the build is left with no connection.
 //
@@ -221,7 +252,22 @@ func migrateWithThisTree(databaseURL string) error {
 		if _, err := database.RetireIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 			return fmt.Errorf("retire the retired indexes on the template: %w", err)
 		}
-		return partitionTemplate(ctx, database, c, end)
+		if err := partitionTemplate(ctx, database, c, end); err != nil {
+			return err
+		}
+		if withoutOwableIndexes {
+			return dropOwableIndexes(ctx, database)
+		}
+		return nil
+	})
+}
+
+func dropOwableIndexesIn(databaseURL string) error {
+	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
+		if err := dropOwableIndexes(ctx, database); err != nil {
+			return err
+		}
+		return checkNoOwableIndexStands(ctx, database)
 	})
 }
 
@@ -297,7 +343,11 @@ func runTemplateSteps(ctx context.Context, database *store.Store) error {
 // a template's migrate (migrateWithThisTree, migrateWith), and a Filled's Fill, which runs on a
 // second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
-	ctx := context.Background()
+	// Where the store holds no Deadline, as in every build without testhooks, the runner restores the
+	// session's settings on this context alone, so a context with no end would let a stalled restore
+	// hang the binary and name nothing.
+	ctx, cancel := testwait.MainReadingContext()
+	defer cancel()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
@@ -615,6 +665,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
+	requireTurns(t, name)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	began := time.Now()
@@ -627,6 +678,18 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	timing.open = timing.end.Sub(opening)
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
+	}
+	if withoutOwableIndexes {
+		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
+			database.Pool.Close()
+			t.Fatalf("storetest: %s, a clone of %s: %v", name, template, err)
+		}
+	}
+	if limit := idleLimit(); limit != store.IdleTransactionTimeout {
+		database.Pool.Close()
+		return Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(limit.Milliseconds(), 10)
+		})
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
 	return withTestDeadline(t, database)
@@ -651,11 +714,16 @@ func createFrom(from string, again func() (string, error), create func(from stri
 	return resolved, create(resolved)
 }
 
-// closeThroughTheSharedWait closes pool after t ends, through the shared wait (testwait.Returns):
-// store.Pool's Close returns only once every connection in use has come back, and a row that
-// failed, or the defect it caught, can leave the code under test holding one for good, parked on a
-// fake clock no one moves or a gate no one opens. The wait then fails naming what, the pool, where
-// Close alone would hang the test binary to its timeout.
+// closeThroughTheSharedWait closes pool after t ends, through the shared wait (closeAtTheSharedWait).
+func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
+	testcleanup.Add(t, func() { closeAtTheSharedWait(t, what, pool) })
+}
+
+// closeAtTheSharedWait closes pool through the shared wait (testwait.Returns): store.Pool's Close
+// returns only once every connection in use has come back, and a row that failed, or the defect it
+// caught, can leave the code under test holding one for good, parked on a fake clock no one moves
+// or a gate no one opens. The wait then fails naming what, the pool, where Close alone would hang
+// the test binary to its timeout.
 //
 // The shared wait gives up at the connect end (testdb.ConnectEnd and testwait.GiveUpAt name the
 // same moment), and past it asks once and fails, so in a cleanup that starts at or past that end,
@@ -663,26 +731,24 @@ func createFrom(from string, again func() (string, error), create func(from stri
 // still destroying the pool's idle connections. There Close waits until the hang guard's moment
 // (hangGuardAt) instead: a correct Close returns once each idle connection is destroyed, and only
 // a connection never given back holds it, which the guard then names.
-func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
-	testcleanup.Add(t, func() {
-		end, bounded := testdb.ConnectEnd(t)
-		if !bounded || time.Now().Before(end) {
-			testwait.Returns(t, "every connection of "+what+" to come back, so the pool closes", pool.Close)
-			return
-		}
-		closed := make(chan struct{})
-		go func() {
-			defer close(closed)
-			pool.Close()
-		}()
-		guard := time.NewTimer(time.Until(hangGuardAt(end)))
-		defer guard.Stop()
-		select {
-		case <-closed:
-		case <-guard.C:
-			t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
-		}
-	})
+func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool) {
+	end, bounded := testdb.ConnectEnd(t)
+	if !bounded || time.Now().Before(end) {
+		testwait.Returns(t, "every connection of "+what+" to come back, so the pool closes", pool.Close)
+		return
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		pool.Close()
+	}()
+	guard := time.NewTimer(time.Until(hangGuardAt(end)))
+	defer guard.Stop()
+	select {
+	case <-closed:
+	case <-guard.C:
+		t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
+	}
 }
 
 // hangGuardMargin is the most a hang guard leaves before go test's alarm (the binary's deadline),
@@ -741,6 +807,7 @@ func Empty(t testing.TB) string {
 func newTestDatabase(t testing.TB, template string) string {
 	t.Helper()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
+	requireTurns(t, name)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	createTestDatabase(t, name, template, nil, &timing)
@@ -1281,6 +1348,12 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 			entry.err = fmt.Errorf("%s template database: %w", step, err)
 			return
 		}
+		if withoutOwableIndexes {
+			if err := throughStore(connect, dropOwableIndexes); err != nil {
+				entry.err = fmt.Errorf("drop the owable indexes of the template database: %w", err)
+				return
+			}
+		}
 		// Postgres refuses to clone a database another session is connected to. Refusing
 		// connections to the template keeps any stray session from making a clone wait or fail.
 		if err := adminExecUntil(end, bounded, "alter database "+name+" with allow_connections false"); err != nil {
@@ -1450,9 +1523,9 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 
 // Run is Main for a package whose tests also need another harness's Main, which runs the tests
 // itself, through testwait.Run: run runs the package's tests through that Main, and Run does what
-// Main does before and after them. internal/dispatch/delivery shares one NATS server across its
-// tests (testnats.Main):
-// func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return testnats.Main(m) })) }.
+// Main does before and after them. internal/dispatch/delivery shares one merge-window origin across
+// its tests (mergewindowtest.Main):
+// func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) })) }.
 //
 // Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
 // of the test connection budget of the server DISPATCH_TEST_DATABASE_URL names (testdb.MainSlots,
@@ -1463,9 +1536,10 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 // (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
 // URL's host and port alone: `storetest: Open's template <name> on <host:port> found in <d>`,
 // `storetest: Open's template <name> on <host:port> made in <d>`, or `storetest: Open's template
-// on <host:port> could not be made after <d>: <error>`. A template that could not be made does not
-// stop the run: its entry keeps the error, and each test that asks for it fails with it. It uses
-// the process's template connection alone (templateConn), which it opens, and opens no admin pool:
+// on <host:port> could not be made after <d>: <error>`. A service with a declared Bazel snapshot
+// requires its template before running any cases, even in a lazy suite. On a native server a
+// build error stays in the entry, and each test that asks for that template fails with it.
+// The resolver uses the process's template connection alone (templateConn) and opens no admin pool:
 // the first test that asks opens that (ready), with its own connect end. Its connect end is
 // testwait.MainGiveUpAt, the -timeout flag's deadline from the process's start less testwait's
 // margin, which is no later than any test's (testdb.ConnectEnd): it bounds the template
@@ -1608,6 +1682,11 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 			return 1
 		}
 		processes = slots.Processes
+		if os.Getenv(bazelTemplateEnv) == "1" {
+			if _, err := makeOpen(testwait.MainGiveUpAt()); err != nil {
+				return 1
+			}
+		}
 		if eager {
 			makeEagerly(raw, from, filled, built)
 		}

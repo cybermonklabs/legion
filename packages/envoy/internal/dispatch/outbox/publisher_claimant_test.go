@@ -31,6 +31,16 @@ func mentionOf(sessionID string) []model.Mention {
 	return []model.Mention{{Target: "session:" + sessionID, Delivery: "steer", SessionID: new(sessionID)}}
 }
 
+func treeQuestion(author model.Actor, under string, askedOf *string) model.Event {
+	issue := new("T-1")
+	payload := model.NewAskEventPayload(model.Ask{
+		ID: "0b7c2e4a-3f1d-4c55-9a8e-6d2f1b3c4e5f", IssueKey: issue, Author: author, Question: "Why do the reads come first?",
+		State: "open", AskedOf: askedOf,
+	}, model.ReferenceChanges{}, "")
+	payload.Under = under
+	return model.Event{IssueKey: issue, Type: "ask.opened", Actor: author, Payload: payload}
+}
+
 func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -112,6 +122,46 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 				return askEvent("ask.resolved", alice, seedAsk(t, database, "T-1", asker, "Ship it?")), ""
 			},
 			want: []string{issueTopic + "ask.resolved", claimantTopic, askerTopic},
+		},
+		{
+			name:  "a person's question written under the issue and asked of nobody reaches the claimant",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				return treeQuestion(alice, "dispatch://T-1", nil), ""
+			},
+			want: []string{issueTopic + "ask.opened", claimantTopic},
+		},
+		{
+			name: "a person's question written under the issue and asked of nobody reaches the spec's writer where no session claims the issue",
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				makePrimary(t, database, seedDocument(t, database, issue, "spec", writer, []model.Actor{writer}))
+				return treeQuestion(alice, "dispatch://T-1", nil), ""
+			},
+			want: []string{issueTopic + "ask.opened", writerTopic},
+		},
+		{
+			name:  "a person's question in no tree does not reach the claimant",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				return treeQuestion(alice, "", nil), ""
+			},
+			want: []string{issueTopic + "ask.opened"},
+		},
+		{
+			name:  "a person's question written under the issue and asked of a person does not reach the claimant",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				return treeQuestion(alice, "dispatch://T-1", new("bob")), ""
+			},
+			want: []string{issueTopic + "ask.opened"},
+		},
+		{
+			name:  "an agent's question written under the issue does not reach the claimant",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				return treeQuestion(other, "dispatch://T-1", nil), ""
+			},
+			want: []string{issueTopic + "ask.opened"},
 		},
 		{
 			name:  "a person's edit of a comment reaches the claimant",
@@ -334,17 +384,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			wantErr:    errMentionPending,
 		},
 		{
-			name:  "a person's new comment whose mention of the claimant was abandoned reaches the claimant",
-			claim: &claimant,
-			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
-				return commentEvent("comment.created", alice, model.Comment{
-					Body: "@session-claimant ship it.", Mentions: mentionOf(claimant.ID),
-				}), ""
-			},
-			deliveries: map[string]string{claimant.ID: "abandoned"},
-			want:       []string{issueTopic + "comment.created", claimantTopic},
-		},
-		{
 			name:  "a person's new comment whose mention of the claimant recorded no attempt reaches the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
@@ -511,6 +550,9 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			}
 			for sessionID, outcome := range tc.deliveries {
 				seedMentionDelivery(t, database, payloadString(event.Payload, "id"), sessionID, outcome)
+			}
+			if event.Type == "comment.created" {
+				seedIntents(t, database, event, payloadString(event.Payload, "id"))
 			}
 			var holder string
 			if tc.claim != nil && tc.claim.Kind == "session" {

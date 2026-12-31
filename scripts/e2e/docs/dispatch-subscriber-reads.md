@@ -18,17 +18,18 @@ Between them sits [`lib/recording-proxy.ts`](../lib/recording-proxy.ts), Dispatc
 `POST /__record/on` and `POST /__record/off` switch the recording, and `GET /__record/in-flight` answers how many forwarded requests are still unanswered; the proxy forwards none of the three.
 
 The run makes project `SUBS`, an issue in it and a project document, and registers one session with the listener, as a plugin's heartbeat does, following the issue's topic and the document's.
-Once Dispatch lists the session as the issue's subscriber and no request through the proxy is in flight, it turns the recording on, reads `GET /api/v1/issues/{key}/subscribers`, `GET /api/v2/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and `GET /api/v2/artifacts/{id}/subscribers`, each of which must list the session, removes the session from the issue with `DELETE /api/v1/issues/{key}/subscribers/{session_id}`, which must answer 204, and turns the recording off.
+Once Dispatch lists the session as the issue's subscriber and no request through the proxy is in flight, it turns the recording on, reads `GET /api/v1/issues/{key}/subscribers`, `GET /api/v2/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and `GET /api/v2/artifacts/{id}/subscribers`, each of which must list the session, removes the session from the issue with `DELETE /api/v1/issues/{key}/subscribers/{session_id}`, which must answer 202, and turns the recording off.
 
 ## How it fails
 
 The run prints each recorded line, then fails naming the first line it refuses:
 
-- a `GET /v1/sessions` with no `ids=`, a read of the whole session list;
+- a `GET /v1/sessions` with no `ids=`, a read of the whole session list, or with an empty one, a read that names no session;
 
-- a `GET /v1/interests/` or `GET /v1/interests/{session_id}` with no `subject=`, a read of every interest or of a session's whole record.
+- a `GET /v1/interests/` or `GET /v1/interests/{session_id}` with no `subject=` or an empty one, a read of every interest or of a session's whole record.
 
 It also fails when the recording holds no `GET /v1/sessions?ids=` at all, since a run that made no session read proved nothing about it.
+A run that passed fails at `cleanup` when it cannot drop its database, and prints the database's name.
 The recording is held to the subscriber reads because Dispatch's issue reads fetch the route roster with a whole `GET /v1/sessions` by design (`listRouteRoster`), which is no subscriber read.
 
 A server built at the pull request's base reads the whole session list for every subscriber list and a session's whole interest record for a removal, so the run with that `DISPATCH_BIN` fails at `recorded-reads` naming `GET /v1/sessions?include=unresponsive`.
@@ -40,7 +41,8 @@ Each item below names an input and its default, then what it means.
 - `LEGION_TEST_PG_DSN` — required
 
   a loopback PostgreSQL with `pgvector` and `pg_textsearch` preloaded, as Dispatch's migrations need;
-  the run creates a database of its own there and drops it on any exit
+  the run creates a database of its own there and drops it on any exit;
+  a DSN with an `sslpassword` is refused, since `psql` would get it as an argument
 
 - `LISTENER_BIN` — unset
 

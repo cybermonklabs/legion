@@ -115,7 +115,24 @@ func edgeScopeOf(r *http.Request, repositories *edgeRepositories) *edgeScope {
 }
 
 func (s *edgeScope) shows(entry session.SessionEntry) bool {
-	return s == nil || (entry.SessionID != "" && slices.ContainsFunc(entry.Projects, func(project string) bool { return slices.Contains(s.projects, project) }))
+	return s == nil || (entry.SessionID != "" && s.serves(entry.Projects))
+}
+
+func (s *edgeScope) serves(projects []string) bool {
+	return slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(s.projects, project) })
+}
+
+func (s *edgeScope) hidesNamed(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	entry, state := sessions.Lookup(sessionID)
+	if notGone(state) && s.shows(entry) {
+		return false, nil
+	}
+	record, recorded := known.Get(sessionID)
+	scopes, held, err := stoppedScopes(known, entry, record, recorded)
+	return err == nil && (!held || slices.ContainsFunc(scopes, func(scope sessionScope) bool { return !s.serves(scope.projects) })), err
 }
 
 func (s *edgeScope) showsConfirmed(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (bool, error) {
@@ -171,31 +188,34 @@ func (s *edgeScope) showsIssue(issue string) bool {
 	return ok
 }
 
-func (s *edgeScope) showsAgentConfirmed(ctx context.Context, sessions *session.SessionRegistry, agent legionagents.Agent) (legionagents.Agent, bool, error) {
+func (s *edgeScope) showsAgentConfirmed(ctx context.Context, sessions *session.SessionRegistry, agent legionagents.Entry) (bool, error) {
 	if s == nil {
-		return agent, true, nil
+		return true, nil
 	}
 	project, ok := issueOfProjects(agent.Issue, s.projects)
 	if !ok {
-		return legionagents.Agent{}, false, nil
+		return false, nil
 	}
 	shown, err := sessionInProject(ctx, sessions, agent.SessionID, project)
 	if err != nil {
-		return legionagents.Agent{}, false, s.confirmUnanswered(agent.SessionID, err)
+		return false, s.confirmUnanswered(agent.SessionID, err)
+	}
+	return shown, nil
+}
+
+func (s *edgeScope) replacementConfirmed(ctx context.Context, sessions *session.SessionRegistry, agent legionagents.Agent) (legionagents.Agent, error) {
+	if s == nil || agent.ReplacedBy == nil {
+		return agent, nil
+	}
+	project, _ := issueOfProjects(agent.Issue, s.projects)
+	shown, err := sessionInProject(ctx, sessions, *agent.ReplacedBy, project)
+	if err != nil {
+		return legionagents.Agent{}, s.confirmUnanswered(*agent.ReplacedBy, err)
 	}
 	if !shown {
-		return legionagents.Agent{}, false, nil
+		agent.ReplacedBy, agent.ReplacedAt = nil, nil
 	}
-	if agent.ReplacedBy != nil {
-		replaced, err := sessionInProject(ctx, sessions, *agent.ReplacedBy, project)
-		if err != nil {
-			return legionagents.Agent{}, false, s.confirmUnanswered(*agent.ReplacedBy, err)
-		}
-		if !replaced {
-			agent.ReplacedBy, agent.ReplacedAt = nil, nil
-		}
-	}
-	return agent, true, nil
+	return agent, nil
 }
 
 func (s *edgeScope) confirmUnanswered(sessionID string, err error) error {
@@ -204,19 +224,46 @@ func (s *edgeScope) confirmUnanswered(sessionID string, err error) error {
 	return &edgeHolderHidden{text: "confirm a session's stored record from the bucket's stream leader", err: err}
 }
 
-func (s *edgeScope) agentsConfirmed(ctx context.Context, sessions *session.SessionRegistry, agents []legionagents.Agent) ([]legionagents.Agent, error) {
-	if s == nil {
-		return agents, nil
+func (s *edgeScope) malformedConfirmed(ctx context.Context, sessions *session.SessionRegistry, issue string, err error) error {
+	var malformed legionagents.MalformedEntriesError
+	switch {
+	case s == nil || err == nil:
+		return err
+	case !errors.As(err, &malformed):
+		s.logger.Warn("edge listener could not list Legion agents of its registry; its answer names no agent", slog.String("error", err.Error()))
+		return &edgeHolderHidden{text: "list the agents", err: err}
+	}
+	for _, entry := range malformed {
+		shown, confErr := s.showsAgentConfirmed(ctx, sessions, legionagents.Entry{SessionID: entry.SessionID, Issue: issue})
+		if confErr != nil {
+			return confErr
+		}
+		if shown {
+			return entry.Err
+		}
+		s.logger.Warn("edge listener left out a Legion agent registry entry that does not decode, of a session it does not show",
+			slog.String("session_id", entry.SessionID), slog.String("error", entry.Err.Error()))
+	}
+	return nil
+}
+
+func (s *edgeScope) agentsConfirmed(ctx context.Context, sessions *session.SessionRegistry, issue string, agents []legionagents.Agent, err error) ([]legionagents.Agent, error) {
+	if err = s.malformedConfirmed(ctx, sessions, issue, err); err != nil || s == nil {
+		return agents, err
 	}
 	shown := agents[:0]
 	for _, agent := range agents {
-		agent, ok, err := s.showsAgentConfirmed(ctx, sessions, agent)
+		ok, err := s.showsAgentConfirmed(ctx, sessions, agent.LegionAgentEntry)
 		if err != nil {
 			return nil, err
 		}
-		if ok {
-			shown = append(shown, agent)
+		if !ok {
+			continue
 		}
+		if agent, err = s.replacementConfirmed(ctx, sessions, agent); err != nil {
+			return nil, err
+		}
+		shown = append(shown, agent)
 	}
 	return shown, nil
 }
@@ -252,21 +299,7 @@ func (s *edgeScope) namesHolderConfirmed(ctx context.Context, sessions *session.
 	return s.showsConfirmed(ctx, sessions, holderID, entry)
 }
 
-func (s *edgeScope) unresolved(role string, err error, logger *logging.Logger) error {
-	if s == nil {
-		return err
-	}
-	return hideUnresolvedHolder(logger, "edge listener could not read a role holder's session; its answer names no holder", role, err)
-}
-
-func unresolvedHolder(scope *edgeScope, private *privateHold, role string, err error, logger *logging.Logger) error {
-	if scope == nil && private.mayHide() {
-		return hideUnresolvedHolder(logger, "listener could not read a role holder's session for a broker token the private rule holds; its answer names no holder", role, err)
-	}
-	return scope.unresolved(role, err, logger)
-}
-
-func hideUnresolvedHolder(logger *logging.Logger, line, role string, err error) error {
+func unresolvedHolder(logger *logging.Logger, role string, err error) error {
 	var resolution *roles.ReadError
 	var claimRead *holderSessionUnread
 	holder := ""
@@ -278,11 +311,19 @@ func hideUnresolvedHolder(logger *logging.Logger, line, role string, err error) 
 	default:
 		return err
 	}
-	return hideHolder(logger, line, role, holder, "read the holder session of role "+role, err)
+	return hideHolder(logger, "listener could not read the session of a role's holder; its answer names no holder", role, holder, "read the holder session of role "+role, err)
 }
 
 func hideHolder(logger *logging.Logger, line, role, holder, text string, err error) error {
 	logger.Warn(line, slog.String("role", role), slog.String("holder_session_id", holder), slog.String("error", err.Error()))
+	return &edgeHolderHidden{text: text, err: err}
+}
+
+func hideClaimant(logger *logging.Logger, line, role, claimant, text string, err error) error {
+	logger.Warn(line, slog.String("role", role), slog.String("session_id", claimant), slog.String("error", err.Error()))
+	if errors.Is(err, bus.ErrTooLarge) {
+		text += ": a stored value would be too large"
+	}
 	return &edgeHolderHidden{text: text, err: err}
 }
 
@@ -328,11 +369,21 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
-func (h *edgeTopicHold) holdsRole(role string) bool {
-	if h != nil && h.private != nil {
-		return h.private.holdsRole(role)
+func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {
+	switch {
+	case edge:
+		return func(role string) (bool, error) { return roleOfProjects(role, projects), nil }
+	case private != nil:
+		return private.holds
 	}
-	return h == nil || roleOfProjects(role, h.projects)
+	return nil
+}
+
+func (h *edgeTopicHold) roleRule() store.RoleRule {
+	if h == nil {
+		return nil
+	}
+	return requestRoleRule(h.projects, h.private == nil, h.private)
 }
 
 func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store.Registry) ([]string, error) {
@@ -344,7 +395,7 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 			return nil, nil
 		}
 	}
-	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.roleRule())
 	released := release.Released
 	h.scanCause = release.ScanCause
 	line := "edge listener released a role claim of a project the session's token does not list"
@@ -367,6 +418,7 @@ func unknownSession(sessionID string) listenerwire.NoLiveSessionRefusal {
 type edgeTopicHold struct {
 	sessionID     string
 	projects      []string
+	tokenProjects []string
 	repositories  *edgeRepositories
 	private       *privateHold
 	logger        *logging.Logger
@@ -379,15 +431,16 @@ type edgeTopicHold struct {
 }
 
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
+	caller, _ := brokerCaller(r)
 	projects, held := heldProjects(r)
 	if held {
-		return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
+		return &edgeTopicHold{sessionID: sessionID, projects: projects, tokenProjects: caller.NamedProjects(), repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
 	}
 	hold := private.holdOf(r)
 	if hold == nil {
 		return nil
 	}
-	return &edgeTopicHold{sessionID: sessionID, projects: hold.named, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds}
+	return &edgeTopicHold{sessionID: sessionID, projects: hold.allowed, tokenProjects: hold.issued, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds}
 }
 
 func edgeTopicRule(sessionID string, projects []string, topic string) (reason, owner, name string) {
@@ -516,20 +569,15 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
+func (h *edgeTopicHold) answerRepositoryOutage(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
 	if h.private != nil {
-		h.logger.Warn("listener could not read which projects are private, and the registration follows a topic that needs it; the registration is refused 503",
+		h.logger.Warn("listener could not read which projects are private, which the registration needs; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
-	} else {
-		h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
-			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
-	}
-	registry.RecordRenewalFailures(h.sessionID, err)
-	h.renewThroughOutage(ctx, sessions, machineID)
-	if h.private != nil {
 		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
 		return
 	}
+	h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
+		slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	refusal := refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
 		fmt.Sprintf("the repositories of %s's issues could not be read, so no GitHub topic is followed now; register again shortly", strings.Join(h.projects, ", ")))
 	if wait, named := serverwait.WaitIn(err); named {
@@ -542,20 +590,26 @@ func holdOutage(err error) bool {
 	return errors.Is(err, errRepositoriesUnknown) || errors.Is(err, errPrivateProjectsUnknown)
 }
 
-func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, machineID string) {
-	projects := slices.Sorted(slices.Values(h.projects))
+func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, machineID string, renewRoles func(renewedAt int64)) {
 	owns := func(entry session.SessionEntry) bool {
-		return entry.MachineID == machineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
+		return entry.MachineID == machineID && sameProjects(entry.Projects, h.tokenProjects)
 	}
-	if err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal")); err != nil {
+	renewedAt, err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal"))
+	if err != nil {
 		h.logger.Warn("listener could not renew the session's entry through the outage of a read its registration needs",
 			slog.String("session_id", h.sessionID), slog.String("error", err.Error()))
+	}
+	if renewedAt == 0 {
+		return
+	}
+	if renewRoles != nil {
+		renewRoles(renewedAt)
 	}
 }
 
 func (h *edgeTopicHold) followed() string {
 	if h.private != nil {
-		return "a session follows no topic of a private project its access token does not name, and no wildcard that reaches one"
+		return "a session follows no explicit topic of a private project its access token does not name; wildcard messages are judged at delivery"
 	}
 	list := strings.Join(h.projects, ", ")
 	return fmt.Sprintf("a session at the edge follows its own agent subject, exact subjects for its task subagents, the topics of %s, and the GitHub topics of one repository each that an issue of %s resolves to", list, list)
@@ -659,11 +713,12 @@ func edgeLegionWriteRefusal(r *http.Request) *edgeRefusal {
 	return refuseEdge(http.StatusForbidden, edgeLegionRegistryNotWritten, "the Legion agent registry is not written at the edge")
 }
 
-func registeringProjects(r *http.Request) []string {
-	if caller, ok := brokerCaller(r); ok && len(caller.Projects) > 0 {
-		return caller.Projects
+func registeringProjects(r *http.Request) session.TokenProjects {
+	caller, _ := brokerCaller(r)
+	return session.TokenProjects{
+		Named:   append([]string{}, caller.NamedProjects()...),
+		Refused: caller.RefusedProjects(), CheckedAt: caller.ProjectsCheckedAt,
 	}
-	return []string{}
 }
 
 var edgeRefusedSettings = []string{

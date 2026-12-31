@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package legion
 
 import (
@@ -28,7 +27,7 @@ const intakeConnectionName = "dispatch-legion-intake"
 
 // stateSubject is the durable's one filter subject: every Legion deployment's state lane, from
 // the generated contract the daemon's publish names too (contracts.LegionStateSubject).
-const stateSubject = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix
+var stateSubject = contracts.LegionStateSubject("*")
 
 // The durable's flow control. A message is applied in one short transaction, and a message whose
 // apply waits on the database says so every applyLastRetry at the most (InProgress), so
@@ -181,36 +180,6 @@ const (
 // by its subject, and none of them is empty.
 const settingsKey = ""
 
-// Intake consumes Legion daemon state from notifications.legion.*.state on
-// bus.DispatchLegionStateDurable (legion-state-events), using delivery.NewHeldDurable. It runs
-// whenever Dispatch has NATS, with or without a GitHub App. A daemon publishes the committed
-// changes to an issue's phase, generation, tree, slot, wait or stepRole, a role's claim, a step's
-// design-gate answer (designGate), admission, or boot. stepRole names the built-in or plan-defined
-// role that works the issue's current or held step. It can change without a phase change. The
-// intake decodes a designGate change and keeps no row of it (stateChange says why).
-//
-// Each project applies messages and performs whole reads in order on its runner. Until a
-// successful GET /legion/v1/state?view=observed identifies the store (daemon.stateId), it applies
-// no events. It then applies only events with that stateId. The publisher splits a transaction
-// at its stateMessageBound (packages/daemon/internal/daemon/outbox.go), with more on all but the
-// last part. applyBatch holds partial messages in legion_event_parts and applies the complete
-// transaction, its legion_reads row of kind events and its legion_event_cursors update together.
-// The commit wakes the project via StateChannel. A malformed sequence that does not run
-// consecutively from firstSeq to seq is logged at ERROR and acknowledged without moving the cursor.
-//
-// ReadReasonStart and the other ReadReason constants describe when events cannot replace a
-// whole read. No recurring timer reads a daemon. The shared SettingsChannel wake and take-over
-// queue a starting point; a message can also request one. Client.State observes RequestTimeout
-// and ResponseLimit. The cursor records the start before the request (last_read_started_at);
-// a later read cannot start before ReadRetryAfter even after a stop or settings write.
-//
-// The project's one read in flight and one owed read share its runner. Up to stateMaxWaiting
-// messages, including the running one, may use that runner; judgeCrowded handles overflow beside
-// it and makes no read itself. cursor.readFor governs the message that holds an owed read,
-// including delays of at least holdAtLeast, and cursor.afterRead decides which skipped sequences
-// a snapshot covers. resetCursor and cursor.reset preserve, replace or release the holder and
-// track prior and foreign stores as settings change. StartIntake and delivery.HeldDurable
-// describe shutdown; Dispatch stops this intake with the GitHub intakes before pool closure.
 type Intake struct {
 	pool    *store.Pool
 	durable *delivery.HeldDurable
@@ -282,11 +251,10 @@ type reportKey struct {
 // shared listener's wake on SettingsChannel, and presenting to each project's daemon the read-only
 // bearer readers holds for it, only at the URL bound to it (StateReaders). options set the parts of
 // its durable's tuning a caller may set (delivery.IntakeOption). Its durable's hold is fenced
-// (delivery.WithFencedHold), so its message batches, whole reads and owed-read writes commit only
+// (delivery.NewHeldDurable), so its message batches, whole reads and owed-read writes commit only
 // while the subscription's generation still stands. PruneReads deletes by age outside that fence.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) *Intake {
 	in := newIntake(pool, settingsWake, readers)
-	options = append([]delivery.IntakeOption{delivery.WithFencedHold()}, options...)
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver, options...)
 	return in
 }
@@ -499,15 +467,6 @@ func (in *Intake) startLater(project string, d time.Duration) {
 	})
 }
 
-// startBlocked reports whether a whole read made for reason is a starting point the intake does
-// not take now: ReadReasonStart while processes.EarlierLegionIntake finds a server_processes row
-// at legion_state_intake 0 within store.OwnerLockLegacyWindow. That earlier build still samples
-// daemons and can write over events applied after a starting snapshot. A blocked starting point
-// reads nothing (startingPoint), and a message
-// whose starting read it blocks is acknowledged unapplied (outcomeEarlierBuild): where the cursor
-// names that message as the owed read's holder, it names no holder from then on, since the
-// message is acknowledged with no read made (applyMessage). The next message, settings change or
-// take-over after that process has left the fleet takes the starting point; no timer does.
 func (in *Intake) startBlocked(ctx context.Context, reason string) (bool, error) {
 	if reason != ReadReasonStart {
 		return false, nil
@@ -526,9 +485,7 @@ func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		return msg.Subject, nil, true
 	}
-	var head struct {
-		Project string `json:"project"`
-	}
+	var head StateMessageHead
 	if err := json.Unmarshal([]byte(envelope.Payload), &head); err != nil || head.Project == "" {
 		return msg.Subject, &envelope, true
 	}
@@ -628,10 +585,12 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 		}
 		return
 	}
-	m.Ack()
 	if attempt.released {
+		m.GiveUp()
 		in.logger().Warn(releasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
 			"handBacks", attempt.holds}, sequences...)...)
+	} else {
+		m.Ack()
 	}
 	if refusal := attempt.refusal; refusal != nil {
 		in.logger().Warn(refusedLine, append([]any{"project", message.Project, "sqlstate", refusal.Code, "error", refusal.Message},

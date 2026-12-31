@@ -405,6 +405,9 @@ function answerFor(
     if (rest === "") return response(messageBody());
   }
   if (segments[2] === "projects" && segments.length >= 4) {
+    if (segments[1] === "v2" && rest === "artifacts") {
+      return response({ items: [], limit: 200, offset: 0, total: 0 });
+    }
     if (rest === "artifacts/guide") return response(projectDocumentBody(segments[3]));
     if (rest === "artifacts" && method === "POST")
       return response(

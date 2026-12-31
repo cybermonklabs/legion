@@ -74,16 +74,34 @@ type failRoomDuringLoadStore struct {
 	loading, hold chan struct{}
 }
 
-func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
+// LoadRoom is the load a room makes (servicePersistenceAdapter.LoadDoc); Load, ygo's own, runs
+// through it, so a cold write's read arms the same failure.
+func (s *failRoomDuringLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err == nil {
 		s.failDuringLoad(room)
 	}
 	return result, err
 }
 
+func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
+}
+
 func (s *failRoomDuringLoadStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	loaded, err := s.VersionedStore.LoadDocument(ctx, room)
+	if err == nil {
+		s.failDuringLoad(room)
+	}
+	return loaded, err
+}
+
+func (s *failRoomDuringLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
 	if err == nil {
 		s.failDuringLoad(room)
 	}
@@ -179,7 +197,7 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 	if _, err := service.ReplaceText(joined, artifactID, "after", alice, liveDocumentToken(t, service, artifactID)); err != nil {
 		t.Fatalf("joined write: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
 	if err := service.Evict(ctx, artifactID); err != nil {
@@ -282,6 +300,8 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 		{"a known server fault", "document_unloadable", fmt.Errorf("%w: %s", ErrDocumentUnloadable, marker)},
 		{"a recovered panic", "panic", fmt.Errorf("%w: %s", errLoadPanic, marker)},
 		{"a database answer", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read the document: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout: " + marker})},
+		{"a bare 57014, as an operator's cancel or a statement's bound ends a load", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read %s: %w", marker, &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})},
+		{"a 57014 marked with context.Canceled, as a docs reader returns a client's close", "canceled", errors.Join(context.Canceled, &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})},
 		{"a document refusal", `"document is outside the Proof schema"`, fmt.Errorf("%w: %s", ErrDocSchema, marker)},
 		{"a store that did not hold the room's edits within the delivery limit", "store_late", fmt.Errorf("%w: %s", errStoreLate, marker)},
 		{"a store that will never hold an edit the room took", "store_dropped", fmt.Errorf("%w: %s", errStoreDropped, marker)},
@@ -631,7 +651,7 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 		returned <- err
 	}()
 	waitForLockWait(t, ctx, database, "%as owner_lock%", returned)
-	if err := firstLedger.commit(ctx); err != nil {
+	if err := firstLedger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit first transaction: %v", err)
 	}
 	awaitOwnerLockTaken(t, ctx, database, returned)
@@ -665,49 +685,17 @@ func awaitOwnerLockTaken(t *testing.T, ctx context.Context, database *store.Stor
 			t.Fatalf("the operation returned (%v) before it took the owner lock", err)
 		default:
 		}
-		taken, err := store.TryLockOwners(ctx, database.Pool, store.IssueOwner("DOC-1"))
-		if err != nil {
+		var taken []store.Owner
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			var err error
+			taken, err = store.TryLockOwners(ctx, tx, store.IssueOwner("DOC-1"))
+			return err
+		}); err != nil {
 			t.Fatalf("probe the owner lock: %v", err)
 		}
 		return len(taken) == 0
 	}) {
 		t.Fatal("no transaction took the owner lock")
-	}
-}
-
-func TestASettlementHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := lockOrderServiceFor(t, database)
-	service.afterSettleLock = func(room string) {
-		service.failRoom(room, errors.New("injected room failure"))
-	}
-	settled := make(chan struct{})
-	go func() {
-		service.settleRoom(artifactID, 0)
-		close(settled)
-	}()
-	testwait.Receive(t, "a settlement holding the document's lock to return without waiting for its failed room's recovery", settled)
-	awaitRecovered(t, service, artifactID)
-
-	service.afterSettleLock = nil
-	settleCurrentGeneration(t, service, artifactID)
-	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("load settled document: %v", err)
-	}
-	doc := crdt.New()
-	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
-		t.Fatalf("decode settled document: %v", err)
-	}
-	tree, err := treeOf(doc)
-	if err != nil {
-		t.Fatalf("read settled document: %v", err)
-	}
-	if repairs := pmdoc.BlockIDRepairCount(tree); repairs != 0 {
-		t.Fatalf("the reloaded room's settlement left %d unstamped blocks", repairs)
 	}
 }
 

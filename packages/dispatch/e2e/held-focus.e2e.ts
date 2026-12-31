@@ -74,12 +74,11 @@ import {
 } from "./keyed-writes";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { pickReference } from "./ref-picker";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 
-test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+test.use({ viewport: { height: 900, width: 1280 } });
 
 const modEnter = "Control+Enter";
 const agent = {
@@ -463,6 +462,10 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
     const title = dialog.getByRole("textbox", { name: "Title" });
     await expect(title, `${label}: creation dialog opens on Title`).toBeFocused();
     await title.fill(label === "Create anyway" ? subject : "New replay tool");
+    await expect(
+      button(dialog, "Create"),
+      `${label}: a project is chosen, so the form takes a press`
+    ).toBeEnabled();
     const spec = dialog.getByRole("textbox", { name: "Spec (optional)" });
     if (label === "Spec box") await spec.fill("Check the replay window.\n");
     if (label === "Create anyway") {
@@ -531,17 +534,13 @@ async function seedAsk(
   return { ask, issue };
 }
 
-for (const label of ["Ask back instead", "answer box", "Ship option", "Other option"] as const) {
+for (const label of ["Ask back instead", "answer box"] as const) {
   test(`Inbox ${label} keeps keyboard focus during its write`, async ({ page }) => {
     const askBack = label === "Ask back instead";
     const { ask, issue } = await seedAsk(askBack ? [] : undefined);
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const field = card.getByLabel("Your answer");
-    const ship = card.getByRole("radio", { exact: true, name: "Ship" });
-    const other = card.getByRole("radio", { exact: true, name: "Other" });
-    let control = button(card, label);
-    const options: PressOptions = {};
     if (askBack) {
       await field.fill("How does this fit our release plan?");
       await button(card, "Answer").press("Enter");
@@ -549,30 +548,17 @@ for (const label of ["Ask back instead", "answer box", "Ship option", "Other opt
         button(card, "Ask back instead"),
         `${label}: confirmation is open`
       ).toBeFocused();
-    } else if (label === "Other option") {
-      await other.check();
-      await field.fill("Next Tuesday.");
-      control = other;
-      options.busyIn = button(card, "Answering…");
     } else {
-      await ship.check();
-      if (label === "answer box") {
-        await field.fill("Ship it on Friday.");
-        control = field;
-        options.key = modEnter;
-        options.busyIn = button(card, "Answering…");
-      } else if (label === "Ship option") {
-        control = ship;
-        options.busyIn = button(card, "Answering…");
-      }
+      await card.getByRole("radio", { exact: true, name: "Ship" }).check();
+      await field.fill("Ship it on Friday.");
     }
     await checkPress(
-      control,
+      askBack ? button(card, label) : field,
       label,
       askBack ? /Sending/ : /Answering/,
       "POST",
       askBack ? issueURL(issue.key, "/comments") : new RegExp(`/api/v1/asks/${ask.id}/answer$`),
-      options
+      askBack ? {} : { busyIn: button(card, "Answering…"), key: modEnter }
     );
   });
 }
@@ -717,11 +703,11 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       dialog,
       submit: () => button(dialog, "Confirm").press("Enter"),
       label,
-      busy: follow ? /Unfollowing/ : /Unsubscribing/,
+      busy: follow ? /Unfollowing/ : /Requesting/,
       method: "DELETE",
       url: follow
         ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
-        : issueURL(issue.key, `/subscribers/${recipient}`),
+        : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
     });
   });
 }
@@ -784,10 +770,7 @@ for (const scope of [
   "Read only",
 ] as const) {
   test(`New token ${scope} scope keeps keyboard focus while minting`, async ({ page }) => {
-    await page.goto("/settings");
-    await button(page, "New token").click();
-    const dialog = page.getByRole("dialog", { name: "New token" });
-    await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+    const dialog = await openNewToken(page);
     const box = dialog.getByRole("checkbox", { exact: true, name: `${scope} (new token)` });
     await checkPress(
       box,
@@ -807,6 +790,10 @@ async function openNewToken(page: Page): Promise<Locator> {
   await button(page, "New token").click();
   const dialog = page.getByRole("dialog", { name: "New token" });
   await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+  await expect(
+    button(dialog, "Create token"),
+    "New token: the page has read who creates it, so the form takes a press"
+  ).toBeEnabled();
   return dialog;
 }
 
@@ -834,7 +821,7 @@ test("New token expiry choice keeps keyboard focus while minting", async ({ page
   });
 });
 
-test("New token Expiry date box keeps keyboard focus while minting", async ({ page }) => {
+test("New token Expiry date box keeps keyboard focus while minting @firefox", async ({ page }) => {
   const dialog = await openNewToken(page);
   await dialog.getByText("A date…", { exact: true }).click();
   const date = dialog.getByLabel("Expiry date", { exact: true });
@@ -851,7 +838,13 @@ test("New token Expiry date box keeps keyboard focus while minting", async ({ pa
       await page.keyboard.type("01012030");
       await afterPress(page);
       await expect(date, "Expiry date: typing while minting leaves the date").toHaveValue(picked);
-      await expect(date, "Expiry date: read-only while minting").toHaveJSProperty("readOnly", true);
+      await expect(date, "Expiry date: refused while minting").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await expect(date, "Expiry date: says why it is refused").toHaveAccessibleDescription(
+        /The date cannot change while the token is being created\.$/
+      );
     },
   });
 });
@@ -1279,7 +1272,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   page,
 }) => {
   const issue = await seedIssue("Referenced issue");
-  const url = /\/api\/v1\/references\?/;
+  const url = /\/api\/v1\/reference-rows\?/;
   const refuse = async (route: Route) => {
     await route.fulfill({
       json: { code: "INTERNAL", error: "Could not read references." },

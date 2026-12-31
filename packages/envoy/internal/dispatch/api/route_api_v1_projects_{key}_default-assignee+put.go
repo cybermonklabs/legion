@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/projects/{key}/default-assignee",
-	Caller:  callerRule{Kind: callerSettingsOrController},
-	Sight:   sightProjectSettings,
+	Caller:  core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI},
+	Sight:   core.SightProjectSettingsForAPI,
 	Description: "Move a project's default assignee to another person {assignee} (the email of a person who has signed in): who an issue created without unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question with no recipient on an issue nobody holds reaches. A project always names a person, so an assignee that is absent, null or blank is 400 INVALID_PROJECT and the default cannot be cleared. Needs the settings scope, as every write of a setting does: a credential the deployment configured, the shared token or a pod's, holds none." +
 		" The project default is the last step of the create chain. A question's recipient is its explicitly " +
 		"named person; without one, it follows its issue's assignee or project default. A login that has never " +
@@ -16,10 +18,13 @@ var _ = declareRoute(routeDecl{
 		"A credential that holds the person scope is recorded as its person; any other credential that " +
 		"proves no session names its session in the session query parameter. To provide the first default " +
 		"assignee during project creation, an agent can use POST /api/v1/projects.",
-	Handler:    (*server).putProjectDefaultAssignee,
-	Successor:  successorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass: scopeProject,
-	Shape: routeShape{
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).putProjectDefaultAssignee(arg0, arg1)
+	},
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodPatch, "/projects/{key}"),
+	WriteClass:  core.ScopeProjectForAPI,
+	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: projectDefaultAssignee{}, Request: projectDefaultAssigneeInput{},
 	},
 })

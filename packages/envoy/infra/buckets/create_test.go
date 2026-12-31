@@ -118,6 +118,21 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 	}
 }
 
+func TestBucketsCreateMakesTheCopiedBucketsWithTheVariableSet(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Setenv(bus.StreamsOperatorMadeEnvVar, "1")
+	uri, js := server(t)
+	code, stdout, stderr := runCreate(t, "create", "--nats", uri)
+	if code != 0 || stderr != "" {
+		t.Fatalf("create with %s=1 = %d, want 0 and nothing on standard error\nstdout: %s\nstderr: %s", bus.StreamsOperatorMadeEnvVar, code, stdout, stderr)
+	}
+	for _, bucket := range bus.CopiedBuckets() {
+		if _, err := js.StreamInfo("KV_" + bucket); err != nil {
+			t.Errorf("KV_%s after create with %s=1: %v, want it made", bucket, bus.StreamsOperatorMadeEnvVar, err)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 	t.Parallel()
@@ -1019,14 +1034,27 @@ func (r *reconnectingJetStream) AccountInfo(opts ...natsgo.JSOpt) (*natsgo.Accou
 
 func (r *reconnectingJetStream) AddStream(cfg *natsgo.StreamConfig, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
 	r.creates.Add(1)
-	if r.at == "stream create" {
+	if r.at == "stream create refused under the grant" {
+		if r.creates.Load() > 1 {
+			return nil, bus.ErrPublishDenied
+		}
+		if _, err := r.JetStreamContext.AddStream(cfg, opts...); err != nil {
+			return nil, err
+		}
+		return nil, natsgo.ErrTimeout
+	}
+	if r.at == "stream create" || r.at == "stream create answered" {
 		info, err := r.JetStreamContext.AddStream(cfg, opts...)
 		if err != nil {
 			return info, err
 		}
-		if dropped := r.answered("stream create"); dropped != nil {
+		if dropped := r.answered(r.at); dropped != nil {
 			return nil, dropped
 		}
+		if r.at == "stream create answered" {
+			return info, nil
+		}
+		r.conn.Close()
 		return nil, natsgo.ErrTimeout
 	}
 	if r.dial != nil {
@@ -1114,7 +1142,7 @@ func TestACreateWhoseConnectionReconnectsAfterItsLookupIsRefusedForNoServerVersi
 // If this test fails because it is brittle, delete it.
 func TestACreateWhoseSentStreamCreateLosesItsAnswerSaysTheBucketMayBeThere(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent and its answer was never read")
+	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent")
 	code, stdout, stderr, reconnecting, js := reconnectingRun(t, "stream create", true, 1)
 	if code != 1 || stdout != "" || stderr != refusal {
 		t.Fatalf("the run = %d, want 1\nstdout: %q\nstderr: %q\nwant:   %q", code, stdout, stderr, refusal)
@@ -1124,6 +1152,49 @@ func TestACreateWhoseSentStreamCreateLosesItsAnswerSaysTheBucketMayBeThere(t *te
 	}
 	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
 		t.Fatalf("the hub holds no KV_%s, so the run's line is right and this test proves nothing: %v", bus.KnownSessionBucket, err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACreateWhoseConnectionDropsAfterItsStreamCreateIsAnsweredSaysTheBucketMayBeThere(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent")
+	code, stdout, stderr, reconnecting, js := reconnectingRun(t, "stream create answered", true, 1)
+	if code != 1 || stdout != "" || stderr != refusal {
+		t.Fatalf("the run = %d, want 1\nstdout: %q\nstderr: %q\nwant:   %q", code, stdout, stderr, refusal)
+	}
+	if creates := reconnecting.creates.Load(); creates != 1 {
+		t.Fatalf("the create sent %d STREAM.CREATE, want the one the server answered", creates)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
+		t.Fatalf("the hub holds no KV_%s, so the run's line is right and this test proves nothing: %v", bus.KnownSessionBucket, err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACreateSentBeforeARefusalUnderTheGrantIsNamedAsThisRunsOwn(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	uri, js := server(t)
+	conn, connJS := jetStream(t, uri)
+	refused := &reconnectingJetStream{JetStreamContext: connJS, conn: conn, at: "stream create refused under the grant"}
+	fake := clocktest.New(time.Time{})
+	var out, errOut strings.Builder
+	done := make(chan int, 1)
+	go func() {
+		done <- createBuckets(t.Context(), fake, &out, &errOut, conn, refused, []string{bus.KnownSessionBucket}, 1, func(string) {})
+	}()
+	fake.AwaitArmedAt(t, "the retry after the grant refuses the create sent again", fake.Now().Add(refusalRetry))
+	fake.Advance(refusalRetry)
+	code := testwait.Receive(t, "the run's end after its retry", done)
+	stdout, stderr := out.String(), errOut.String()
+	if code != 0 || !strings.Contains(stdout, "after this run sent a create whose answer was lost") || strings.Contains(stdout+stderr, "another client") {
+		t.Fatalf("the run = %d, want 0 naming the bucket as made by this run's own create\nstdout: %q\nstderr: %q", code, stdout, stderr)
+	}
+	if creates := refused.creates.Load(); creates != 2 {
+		t.Fatalf("the run sent %d STREAM.CREATE, want the one whose answer was lost and the one the grant refused", creates)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
+		t.Fatalf("the hub holds no KV_%s, so this test proves nothing: %v", bus.KnownSessionBucket, err)
 	}
 }
 

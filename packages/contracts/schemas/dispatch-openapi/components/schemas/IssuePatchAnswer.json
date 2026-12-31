@@ -1,5 +1,8 @@
 {
   "properties": {
+    "admission_checked": {
+      "type": "boolean"
+    },
     "advances": {
       "items": {
         "$ref": "#/components/schemas/IssueAdvance"
@@ -27,6 +30,10 @@
         "array",
         "null"
       ]
+    },
+    "cancelled_close_seq": {
+      "format": "int64",
+      "type": "integer"
     },
     "claim": {
       "anyOf": [

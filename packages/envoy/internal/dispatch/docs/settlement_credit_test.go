@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -412,6 +413,21 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	}
 }
 
+type dialedBrowser struct {
+	peer *docspeer.Peer
+	err  error
+}
+
+func connectBrowserAsync(serverURL, artifactID, login string) chan dialedBrowser {
+	dialed := make(chan dialedBrowser, 1)
+	go func() {
+		peer, err := docspeer.DialContext(context.Background(), socketURL(serverURL, artifactID),
+			http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
+		dialed <- dialedBrowser{peer: peer, err: err}
+	}()
+	return dialed
+}
+
 func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
 	t.Helper()
 	browser := connectWriter(t, serverURL, artifactID, login)
@@ -490,13 +506,10 @@ func observeBrowserUpdate(t *testing.T, service *Service, artifactID string, bro
 
 func roomWait(t *testing.T) time.Duration {
 	t.Helper()
-	return min(testwait.Remaining(t, roomWaitMargin), roomWaitCap)
+	return min(testwait.Remaining(t, testwait.Margin()), roomWaitCap)
 }
 
-const (
-	roomWaitCap    = 2 * time.Minute
-	roomWaitMargin = 30 * time.Second
-)
+const roomWaitCap = 2 * time.Minute
 
 func connectedBrowsers(service *Service, artifactID string) int {
 	state := service.lockExistingState(artifactID)
@@ -1109,7 +1122,7 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 	read(0)
 	state.mu.Unlock()
 	paused := pausedCommitTx{Tx: tx, before: func() { tryRead(1) }, after: func() { tryRead(2) }}
-	if err := service.commitConsuming(ctx, paused, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
+	if err := service.commitConsuming(ctx, paused.Commit, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
 	state.mu.Lock()
@@ -1162,7 +1175,7 @@ func reopenTestIssue(t *testing.T, service *Service) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1"); err != nil {
+		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
 			return err
 		}
 		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")

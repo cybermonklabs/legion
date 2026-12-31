@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -20,8 +21,6 @@ import (
 )
 
 const migrateUsage = "Usage: envoy-dispatch migrate [--help] | migrate wait [--timeout <duration>]"
-
-const migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
 
 func migrateCommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	wait := len(args) > 0 && args[0] == "wait"
@@ -70,14 +69,12 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	database, err := openConfiguredStore(ctx, boot)
+	database, err := openConfiguredStore(ctx, boot, storeOpenOptions(boot)...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer database.Pool.Close()
-	if boot.MigrateTestRetryBudget != 0 {
-		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
-	}
+	applyMigrateRetryBudget(database, boot)
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
@@ -97,10 +94,12 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err != nil {
 		return err
 	}
+	broker := events.NewBroker()
 	env := releasePassEnv{
 		Database: database, Build: build,
 		HoldDecisionsStep: boot.HoldDecisionsStep, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
+		Events:               broker,
 		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
 	}
 	rule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
@@ -108,7 +107,6 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
 	}
 	if rule.On() {
-		broker := events.NewBroker()
 		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
 			Store: database, Events: broker, BuildCommit: buildCommit,
 		})
@@ -117,10 +115,11 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		if err != nil {
 			return fmt.Errorf("%s: read the roots of The Spec: %w", readiness.PassParentStatusRepair, err)
 		}
-		env.ParentStatusDeps = api.Deps{
+		env.ParentStatusDeps = core.Deps{
 			Store: database, Docs: documents, Events: broker, ParentStatusRule: rule,
-			Origins: origins, SpecForm: form, TestHooksEnabled: boot.TestHooksEnabled,
+			Origins: origins, SpecForm: form,
 		}
+		repairTestHooks(&env.ParentStatusDeps)
 	}
 	for _, pass := range releasePasses {
 		if pass.Name == readiness.PassDashboardAssets {
@@ -141,7 +140,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		}
 	}
 	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
-		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine,
+		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine, deferred: searchIndexesMigrateDeferredLine,
 		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})

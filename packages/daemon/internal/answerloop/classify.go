@@ -31,8 +31,6 @@ func answerMark(id string) string { return intake.AnswerMarker + id + " -->" }
 
 var escapedAnswerMarker = `\u003c` + intake.AnswerMarker[1:]
 
-const answerDedupePrefix = "legion-answer:"
-
 const outboxDedupePrefix = "legion-outbox:"
 
 type Origin struct {
@@ -84,8 +82,8 @@ func QuestionID(project, identity, token string) string {
 func Classify(ctx context.Context, h intake.Handoff, conv store.AgentConversation, reader Reader) (Verdict, error) {
 	env := h.Envelope
 	switch {
-	case strings.Contains(env.DedupeKey, answerDedupePrefix) || env.Source != "dispatch" && (carriesLoopMark(env.PayloadSummary) || carriesLoopMark(env.Payload)):
-		if env.Source == "agent" && env.SourceSession != "" && !strings.Contains(env.DedupeKey, answerDedupePrefix) {
+	case strings.Contains(env.DedupeKey, record.AnswerKeyPrefix) || env.Source != "dispatch" && (carriesLoopMark(env.PayloadSummary) || carriesLoopMark(env.Payload)):
+		if env.Source == "agent" && env.SourceSession != "" && !strings.Contains(env.DedupeKey, record.AnswerKeyPrefix) {
 			origin, err := ReadOrigin(h)
 			if err != nil {
 				return Verdict{}, err

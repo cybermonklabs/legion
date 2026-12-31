@@ -24,13 +24,12 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -190,7 +189,7 @@ type revokeRow struct {
 
 func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Time {
 	t.Helper()
-	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}, "client_id": {oauthwire.ExchangeClientID}}
+	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}, "client_id": {cipheroauth.ExchangeClientID}}
 	request, err := http.NewRequest(http.MethodPost, rig.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -333,11 +332,18 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		row := &revokeRow{name: "a sign-in Membership ends", bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, person)
 		people := peoplestore.NewPgPeopleStore(pair.database.Pool, auth.SingleSigningKey("credential-revoke"), nil)
-		if err := (identity.GroupRule{}).End(context.Background(), people, peoplestore.NewPgSessionStore(pair.database.Pool), login, "", "the row ends the sign-in"); !errors.Is(err, identity.ErrNoIdentity) {
-			t.Fatalf("end the sign-in as Membership does: %v, want the sign-in ended", err)
+		if err := people.SignIn(context.Background(), login, "refresh-token", ""); err != nil {
+			t.Fatalf("give the sign-in the refresh token Membership judges: %v", err)
+		}
+		judged, _, err := people.Membership(context.Background(), login)
+		if err != nil {
+			t.Fatalf("read the sign-in as Membership does: %v", err)
+		}
+		if ended, err := people.EndJudged(context.Background(), login, judged); err != nil || !ended {
+			t.Fatalf("end the sign-in as Membership does: ended %t, %v; want true", ended, err)
 		}
 		row.revoked = time.Now()
-		t.Logf("a sign-in Membership ends: End answered %s after the live socket opened", row.revoked.Sub(row.sockets["live socket"].opened))
+		t.Logf("a sign-in Membership ends: EndJudged answered %s after the live socket opened", row.revoked.Sub(row.sockets["live socket"].opened))
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return person })
 		await(t, row)
 		check(t, row, false)
@@ -442,5 +448,5 @@ func logRevokeTable(t *testing.T, rows []*revokeRow) {
 				socket.at.Sub(row.revoked).Round(time.Millisecond), row.refused.Sub(row.revoked).Round(time.Millisecond), row.bound, hold)
 		}
 	}
-	t.Logf("c-c-revoke, the time from each revocation to its socket's close on B and to B's first refused request, each row timed from its revocation's answer (A's to the sign-out and to the personal token's revoke, GroupRule.End's for the Membership row, the broker's to a broker token's revoke), or from the token's expiry for that row:\n%s", table.String())
+	t.Logf("c-c-revoke, the time from each revocation to its socket's close on B and to B's first refused request, each row timed from its revocation's answer (A's to the sign-out and to the personal token's revoke, EndJudged's for the Membership row, the broker's to a broker token's revoke), or from the token's expiry for that row:\n%s", table.String())
 }

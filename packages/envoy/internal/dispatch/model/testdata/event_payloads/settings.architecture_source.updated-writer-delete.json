@@ -1,0 +1,21 @@
+{
+  "type": "settings.architecture_source.updated",
+  "payload": {
+    "source": {
+      "project": "ACME",
+      "repo": "example/widgets",
+      "branch": "main",
+      "enabled": true,
+      "created_by": {
+        "kind": "user",
+        "id": "alice@example.com"
+      },
+      "created_at": "2026-12-01T10:00:00Z",
+      "last_sync_at": "2026-12-01T10:00:00Z",
+      "last_commit": "0123456789abcdef0123456789abcdef01234567",
+      "last_error": "A component names a missing parent.",
+      "components": 2
+    },
+    "deleted": true
+  }
+}

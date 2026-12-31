@@ -1,8 +1,10 @@
-import type { AgentStreamCommand, AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamCommand, AgentStreamFrame, AgentStreamPart } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  isAgentStreamPlanFrame,
+  isAgentStreamSubagentsFrame,
   isAgentStreamTurnFrame,
   isTypableCommandName,
 } from "@legion/contracts/agent-stream";
@@ -12,6 +14,12 @@ const COMMAND_SOURCES: Record<AgentStreamCommand["source"], true> = {
   extension: true,
   prompt: true,
   skill: true,
+};
+
+const PART_TYPES: Record<AgentStreamPart["type"], true> = {
+  reasoning: true,
+  text: true,
+  "tool-call": true,
 };
 
 function isCommand(command: unknown): command is AgentStreamCommand {
@@ -84,6 +92,8 @@ export function isRenderableFrame(
     return false;
   }
   if (frame.kind === "turn") return isAgentStreamTurnFrame(frame);
+  if (frame.kind === "plan") return isAgentStreamPlanFrame(frame);
+  if (frame.kind === "subagents") return isAgentStreamSubagentsFrame(frame);
   if (frame.kind === "tool-result") {
     const { result } = frame;
     return (
@@ -140,7 +150,35 @@ export function isRenderableFrame(
       message.role === "assistant" &&
       typeof part.toolCallId === "string" &&
       typeof part.toolName === "string" &&
-      typeof part.argsText === "string"
+      typeof part.argsText === "string" &&
+      (part.title === undefined || typeof part.title === "string")
     );
   });
+}
+
+function isUnknownPart(part: unknown): boolean {
+  return (
+    typeof part === "object" &&
+    part !== null &&
+    "type" in part &&
+    typeof part.type === "string" &&
+    !Object.hasOwn(PART_TYPES, part.type)
+  );
+}
+
+function withoutUnknownParts(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("message" in value)) return value;
+  const { message } = value;
+  if (typeof message !== "object" || message === null || !("parts" in message)) return value;
+  const { parts } = message;
+  if (!Array.isArray(parts) || !parts.some(isUnknownPart)) return value;
+  const known = parts.filter((part) => !isUnknownPart(part));
+  return known.length === 0 ? value : { ...value, message: { ...message, parts: known } };
+}
+
+export function readRenderableFrame(
+  value: unknown
+): Exclude<AgentStreamFrame, { kind: "conversation" }> | undefined {
+  const frame = withoutUnknownParts(value);
+  return isRenderableFrame(frame) ? frame : undefined;
 }

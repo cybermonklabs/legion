@@ -22,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/codesurvival"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -65,7 +66,8 @@ var (
 	gitReadOnlyColumns = map[string][]string{
 		"code_repository_list": {"project", "repository", "former_names", "start_at"},
 		"review_app_list":      {"repo", "login", "kind"},
-		"github_pull_items":    {"repository", "number", "kind", "action", "state", "merged", "review_id", "review_state", "commit_id", "author", "submitted_at", "received_at"},
+		"github_pull_items": {"repository", "number", "kind", "action", "state", "merged",
+			"review_id", "review_state", "commit_id", "author", "submitted_at", "received_at"},
 	}
 	gitReadTables = []string{
 		"code_repository_list", "git_approvals", "git_conflicts", "git_merges", "git_pr_runs", "git_return_fixes", "git_runs",
@@ -200,7 +202,7 @@ func parseBackfillPRs(value string) (map[string][]uint64, error) {
 	for entry := range strings.FieldsFuncSeq(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
 		repository, number, ok := strings.Cut(entry, "#")
 		n, err := strconv.ParseUint(number, 10, 64)
-		if _, pathErr := repositoryPath(repository); !ok || err != nil || n == 0 || pathErr != nil {
+		if _, _, pathErr := splitRepository(repository); !ok || err != nil || n == 0 || pathErr != nil {
 			return nil, fmt.Errorf("EVENT_JOBS_GIT_BACKFILL_PRS: %q is not owner/name#number", entry)
 		}
 		repository = strings.ToLower(repository)
@@ -487,26 +489,83 @@ func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository, at 
 	return list, from, nil
 }
 
+func (j *gitFactsJob) originFormat(ctx context.Context, repo codeRepository, url string) (string, error) {
+	out, err := j.originOutput(ctx, j.workDir, "ls-remote", "--", url, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	id, _, _ := strings.Cut(string(out), "\t")
+	if id == "" {
+		return "", fmt.Errorf("the origin of %s names no ref at HEAD", repo.name)
+	}
+	format := commitid.FormatName(id)
+	if format == "" {
+		return "", fmt.Errorf("the origin of %s names %q at HEAD, which is not %s", repo.name, id, commitid.Words)
+	}
+	return format, nil
+}
+
+func (j *gitFactsJob) prepareClone(ctx context.Context, repo codeRepository, dir, url string) error {
+	format, err := j.originFormat(ctx, repo, url)
+	if err != nil {
+		return err
+	}
+	replaced := dir + ".replaced"
+	if err := os.RemoveAll(replaced); err != nil {
+		return err
+	}
+	if _, err := os.Stat(dir); err == nil {
+		kept := ""
+		if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
+			out, err := commandOutput(j.gitCommand(ctx, dir, "--git-dir=.", "rev-parse", "--show-object-format"), "rev-parse")
+			if err != nil {
+				var exit *exec.ExitError
+				if ctx.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != 128 ||
+					!strings.HasSuffix(err.Error(), "fatal: not a git repository: '.'") {
+					return err
+				}
+			} else {
+				kept = strings.TrimSpace(string(out))
+				if kept == format {
+					return nil
+				}
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		slog.Warn("git facts: replacing an incomplete clone or one of another object format", "repository", repo.name, "kept", kept, "origin", format)
+		if err := os.Rename(dir, replaced); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(replaced); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	_, err = j.gitOutput(ctx, dir, "init", "--quiet", "--bare", "--object-format="+format)
+	return err
+}
+
 func (j *gitFactsJob) fetch(ctx context.Context, repo codeRepository, list []pullState) (*repoRead, error) {
 	dir := filepath.Join(j.workDir, "git-facts", filepath.FromSlash(repo.name)+".git")
-	if _, err := os.Stat(filepath.Join(dir, "HEAD")); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
-		}
-		if _, err := j.gitOutput(ctx, dir, "init", "--quiet", "--bare"); err != nil {
-			return nil, err
-		}
-	} else if err != nil {
+	url := j.gitBase + "/" + repo.name + ".git"
+	if err := j.prepareClone(ctx, repo, dir, url); err != nil {
 		return nil, err
 	}
 	refspecs := []string{"+HEAD:refs/facts/base"}
 	for _, p := range list {
 		refspecs = append(refspecs, fmt.Sprintf("+refs/pull/%d/head:refs/facts/pull/%d", p.number, p.number))
 	}
-	url := j.gitBase + "/" + repo.name + ".git"
 	for batch := range slices.Chunk(refspecs, fetchBatch) {
-		args := append([]string{"--quiet", "--no-tags", "--no-write-fetch-head", "--", url}, batch...)
-		if _, err := j.fetchOutput(ctx, dir, args...); err != nil {
+		args := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url}, batch...)
+		if _, err := j.originOutput(ctx, dir, args...); err != nil {
 			return nil, err
 		}
 	}
@@ -549,16 +608,16 @@ func (j *gitFactsJob) gitOutput(ctx context.Context, dir string, args ...string)
 	return commandOutput(j.gitCommand(ctx, dir, args...), args[0])
 }
 
-func (j *gitFactsJob) fetchOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
+func (j *gitFactsJob) originOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	token, err := j.github.token.get()
 	if err != nil {
 		return nil, err
 	}
-	cmd := j.gitCommand(ctx, dir, append([]string{"fetch"}, args...)...)
+	cmd := j.gitCommand(ctx, dir, args...)
 	if token != "" {
 		cmd.Env = gitEnvironment(j.home, token)
 	}
-	return commandOutput(cmd, "fetch")
+	return commandOutput(cmd, args[0])
 }
 
 func commandOutput(cmd *exec.Cmd, name string) ([]byte, error) {
@@ -1001,11 +1060,15 @@ type fixCount struct {
 }
 
 func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to string) (fixCount, bool, error) {
+	format := commitid.FormatName(read.tip)
 	for _, sha := range []string{from, to} {
+		if stored := commitid.FormatName(sha); format != "" && stored != "" && stored != format {
+			return fixCount{}, false, nil
+		}
 		if _, err := j.gitOutput(ctx, read.dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
 			continue
 		}
-		if _, err := j.fetchOutput(ctx, read.dir, "--quiet", "--no-tags", "--no-write-fetch-head", "--", j.gitBase+"/"+read.repo.name+".git", sha); err != nil {
+		if _, err := j.originOutput(ctx, read.dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", j.gitBase+"/"+read.repo.name+".git", sha); err != nil {
 			if remoteLacks(err) {
 				return fixCount{}, false, nil
 			}

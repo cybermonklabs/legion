@@ -6,13 +6,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/definitions", Caller: callerRule{Kind: callerPerson},
-		Sight: sightUntilPrivate,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/definitions", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Sight: core.SightUntilPrivateForAPI,
 		Description: "Define words a person selected {ask_id?, document?, version?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at version, else at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file " +
@@ -39,24 +40,25 @@ var _ = declareRow(func(s *server) routeRow {
 			"the side question as owed in question_owed (migration 20261208152428_definition_question_owed). " +
 			"If a process stops before sending, the delivery sweep sends the owed question once under the " +
 			"definition's key, while the answer's wait lasts and once the question is older than the listener call's " +
-			fmt.Sprintf("%d-second window. ", wholeDurationUnits(dispatchenvoy.CallWindow, time.Second)) +
+			fmt.Sprintf("%d-second window. ", core.WholeDurationUnits(dispatchenvoy.CallWindow, time.Second)) +
 			"A successful send's settlement, by Define or the sweep, clears the owed mark and keeps the writer " +
 			"and question. A sent question reads unanswered once that wait has passed with no answer. The first delivery " +
 			"sweep pass after the wait clears a side question still owed with no answer, so the definition " +
 			"then reads agent.state none. The definition changes nothing in the record, " +
 			"appends no event, is kept for the caller alone, and is recorded as the caller's question about those words (GET " +
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
-			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test " +
-			"hooks that lists the model it names (DISPATCH_TEST_MODELS).",
-		Handler:  s.createDefinition,
-		Resource: "definitions", Kind: kindCollection, Key: "{id}",
-		Body:   requestBody{Kind: bodyJSON, Type: defineInput{}},
-		Shape:  routeShape{Status: http.StatusCreated, Response: definitionRead{}},
-		Scope:  scopeSession,
-		Replay: replayRecovered(s, s.replayDefinition),
+			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
+			"test model.",
+		Handler:     (&server{Server: s}).createDefinition,
+		GoingExempt: core.GoingWriteNoToolYet,
+		Resource:    "definitions", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: defineInput{}},
+		Shape:  core.RouteShape{Status: http.StatusCreated, Response: core.DefinitionRead{}},
+		Scope:  core.ScopeSessionForAPI,
+		Replay: core.ReplayRecovered(s, (&server{Server: s}).replayDefinition),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal, definitionMissingRefusal,
+			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, defineModelRefusal,
+			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, core.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
 		},
 	}
 })

@@ -60,11 +60,14 @@ export async function resolveCommentArgument(
   tool: string,
   reference: string,
   client: DispatchClient
-): Promise<{ readonly id: string; readonly document?: Artifact }> {
+): Promise<{
+  readonly id: string;
+  readonly document?: Pick<Artifact, "id" | "project" | "slug">;
+}> {
   const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
   if (ref === null) return { id: reference };
   let id = reference;
-  let document: Artifact | undefined;
+  let document: Pick<Artifact, "id" | "project" | "slug"> | undefined;
   if (ref.owner.kind === "issue") {
     const issueKey = ref.owner.issue;
     id = await resolveIdPrefix(tool, "comment", ref.id, refOwnerName(ref), () =>
@@ -283,7 +286,8 @@ export async function followersCommand(context: CommandContext): Promise<Dispatc
         `${key}: ${subscribers.length} subscribers`,
         ...subscribers.map(
           (subscriber) =>
-            `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}`
+            `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}` +
+            (subscriber.unsubscribe_requested === true ? " (unsubscribe requested)" : "")
         ),
       ].join("\n"),
       details: { issue: key, subscribers },

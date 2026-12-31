@@ -1,11 +1,16 @@
 import {
+  canonicalRole,
+  claimProject,
   type ExpectsReply,
   NO_LIVE_SESSION,
   parseRoleToken,
   ROLE_TOPIC_PREFIX,
+  roleClaimKey,
   topicForms,
 } from "@legion/contracts";
-import { connect, type KV, type NatsConnection, StringCodec } from "nats";
+import { type KV, Kvm } from "@nats-io/kv";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { TmuxPlace } from "../web/src/api/types";
 import {
   dispatchPostRefusal,
@@ -208,6 +213,12 @@ function liveHolder(role: string): FakeSession | undefined {
   );
 }
 
+function roleOfTopic(topic: string): string | Error {
+  const { project, name, legacy } = canonicalRole(topic.slice(ROLE_TOPIC_PREFIX.length));
+  const claimed = claimProject(name, legacy ? undefined : project);
+  return claimed instanceof Error ? claimed : roleClaimKey(claimed, name);
+}
+
 function isLegionRoleToken(role: string): boolean {
   const project = /^legion-([a-z0-9]+)-/.exec(role)?.[1];
   const parsed = project === undefined ? undefined : parseRoleToken(project, role);
@@ -237,21 +248,19 @@ let busBuckets: Promise<{ roles: KV; sessions: KV }> | undefined;
 
 function roleBuckets(): Promise<{ roles: KV; sessions: KV }> {
   busBuckets ??= (async () => {
-    const js = (await connectedBus()).jetstream();
+    const kvm = new Kvm(await connectedBus());
     return {
-      roles: await js.views.kv("envoy_roles"),
-      sessions: await js.views.kv("envoy_sessions"),
+      roles: await kvm.create("envoy_roles"),
+      sessions: await kvm.create("envoy_sessions"),
     };
   })();
   return busBuckets;
 }
 
-const codec = StringCodec();
-
 async function claimedHolder(roles: KV, role: string): Promise<string> {
   const entry = await roles.get(role);
   if (entry === null || entry.operation !== "PUT") return "";
-  const claim: unknown = JSON.parse(codec.decode(entry.value));
+  const claim: unknown = entry.json();
   return typeof claim === "object" &&
     claim !== null &&
     "holder_session_id" in claim &&
@@ -268,7 +277,7 @@ async function readBusFrames(): Promise<void> {
         console.error(`fake envoy: the read of the bus's agent subjects ended: ${error.message}`);
         return;
       }
-      const text = codec.decode(message.data);
+      const text = message.string();
       let envelope: unknown;
       try {
         envelope = JSON.parse(text);
@@ -439,7 +448,10 @@ const server = Bun.serve({
           { status: 400 }
         );
       }
-      const role = published.topic.slice(ROLE_TOPIC_PREFIX.length);
+      const role = roleOfTopic(published.topic);
+      if (role instanceof Error) {
+        return Response.json({ error: role.message, expected: ["topic"] }, { status: 400 });
+      }
       const eventID = `publish-${state.publishes.length}`;
       const holder = liveHolder(role);
       const holderState = holder === undefined ? undefined : stateOf(holder.session_id);
@@ -502,28 +514,24 @@ const server = Bun.serve({
       const now = Date.now();
       await sessions.put(
         holder.session_id,
-        codec.encode(
-          JSON.stringify({
-            capabilities: holder.capabilities ?? [],
-            dir: holder.dir ?? "",
-            host: holder.host ?? holder.machine_id,
-            machine_id: holder.machine_id ?? "",
-            port: 0,
-            title: holder.title,
-            updated_at: now,
-          })
-        )
+        JSON.stringify({
+          capabilities: holder.capabilities ?? [],
+          dir: holder.dir ?? "",
+          host: holder.host ?? holder.machine_id,
+          machine_id: holder.machine_id ?? "",
+          port: 0,
+          title: holder.title,
+          updated_at: now,
+        })
       );
       await roles.put(
         role,
-        codec.encode(
-          JSON.stringify({
-            claimed_at: now,
-            holder_session_id: holder.session_id,
-            previous_session_id: previous,
-            renewed_at: now,
-          })
-        )
+        JSON.stringify({
+          claimed_at: now,
+          holder_session_id: holder.session_id,
+          previous_session_id: previous,
+          renewed_at: now,
+        })
       );
       return Response.json({ holder: holder.session_id, previous, role });
     }

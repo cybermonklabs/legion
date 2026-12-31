@@ -60,7 +60,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 
 	h := buildFactsHistory(t)
 	seq := 0
-	deliver := func(t *testing.T, kind, action string, number uint64, received, written time.Time, payload map[string]string) {
+	deliver := func(t *testing.T, repository, kind, action string, number, repositoryID uint64, received, written time.Time, payload map[string]string) {
 		t.Helper()
 		seq++
 		text, err := json.Marshal(payload)
@@ -68,8 +68,8 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 			t.Fatal(err)
 		}
 		var body bytes.Buffer
-		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": survivalRepo,
-			"kind": kind, "action": action, "number": number, "received_at": received.Format(millisLayout),
+		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": repository,
+			"kind": kind, "action": action, "number": number, "repository_id": repositoryID, "received_at": received.Format(millisLayout),
 			"written_at": written.Format(millisLayout), "payload": string(text)}); err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +79,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	}
 	review := func(t *testing.T, number, id uint64, action, state, commit string, submitted time.Time) {
 		t.Helper()
-		deliver(t, "review", action, number, submitted.Add(time.Minute), submitted.Add(time.Minute), map[string]string{"review_id": strconv.FormatUint(id, 10),
+		deliver(t, survivalRepo, "review", action, number, 0, submitted.Add(time.Minute), submitted.Add(time.Minute), map[string]string{"review_id": strconv.FormatUint(id, 10),
 			"state": state, "commit_id": commit, "author": "a-person", "submitted_at": submitted.Format(time.RFC3339)})
 	}
 	review(t, 1, 11, "submitted", "APPROVED", h.m1, factsAt(1.6))
@@ -146,7 +146,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	if !t.Run("AForcePushDropsAMergeFromTheCurrentView", func(t *testing.T) {
 		rebased := h.remote.commitOn(h.b1, factsAt(3.2), "first, rebased", map[string]string{"f1.txt": lines("f1", 1, 3)})
 		h.remote.pull(1, rebased)
-		deliver(t, "pr", "synchronize", 1, factsAt(3.2), factsAt(4.5), map[string]string{"state": "open", "merged": "false", "head_sha": rebased})
+		deliver(t, survivalRepo, "pr", "synchronize", 1, 0, factsAt(3.2), factsAt(4.5), map[string]string{"state": "open", "merged": "false", "head_sha": rebased})
 		asked := h.github.count()
 		if err := jobAt(4).run(ctx); err != nil {
 			t.Fatal(err)
@@ -171,7 +171,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	}) {
 		return
 	}
-	t.Run("ARunThroughTheCommand", func(t *testing.T) {
+	if !t.Run("ARunThroughTheCommand", func(t *testing.T) {
 		before := count(t, "SELECT count() FROM events.git_runs FINAL WHERE ok = 1")
 		cmd := testCommand(t, "git-facts")
 		cmd.Env = append(cmd.Env,
@@ -183,5 +183,10 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		if after := count(t, "SELECT count() FROM events.git_runs FINAL WHERE ok = 1"); after == before {
 			t.Fatalf("ok runs = %s after the command, as before it", after)
 		}
+	}) {
+		return
+	}
+	t.Run("MergeProofsJobRoundTrip", func(t *testing.T) {
+		testMergeProofsLiveRoundTrip(t, live, login, deliver)
 	})
 }

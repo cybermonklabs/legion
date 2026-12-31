@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -11,14 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
-
-// PodReader reads the pods the agents' sessions run in (podview.Reader).
-type PodReader interface {
-	Bindings(context.Context) (map[string]podview.Binding, error)
-	Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error)
-}
 
 type agentPodRow struct {
 	SessionID        string   `json:"session_id"`
@@ -40,18 +35,18 @@ type agentPodRow struct {
 }
 
 type agentPodsQuery struct {
-	pageQuery
-	ID []string `query:"id"`
+	core.PageQuery `dispatch:"private"`
+	ID             []string `query:"id"`
 }
 
 func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[agentPodsQuery](r)
-	if err := checkAgentStatesQuery(agentStatesQuery{pageQuery: query.pageQuery, ID: query.ID}); err != nil {
-		s.writeHandlerError(w, r, err)
+	query := core.V2Query[agentPodsQuery](r)
+	if err := checkAgentStatesQuery(agentStatesQuery{PageQuery: query.PageQuery, ID: query.ID}); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if s.deps.PodView == nil {
-		WriteJSON(w, http.StatusOK, pageOf([]agentPodRow{}, query.pageQuery))
+	if s.Deps.PodView == nil {
+		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
 	listed, ok := s.rosterSessions(w, r)
@@ -71,7 +66,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 	}
 	visibility, err := s.agentRosterVisibility(r.Context(), ids, true)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if visibility.bindingErr != nil && len(visibility.seen) > 0 {
@@ -79,7 +74,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(visibility.bindingErr, podview.ErrNoLocations) {
 			message = "this Dispatch reads no pods: DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"
 		}
-		writeError(w, r, apicode.PodViewUnavailable, message)
+		core.WriteError(w, r, apicode.PodViewUnavailable, message)
 		return
 	}
 	sessions := make([]podview.Session, 0, len(visibility.seen))
@@ -89,21 +84,21 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(sessions) == 0 {
-		WriteJSON(w, http.StatusOK, pageOf([]agentPodRow{}, query.pageQuery))
+		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
-	readings, err := s.deps.PodView.Read(r.Context(), sessions)
+	readings, err := s.Deps.PodView.Read(r.Context(), sessions)
 	if err != nil {
-		s.log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series", "error", err)
-		writeError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
+		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series", "error", err)
+		core.WriteError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
 		return
 	}
 	rows := make([]agentPodRow, 0, len(readings))
 	for _, reading := range readings {
 		rows = append(rows, agentPodRowOf(reading))
 	}
-	WriteJSON(w, http.StatusOK, pageOf(rows, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
 }
 
 const podSeriesUnavailable = "the pods' series could not be read from Cloud Monitoring"
@@ -114,7 +109,7 @@ func agentPodRowOf(reading podview.Reading) agentPodRow {
 		CPUCores: reading.CPUCores, CPULimitCores: reading.CPULimitCores,
 		MemoryBytes: reading.MemoryBytes, MemoryLimitBytes: reading.MemoryLimit,
 		DiskBytes: reading.DiskBytes, DiskLimitBytes: reading.DiskLimit,
-		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: timestampPtr(reading.LastTurnAt),
+		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: apiform.TimestampPtr(reading.LastTurnAt),
 		TurnsReadAt: podReadTime(reading.TurnsReadAt), SpendReadAt: podReadTime(reading.SpendReadAt),
 	}
 	if !reading.SpendReadAt.IsZero() {
@@ -130,7 +125,7 @@ func podReadTime(at time.Time) *string {
 	if at.IsZero() {
 		return nil
 	}
-	return timestampPtr(&at)
+	return apiform.TimestampPtr(&at)
 }
 
 var agentPodsDescription = "The pod of each named session that runs in one, for the Agents page: each session whose id an id " +
@@ -143,11 +138,19 @@ var agentPodsDescription = "The pod of each named session that runs in one, for 
 	"of its containers counted in the last hour), evicted (an eviction counted in the last hour), pending, ended or unknown " +
 	"(no phase in Cloud Monitoring); restarts; cpu_cores and cpu_limit_cores, memory_bytes and memory_limit_bytes, and " +
 	"disk_bytes and disk_limit_bytes, the pod's use against its limits from Kubernetes' metrics in Cloud Monitoring, " +
-	"read at measured_at and kept at most a minute; last_turn_at, the session's newest model call in the model gateway's " +
+	"except that each disk figure is null unless the kubelet gives it for every claim it sums, a claim it names in " +
+	"neither reading being in neither sum, a named volume with more than one claim has neither figure, and disk_bytes is null " +
+	"where the kubelet reads a claim's use as 0, as it reads every raw block claim, " +
+	"except where DISPATCH_POD_VIEW_DISK_VOLUME names a volume with one such claim, kube-state-metrics names one uid for the pod " +
+	"and DISPATCH_POD_VIEW_GUEST_DISK_USED has a reading of that uid: then the guest's latest reading is disk_bytes, and " +
+	"DISPATCH_POD_VIEW_GUEST_DISK_TOTAL's latest reading of that uid, where it has one, disk_limit_bytes in place of the claim's size, " +
+	"all read at measured_at and kept at most a minute; last_turn_at, the session's newest model call in the model gateway's " +
 	"calls of the last seven days, read at turns_read_at; spend_usd, the session's model spend by root session in the " +
 	"spend table, read at spend_read_at; and logs_url, the pod's logs in Cloud Logging. A null figure is one its source " +
 	"did not give. The spend and the last calls are BigQuery reads that run in the background, at most hourly for the " +
 	"spend and every five minutes for the calls, so a session named for the first time has null read times until that " +
 	"read ends. An unconfigured deployment returns no items. A failed binding read, including a configured pod view " +
 	"with no locations, returns 503 POD_VIEW_UNAVAILABLE only if the caller can already see a requested session. " +
-	"A failed series read for a visible, bound pod also returns this refusal."
+	"A failed series read for a visible, bound pod also returns this refusal, except a failed or slow read of the guest's " +
+	"disk: a failed read of its used bytes leaves disk_bytes null, and of its total leaves disk_limit_bytes the claim's " +
+	"size, or null where the kubelet gives none."

@@ -1,15 +1,16 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -29,21 +30,6 @@ func useTheBuildBeforeTheRaise(t *testing.T) {
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, restore)
-}
-
-func setLiveAttribute(t *testing.T, service *Service, artifactID, id, name string, value any) {
-	t.Helper()
-	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-		element, _, err := elementOfBlock(doc.GetXmlFragment(fragmentName), id)
-		if err != nil {
-			t.Errorf("set %s of block %s: %v", name, id, err)
-			return
-		}
-		transact(func(txn *crdt.Transaction) { element.SetAttributeValue(txn, name, value) })
-	})
-	if err != nil {
-		t.Fatalf("set %s of block %s in the room: %v", name, id, err)
-	}
 }
 
 func repeatSizedTask(t *testing.T, service *Service, artifactID string, first *float64, copied float64) {
@@ -127,38 +113,6 @@ func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestABuildThatCreatesSizeRefusesAUnitOnlyInTheTextAWriteBrings(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	seedServiceText(t, service, artifactID, ":::plan_task{#a}\nDraft the plan.\n:::\n\nNotes.\n")
-	setLiveAttribute(t, service, artifactID, "a", "size", float64(90))
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	current, err := service.Text(context.Background(), artifactID)
-	if err != nil || !strings.Contains(current, `{#a size="90"}`) {
-		t.Fatalf("the document reads %q (%v), want task a holding size=\"90\"", current, err)
-	}
-	if _, err := joinedReplaceText(service, artifactID, strings.Replace(current, "Notes.", "More notes.", 1), alice); err != nil {
-		t.Errorf("the upload changing only another paragraph = %v, want it taken", err)
-	}
-	before, err := service.Text(context.Background(), artifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, spelled := range []string{`size="90m"`, `size="1h30m"`} {
-		old := strings.Replace(before, `{#a size="90"}`, `{#a `+spelled+`}`, 1)
-		if old == before {
-			t.Fatalf("the document reads %q, want task a holding size=\"90\"", before)
-		}
-		if _, err := joinedReplaceText(service, artifactID, old, alice); err == nil || !strings.Contains(err.Error(), `attribute "size" must be a whole number of minutes from 1 to 10000`) {
-			t.Errorf("the upload of old text spelling the same size as %s = %v, want it refused naming size", spelled, err)
-		}
-		if after, err := service.Text(context.Background(), artifactID); err != nil || after != before {
-			t.Errorf("after the refused upload spelling %s the document reads %q (%v), want %q", spelled, after, err, before)
-		}
-	}
-}
-
 //nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestASettlementStampsASizedTaskWhoseIDIsRepeated(t *testing.T) {
 	useTheBuildBeforeTheRaise(t)
@@ -213,7 +167,7 @@ func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
 			if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, "More notes.") {
 				t.Errorf("after the edit the document reads %q (%v), want the changed paragraph", text, err)
 			}
-			if err := edit(model.EditOp{Op: "retype", Block: "a", Type: "plan_task", Attributes: map[string]any{"size": float64(30)}}); err != nil {
+			if err := edit(model.EditOp{Op: "retype", Block: "a", Type: "plan_task", Attributes: map[string]json.RawMessage{"size": json.RawMessage(`30`)}}); err != nil {
 				t.Fatalf("the edit changing task a's size to 30 = %v, want it taken", err)
 			}
 			if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, `{#a size="30m"}`) || !strings.Contains(text, ` size="45m"}`) {

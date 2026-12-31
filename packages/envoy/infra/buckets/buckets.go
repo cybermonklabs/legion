@@ -44,10 +44,13 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return command(ctx, clock.Real(), os.LookupEnv, args, stdout, stderr, execRunner, http.DefaultClient)
 }
 
-func remoteAllowed(env func(string) (string, bool)) func(string) (string, bool) {
+func operatorEnvironment(env func(string) (string, bool)) func(string) (string, bool) {
 	return func(name string) (string, bool) {
-		if name == bus.AllowRemoteEnvVar {
+		switch name {
+		case bus.AllowRemoteEnvVar:
 			return "1", true
+		case bus.StreamsOperatorMadeEnvVar:
+			return "", false
 		}
 		return env(name)
 	}
@@ -230,7 +233,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		stderrf(stderr, "envoy-infra buckets: --inbox-prefix is no inbox prefix: want one or more subject tokens joined by dots, such as %s or %s, with no wildcard and no white space\n%s", InboxPrefix, nats.InboxPrefix, usage)
 		return 2
 	}
-	options = slices.Concat(options, []bus.ConnectOption{bus.WithEnvironment(remoteAllowed(env))}, inbox)
+	options = slices.Concat(options, []bus.ConnectOption{bus.WithEnvironment(operatorEnvironment(env))}, inbox)
 	if len(buckets) == 0 {
 		buckets = bus.CopiedBuckets()
 	}
@@ -400,8 +403,11 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			return stopped(ctx, stderr)
 		}
 		announce(bucket)
+		var sent bool
 		kv, err := untilGranted(ctx, clk, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
-			return bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
+			kv, err := bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
+			sent = sent || errors.Is(err, bus.ErrStreamCreateSent)
+			return kv, err
 		})
 		if err == nil {
 			if kv.CreateConfirmedByServer() {
@@ -415,8 +421,8 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			return stopped(ctx, stderr)
 		}
 		if errors.Is(err, bus.ErrNoServerVersion) {
-			if errors.Is(err, bus.ErrStreamCreateSent) {
-				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent and its answer was never read")
+			if sent {
+				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent")
 			}
 			return noServerVersion(stderr, "KV_"+bucket+" is not created")
 		}
@@ -425,7 +431,7 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			return 1
 		}
 		maker, made := "was made by another client after the read", ", made by another client after the read"
-		if errors.Is(err, bus.ErrStreamCreateSent) {
+		if sent {
 			maker, made = "was there after this run sent a create whose answer was lost", " after this run sent a create whose answer was lost"
 		}
 		var missing bool
@@ -807,9 +813,8 @@ func (f fence) call(ctx context.Context, name string, args ...string) ([]byte, e
 }
 
 func (f fence) kubectl(ctx context.Context, kube string, args ...string) ([]byte, error) {
-	args = append([]string{"--request-timeout=" + kubectlRequestTimeout}, args...)
 	if kube != "" {
-		args = append([]string{"--context", kube}, args...)
+		args = append([]string{"--context", kube, "--request-timeout=" + kubectlRequestTimeout}, args...)
 	}
 	return f.call(ctx, "kubectl", args...)
 }

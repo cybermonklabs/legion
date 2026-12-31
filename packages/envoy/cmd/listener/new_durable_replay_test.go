@@ -86,7 +86,7 @@ func keptForwards(listener *listenerProcess, eventID string) int {
 }
 
 func relayHandovers(listener *listenerProcess, sessionID, eventID string) int {
-	return countRecords(listener, "listener session relay copied a role message to the role's kept lane: another session holds the role, or none does", func(record map[string]any) bool {
+	return countRecords(listener, relayCopiedLine, func(record map[string]any) bool {
 		return record["session_id"] == sessionID && record["event_id"] == eventID
 	})
 }
@@ -210,9 +210,8 @@ func TestANewListenerDurableDoesNotReplayTheStream(t *testing.T) {
 	var freshSeq uint64
 	if !t.Run("b: a message stored after the start is woken or forwarded as today", func(t *testing.T) {
 		freshItem, freshSeq = rig.store(t, fresh)
-		first := rig.requireWaited(t, listener, freshSeq)
+		rig.requireWaited(t, listener, freshSeq)
 		requireWakes(t, rig.storedWakes(t, fresh), 0)
-		rig.acks.redeliverNow(t, first)
 		rig.requireAcknowledged(t, listener, freshSeq, 2)
 		requireWakes(t, rig.storedWakes(t, fresh), 1)
 		listener.awaitOutput(t)
@@ -261,9 +260,8 @@ func TestANewListenerDurableDoesNotReplayTheStream(t *testing.T) {
 		if after.Config.DeliverPolicy != before.Config.DeliverPolicy {
 			t.Errorf("the restart moved the durable's deliver policy from %s to %s, want it kept", deliverPolicyName(before.Config.DeliverPolicy), deliverPolicyName(after.Config.DeliverPolicy))
 		}
-		first := rig.requireWaited(t, restarted, seq)
+		rig.requireWaited(t, restarted, seq)
 		requireWakes(t, rig.storedWakes(t, resumed), 0)
-		rig.acks.redeliverNow(t, first)
 		rig.requireAcknowledged(t, restarted, seq, 2)
 		if wakes := rig.storedWakes(t, resumed); len(wakes) != 1 {
 			t.Errorf("the stream holds %d wake reports for %s, whose message was stored while the durable's listener was stopped, want one", len(wakes), resumed)

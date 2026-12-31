@@ -2,9 +2,9 @@
 
 go_stdlib_cache builds the packages it names without cgo. go_cgo_stdlib_cache builds, with cgo
 through zig cc as the cc tool (bazel/tools/defs.bzl) does, the standard packages a small cgo test
-binary imports, and keeps the Zig runtime libraries its links build. go_cgo_stdlib_cache's outputs
-are reproducible: the same key gives the same bytes in any exec root or output base, so a rebuild
-elsewhere does not change the keys of the tests that read them.
+binary imports, and keeps the Zig runtime libraries its links build. The outputs are reproducible:
+the same key gives the same bytes in any exec root or output base, so a rebuild elsewhere does not
+change the keys of the tests that read them.
 """
 
 def _script(mnemonic, setup, body):
@@ -30,7 +30,14 @@ files=$4
 shift 4
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-""", """"$GOROOT/bin/go" build "$@"
+""", """# Go keys its package index by GOROOT's path and the sources' modification times.
+find "$tmp/sdk/src" -type f -exec touch -m -d @0 {} +
+# Each process that go starts inherits the descriptor, so the path is right in all of them.
+exec 9<"$tmp/sdk"
+export GOROOT=/proc/self/fd/9
+"$GOROOT/bin/go" build "$@"
+"$GOROOT/bin/go" test -c -o /dev/null testing/synctest
+"$GOROOT/bin/go" build -trimpath crypto/sha256 encoding/json go/parser
 # The source replay case runs Go with -trimpath from a materialized registry.
 cp -L "$source" .
 "$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"

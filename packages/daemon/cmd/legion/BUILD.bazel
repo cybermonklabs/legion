@@ -4,10 +4,17 @@
 # gazelle:exclude prepush_fixture.go
 # gazelle:exclude legion_dependencies_test.go
 
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load(":harness_boundary.bzl", "harness_boundary_tests")
 
-# gazelle:build_tags codex_child_sandbox
+# keep
+TLS_TESTS = [
+    "TestOperatorUsesTheConfiguredHTTPSIdentity",
+    "TestTheLauncherCommandRefusesAWSSStreamItCannotVerifyBeforeItDials",
+    "TestTheLauncherCommandTrustsOnlyTheCABundleItIsGiven",
+]
+
+# gazelle:build_tags codex_child_sandbox,codex_guard_routing
 
 go_library(
     name = "legion_lib",
@@ -47,7 +54,6 @@ go_library(
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -66,6 +72,7 @@ go_library(
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/versioninfo",
         "//packages/daemon/internal/vwsclient",
@@ -79,11 +86,18 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
         "//packages/envoy/tlstimeout",
-        "@com_github_google_shlex//:shlex",
         "@com_github_google_uuid//:uuid",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_client_go//kubernetes/scheme",
+        "@io_k8s_client_go//kubernetes/typed/core/v1:core",
+        "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//tools/remotecommand",
+        "@io_k8s_client_go//transport/spdy",
+        "@io_k8s_client_go//util/exec",
+        "@io_k8s_streaming//pkg/httpstream",
         "@org_golang_x_net//http/httpproxy",
         "@org_golang_x_sys//unix",
     ],
@@ -148,9 +162,14 @@ go_test(
     ),  # keep
     args = [
         "-test.parallel=4",
+        "-test.skip",
+        anchored(TLS_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
-    data = glob(["testdata/**"]) + [
+    data = glob(["testdata/**"]) + glob(
+        ["gh*.go"],
+        exclude = ["*_test.go"],
+    ) + [
         ":git_closer_fixture",  # keep
         ":git_descriptor_fixture",  # keep
         ":git_host_fixture",  # keep
@@ -165,7 +184,7 @@ go_test(
         "//packages/daemon/internal/api:legion_invalid_contract_fixture",  # keep
         "//packages/daemon/internal/api:legion_release_fixture",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
-    ],
+    ],  # keep
     deadline = 300,  # keep
     embed = [":legion_lib"],
     env = {
@@ -186,6 +205,7 @@ go_test(
         "x86_64",
     ],  # keep
     tools = [
+        "claude",
         "codex",
         "gh",
         "git",
@@ -227,7 +247,6 @@ go_test(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/platform/pg",
-        "//packages/daemon/internal/pods",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -247,6 +266,7 @@ go_test(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/statelock",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
@@ -261,7 +281,6 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
-        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/vwsclient/vwstest",
         "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/daemon/internal/workflow",
@@ -269,17 +288,46 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clitest",
+        "//packages/envoy/clock",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//tools/remotecommand",
         "@org_golang_x_net//http2",
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
+    ],
+)
+
+# The launcher's CA bundle and the operator's HTTPS daemon_url run in a small part, since PR ci runs
+# no medium test.
+go_test_part(
+    name = "legion_tls_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(TLS_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["x86_64"],
+    tools = [
+        "codex",
+        "gh",
+        "git",
+        "go",
+        "jj",
+        "tmux",
     ],
 )
 
@@ -298,6 +346,32 @@ go_tagged_test(
     tools = [
         "bun",
         "codex",
+        "jj",
+    ],
+)
+
+go_tagged_test(
+    name = "codex_guard_routing_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    data = [
+        "//packages/claude-envoy:built",
+        "//packages/claude-envoy:codex/.codex-plugin/plugin.json",  # keep
+        "//packages/claude-envoy:codex/hooks/hooks.json",  # keep
+    ],
+    deadline = 55,
+    env = {"LEGION_TEST_CLAUDE_ENVOY_BUILT": "$(rlocationpath //packages/claude-envoy:built)"},
+    services = [],
+    tag = "codex_guard_routing",
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = [
+        "bun",
+        "codex",
+        "git",
         "jj",
     ],
 )

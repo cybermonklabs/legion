@@ -14,7 +14,7 @@ import (
 
 const (
 	wholeTreeGazelle  = "//:gazelle_test"
-	wholeTreeMarkdown = "docs/solutions/github/join-a-job-to-the-ci-router.md"
+	wholeTreeMarkdown = "README.md"
 	wholeTreeDesign   = "packages/design/BUILD.bazel"
 )
 
@@ -28,7 +28,7 @@ const markdownWholeTreeFile = `{
   "packages": ["", "packages/design"],
   "targets": [{
     "label": "//:gazelle_test", "status": "FAILED", "whole_tree": true,
-    "inputs": ["BUILD.bazel", "docs/solutions/github/join-a-job-to-the-ci-router.md", "packages/design/BUILD.bazel"],
+    "inputs": ["BUILD.bazel", "README.md", "packages/design/BUILD.bazel"],
     "records": ["packages/design/BUILD.bazel: diff"],
     "named_paths": ["packages/design/BUILD.bazel"],
     "defects": ["no-sandbox"]

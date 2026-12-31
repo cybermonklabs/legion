@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -18,16 +20,90 @@ func (e *Engine) PhaseWorkerTask(ctx context.Context, tx pgx.Tx, key string, gen
 	return e.resumeTaskNamingFrom(ctx, tx, read.scope.of(role), nil)
 }
 
+func (e *Engine) PhaseWorkerOwedEntry(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, token claim.Token) (bool, error) {
+	read, err := e.unpromptedPhaseWorkerStep(ctx, tx, key, generation, role, token)
+	if err != nil || read == nil || !OwedEntry(read.run, read.root, role, read.entry.Entry.Entry) {
+		return false, err
+	}
+	return true, e.sendOwedEntry(ctx, tx, read.scope, role, read.entry, nil, startMarks{})
+}
+
+func (e *Engine) ArchitectOwedEntry(ctx context.Context, tx pgx.Tx, key string, token claim.Token) (bool, error) {
+	root, err := e.store.Issue(ctx, tx, key)
+	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.Tree) || root.Lingers() {
+		return false, err
+	}
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return false, err
+	}
+	if architect, err := claim.NewToken(project, root.Key, claim.RoleArchitect); err != nil || architect != token {
+		return false, err
+	}
+	if weighed, err := e.architectWeighed(ctx, tx, *root); err != nil || !weighed {
+		return false, err
+	}
+	entries, err := e.store.ArchitectEntries(ctx, tx, []string{root.Key})
+	if err != nil {
+		return false, err
+	}
+	entry := entries[root.Key]
+	run, err := e.store.RoleRun(ctx, tx, token, *root, claim.RoleArchitect)
+	if err != nil || entry.Entry != 0 && !OwedEntry(run, *root, claim.RoleArchitect, entry.Entry) {
+		return false, err
+	}
+	if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(root.GenerationOf("start", claim.RoleArchitect), root.Phase, c.State) {
+		return false, nil
+	}
+	if _, pending := ArchitectStartPending(*root, entry.Entry, run); pending || !ArchitectHearsSlotted(*root) {
+		return false, nil
+	}
+	if reached, err := ArchitectAtWork(ctx, tx, e.store, *root, entry, run); err != nil || !reached {
+		return false, err
+	}
+	if entry.Entry == 0 {
+		return true, e.StartArchitect(ctx, tx, *root)
+	}
+	rows, err := e.store.Phases(ctx, tx, root.Key)
+	if err != nil {
+		return false, err
+	}
+	return true, e.SendArchitectStart(ctx, tx, *root, record.ArchitectRow(rows))
+}
+
+func (e *Engine) architectWeighed(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
+	slots, err := e.store.Slots(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == root.Key }) {
+		return true, nil
+	}
+	if root.Phase == phase.Done && root.Status != "todo" || !record.InWorkflow(root) ||
+		root.ReleasedForWaitAt == nil && !e.cfg.SlotRule.InSlotlessPhase(root) {
+		return false, nil
+	}
+	lifecycle, gate, err := record.RootFacts(ctx, e.store, tx, root, e.cfg.Steps)
+	if err != nil {
+		return false, err
+	}
+	return record.TreeRuns(root, lifecycle, gate), nil
+}
+
 func (e *Engine) owedPhaseWorkerStep(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, token claim.Token) (*phaseWorkerReading, error) {
+	read, err := e.unpromptedPhaseWorkerStep(ctx, tx, key, generation, role, token)
+	if err != nil || read == nil || OwedEntry(read.run, read.root, role, read.entry.Entry.Entry) {
+		return nil, err
+	}
+	return read, nil
+}
+
+func (e *Engine) unpromptedPhaseWorkerStep(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, token claim.Token) (*phaseWorkerReading, error) {
 	read, err := e.phaseWorkerRecord(ctx, tx, key, generation, role, token)
 	if err != nil || read == nil || read.waits {
 		return nil, err
 	}
-	issue := read.scope.issue
-	if !unpromptedPhaseWorker(issue, read.root, read.gate, role, read.scope.workPhase(), read.run) {
-		return nil, nil
-	}
-	if OwedEntry(read.run, read.root, role, read.entry.Entry.Entry) {
+	if !unpromptedPhaseWorker(read.scope.issue, read.root, read.gate, role, read.scope.workPhase(), read.run) {
 		return nil, nil
 	}
 	return read, nil

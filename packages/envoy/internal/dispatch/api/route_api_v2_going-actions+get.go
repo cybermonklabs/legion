@@ -3,13 +3,15 @@ package api
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/going-actions", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightDeployment,
-		Read:  declaredRead("GET " + goingCataloguePath),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/going-actions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightDeploymentForAPI,
+		Read:  s.DeclaredRead("GET " + core.GoingCataloguePath),
 		Description: fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 "+
 			"routes: every tool spec agents operate Dispatch with that writes but %s%s, "+
 			"each carried whole - its own name (action), its own description, the arguments it takes (request), each "+
@@ -23,11 +25,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"It leaves them out on purpose: %s. The actions are on one page unless the "+
 			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
 			goingToolsLeftOutNames(), goingToolsAwaitingV2(), goingToolsLeftOutReasons()),
-		Handler:  s.listGoingActionsV2,
-		Resource: "going-actions", Kind: kindCollection,
+		Handler:  (&server{Server: s}).listGoingActionsV2,
+		Resource: "going-actions", Kind: core.KindCollectionForAPI,
 		Query:    goingActionsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[goingActionV2]{}},
-		List:     listBounds{Whole: true},
-		Refusals: listRefusals(),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.GoingActionV2]{}},
+		List:     core.ListBoundsForAPI{Whole: true},
+		Refusals: core.ListRefusals(),
 	}
 })

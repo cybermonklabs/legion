@@ -26,6 +26,13 @@ var (
 	Schema         = telemetry.Login{User: "legion_schema", Password: "schema"}
 	Reader         = telemetry.Login{User: "legion_read", Password: "read"}
 	DispatchReader = telemetry.Login{User: "legion_dispatch", Password: "dispatch"}
+	// DispatchRows holds DispatchReader's role without its time limit, for a check of the rows a
+	// view gives, which a busy machine must not fail; a check of the limits reads as DispatchReader.
+	// Admin does not stand in for it: only the reader roles turn off the query condition cache,
+	// which can hide a row a test just inserted.
+	DispatchRows = telemetry.Login{User: "legion_dispatch_rows", Password: "rows"}
+	// ReaderPlans holds Reader's role without its limit on settings, for the tests whose queries set others.
+	ReaderPlans = telemetry.Login{User: "legion_read_plans", Password: "plans"}
 )
 
 func schemaGrants() []string {
@@ -131,7 +138,7 @@ func Start(t testing.TB, options Options) *Store {
 		t.Fatalf("connect to the store's NATS at %s: %v", natsURL, err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -185,7 +192,7 @@ func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, err
 func emptyStore(ctx context.Context, admin *telemetry.Client) error {
 	for _, statement := range []string{
 		"DROP DATABASE IF EXISTS control SYNC",
-		"DROP USER IF EXISTS " + Reader.User + ", " + DispatchReader.User,
+		"DROP USER IF EXISTS " + Reader.User + ", " + DispatchReader.User + ", " + DispatchRows.User + ", " + ReaderPlans.User,
 	} {
 		if err := admin.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("empty the store: %s: %w", statement, err)
@@ -219,7 +226,7 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 		}
 	}
 	for _, statement := range []string{
-		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + Connect.User,
+		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + DispatchRows.User + ", " + ReaderPlans.User + ", " + Connect.User,
 		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
 	} {
 		if err := admin.Exec(ctx, statement); err != nil {
@@ -336,7 +343,7 @@ func (s *Store) Migrate(t testing.TB) []int {
 
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
-	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
@@ -351,6 +358,10 @@ func (s *Store) GrantReaders(t testing.TB) {
 		"GRANT legion_reader TO " + Reader.User,
 		"CREATE USER " + DispatchReader.User + " IDENTIFIED WITH sha256_password BY '" + DispatchReader.Password + "'",
 		"GRANT legion_dispatch_reader TO " + DispatchReader.User,
+		"CREATE USER " + DispatchRows.User + " IDENTIFIED WITH sha256_password BY '" + DispatchRows.Password + "' SETTINGS max_execution_time = 0",
+		"GRANT legion_dispatch_reader TO " + DispatchRows.User,
+		"CREATE USER " + ReaderPlans.User + " IDENTIFIED WITH sha256_password BY '" + ReaderPlans.Password + "' SETTINGS readonly = 0",
+		"GRANT legion_reader TO " + ReaderPlans.User,
 	} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("grant the readers: %s: %v", statement, err)
@@ -388,15 +399,19 @@ func (s *Store) SettleBy(t testing.TB, deadline time.Time) {
 func (s *Store) settle(t testing.TB, deadline time.Time) {
 	t.Helper()
 	for stream, name := range s.durables {
-		info := testwait.Until(t, "the reader to take and acknowledge every message of "+name, func() (*nats.ConsumerInfo, bool) {
+		newest, err := testnats.NewestMatched(s.JS, stream, name)
+		if err != nil {
+			t.Fatalf("read the newest message %s takes: %v", name, err)
+		}
+		info := testwait.Until(t, fmt.Sprintf("the reader to take and acknowledge every message of %s through stream sequence %d", name, newest), func() (*nats.ConsumerInfo, bool) {
 			info, err := s.JS.ConsumerInfo(stream, name)
 			if err != nil {
 				t.Fatalf("read durable %s: %v", name, err)
 			}
-			return info, info.NumPending == 0 && info.NumAckPending == 0 || !deadline.IsZero() && !time.Now().Before(deadline)
+			return info, info.AckFloor.Stream >= newest && info.NumAckPending == 0 || !deadline.IsZero() && !time.Now().Before(deadline)
 		})
-		if info.NumPending != 0 || info.NumAckPending != 0 {
-			t.Fatalf("the reader did not take and acknowledge every message of %s by %s: %d unread, %d unacknowledged", name, deadline.Format(time.RFC3339), info.NumPending, info.NumAckPending)
+		if info.AckFloor.Stream < newest || info.NumAckPending != 0 {
+			t.Fatalf("the reader did not take and acknowledge every message of %s by %s: acknowledged through stream sequence %d of %d, %d unacknowledged", name, deadline.Format(time.RFC3339), info.AckFloor.Stream, newest, info.NumAckPending)
 		}
 	}
 }

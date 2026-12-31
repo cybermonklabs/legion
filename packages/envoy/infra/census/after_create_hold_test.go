@@ -29,7 +29,7 @@ func TestHoldCallerClaimsAgainWhenAnotherRunAppearsAfterItsCreate(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newStartWorld(t)
-			w.req.HoldID = "own"
+			holdOwnRow(t, w)
 			run := scheduledRun(other, "other-uid", tc.jobHold)
 			lists, terminating := 0, 0
 			var created []time.Time
@@ -103,7 +103,7 @@ func TestHoldCallerAfterItsCreateKeepsHistoryAndDeletesEveryOtherRun(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newStartWorld(t)
-			w.req.HoldID = "own"
+			holdOwnRow(t, w)
 			w.fixture.AddJob(scheduledRun("nats-census-0", "history", "foreign"), batchv1.JobComplete, w.deps.clock.Now().Add(-time.Hour))
 			others := []batchv1.Job{scheduledRun("nats-census-1", "active-1", "foreign"), scheduledRun("nats-census-2", "active-2", "")}[:tc.others]
 			lists := 0
@@ -175,7 +175,11 @@ func TestCallerWithoutAHoldWaitsForAnotherRunAndDeletesNone(t *testing.T) {
 			run, began := scheduledRun(other, "other-uid", "foreign"), w.deps.clock.Now().Add(-10*time.Minute)
 			lists := 0
 			var claims []int
+			var deletes []string
 			w.hook = func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodDelete {
+					deletes = append(deletes, w.deletedJob(r))
+				}
 				if !strings.HasSuffix(r.URL.Path, "/jobs") {
 					return false
 				}
@@ -194,7 +198,8 @@ func TestCallerWithoutAHoldWaitsForAnotherRunAndDeletesNone(t *testing.T) {
 			}
 			require.NotNil(t, w.run(t).Reading)
 			require.Equal(t, tc.claims, claims, "the caller claims only after a list in which no other run is active")
-			require.NotContains(t, w.sent(), "DELETE /apis/batch/v1/namespaces/census/jobs/"+other)
+			require.Equal(t, []string{"nats-census-read job-1", "nats-census-read job-2"}[:len(tc.claims)], deletes, "the caller deletes each of its own Jobs by its UID, and no other run's")
+			w.requireNoJobLeft(t)
 		})
 	}
 }

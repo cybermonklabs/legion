@@ -43,25 +43,15 @@ go_test(
     data = [
         ":envoy-infra",  # keep
         ":envoy-infra_test_stamped",  # keep
-        "//packages/envoy/infra/census/integration:hubruletest_binaries",  # keep
     ],
     deadline = 60,  # keep
     embed = [":envoy-infra_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
-            "binaries": [
-                {
-                    "flags": [],
-                    "path": "$(rlocationpath :envoy-infra)",
-                },
-                {
-                    "flags": [
-                        "-tags",
-                        "hubruletest",
-                    ],
-                    "path": "$(rlocationpath //packages/envoy/infra/census/integration:hubruletest_binaries)/envoy-infra",
-                },
-            ],
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :envoy-infra)",
+            }],
             "command": "envoy-infra",
         },
         {
@@ -84,7 +74,9 @@ go_test(
     ])},  # keep
     deps = [
         "//packages/envoy/infra/barrierread",
+        "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",

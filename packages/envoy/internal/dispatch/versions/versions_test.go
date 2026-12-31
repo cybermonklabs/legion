@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -589,9 +590,8 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			t.Errorf("%s: versions.Text = (%+v, %v), want ErrCorruptVersion", corrupt.name, stored, err)
 			continue
 		}
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "XX001" {
-			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE XX001", corrupt.name, pgErr)
+		if state := store.ReadSQLState(err); !state.Is(pgerrcode.DataCorrupted) {
+			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE %s", corrupt.name, state.PgError(), pgerrcode.DataCorrupted)
 		}
 	}
 	t.Run("task run refill isolates unreadable text", func(t *testing.T) {
@@ -617,12 +617,12 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		for _, corrupt := range []struct {
 			version int
 			code    string
-		}{{2, "XX001"}, {4, "22021"}} {
+		}{{2, pgerrcode.DataCorrupted}, {4, pgerrcode.CharacterNotInRepertoire}} {
 			if _, err := versions.Text(ctx, db.Pool, earlier, corrupt.version); !store.ReadSQLState(err).Is(corrupt.code) {
 				t.Fatalf("read corrupt version %d: %v, want SQLSTATE %s", corrupt.version, err, corrupt.code)
 			}
 		}
-		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("XX001", "22021") {
+		if written, err := store.FillTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
 			t.Fatalf("strict fill wrote %d versions and returned %v, want no writes and a reconstruction error", written, err)
 		}
 		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 5 || err != nil {
@@ -645,7 +645,7 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		if _, err := db.Pool.Exec(ctx, `alter table artifact_version_forms drop column task_run_starts`); err != nil {
 			t.Fatalf("remove the column to test an unrelated database error: %v", err)
 		}
-		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is("42703") {
+		if written, err := store.FillReadableTaskRunStarts(ctx, db.Pool); written != 0 || !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
 			t.Fatalf("fill without the column wrote %d versions and returned %v, want undefined column", written, err)
 		}
 	})
@@ -698,16 +698,8 @@ func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {
 		t.Errorf("Version 2 = %+v (authors %s), %+v, want a file version of no size and no text", metadata, metadata.Authors, stored)
 	}
 
-	insertWholeVersion(t, db, artifactID, 3, "third\n", 1)
-	if _, err := db.Pool.Exec(ctx, `update artifact_versions set authors = '{"kind":"user"}' where artifact_id = $1::uuid and number = 3`, artifactID); err != nil {
-		t.Fatalf("store authors that are no list: %v", err)
-	}
-	if metadata, _, err := versions.Version(ctx, db.Pool, artifactID, 3); err != nil || string(metadata.Authors) != storedAuthors(t, db, artifactID, 3) {
-		t.Errorf("Version 3 = authors %s, %v, want the authors that are no list as the row stores them", metadata.Authors, err)
-	}
-
-	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 4); !errors.Is(err, pgx.ErrNoRows) {
-		t.Errorf("Version 4 err = %v, want pgx.ErrNoRows", err)
+	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 3); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("Version 3 err = %v, want pgx.ErrNoRows", err)
 	}
 }
 

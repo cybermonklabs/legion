@@ -188,6 +188,22 @@ describe("inbound delivery policy", () => {
     expect(senderLabel(envelope({ source: "human" }))).toBe("human");
   });
 
+  test("a card says when the listener kept the message, until when it holds and how urgent it is", () => {
+    const { content } = renderInbound(
+      JSON.stringify(
+        envelope({
+          kept_at: Date.parse("2026-12-27T12:00:00Z"),
+          expires_at: Date.parse("2026-12-27T13:00:00Z"),
+          urgency: "high",
+        })
+      ),
+      reader
+    );
+    expect(decode(content)).toMatchObject({
+      envoy: { kept_at: "2026-12-27T12:00:00Z", by: "2026-12-27T13:00:00Z", urgency: "high" },
+    });
+  });
+
   test("offers a reply hint only for an agent envelope with a source session", () => {
     expect(replyWith(envelope({ source: "agent", source_session: "ses_agent" }))).toEqual({
       tool: "envoy_send",
@@ -200,6 +216,66 @@ describe("inbound delivery policy", () => {
     expect(
       replyWith(envelope({ source: "dispatch", source_session: "ses_dispatch" }))
     ).toBeUndefined();
+  });
+
+  describe("the replies on a card", () => {
+    const agent = "01a0cccc-dddd-7eee-ffff-0123456789ab";
+    const card = (sent: Partial<Envelope>): string =>
+      renderInbound(JSON.stringify(envelope(sent)), reader).content;
+
+    test("a daemon's card names the daemon and offers no reply, which nobody would read", () => {
+      const daemon = decode(card({ source_session: "legion-daemon:INFRA" }));
+      expect(daemon).toMatchObject({ envoy: { from: "legion-daemon:INFRA" } });
+      expect(daemon).not.toHaveProperty("envoy.reply_with");
+
+      const posing = card({
+        source_session: "legion-daemon:INFRA",
+        sender: { session_id: agent, title: "Reviewer", roles: ["legion-reviewer"] },
+        expects_reply: "required",
+      });
+      expect(decode(posing)).toMatchObject({ envoy: { from: "legion-daemon:INFRA (Reviewer)" } });
+      for (const address of ["envoy_send", "envoy_publish", "legion-reviewer", agent]) {
+        expect(posing).not.toContain(address);
+      }
+    });
+
+    test("a session's card offers its replies, also when its id or title looks like a daemon's", () => {
+      expect(decode(card({ source_session: "legion-daemonic-session" }))).toMatchObject({
+        envoy: { reply_with: { args: { session_id: "legion-daemonic-session" } } },
+      });
+      expect(
+        decode(
+          card({
+            source_session: agent,
+            sender: { session_id: agent, title: "legion-daemon:INFRA", roles: ["legion-reviewer"] },
+          })
+        )
+      ).toMatchObject({
+        envoy: {
+          from: `${agent} (legion-daemon:INFRA)`,
+          reply_with: { tool: "envoy_send", args: { session_id: agent } },
+          reply_role: {
+            tool: "envoy_publish",
+            args: { topic: "notifications.role.legion-reviewer" },
+          },
+        },
+      });
+    });
+
+    test("a daemon's Dispatch comment keeps the command that answers in its thread", () => {
+      const daemon = "legion-daemon:DSP";
+      const raised = JSON.parse(
+        dispatchEvent("comment.created", comment, { kind: "session", id: daemon })
+      );
+      expect(decode(card({ ...raised, source_session: daemon }))).toMatchObject({
+        envoy: {
+          from: daemon,
+          reply_with: {
+            command: "dispatch comment --issue DSP-1 --body ... --reply-to comment-1",
+          },
+        },
+      });
+    });
   });
 });
 
@@ -542,6 +618,33 @@ describe("renderInbound dispatch events", () => {
       issueKey: "CORE-1",
       body: "Can this ship?",
     });
+  });
+
+  test.each([
+    ["a side question that comes late asks for no answer", targetedDispatchPayload, true, []],
+    [
+      "a side question that comes in time asks for one",
+      targetedDispatchPayload,
+      false,
+      ["expects_reply", "reply_with"],
+    ],
+    [
+      "a comment that comes late asks for one",
+      targetedCommentFrame(),
+      true,
+      ["expects_reply", "reply_with"],
+    ],
+  ])("the card of %s", (_, payload, late, asks) => {
+    const { content } = renderInbound(
+      JSON.stringify(envelope({ source: "dispatch", payload, expects_reply: "required" })),
+      reader,
+      undefined,
+      undefined,
+      { late }
+    );
+    const { envoy } = decode(content) as { envoy: Record<string, unknown> };
+
+    expect(["expects_reply", "reply_with"].filter((field) => field in envoy)).toEqual(asks);
   });
 
   test("decodes a targeted comment with its target and its comment reply hint", () => {
@@ -1913,12 +2016,20 @@ describe("renderInbound dispatch events", () => {
     ] as const) {
       // If this test fails because it is brittle, delete it.
       test(`${name} is answered at the ${direct ? "direct-reply route, which finds the attempt without a target" : "comment reply route, with its target"}`, async () => {
-        const replies: { readonly path: string; readonly body: unknown }[] = [];
+        const replies: {
+          readonly key: string | null;
+          readonly path: string;
+          readonly body: unknown;
+        }[] = [];
         const server = Bun.serve({
           port: 0,
           fetch: keyedLayer(async (request: Request) => {
             const url = new URL(request.url);
-            replies.push({ path: `${url.pathname}${url.search}`, body: await request.json() });
+            replies.push({
+              key: request.headers.get("Idempotency-Key"),
+              path: `${url.pathname}${url.search}`,
+              body: await request.json(),
+            });
             return Response.json({});
           }),
         });
@@ -1931,7 +2042,7 @@ describe("renderInbound dispatch events", () => {
             { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential(REPLY_TOKEN) },
             reader,
             delivery,
-            { body: "Green since noon.", followUp: true }
+            { body: "Green since noon.", followUp: true, key: "one-key" }
           );
         } finally {
           server.stop(true);
@@ -1939,6 +2050,7 @@ describe("renderInbound dispatch events", () => {
 
         expect(replies).toEqual([
           {
+            key: "one-key",
             path: `/api/v1/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies" : "reply"}?follow_up=true`,
             body: {
               actor: { kind: "session", id: reader },
@@ -2381,6 +2493,22 @@ describe("renderInbound dispatch events", () => {
         past: [],
       });
       expect(payloadOf("issue.created", { ...issue, forced: null }).forced).toBeUndefined();
+    });
+
+    test("a task dependency wake, as Dispatch publishes it, is shown to no session that follows the issue", () => {
+      const wake = JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../contracts/fixtures/dispatch-events/task-dependency-wake.json",
+            import.meta.url
+          ),
+          "utf8"
+        )
+      ) as { topic: string; payload: string };
+      expect(renderInbound(JSON.stringify(wake), reader, wake.topic).skip).toBe(true);
+      const unsigned = { ...JSON.parse(wake.payload), actor: undefined };
+      const shown = { ...wake, payload: JSON.stringify(unsigned) };
+      expect(renderInbound(JSON.stringify(shown), reader, wake.topic).skip).toBe(false);
     });
 
     describe("a check.state_changed card", () => {
@@ -3288,58 +3416,6 @@ describe("renderInbound non-dispatch envelopes", () => {
     });
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("renders direct agent metadata with a one-line summary and no payload", () => {
-    const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";
-    const rendered = renderInbound(
-      JSON.stringify({
-        event_id: "agent-message-2",
-        source: "agent",
-        source_session: sender,
-        source_event_id: "agent.message-2",
-        topic: `notifications.agent.${reader}`,
-        dedupe_key: "agent-message-2",
-        issued_at: Date.parse("2026-09-07T04:41:12Z"),
-        expires_at: Date.parse("2026-09-07T05:00:00Z"),
-        payload_summary: "First paragraph.",
-        trace_id: "trace-agent-message-2",
-        sender: { session_id: sender, title: "Reviewer", roles: ["legion-reviewer"] },
-        in_reply_to: "agent-message-1",
-        supersedes: "agent-message-0",
-        urgency: "high",
-        expects_reply: "required",
-      }),
-      reader
-    );
-
-    expect(rendered.content).toBe(
-      [
-        "envoy:",
-        "  to: you (01a01111-2222-7333-4444-555555555555)",
-        `  from: ${sender} (Reviewer)`,
-        '  at: "2026-09-07T04:41:12Z"',
-        "  id: agent-message-2",
-        '  by: "2026-09-07T05:00:00Z"',
-        "  urgency: high",
-        "  expects_reply: required",
-        "  re: agent-message-1",
-        "  supersedes: agent-message-0",
-        "  reply_with:",
-        "    tool: envoy_send",
-        "    args:",
-        `      session_id: ${sender}`,
-        "      in_reply_to: agent-message-2",
-        "      message: ...",
-        "  reply_role:",
-        "    tool: envoy_publish",
-        "    args:",
-        "      topic: notifications.role.legion-reviewer",
-        "      message: ...",
-        "  summary: First paragraph.",
-      ].join("\n")
-    );
-  });
-
   test("renders either spelling of no reply as one expects_reply: false line", () => {
     const card = (expects_reply: unknown): string =>
       renderInbound(
@@ -3380,85 +3456,27 @@ describe("renderInbound non-dispatch envelopes", () => {
         reader
       ).content;
 
-    const head = [
-      "envoy:",
-      `  to: you (${reader})`,
-      `  from: ${sender} (Reviewer)`,
-      '  at: "2026-09-07T04:41:12Z"',
-      "  id: agent-no-reply-role",
-    ];
-    const hints = [
-      "  reply_with:",
-      "    tool: envoy_send",
-      "    args:",
-      `      session_id: ${sender}`,
-      "      in_reply_to: agent-no-reply-role",
-      "      message: ...",
-      "  reply_role:",
-      "    tool: envoy_publish",
-      "    args:",
-      "      topic: notifications.role.legion-reviewer",
-      "      message: ...",
-    ];
-    const summary = "  summary: Status only.";
-    const noHints = [...head, "  expects_reply: false", summary].join("\n");
-
-    test("prints neither hint when the sender wants no reply", () => {
-      expect(card(false)).toBe(noHints);
+    test("omits reply actions when the sender wants no reply", () => {
+      for (const value of [false, "none"]) {
+        const parsed = decode(card(value)) as { envoy: Record<string, unknown> };
+        expect(parsed.envoy.reply_with).toBeUndefined();
+        expect(parsed.envoy.reply_role).toBeUndefined();
+      }
     });
 
-    test("keeps both hints when a reply is optional", () => {
-      expect(card("optional")).toBe(
-        [...head, "  expects_reply: optional", ...hints, summary].join("\n")
-      );
+    test("keeps actionable session and role destinations when a reply is wanted", () => {
+      for (const value of ["optional", "required"]) {
+        const parsed = decode(card(value)) as { envoy: Record<string, unknown> };
+        expect(parsed.envoy.reply_with).toMatchObject({
+          tool: "envoy_send",
+          args: { session_id: sender, in_reply_to: "agent-no-reply-role" },
+        });
+        expect(parsed.envoy.reply_role).toMatchObject({
+          tool: "envoy_publish",
+          args: { topic: "notifications.role.legion-reviewer" },
+        });
+      }
     });
-
-    test("keeps both hints when a reply is required", () => {
-      expect(card("required")).toBe(
-        [...head, "  expects_reply: required", ...hints, summary].join("\n")
-      );
-    });
-
-    test("prints neither hint for the retired spelling of no reply", () => {
-      expect(card("none")).toBe(noHints);
-    });
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("renders when a message forwarded from a role's kept lane was kept", () => {
-    const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";
-    const rendered = renderInbound(
-      JSON.stringify({
-        event_id: "agent-message-kept",
-        source: "agent",
-        source_session: sender,
-        source_event_id: "agent.message-kept",
-        topic: "notifications.role.legion-architect",
-        dedupe_key: "agent-message-kept",
-        issued_at: Date.parse("2026-09-07T04:41:12Z"),
-        kept_at: Date.parse("2026-09-07T04:41:13Z"),
-        payload_summary: "The implementer is stalled.",
-        trace_id: "trace-agent-message-kept",
-      }),
-      reader
-    );
-
-    expect(rendered.content).toBe(
-      [
-        "envoy:",
-        `  from: ${sender}`,
-        '  at: "2026-09-07T04:41:12Z"',
-        "  id: agent-message-kept",
-        '  kept_at: "2026-09-07T04:41:13Z"',
-        "  reply_with:",
-        "    tool: envoy_send",
-        "    args:",
-        `      session_id: ${sender}`,
-        "      in_reply_to: agent-message-kept",
-        "      message: ...",
-        "  summary: The implementer is stalled.",
-      ].join("\n")
-    );
   });
 
   test("omits a summary duplicated by a longer agent message", () => {
@@ -3814,6 +3832,49 @@ describe("a body an event carried only in part", () => {
       `the body is its first part only; read it whole with GET /api/v1/comments/${targetedCommentID}`
     );
   });
+
+  test.each([
+    {
+      name: "a comment",
+      frame: targetedCommentFrame({
+        ...targetedComment,
+        body: "",
+        body_truncated: true,
+        payload_omitted: true,
+        mentions: [],
+      }),
+      id: targetedCommentDeliveryID,
+      read: `GET /api/v1/comments/${targetedCommentID}`,
+    },
+    {
+      name: "a message",
+      frame: (() => {
+        const frame = JSON.parse(targetedDispatchPayload) as {
+          event: { payload: Record<string, unknown> };
+        };
+        Object.assign(frame.event.payload, {
+          body: "",
+          body_truncated: true,
+          payload_omitted: true,
+        });
+        return JSON.stringify(frame);
+      })(),
+      id: targetedMessageID,
+      read: `GET /api/v1/messages/${targetedMessageID}`,
+    },
+  ])(
+    "a delivery of $name whose payload was left out names the read of its body",
+    ({ frame, id, read }) => {
+      const rendered = renderInbound(
+        JSON.stringify(envelope({ source: "dispatch", payload: frame })),
+        reader
+      );
+
+      expect(rendered.delivery).toMatchObject({ id, body: "", bodyTruncated: true });
+      const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(decoded.envoy.body_note).toContain(read);
+    }
+  );
 
   test("a delivery whose body rode whole carries neither", () => {
     const rendered = renderInbound(

@@ -14,6 +14,8 @@ const (
 	TakeHold         = takeHold
 	RenewHold        = renewHold
 	SetHoldToken     = setHoldToken
+	ReleaseHold      = releaseHold
+	LapseHold        = lapseHold
 	ReadPeriod       = readPeriod
 )
 

@@ -211,10 +211,12 @@ func TestMintCallRetriesA503TwiceAndMintsAtTheThird(t *testing.T) {
 			}
 			samples := attemptSamples(registry)
 			for _, sample := range []string{
-				`broker_mint_attempts_total{type="github-app",outcome="ok",attempt="1"} 1`,
-				`broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`,
-				`broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="2"} 1`,
-				`broker_mint_attempts_total{type="github-app",outcome="ok",attempt="3"} 1`,
+				`broker_mint_attempts_total{type="github-app",app="1",outcome="ok",attempt="1"} 1`,
+				`broker_mint_attempts_total{type="github-app",app="1",outcome="upstream",attempt="1"} 1`,
+				`broker_mint_attempts_total{type="github-app",app="1",outcome="upstream",attempt="2"} 1`,
+				`broker_mint_attempts_total{type="github-app",app="1",outcome="ok",attempt="3"} 1`,
+				`broker_mint_attempts_total{type="github-app",app="1",outcome="rate_limited",attempt="1"} 0`,
+				`broker_mint_attempts_total{type="github-app",app="1",outcome="rate_limited",attempt="3"} 0`,
 			} {
 				if !strings.Contains(samples, sample+"\n") {
 					t.Errorf("the attempts counter holds\n%s\nwant the sample %s", samples, sample)
@@ -273,7 +275,7 @@ func TestMintCallRetriesWhatItsClassifierRetries(t *testing.T) {
 			}
 			samples := attemptSamples(registry)
 			for number, outcome := range tc.outcomes {
-				sample := `broker_mint_attempts_total{type="github-app",outcome="` + outcome + `",attempt="` + strconv.Itoa(number+1) + `"} 1`
+				sample := `broker_mint_attempts_total{type="github-app",app="1",outcome="` + outcome + `",attempt="` + strconv.Itoa(number+1) + `"} 1`
 				if !strings.Contains(samples, sample+"\n") {
 					t.Errorf("the attempts counter holds\n%s\nwant the sample %s", samples, sample)
 				}
@@ -332,7 +334,7 @@ func TestMintCallRetriesATransportFailure(t *testing.T) {
 	if waits := clock.slept(); !slices.Equal(waits, []time.Duration{2 * time.Second}) {
 		t.Fatalf("the mint waited %v; want one wait at the first ceiling", waits)
 	}
-	if samples := attemptSamples(registry); !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
+	if samples := attemptSamples(registry); !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",app="1",outcome="upstream",attempt="1"} 1`+"\n") {
 		t.Fatalf("the attempts counter holds\n%s\nwant the transport failure as attempt 1's upstream outcome", samples)
 	}
 }
@@ -369,7 +371,7 @@ func TestMintCallTriesACancelledContextOnce(t *testing.T) {
 	if waits := clock.slept(); len(waits) != 0 {
 		t.Fatalf("the mint waited %v; want no wait", waits)
 	}
-	if samples := attemptSamples(registry); !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="cancelled",attempt="1"} 1`+"\n") {
+	if samples := attemptSamples(registry); !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",app="1",outcome="cancelled",attempt="1"} 1`+"\n") {
 		t.Fatalf("the attempts counter holds\n%s\nwant attempt 1 counted as cancelled", samples)
 	}
 }
@@ -395,7 +397,7 @@ func TestAMintsTransportFailureWhileItsContextLivesIsTheUpstreams(t *testing.T) 
 	if class := secrets.MintErrorClass(err); err == nil || class != "upstream" {
 		t.Fatalf("Mint whose every token call failed while its context lives = %v, of class %q; want an upstream failure", err, class)
 	}
-	if samples := attemptSamples(registry); strings.Contains(samples, `outcome="cancelled"`) || !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
+	if samples := attemptSamples(registry); strings.Contains(samples, `outcome="cancelled"`) || !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",app="1",outcome="upstream",attempt="1"} 1`+"\n") {
 		t.Fatalf("the attempts counter holds\n%s\nwant the attempts counted upstream and none cancelled", samples)
 	}
 }
@@ -434,7 +436,7 @@ func TestAMintCallItsDeadlineEndsIsTheUpstreams(t *testing.T) {
 	if waits := clock.slept(); len(waits) != 0 {
 		t.Fatalf("the mint waited %v; want no wait", waits)
 	}
-	if samples := attemptSamples(registry); strings.Contains(samples, `outcome="cancelled"`) || !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1`+"\n") {
+	if samples := attemptSamples(registry); strings.Contains(samples, `outcome="cancelled"`) || !strings.Contains(samples, `broker_mint_attempts_total{type="github-app",app="1",outcome="upstream",attempt="1"} 1`+"\n") {
 		t.Fatalf("the attempts counter holds\n%s\nwant attempt 1 counted upstream and none cancelled", samples)
 	}
 }

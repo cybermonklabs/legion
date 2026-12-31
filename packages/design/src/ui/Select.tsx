@@ -18,6 +18,7 @@ import {
   POPUP_SURFACE,
   SCROLL_LIST,
 } from "./list-row";
+import { usePaletteMark } from "./PaletteScope";
 
 const SelectFocus = createContext<BaseSelect.Popup.Props["finalFocus"]>(undefined);
 
@@ -65,9 +66,11 @@ export function SelectTrigger({
   render,
   ...props
 }: SelectTriggerProps) {
+  const palette = usePaletteMark();
   return (
     <BaseSelect.Trigger
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={
@@ -116,6 +119,7 @@ export function SelectPopup({
         <BaseSelect.Popup
           {...props}
           {...PANEL_MARKER}
+          {...usePaletteMark()}
           finalFocus={finalFocus}
           onKeyDown={(event) => {
             onKeyDown?.(event);
@@ -133,6 +137,7 @@ export function SelectItem({ children, className, ...props }: SelectItemProps) {
   return (
     <BaseSelect.Item
       {...props}
+      {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer select-none ${className ?? ""}`}
     >
@@ -158,6 +163,7 @@ export function SelectGroupLabel({ className, ...props }: SelectGroupLabelProps)
   return (
     <BaseSelect.GroupLabel
       {...props}
+      {...usePaletteMark()}
       className={`px-2 py-1 text-xs font-medium text-text-muted ${className ?? ""}`}
     />
   );

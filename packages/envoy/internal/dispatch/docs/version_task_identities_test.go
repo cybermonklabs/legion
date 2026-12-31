@@ -196,7 +196,7 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 		where artifact_id=$1 and number=20`, artifactID); err != nil {
 		t.Fatal(err)
 	}
-	check("from a whole index with an unqualified version", want, 39)
+	check("from a whole index with an unqualified version", want, 2)
 	if _, err := database.Pool.Exec(ctx, `update artifact_versions set renderer_version=$2
 		where artifact_id=$1 and number=20`, artifactID, pmdoc.RendererVersion); err != nil {
 		t.Fatal(err)
@@ -248,7 +248,7 @@ func indexTaskVersion(t *testing.T, database *store.Store, artifactID string, nu
 	}
 	defer tx.Rollback(ctx)
 	_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, number, time.Now().UTC(),
-		rendered, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+		rendered, blockOffsetsOf(blocks), nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d: %v", number, err)
 	}

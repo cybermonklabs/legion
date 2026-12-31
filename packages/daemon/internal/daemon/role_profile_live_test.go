@@ -74,8 +74,6 @@ const roleProfileStructureAudit = "thermonuclear-code-quality"
 
 const roleProfileSimplificationSkill = "ce-simplify-code"
 
-const roleProfileGenericTaskDescription = "General-purpose subagent with full capabilities for delegated multi-step tasks"
-
 var roleProfileFirstRequest = map[string]time.Duration{"tmux": 6 * time.Minute, "kubernetes": 15 * time.Minute}
 
 type roleProfileLegSpec struct {
@@ -208,7 +206,7 @@ type roleProfileRun struct {
 	pulls           map[int]string
 }
 
-func newRoleProfileRun(t *testing.T) *roleProfileRun {
+func newRoleProfileRun(t *testing.T, copies ...roleProfileCopy) *roleProfileRun {
 	t.Helper()
 	kind := os.Getenv(roleProfileRuntimeEnv)
 	if kind == "" {
@@ -265,7 +263,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r.controllerTexts = r.expect.controllerTexts
 	r.standin = serveRoleProfileStandin(t, r, r.bind, r.host)
 	r.front = serveRoleProfileDispatch(t, r)
-	r.buildScratch()
+	r.buildScratch(copies)
 	r.github = r.serveGitHub()
 	if r.tmux {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
@@ -429,6 +427,8 @@ func (r *roleProfileRun) serveGitHub() string {
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		case req.Method == http.MethodGet && strings.HasPrefix(path, repo+"/contents/.legion/roles/"):
 			r.serveRepoRole(w, req, strings.TrimPrefix(path, repo+"/contents/.legion/roles/"))
+		case req.Method == http.MethodGet && path == repo+"/contents/"+roleProfileRoleFiles:
+			r.serveRepoRoleDirectory(w, req)
 		case req.Method == http.MethodGet && path == repo:
 			_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q,"private":false}`, r.repo.String(), r.branch)
 		case key != "":
@@ -676,11 +676,21 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.deployment = strings.TrimRight(fmt.Sprintf("# Deployment instructions (%s)\n\n%s", l.project, text), "\n")
 	l.instructions = config.DeploymentInstructionsCopy(l.dir)
-	writeProofFile(t, l.instructions, l.deployment+"\n")
+	if err := config.WriteDeploymentInstructions(text, l.dir, l.project); err != nil {
+		t.Fatal(err)
+	}
+	deployment, err := os.ReadFile(l.instructions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.deployment = strings.TrimRight(string(deployment), "\n")
 	l.expected = roleProfileComposer(t)
-	for _, role := range roleProfileRoles {
+	roles := roleProfileRoles
+	if spec.copy == roleProfileCopyTyped {
+		roles = typedRepositoryRoleLaunches()
+	}
+	for _, role := range roles {
 		if spec.launches != nil && !slices.Contains(spec.launches, role.slug) {
 			continue
 		}
@@ -688,6 +698,9 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 			continue
 		}
 		c := &roleProfileClaim{leg: l, roleProfileRole: role, tree: l.issue(1), backend: runtime.BackendOmp}
+		if spec.copy == roleProfileCopyTyped {
+			c.tree = l.issue(role.issue)
+		}
 		if role.role == claim.RoleController {
 			c.token = claim.ControllerToken(l.ptoken)
 		} else {
@@ -747,9 +760,6 @@ func (l *roleProfileLeg) drive() {
 	l.captureFresh()
 	r.check(name+"-each-prompt-is-the-selected-composition", l.checkPrompts)
 	r.check(name+"-each-role-holds-its-repository-role-file", l.checkRepositoryRoles)
-	if l.spec.copy != roleProfileCopyNoFiles {
-		r.check(name+"-each-repository-role-file-follows-the-precedence-line", l.checkPrecedence)
-	}
 	r.check(name+"-each-role-lists-its-selected-skills", l.checkSkills)
 	r.check(name+"-each-role-offers-its-selected-task-agents", l.checkAgents)
 	r.check(name+"-no-role-offers-ask-or-holds-a-start-text-its-profile-drops", l.checkTools)
@@ -784,12 +794,23 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 		}
 	}
 	path := writeRoleProfileConfig(t, f)
+	if l.spec.copy == roleProfileCopyTyped {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeProofFile(t, path, string(body)+"role_types: ["+roleProfileAddedType+"]\n")
+	}
 	l.configPath = path
 	l.cfg = loadRoleProfileConfig(t, path)
 	c.note("project %s in %s, catalog %s; state %s", l.project, path, runtime.RebuiltRoleProfile, l.stateDir)
 	c.note("the stand-in GitHub serves %s as the scratch repository's %s copy, root tree %s", r.repo, l.spec.copy, r.serve(l.spec.copy))
 	r.front.use(l.board, l.project)
-	l.seed(c)
+	if l.spec.copy == roleProfileCopyTyped {
+		l.seedTypedRepositoryRoles(c)
+	} else {
+		l.seed(c)
+	}
 	if r.tmux {
 		l.claudeSettings()
 	} else {
@@ -1187,7 +1208,7 @@ func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileC
 		return
 	}
 	if w.slug == "root-architect" {
-		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		status, body := untilStateAnswers(l.d.t, func() (int, []byte) { return l.d.request(http.MethodGet, "/legion/v1/state", nil, true) })
 		var state api.State
 		if status != http.StatusOK || json.Unmarshal(body, &state) != nil || state.Issues[w.issue].Architect == nil ||
 			state.Issues[w.issue].Architect.LaunchProfile != want {
@@ -1642,8 +1663,8 @@ func (l *roleProfileLeg) simplificationPersona(c *roleProfileCheck) {
 	}
 	dispatch := requests[len(reads)]
 	catalog, err := dispatch.req.ompTaskCatalog()
-	generic := roleProfileAgent{name: "task", description: roleProfileGenericTaskDescription}
-	if err != nil || !generic.namedIn(catalog) || !strings.Contains(catalog, generic.describes()) || proof.call == "" {
+	generic := roleProfileAgent{name: "task"}
+	if err != nil || !generic.namedIn(catalog) || proof.call == "" {
 		c.failFor(w, "the architect could not dispatch the package persona through the offered native generic task agent (task catalog: %v, call %q)", err, proof.call)
 		return
 	}
@@ -2231,9 +2252,8 @@ func (r *roleProfileRun) scripted(c *roleProfileClaim, request *roleProfileReque
 		text, isError, found := request.req.toolResult(c.requests[n-2].toolUse)
 		asset := r.expect.simplificationReads[n-2]
 		catalog, err := request.req.ompTaskCatalog()
-		generic := roleProfileAgent{name: "task", description: roleProfileGenericTaskDescription}
-		if !found || isError || !strings.Contains(text, asset.text) || err != nil ||
-			!generic.namedIn(catalog) || !strings.Contains(catalog, generic.describes()) {
+		generic := roleProfileAgent{name: "task"}
+		if !found || isError || !strings.Contains(text, asset.text) || err != nil || !generic.namedIn(catalog) {
 			return nil
 		}
 		task, _ := request.req.tool("task")

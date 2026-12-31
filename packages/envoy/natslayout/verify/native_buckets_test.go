@@ -22,7 +22,7 @@ func nativePackage(t *testing.T, added string) *types.Package {
 	dir := filepath.Join(moduleRoot(t), "listenerwire", "native")
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
-	m := &scanModule{fset: token.NewFileSet(), checked: map[string]*types.Package{}, infos: map[string]*types.Info{}}
+	m := &scanModule{fset: token.NewFileSet()}
 	var files []*ast.File
 	parse := func(name string, source any) {
 		file, err := parser.ParseFile(m.fset, name, source, parser.SkipObjectResolution)
@@ -37,8 +37,7 @@ func nativePackage(t *testing.T, added string) *types.Package {
 	if added != "" {
 		parse("added.go", "package native\n"+added)
 	}
-	m.checkPackage("native", files)
-	return m.checked["native"]
+	return m.check("native", files, nil)
 }
 
 func bucketsWithNoRow(native *types.Package, l natslayout.Layout) (read, missing []string) {
@@ -50,7 +49,7 @@ func bucketsWithNoRow(native *types.Package, l natslayout.Layout) (read, missing
 	}
 	for _, name := range native.Scope().Names() {
 		c, ok := native.Scope().Lookup(name).(*types.Const)
-		if !ok || !strings.Contains(name, "Bucket") || c.Val().Kind() != constant.String {
+		if !ok || !strings.HasSuffix(name, "Bucket") || c.Val().Kind() != constant.String {
 			continue
 		}
 		stream := "KV_" + constant.StringVal(c.Val())
@@ -76,5 +75,10 @@ func TestEveryNativeBucketHasAStoreRow(t *testing.T) {
 	t.Run("a-new-bucket", func(t *testing.T) {
 		_, missing := bucketsWithNoRow(nativePackage(t, `const NewBucket = "envoy_new"`), l)
 		require.Equal(t, []string{"KV_envoy_new"}, missing)
+	})
+	t.Run("a-word-that-names-a-bucket", func(t *testing.T) {
+		read, missing := bucketsWithNoRow(nativePackage(t, `const GapBucketGone = "bucket_gone"`), l)
+		require.NotContains(t, read, "KV_bucket_gone")
+		require.Empty(t, missing)
 	})
 }

@@ -5,11 +5,16 @@ import (
 	"math/bits"
 )
 
-const PresenceMaxBytes = 22200
+const PresenceMaxBytes = 22725
 
 const PositionMaxBytes = 2559
 
 const TransferMaxBytes = TransferActivatedMaxBytes
+
+// OriginHeaderRoomBytes is the room that a publisher leaves free under the server's max payload in each
+// copy that it addresses to one session or keeps for a role's next holder, so that a later copy that a
+// listener stores can carry HeaderOriginSubject.
+const OriginHeaderRoomBytes = 8 << 10
 
 const presenceRoomFactor = 10
 

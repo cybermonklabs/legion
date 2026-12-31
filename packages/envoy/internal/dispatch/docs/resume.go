@@ -23,17 +23,10 @@ const settlementResumeAge = time.Minute
 
 const settlementResumeBatch = 50
 
+const fullDocumentResumeWait = 10 * time.Minute
+
 const settlementResumptionLease = "settlement-resumption"
 
-// RunSettlementResumption arms the settlement of the documents owing one past settlementResumeAge,
-// at most settlementResumeBatch of them in a pass, at start and every period until ctx ends.
-// Each pass runs under settlementResumptionLease, so only one process runs it per period.
-// Production uses SettlementResumeInterval; a test selects a cadence, the service's resume period
-// first and then interval, without changing the age threshold or the deadlines on lease
-// statements. A document nobody opens can still settle whether or not its issue is closed: its ask
-// blocks reach the open asks, or are saved resolved on a closed issue.
-// It picks untried documents first and then the oldest tried_at, recording each try in
-// doc_settlements_pending.tried_at so the next lease holder reads the same order.
 func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	period := cmp.Or(s.resumePeriod, interval)
 	if period <= 0 {
@@ -51,6 +44,7 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 	rows, err := s.store.Pool.Query(ctx, `
 		select p.artifact_id::text from doc_settlements_pending p
 		where p.marked_at <= now() - make_interval(secs => $1)
+			and (p.tried_at is null or p.tried_at <= now())
 			and not exists (
 				select from artifact_deletions d
 				where d.artifact_id = p.artifact_id and d.deleted_at is not null
@@ -72,6 +66,7 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 		with picked as (
 			select artifact_id from doc_settlements_pending
 			where artifact_id = any($1::uuid[]) and marked_at <= now() - make_interval(secs => $2)
+				and (tried_at is null or tried_at <= now())
 			for update skip locked
 		)
 		update doc_settlements_pending p set tried_at = now()
@@ -102,4 +97,12 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 		s.log().Info("dispatch: resumed owed document settlements", "documents", len(rooms))
 	}
 	return nil
+}
+
+func (s *Service) postponeFullDocument(ctx context.Context, room string) {
+	if _, err := s.store.Pool.Exec(ctx, `
+		update doc_settlements_pending set tried_at = now() + make_interval(secs => $2) where artifact_id = $1
+	`, room, fullDocumentResumeWait.Seconds()); err != nil {
+		s.log().Warn("dispatch: the next resumption tries a full document again, because its wait could not be stored", "room", room, "error", err)
+	}
 }

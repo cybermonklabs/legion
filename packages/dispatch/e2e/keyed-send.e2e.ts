@@ -79,9 +79,11 @@ test("a send whose answer is lost is tried again under its key, and delivered on
     });
     expect(second).toEqual(first);
     expect((await answer.json()).body).toBe("Exactly once, please");
-    expect(await getSentMessages()).toMatchObject([
-      { message: "Exactly once, please", target_session: plannerSession.session_id },
-    ]);
+    await expect
+      .poll(getSentMessages)
+      .toMatchObject([
+        { message: "Exactly once, please", target_session: plannerSession.session_id },
+      ]);
     const row = agentRow(page, plannerSession.session_id);
     await expect(row.getByRole("textbox", { name: "Comment" })).toHaveValue("");
     await expect(row.getByText(/^Couldn't send/)).toHaveCount(0);
@@ -128,10 +130,11 @@ test("a send a server that is down answers 503 is tried again, not refused, and 
     const row = agentRow(page, plannerSession.session_id);
     await expect(row.getByRole("textbox", { name: "Comment" })).toHaveValue("");
     await expect(row.getByText(/^Couldn't send/)).toHaveCount(0);
-    expect(await getSentMessages()).toMatchObject([
-      { message: "Once, after the outage", target_session: plannerSession.session_id },
-    ]);
-    expect(await getSentMessages()).toHaveLength(1);
+    await expect
+      .poll(getSentMessages)
+      .toMatchObject([
+        { message: "Once, after the outage", target_session: plannerSession.session_id },
+      ]);
   } finally {
     await alice.close();
   }
@@ -168,10 +171,11 @@ test("a send held through a reload is resumed under its key, and delivered once 
       key: expect.any(String),
     });
     expect(second).toEqual(first);
-    expect(await getSentMessages()).toMatchObject([
-      { message: "Kept through the reload", target_session: plannerSession.session_id },
-    ]);
-    expect(await getSentMessages()).toHaveLength(1);
+    await expect
+      .poll(getSentMessages)
+      .toMatchObject([
+        { message: "Kept through the reload", target_session: plannerSession.session_id },
+      ]);
     await expect.poll(() => keptWrites(page)).toBe(0);
   } finally {
     await alice.close();
@@ -327,7 +331,9 @@ test("two live-view sends pressed during an outage go out in press order, each o
         })
         .toBe(2)
     );
-    expect((await getSentMessages()).map((sent) => sent.message)).toEqual([first, second]);
+    await expect
+      .poll(async () => (await getSentMessages()).map((sent) => sent.message))
+      .toEqual([first, second]);
     const keys = [...new Set(posts.map((post) => post.key))];
     expect(keys).toHaveLength(2);
     expect(posts.find((post) => post.key === keys[0])?.input).toMatchObject({ body: first });

@@ -17,6 +17,7 @@ exports_files(
         "proof-sdk-offline.sh",
         "proof_sdk_offline.bzl",
         "runner.sh",
+        "testdata/registry.mjs",
     ],
     visibility = ["//visibility:public"],
 )
@@ -28,6 +29,14 @@ genrule(
     srcs = ["@bun_deps//:node_modules/typescript/lib/typescript.js"],
     outs = ["typescript.cjs"],
     cmd = "cp -L $< $@",
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "biome",
+    srcs = ["@bun_deps//:biome"],
+    outs = ["biome_bin"],
+    cmd = "cp -L $< $@ && chmod +x $@",
     visibility = ["//visibility:public"],
 )
 
@@ -47,6 +56,34 @@ tool_harness_test(
         "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
     },
     tools = ["tar"],
+)
+
+tool_harness_test(
+    name = "check_optional_packages_test",
+    size = "small",
+    src = "check-optional-packages.test.sh",
+    data = [
+        "check-optional-packages.mjs",
+        "testdata/registry.mjs",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["bun"],
+)
+
+tool_harness_test(
+    name = "proof_sdk_offline_bad_archive_test",
+    size = "small",
+    src = "proof-sdk-offline.test.sh",
+    data = [
+        "ci-fault-proxy.py",
+        "proof-sdk-offline.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "tar",
+        "zstd",
+    ],
 )
 
 harness_test(

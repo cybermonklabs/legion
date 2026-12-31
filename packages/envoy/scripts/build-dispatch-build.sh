@@ -148,12 +148,12 @@ done
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 readonly root
-readonly release_floor=legion-envoy-v30.11.0
+readonly release_floor=legion-envoy-v56.2.3
 source_repo=${repo:-$root}
 readonly source_repo
 
 if [[ -n "$previous_release" ]]; then
-  release_base=${DISPATCH_RELEASE_BASE:-origin/main}
+  release_base=origin/main
   git -C "$root" rev-parse --verify --quiet "${release_base}^{commit}" >/dev/null ||
     fail "this repository has no release base $release_base. Fetch that base and the release tags, then run this script again."
   base=$(git -C "$root" merge-base HEAD "$release_base") || fail "HEAD and $release_base have no merge base."
@@ -184,7 +184,7 @@ if [[ -z "$web_only" && -z "$repo" && -z "$archive" ]]; then
   floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}") ||
     fail "this repository has no tag $release_floor, the oldest release a build of this script may be. Fetch the tags, then run this script again."
   git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
-    fail "$commit ($sha) is older than the release $release_floor. The two-build tests need that release or later as the earlier build: it shares one database with this tree's build and writes the default assignee every project now requires (migration 20261111210103), serves on the socket the browser harness holds for it, and signs cookies with that run's shared dev sign-in key."
+    fail "$commit ($sha) is older than the release $release_floor. It is the rollback floor, so the two-build tests take no earlier release as the earlier build."
 fi
 if [[ -n "$resolve" ]]; then
   if [[ "$resolve" == tag ]]; then sha=$commit; fi
@@ -221,8 +221,13 @@ if [[ -n "$node_modules" ]]; then
 else
   (cd -- "$src" && bun install --frozen-lockfile --ignore-scripts) || fail "bun install --frozen-lockfile --ignore-scripts failed in the archive of $sha."
 fi
-(cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
-  fail "the contracts build (gen:go, build) of $sha failed."
+generation=$(cd -- "$src/packages/contracts" && bun -e '
+  const { scripts } = await Bun.file("package.json").json();
+  process.stdout.write("gen:go:envoy-web" in scripts ? "gen:go:envoy-web" : "gen:go");
+') || fail "could not read the contracts' generation commands of $sha."
+readonly generation
+(cd -- "$src/packages/contracts" && bun run "$generation" && bun run build) ||
+  fail "the contracts build ($generation, build) of $sha failed."
 (cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun --bun run build:web) || fail "the web build (bun --bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"

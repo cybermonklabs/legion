@@ -17,24 +17,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
-// up-migration identities from testdata/older_migrations.txt and body digests from
-// testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
-// olderFixtureKeeps accepts both its historical identity and body digest. It applies every other
-// embedded migration in version order over that fixture, keeping SQL rewrites under the same
-// lock checks as new versions. It reads from pg_locks every lock each migration's connection
-// holds on a table or view that
-// existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
-// migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
-// that long reads hold. The held list is this test's own rule. Each of this change's migrations
-// has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check.
+// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each new migration and reads the locks that it
+// holds: at the end of its transaction, or while it waits for a holder where it builds or drops an index concurrently,
+// which no transaction may. None takes ACCESS EXCLUSIVE on a relation of the held list, the tables that long reads hold,
+// but those that testdata/lock_form_migrations.txt names. Each of these also runs behind a holder of each relation whose
+// saves or reads it holds up, and has to show one of the two lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
 	older := readOlderMigrations(t, "testdata/older_migrations.txt")
 	olderBodies := readOlderMigrations(t, "testdata/older_migration_bodies.txt")
+
+	formList, err := os.ReadFile("testdata/lock_form_migrations.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockForms := readBusyTables(string(formList))
 
 	allMigrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
@@ -43,6 +42,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	embeddedByName := make(map[string]pgmigrate.Migration, len(allMigrations))
 	for _, m := range allMigrations {
 		embeddedByName[m.Name] = m
+	}
+	for _, name := range lockForms {
+		if _, embedded := embeddedByName[name]; !embedded {
+			t.Errorf("testdata/lock_form_migrations.txt names %s, which is no migration", name)
+		}
 	}
 
 	olderNames := make([]string, 0, len(older))
@@ -62,16 +66,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("testdata/older_migration_bodies.txt names %d files that testdata/older_migrations.txt does not", extra)
 	}
 
-	// The comment of 20261125125702_after_merge_states.up.sql was corrected after the fixture's
-	// commit: it printed the drops and the delete of its down file as separate statements to copy.
-	// A database of the older release recorded the identity the fixture lists and applied that text,
-	// and the runner accepts that row against the corrected file, through the file's replaces line
-	// (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
-	// the file with the rest rather than selecting it: selected, it would be missing from the
-	// preparation when 20261203074731_deploy_fan_out, which the fixture lists unchanged, alters its
-	// deploys. olderFixtureKeeps keeps it as it keeps every file whose replaces lines accept the
-	// listed identity and whose body is the listed one; a text of the file whose body changed would
-	// be selected, as every changed file is, so the test stops here instead.
 	afterMergeStatesListed := pgmigrate.Identity{Name: "20261125125702_after_merge_states.up.sql", Checksum: "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c"}
 	if older[afterMergeStatesListed.Name] != afterMergeStatesListed.Checksum {
 		t.Fatalf("testdata/older_migrations.txt does not list %s", afterMergeStatesListed)
@@ -226,6 +220,44 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261224024627_artifact_versions_file_text_trigger": {
 			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
+		"20261225163000_request_roles":    {},
+		"20261225163001_viewer_functions": {},
+		"20261225163002_graph_edges_security_invoker": {
+			"graph_edges": {"AccessExclusiveLock"},
+		},
+		"20261225163003_delivery_views_security_invoker":                     {},
+		"20261225163004_request_projection_owners":                           {},
+		"20261225163005_role_for_build_function":                             {},
+		"20261225163012_ci_repair_needs_security_invoker":                    {},
+		"20261225163013_ci_lane_serving_security_invoker":                    {},
+		"20261225163014_pull_request_serving_window_checks_security_invoker": {},
+		"20261225163015_ci_receipt_uncovered_security_invoker":               {},
+		"20261225194950_issue_row_security": {
+			"issues": {"AccessExclusiveLock"},
+		},
+		"20261225194952_issue_inheritance_function":         {},
+		"20261225194953_issue_search_function":              {},
+		"20261227193000_priority_members_lock_shared_grant": {},
+		"20261228185300_rank_revision_readers":              {},
+		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
+		"20261228110421_qualified_need_reader_floor": {
+			"server_processes": {"ShareRowExclusiveLock"},
+		},
+		"20261229051000_workflow_task_issue_lifecycle_security_invoker": {},
+		"20261229051001_workflow_review_checks_owed_security_invoker":   {},
+		"20261229063508_delivery_rank_trigger_owners":                   {},
+		"20261225215433_search_omit_plan_bindings":                      {},
+		"20261229185600_search_keep_plan_values":                        {},
+		"20261228224100_graph_tuples_requirement_check_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20261229070214_artifact_reviews_person_newest": {
+			"artifact_reviews": {"ShareUpdateExclusiveLock"},
+		},
+		"20261229070231_artifact_reviews_parent_owner": {
+			"artifact_reviews": {"ShareUpdateExclusiveLock"},
+		},
+		"20261229230807_workflow_step_aggregate_views": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -267,8 +299,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("read existing relations: %v", err)
 	}
 
-	// heldRelations is the held list, this test's own rule: the 28 tables that long reads hold, on
-	// which this test refuses an ACCESS EXCLUSIVE lock.
 	heldRelations := map[string]bool{
 		"graph_nodes":             true,
 		"artifacts":               true,
@@ -305,6 +335,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
+	control, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := control.Exec(ctx, "alter table public.comments add column lock_control text; select from public.messages limit 0", pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatal(err)
+	}
 	runnerConn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect migration runner connection: %v", err)
@@ -345,6 +383,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 		return locks, rows.Err()
 	}
+	controlLocks, err := readRelationLocks(int32(control.Conn().PgConn().PID()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
+		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
+	}
+	if err := control.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	// waiting reports whether pid waits for a lock of any kind: a relation lock that a holder's
 	// ROW EXCLUSIVE conflicts with, or the virtualxid wait of a concurrent index build.
@@ -355,10 +403,19 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		return blocked, err
 	}
 
+	probe := lockProbe{ctx: ctx, db: db, runner: runnerConn, locks: readRelationLocks}
+	var standing map[string]standingRelation
 	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
 		name := m.Name
 		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
+		existing := map[string]bool{}
+		for relation := range standing {
+			existing[relation] = true
+		}
+		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
+			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
+		}
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
 		for rel := range locks {
@@ -375,7 +432,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
 				shippedPosition := name == documentBlockPositionMigration &&
 					m.Checksum == positionColumnChecksum && rel == "document_blocks"
-				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition {
+				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !slices.Contains(lockForms, name) {
 					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
 						name, rel)
 				}
@@ -409,8 +466,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
+		standing = readStandingRelations(t, ctx, db)
 
 		if !m.NonTransactional {
+			if slices.Contains(lockForms, m.Name) {
+				failures := probe.failures(t, m.SQL, standing)
+				for _, failure := range failures[:min(len(failures), 3)] {
+					t.Errorf("%s %s", m.Name, failure)
+				}
+				if more := len(failures) - 3; more > 0 {
+					t.Errorf("%s breaks the lock forms %d more times", m.Name, more)
+				}
+			}
 			tx, err := runnerConn.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin %s: %v", m.Name, err)
@@ -428,9 +495,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
 			}
+			if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
+				t.Fatalf("record applied %s: %v", m.Name, err)
+			}
 			continue
 		}
 
+		t.Logf("%s builds or drops an index concurrently, and holds up no save and no read", m.Name)
 		// A non-transactional migration builds or drops an index concurrently. A third connection
 		// holds ROW EXCLUSIVE on the migration's table, which a drop names only through its index,
 		// so the statement waits on that transaction after it takes its own lock. The test reads
@@ -514,6 +585,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
 		checkLocks(m, observed, wantAbove, hasWant)
+		if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
+			t.Fatalf("record applied %s: %v", m.Name, err)
+		}
 	}
 }
 
@@ -544,8 +618,6 @@ func readOlderMigrations(t *testing.T, path string) map[string]string {
 	return older
 }
 
-// olderFixtureKeeps requires both an accepted historical name-and-checksum identity and the
-// same body digest. Replaces alone also accepts SQL rewrites, which the lock test must check.
 func olderFixtureKeeps(m pgmigrate.Migration, older, olderBodies map[string]string) bool {
 	oldSum, ok := older[m.Name]
 	oldIdentity := pgmigrate.Identity{Name: m.Name, Checksum: oldSum}
@@ -553,17 +625,11 @@ func olderFixtureKeeps(m pgmigrate.Migration, older, olderBodies map[string]stri
 		migrationBodyChecksum(m.SQL) == olderBodies[m.Name]
 }
 
-// migrationBodyChecksum removes only initial blank lines and ordinary whole-line -- comments.
-// It retains pgmigrate: directives and every byte after the preamble, including internal comments
-// and quoted contents. WithoutComments and Statements treat outer dollar quotes as SQL bodies
-// and can erase literal differences, so neither is suitable here. The companion fixture's header
-// records the same algorithm for regeneration from the verified historical files.
 func migrationBodyChecksum(text string) string {
 	const sqlSpace = " \t\r\v\f"
 	var directives strings.Builder
 	for text != "" {
 		line, rest, newline := strings.Cut(text, "\n")
-		// A CR before the line's final byte can expose SQL after a -- comment.
 		if cr := strings.IndexByte(line, '\r'); cr >= 0 && cr < len(line)-1 {
 			break
 		}
@@ -586,17 +652,12 @@ func migrationBodyChecksum(text string) string {
 	return pgmigrate.Checksum([]byte(directives.String()))
 }
 
-// TestMigrationLockFixtureKeepsSQLChangesPending checks the same predicate the lock test uses,
-// loading edited migration files without a database.
 func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
 		name string
-		// old is the older release's file of the version, "" where it held none.
-		old string
-		// now is this change's file, given the replaces line that declares old's identity.
-		now func(accepting string) string
-		// kept says the fixture keeps the file; the lock test applies it as pending otherwise.
+		old  string
+		now  func(accepting string) string
 		kept bool
 	}{
 		{
@@ -614,7 +675,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			kept: true,
 		},
 		{
-			// Its replaces line names a text the older release did not hold.
 			name: "20260101000003_wrong_identity.up.sql",
 			old:  "-- Creates the table.\ncreate table wrong_identity (id int);\n",
 			now: func(string) string {
@@ -629,7 +689,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			now:  func(accepting string) string { return accepting + "create table rewrite (id bigint);\n" },
 		},
 		{
-			// A comment after the preamble is part of the SQL.
 			name: "20260101000005_inner_comment.up.sql",
 			old:  "create table inner_comment (\n  id int -- the key\n);\n",
 			now: func(accepting string) string {
@@ -659,7 +718,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			},
 		},
 		{
-			// The directive is part of both bodies, and the comments after it are the preamble's.
 			name: "20260101000010_directive_header_edit.up.sql",
 			old:  "-- pgmigrate:non-transactional\n-- Builds the index.\ncreate index concurrently x on y(z);",
 			now: func(accepting string) string {
@@ -673,7 +731,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			now:  func(string) string { return "create table new_version (id int);\n" },
 		},
 		{
-			// A matching checksum under another name is not the manifest's full identity.
 			name: "20260101000012_wrong_name.up.sql",
 			old:  "create table wrong_name (id int);\n",
 			now: func(accepting string) string {
@@ -682,7 +739,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			},
 		},
 		{
-			// The unchanged old SQL follows the extra SQL, so dropping the CR line hides the rewrite.
 			name: "20260101000013_cr_header_sql.up.sql",
 			old:  "select 1;\n",
 			now: func(accepting string) string {

@@ -1,0 +1,200 @@
+# Advisory lock registry
+
+`advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`), and a Go call on its row takes its lock through that row's take (`take.go`).
+Until every caller moves onto its row, callers in `store` and elsewhere still take the same keys through their older functions.
+This file publishes the order in which a transaction takes those locks, and says how a take in a batch is timed.
+The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
+
+## The lock order
+
+The lock order is learned from what runs, by the method of the Linux kernel's lock validator, lockdep (`order.go`).
+With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry records each take of a traced connection with the classes that connection holds (`recorder.go`).
+No production configuration sets the variable.
+A test binary hands its value to the registry before its tests (`RecordTo`).
+
+The order tests (`order_test.go`) read the records of that directory, build the graph of "taken after" between classes, and fail on each of these:
+
+- a cycle of the graph that `KnownCycles` does not hold, a cycle through a listed cycle's exempt edge that is not that listed cycle among them;
+
+- a listed cycle that no longer occurs;
+
+- an edge that runs against `Order`;
+
+- a test binary that `DISPATCH_LOCK_ORDER_PACKAGES` names and that wrote no record file.
+
+Without `DISPATCH_LOCK_ORDER_RECORD`, they skip.
+
+A class is a row's name, and a take of a key that its transaction creates is a take of that key's row.
+`CreatedOwner` and `CreatedRoom` mark such a take, and the recorder writes its class as the row's name followed by ` (created)`, which says where the key came from and nothing more.
+The graph counts that take as its row's at either end of an edge (`NewGraph`), so it adds every edge that another take of the row adds, and `Order` lists rows alone.
+A key that its transaction made is no proof that no other transaction waits for the same lock: an issue's key can be guessed, and two keys can hash to one value.
+
+A try never waits, so it adds no edge into what it took.
+So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
+A class that a try took orders the takes after it, as any held class does.
+
+The recorder sees the holds of one connection.
+So a wait between two connections, through a row lock or a pool, is not in the graph.
+
+One cycle is known and listed in `KnownCycles`:
+
+- a create takes `owner-lock/project`, then `issue-rank`;
+
+- a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
+
+- an `/api/v1` read mark takes `owner-lock/issue`, then `owner-lock/project`.
+
+One project and one issue of it meet all three writes, so the cycle can deadlock.
+The change that `KnownCycles` names in `RemovedBy` removes the cycle at the board PATCH.
+`Order` and the checks take out that write's edge, `issue-rank` to `owner-lock/issue`.
+
+A write that takes one owner after another takes the project whose event it appends last, as `putThreadRead` takes its thread's owner and then the project's.
+A project document's upload, rename and removal take `project-artifacts` before `owner-lock/artifact` (`docs.LockProjectArtifacts`, then the document's owner lock), so no taker makes the reverse edge that would let two writes wait on each other.
+A document write takes its owner lock, then the document service's in-memory writer slot (`docs.JoinWrite`), then `project-copies` and `document-room`.
+Most writers take their row locks and row writes, the owner row's among them, only in their write phase, after every advisory lock; some do not, such as `markInboxReadThreads`, `delivery.UpsertPullRequestHead` and the delivery-attempt routes.
+
+A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
+
+`going-plan-writes` comes before the deploy, dependency, rank and owner locks.
+A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the canonical route takes those locks, and keeps its reversal receipt in that transaction.
+An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
+The recorder, which sees one connection's holds, can see the reversal's order but not the approved call's holds across those connections.
+A reversal that waits for that lock holds no deploy key, so the call in flight can take the deploy keys of its own close and end.
+
+A close that reads live checks takes its deploy advisory keys before any owner or row lock and locks no deploy row.
+Each closing step of a status change closes one issue in a transaction of its own, so it takes the keys of that issue's checks and gives them back at its commit.
+`PUT /api/v2/issues/{key}/state` closes its issues in one transaction, so it takes the keys of all their checks together: repository by repository in Go string order, and each key once.
+Where every live check of a repository names its program, the close takes the shared key of each, in Go string order.
+Where one names no program, the close takes the repository's program-set key exclusively, then the shared key of the sampled program if the repository has exactly one program.
+Such a check has no standing pass when the repository has no program or several programs.
+The program keys exclude recorders that take only a program key until the close commits; the close still compares every sampled row's id, commit and deployment time.
+The keys carry the repository's name: after a rename, a rerun of an earlier run is recorded under the new name's keys and can still change the row that the close read under the old name.
+An older recorder's insert of a program never recorded before is outside this exclusion.
+Deploy fan-out changes only its progress fields and can hold a deploy row while waiting for an issue owner without making the close wait for that row.
+
+`issue-rank` comes before `document-room` and `spec-terms`.
+A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
+
+`document-room` comes before `spec-terms`.
+A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.
+With `spec-terms` first, a version write under a spec root would take its root's terms before its room, and one that carries no approval would wait for terms it never reads.
+Two writers take them the other way: a PATCH that reopens an issue under the parent-status rule, and the decisions step's restore.
+Each of them first holds the owner lock of the same issue on the same key as a writer that takes them in the published order, so the two take turns there.
+
+The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
+
+<!-- advisory lock order -->
+- `duty-lease`
+- `migration`
+- `workflow-task-attempt-keys-fill`
+- `event-ids-raise`
+- `lens-kind`
+- `going-agent`
+- `going-runs`
+- `going-plan-writes`
+- `deploy-program`
+- `proven-sessions`
+- `external-link`
+- `project-issue-dependencies`
+- `deployment-issue-dependencies`
+- `person-marks`
+- `machine-login-approvals`
+- `access-group-name`
+- `group-owner`
+- `project-artifacts`
+- `agent-artifacts`
+- `pull-request-link-read`
+- `owner-lock/artifact`
+- `owner-lock/issue`
+- `owner-lock/project`
+- `issue-rank`
+- `conditional-edit-queue`
+- `project-copies`
+- `decision-step`
+- `decision-restore`
+- `document-room`
+- `spec-terms`
+- `priority-rank`
+- `slack-channels`
+- `session-owner`
+- `test-hook`
+- `storetest-template-hold`
+- `storetest-template-build`
+- `storetest-run`
+- `dashboard-assets`
+- `delivery-session-groups`
+- `delivery-change-log`
+- `legion-observations`
+- `search-items`
+- `github-snippet-cache`
+- `search-index-build`
+- `meaning-vector-index-build`
+- `index-retirement`
+- `meaning-vector-partition`
+- `text-tree-partition`
+- `merge-window-post-budget`
+- `merge-bot-staging-start`
+- `ci-merged-head`
+- `session-moves`
+- `ci-lane-controls`
+- `ci-loss`
+- `merge-window-base`
+- `merge-window-readiness-policy`
+- `merge-window-readiness-check`
+- `push-waits`
+- `backlink-counts-expansion`
+- `backlink-counts-ask`
+- `search-coverage-counts`
+- `files-backfill`
+- `hnsw-freeze-work`
+- `process-registry`
+- `build-announce`
+- `meaning-vectors-owner`
+- `priority-members`
+- `clickhouse-migration`
+- `deferred-index-build`
+- `github-graphql-slot`
+<!-- end of advisory lock order -->
+
+## Timing a take in a batch
+
+The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
+A take sent on its own, including a standalone try or a statement that embeds a take, is timed by the client, from its send to its answer.
+A polled try (`PollTry`) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
+A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) times, holds and records the key of each ask it answers.
+Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
+The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.
+
+pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
+A take in a batch, including a queued try, is timed on the server's clock instead (`Batch.Send`); every take that waits and that no statement embeds goes through a batch.
+Each part of a batch that holds a take starts with `select clock_timestamp()`, the server's time T0, against S, the client's clock at the start of the write carrying that statement, and a server time T is the client time S + (T - T0).
+S comes from the write clock that `TraceConn` installs with the tracer (`TracePool` through it), never from the time pgx was handed the part.
+The opening query's `pgx.QueryRewriter` arms the clock for this part after any deallocation round trip, without changing its SQL or server arguments, even on a connection without the tracer.
+For frontend writes, S is the first flush after the latest frontend response read, above TLS.
+A cold batch's preparation round trip ends in a response read before that flush, so preparation stays out of the hold.
+So do the round trips in which the save of a take that waits has the wait's statements prepared under its lift, which pgx runs after the part's clock is armed (`lockwait.go`).
+`QueryExecModeExec` sends the batch through `pgconn.ExecBatch`, which bypasses the frontend writer: S is its first transport write that can carry T0, and stays fixed until the part ends.
+Later writes and TLS records cannot overwrite the selected start; a large write's later records can block on the network while the server already runs the part.
+A part with no clock, or no eligible write for its own capture, logs an error, also where no timer is installed, and times nothing: its takes observe no wait and no hold, while the connection still keeps their holds for the skip rule and the lock-order recorder.
+A take's start is the clock that the lift just before a take that waits answers, or a clock read just before a take that does not wait, and its grant is the clock that its own statement answers after its lock.
+Its wait runs from its start to its grant, and its hold starts at its grant, also when a later statement of the batch fails.
+A take whose statement fails waits from its start to its failure's arrival, and starts no hold.
+A batched owner try that took no key answers no clock, and observes no wait.
+
+On a TLS connection the clock's carrier sits beneath TLS, so the final connection remains a `*tls.Conn` for pgx's SCRAM channel binding.
+Only direct `ExecBatch` captures use the carrier's writes, and beneath TLS only a record that can carry T0, as Go's TLS client writes records in go1.27.3.
+A part is armed after authentication and therefore after the TLS handshake; subsequent records each use their own transport write.
+Beneath TLS 1.2 or earlier the record header names its type in the clear, and only an application data record counts, whatever its size.
+Beneath TLS 1.3 every record's outer type is application data; the client's only post-handshake controls are its KeyUpdate answer, 27 bytes, and an alert, 24 bytes, while the first record that carries an opening T0 is at least 57 bytes, so a record of 27 bytes or fewer does not count.
+`TestADirectPartTakesNoGoTLSControlRecord` drives a real Go client through a KeyUpdate request and its close alerts, and pins these sizes on the running Go.
+
+A take in a batch sends its statement inside a select that answers the server's clock first, and hides that column from every reader of its result.
+A test that finds a take waiting in `pg_stat_activity` reads that text from the take (`Take.SQL`); a statement that embeds a take embeds the row's own statement (`Take.Fragment`).
+
+A sender may send a part's queued queries, in their order, as several pgx batches on one transaction, each under the context that `Batch.Send` hands it.
+A take whose statement has not run when one of those pgx batches ends stays open on its connection, and is timed and recorded when a later one runs its statement.
+A take whose statement has not run when its transaction or its connection ends, or when the part's results close, observes no wait, starts no hold and adds no take to the recorder.
+
+When the Go context of a batch ends before a take of it answers, pgx closes the connection, and no clock arrives.
+That take observes no wait, starts no hold and adds no take to the recorder.
+Where the tracer saw its batch go out, `envoy_dispatch_advisory_lock_cancelled_total{lock}` counts one for each row of it with a key that its transaction does not already hold; a batch the tracer never saw go out, whose context ended before it had a connection or which went on a connection without the tracer, counts nothing.

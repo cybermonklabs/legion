@@ -1287,6 +1287,34 @@ tools:
     mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
     mirror_member: ""
 
+  - name: lean-machcsl-r24
+    version: 4.36-r24-2a14131aee
+    digest: 10eae74a681e6349d2ac039cbee698002a3c8582449f9b6c405b7770f6e038b3
+    digest_of: the release tarball lean-v4.36-machcsl-r24-linux.tar.zst, whole
+    primary_source: github-release
+    primary: https://github.com/theorem-labs/lean4/releases/download/v4.36-machcsl-r24/lean-v4.36-machcsl-r24-linux.tar.zst
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/theorem-labs/lean4/releases/download/v4.36-machcsl-r24/lean-v4.36-machcsl-r24-linux.tar.zst
+    mirror_member: ""
+
+  - name: lean-machcsl-r26
+    version: 4.36-r26-507b0038b9
+    digest: 3d8c498d00b68f7e2453d2fe004d9e420d72f8282a26f50bb1d9d1169d592308
+    digest_of: the release tarball lean-v4.36-machcsl-r26-linux.tar.zst, whole
+    primary_source: github-release
+    primary: https://github.com/theorem-labs/lean4/releases/download/v4.36-machcsl-r26/lean-v4.36-machcsl-r26-linux.tar.zst
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/theorem-labs/lean4/releases/download/v4.36-machcsl-r26/lean-v4.36-machcsl-r26-linux.tar.zst
+    mirror_member: ""
+
   # The nats command used by the JetStream capture script.
   - name: natscli
     version: 0.5.2
@@ -1424,7 +1452,7 @@ no_second_source:
   # use its ARG OMP_SHA256, so move both pins together when .omp-pin changes.
   - name: omp
     url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: 0f819e10e54453fe515e656a6fd2403a2017d6c2436dec60d937768c601ef5a5
+    digest: 8d360dad86906b95c3c19adfc39e4a98e7cbf365f27d0772e519df52598585b6
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

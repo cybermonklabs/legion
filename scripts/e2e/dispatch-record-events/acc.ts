@@ -6,8 +6,6 @@ import { check, failures } from "./driver/report";
 import { browserLive, browserLoud, browserSeed } from "./scenarios/browser-writes";
 import { core } from "./scenarios/core";
 import { scopeJudge, scopeWrite } from "./scenarios/listener-scope";
-import { rollNew, rollOld, rollSeed } from "./scenarios/roll";
-import { awaitHolder, rbBoth, rbOld, rbSeed, rbWindow } from "./scenarios/rollback";
 import { txn } from "./scenarios/txn";
 
 const { positionals, values } = parseArgs({
@@ -16,7 +14,6 @@ const { positionals, values } = parseArgs({
     bus: { type: "string" },
     dispatch: { type: "string" },
     nats: { type: "string" },
-    not: { type: "string" },
     project: { type: "string" },
     "scope-out": { type: "string" },
     state: { type: "string" },
@@ -26,19 +23,11 @@ const mode = positionals[0] ?? "";
 setOptions(values);
 
 const modes: Record<string, () => Promise<void>> = {
-  "await-holder": awaitHolder,
   "browser-live": browserLive,
   "browser-loud": browserLoud,
   "browser-seed": browserSeed,
   core,
-  "rb-both": rbBoth,
-  "rb-old": rbOld,
-  "rb-seed": rbSeed,
-  "rb-window": rbWindow,
   record,
-  "roll-new": rollNew,
-  "roll-old": rollOld,
-  "roll-seed": rollSeed,
   "scope-judge": scopeJudge,
   "scope-write": scopeWrite,
   txn,

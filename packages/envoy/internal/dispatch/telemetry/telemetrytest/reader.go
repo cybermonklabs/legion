@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -44,7 +45,20 @@ type runningReader struct {
 
 func (s *Store) StartReader(t testing.TB) {
 	t.Helper()
-	s.StartReaderOn(t, append([]byte("metrics:\n  json_api: {}\n"), telemetry.ReaderConfig...))
+	s.StartReaderOn(t, countedConfig(t, telemetry.ReaderConfig))
+}
+
+const filterLabel = "per_session_copies"
+
+var dropsMessages = regexp.MustCompile(`(?m)^( *)- (mapping: .*deleted\(\).*)$`)
+
+func countedConfig(t testing.TB, shipped []byte) []byte {
+	t.Helper()
+	if n := len(dropsMessages.FindAllIndex(shipped, -1)); n != 1 {
+		t.Fatalf("the shipped reader's configuration has %d mappings that drop messages, want the one that the harness counts", n)
+	}
+	labelled := dropsMessages.ReplaceAll(shipped, []byte("${1}- label: "+filterLabel+"\n${1}  ${2}"))
+	return append([]byte("metrics:\n  json_api: {}\n"), labelled...)
 }
 
 func (s *Store) StartReaderOn(t testing.TB, config []byte) {
@@ -188,16 +202,23 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 		_ = command.Process.Kill()
 		<-ended
 	}
-	if err := awaitReader(t, address, ended, &waited); err != nil {
+	waiting := true
+	defer func() {
+		if waiting {
+			kill(t)
+			t.Log(s.readerLogSummary(t))
+		}
+	}()
+	err := awaitReader(t, address, ended, &waited)
+	waiting = false
+	if err != nil {
 		stop(t)
 		t.Fatalf("start the reader %s: %v\nits log:\n%s", s.reader.binary, err, s.ReaderLog(t))
 	}
 	return &runningReader{stop: stop, kill: kill, address: address}
 }
 
-const pipelineFilterPath = `path="root.pipeline.processors.0"`
-
-func (s *Store) readerCounts(t testing.TB) (received map[string]uint64, dropped uint64) {
+func (s *Store) readerCounts(t testing.TB) (received map[string]uint64, dropped int64) {
 	t.Helper()
 	if s.running == nil {
 		t.Fatal("read delivery counters: the reader is not running")
@@ -232,7 +253,7 @@ func (s *Store) readerCounts(t testing.TB) (received map[string]uint64, dropped 
 					counter = label
 				}
 			}
-		case (name == "processor_received" || name == "processor_sent") && strings.Contains(labels, pipelineFilterPath):
+		case (name == "processor_received" || name == "processor_sent") && strings.Contains(labels, `label="`+filterLabel+`"`):
 			counter, counters = name, filter
 		}
 		if counter == "" {
@@ -244,7 +265,10 @@ func (s *Store) readerCounts(t testing.TB) (received map[string]uint64, dropped 
 		}
 		counters[counter] += count
 	}
-	return received, filter["processor_received"] - filter["processor_sent"]
+	if len(filter) != 2 {
+		t.Fatalf("the reader exported the counters %v of its filter %s, want what it received and what it sent", filter, filterLabel)
+	}
+	return received, int64(filter["processor_received"]) - int64(filter["processor_sent"])
 }
 
 func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *error) error {

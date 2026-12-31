@@ -14,6 +14,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/admit",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
@@ -44,6 +45,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test.tsv",
     data = [
+        "admit.go",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
@@ -79,7 +81,6 @@ go_test(
         "//packages/daemon/internal/projection",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
-        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/signals",
         "//packages/daemon/internal/store",
@@ -96,9 +97,10 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/clock/clocktest",
-        "@com_github_google_uuid//:uuid",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],

@@ -1,5 +1,5 @@
 package api
 
-type serverIssueMapsState struct {
-	issueMapWalkLimit int
+func registerIssueMapsState(s *server) {
+	s.IssueMapWalkLimit = issueMapWalkBound
 }

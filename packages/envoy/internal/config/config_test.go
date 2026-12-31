@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
 func TestLoadReadsTheConsumerNamingMode(t *testing.T) {
@@ -46,7 +46,7 @@ func TestLoadReadsTheConsumerNamingMode(t *testing.T) {
 	}
 }
 
-func TestLoadHoldsTheMachineIDToItsModesDurableName(t *testing.T) {
+func TestLoadHoldsTheMachineIDToItsFixedDurableName(t *testing.T) {
 	const fixedTooLong = "makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"
 	for _, test := range []struct {
 		names string
@@ -57,8 +57,8 @@ func TestLoadHoldsTheMachineIDToItsModesDurableName(t *testing.T) {
 		{names: "fixed", bytes: 246},
 		{names: "", bytes: 247, want: fixedTooLong},
 		{names: "fixed", bytes: 247, want: fixedTooLong},
-		{names: "fresh", bytes: 223},
-		{names: "fresh", bytes: 224, want: "makes the fresh durable name listener-<id>~<22 characters> 256 bytes long in the fresh naming mode (ENVOY_CONSUMER_NAMES=fresh), over NATS's 255-byte limit for a consumer name"},
+		{names: "fresh", bytes: 246},
+		{names: "fresh", bytes: 247, want: fixedTooLong},
 	} {
 		t.Run(fmt.Sprintf("names %q id of %d bytes", test.names, test.bytes), func(t *testing.T) {
 			machine := strings.Repeat("a", test.bytes)

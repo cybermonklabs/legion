@@ -12,7 +12,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
-import { TREE_HOLDERS, TREE_PAIR_KINDS, TREE_PAIRS } from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
@@ -20,7 +19,11 @@ import {
   type Har,
   type HarEntry,
   normalise,
+  READS_ROUTE,
+  type ReplayedAnswer,
+  readAloneFromItsBatch,
   recordable,
+  recordedWrite,
 } from "../stub/recording";
 import {
   familyOf,
@@ -28,6 +31,145 @@ import {
   recordingsDirectory,
   recordingsUnder,
 } from "../stub/recordings";
+
+const SHARED_TREE_PAIRS: readonly string[] = [
+  "AcceptSuggestionResponse.body",
+  "AgentConversationMessage.body",
+  "ArchitectureComponentRead.prose",
+  "ArchitectureTreeNoneRead.reason",
+  "ArtifactApprovalWithTrees.reason",
+  "ArtifactReviewRead.reason",
+  "ArtifactVersionText.markdown",
+  "AskAnswerWithTrees.selected",
+  "AskAnswerWithTrees.text",
+  "AskEditPreviousWithTrees.question",
+  "AskOptionWithTrees.description",
+  "AskOptionWithTrees.label",
+  "AskResolutionWithTrees.reason",
+  "BlockPinRead.text",
+  "BroadcastCreated.body",
+  "BroadcastRead.body",
+  "BroadcastSummary.body",
+  "Candidate.first_line",
+  "CheckResult.observed",
+  "CommentWithTrees.body",
+  "CommentWriteResponse.body",
+  "Decision.text",
+  "GraphExcerptWithTrees.text",
+  "GraphNodeRead.text",
+  "IssueMessageResponse.body",
+  "ItemBlock.text",
+  "LensFinding.text",
+  "LensFindingRead.text",
+  "LensInvoked.verdict",
+  "LensKindRead.words",
+  "LensKindSourceRead.reference",
+  "LensKindSourceRead.standard",
+  "LensRead.verdict",
+  "LensReadKind.words",
+  "MessageReplyResult.body",
+  "MessageWithTrees.body",
+  "MyAnswerReply.body",
+  "MyAnswerRow.question",
+  "MyReplyReply.first_line",
+  "MyReplyRow.subject",
+  "PersonNode.title",
+  "Priority.description",
+  "PriorityAct.value",
+  "PriorityRow.description",
+  "ReferenceTarget.name",
+  "ReferenceTargetPin.text",
+  "ReplyBlockWithTrees.text",
+  "RequirementCoverage.text",
+  "RiskRead.early_warning",
+  "RiskRead.heading",
+  "RiskRead.prevention",
+  "SearchResult.snippet",
+  "SessionAnswer.selected",
+  "SessionAnswer.text",
+  "SessionAnswerAsk.question",
+  "TextAsk.answer",
+  "TextAsk.selected",
+  "TextWordingWithTrees.body",
+  "WriteSuggestion.snippet",
+];
+
+const V1_ONLY_TREE_PAIRS: readonly string[] = [
+  "ArtifactText.markdown",
+  "AskMentionResponse.question",
+  "AskThreadRow.question",
+  "AskWithTrees.question",
+  "CheckBlock.text",
+  "ConstraintRead.measurement",
+  "ConstraintRead.reference",
+  "ConstraintRead.standard",
+  "ConstraintRead.taken_where",
+  "ConstraintRead.value",
+  "DecisionEntry.answer",
+  "DecisionEntry.text",
+  "GraphExcerpt.text",
+  "InboxRow.question",
+  "IssueAskRow.question",
+  "IssueOpenAsk.question",
+  "MyReviewRow.reason",
+  "OpenAsk.question",
+  "PostHistoryEntry.body",
+  "PremortemLens.verdict",
+  "PremortemRisk.early_warning",
+  "PremortemRisk.heading",
+  "PremortemRisk.prevention",
+  "ReferenceLink.name",
+  "ReferencedBy.excerpt",
+  "RiskWritten.early_warning",
+  "RiskWritten.heading",
+  "RiskWritten.prevention",
+];
+
+const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentMessageV2.body",
+  "ArtifactReferenceV2.excerpt",
+  "ArtifactV2.markdown",
+  "AskCreatedV2.question",
+  "AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "AskV2.question",
+  "AskWriteV2.question",
+  "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "CheckV2.text",
+  "CommentReadV2.body",
+  "CommentWriteResponseWithWriteAdvice.body",
+  "GoingRequest.words",
+  "IssueMessageResponseWithWriteAdvice.body",
+  "IssueTreeAnswer.text",
+  "IssueTreeNode.text",
+  "MeInboxAsk.question",
+  "MessageReadV2.body",
+  "MessageThreadV2.body",
+  "PostCorrectionV2.body",
+  "ReferenceRowV2.name",
+  "WorkflowAskRead.question",
+  "WorkflowIssueAskRead.question",
+];
+
+const TREE_PAIRS = {
+  dispatch: [...SHARED_TREE_PAIRS, ...V1_ONLY_TREE_PAIRS].sort(),
+  "dispatch-v2": [...SHARED_TREE_PAIRS, ...V2_ONLY_TREE_PAIRS].sort(),
+};
+
+const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
+  "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
+};
+
+const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
+  answer: ["asks", "entries"],
+  description: ["options", "priorities"],
+  label: ["options"],
+  name: ["description_references", "linked_from", "links", "targets"],
+  reference: ["constraints", "sources"],
+  title: ["rows"],
+  value: ["constraints"],
+  verdict: ["lens", "lenses"],
+  words: ["kind", "lens_kinds"],
+};
 
 interface OpenApiDocument {
   components?: { schemas?: Record<string, unknown> };
@@ -438,11 +580,8 @@ function mayAskForNoTrees({ request }: HarEntry): boolean {
   if (request.method !== "GET") return false;
   const read = /^\/api\/v1\/issues\/[^/]+\/(coverage|results)$/.exec(pathname)?.[1];
   if (read === "coverage") return true;
-  return (
-    read === "results" &&
-    searchParams.get("results") === "standing" &&
-    searchParams.get("comparisons") === "none"
-  );
+  searchParams.sort();
+  return read === "results" && searchParams.toString() === "comparisons=none&results=standing";
 }
 
 function treeFields(node: unknown): string[] {
@@ -740,6 +879,12 @@ describe("every committed recording answers what the generated contract declares
       ],
       ["a check state's reason word", changed, "payload.reason", true],
       [
+        "an empty check state reason",
+        { ...changed, payload: { reason: "" } },
+        "payload.reason",
+        true,
+      ],
+      [
         "a check state's written reason",
         { ...changed, payload: { reason: "the runner lost its disk" } },
         "payload.reason",
@@ -748,6 +893,12 @@ describe("every committed recording answers what the generated contract declares
       [
         "a check state word on a claim",
         { ...changed, type: "issue.claimed" },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a check state word on a comment",
+        { ...changed, type: "comment.created" },
         "payload.reason",
         false,
       ],
@@ -913,6 +1064,119 @@ describe("every committed recording answers what the generated contract declares
     ).toEqual(["GET /api/v2/projects/CORE/issues", "PATCH /api/v1/issues/CORE-1"]);
   });
 
+  test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
+    const [ask, other] = ["/api/v1/asks/a", "/api/v1/asks/b"];
+    const batch = (...members: { body?: unknown; read: string; status: number }[]): HarEntry => {
+      const query = new URLSearchParams(members.map(({ read }) => ["read", read]));
+      const entry = answered("GET", `${recordedOrigin}${READS_ROUTE}?${query}`, 200, {
+        items: members,
+        limit: 50,
+        offset: 0,
+        total: members.length,
+      });
+      entry.response.headers = [
+        { name: "Content-Type", value: "application/json" },
+        { name: "Link", value: '<?offset=0>; rel="first"' },
+      ];
+      return entry;
+    };
+    const paged = (entry: HarEntry, page: string): HarEntry => ({
+      ...entry,
+      request: { ...entry.request, url: `${entry.request.url}&${page}` },
+    });
+    const failed = (entry: HarEntry): HarEntry => ({
+      ...entry,
+      response: { ...entry.response, status: 500 },
+    });
+    const answering = (entry: HarEntry, items: unknown[]): HarEntry => ({
+      ...entry,
+      response: { ...entry.response, content: { text: JSON.stringify({ items }) } },
+    });
+    const alone = (path: string, entries: HarEntry[], method = "GET", origin = recordedOrigin) =>
+      readAloneFromItsBatch({ log: { entries } }, method, `${origin}${path}`);
+    const open = { body: { id: "a", state: "open" }, read: ask, status: 200 };
+    const gone = { body: { code: "NOT_FOUND" }, read: other, status: 404 };
+    const lost = { ...gone, read: ask };
+
+    expect(alone(ask, [batch(open, gone), batch(open)])).toEqual({
+      body: JSON.stringify(open.body),
+      headers: [{ name: "Content-Type", value: "application/json" }],
+      status: 200,
+    });
+    expect(alone(ask, [batch({ ...open, body: null })])?.body).toBe("null");
+    const unread = [paged(batch(gone), "limit=1"), batch(gone, gone), failed(batch(gone))];
+    expect(alone(ask, [batch(open), ...unread])?.body).toBe(JSON.stringify(open.body));
+    const settled = { ...open, body: { id: "a", state: "answered" } };
+    const [both, last] = [`${ask}\n${other}`, "/api/v1/asks/c"];
+    const crossed = answering(batch(open, { ...gone, read: both }, { ...gone, read: last }), [
+      open,
+      lost,
+      { ...gone, read: `${other}\n${last}` },
+    ]);
+    const refused: [string, ReplayedAnswer | undefined][] = [
+      ["members that match the names asked only when joined", alone(ask, [crossed])],
+      ["two batches that answer it differently", alone(ask, [batch(open), batch(settled)])],
+      ["a member the server refused", alone(other, [batch(open, gone)])],
+      ["a member the server answered, then refused", alone(ask, [batch(open), batch(lost)])],
+      ["a refusal beside a read named twice", alone(ask, [batch(open), batch(lost, gone, gone)])],
+      ["a refusal in a page by limit", alone(ask, [batch(open), paged(batch(lost), "limit=1")])],
+      ["a page that agrees", alone(ask, [batch(open), paged(batch(open), "offset=0")])],
+      ["a batch that failed whole", alone(ask, [batch(open), failed(batch(open, gone))])],
+      ["a member with no body", alone(ask, [batch({ read: ask, status: 200 })])],
+      ["a read no batch holds", alone("/api/v1/asks/c", [batch(open)])],
+      ["the same path with a query", alone(`${ask}?at=1`, [batch(open)])],
+      ["the same path with a bare question mark", alone(`${ask}?`, [batch(open)])],
+      ["a bare question mark before a fragment", alone(`${ask}?#top`, [batch(open)])],
+      ["a write", alone(ask, [batch(open)], "PATCH")],
+      ["a read of another origin", alone(ask, [batch(open)], "GET", "http://other.stub")],
+    ];
+    for (const [what, answer] of refused) expect(answer, what).toBeUndefined();
+  });
+
+  test("a recorded write answers only the body it was recorded with, each body its own answer", () => {
+    const url = `${recordedOrigin}/api/v1/me/issues/CORE-1/state`;
+    const sent = (seq: number) => Buffer.from(JSON.stringify({ last_read_seq: seq }));
+    const recorded = (seq: number, status: number): HarEntry => {
+      const entry = answered("PUT", url, status, { answered: seq });
+      const postData = { mimeType: "application/json", text: sent(seq).toString("utf8") };
+      return { ...entry, request: { ...entry.request, postData } };
+    };
+    const har: Har = { log: { entries: [recorded(24, 200), recorded(25, 409)] } };
+    expect(recordedWrite(har, "PUT", url, sent(24))?.status).toBe(200);
+    expect(recordedWrite(har, "PUT", url, sent(25))?.status).toBe(409);
+    expect(recordedWrite(har, "PUT", url, sent(25))?.body.toString("utf8")).toBe(
+      JSON.stringify({ answered: 25 })
+    );
+    expect(recordedWrite(har, "PUT", url, sent(26))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", url, null)).toBeUndefined();
+    expect(recordedWrite(har, "PATCH", url, sent(24))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", `${url}?again=1`, sent(24))).toBeUndefined();
+  });
+
+  test("a write recorded with no body answers only a write with none, and a base64 body matches by its bytes", () => {
+    const url = `${recordedOrigin}/api/v1/me/threads/thread-1/read`;
+    const bytes = Buffer.from([0, 255, 16]);
+    const postData = {
+      encoding: "base64",
+      mimeType: "application/octet-stream",
+      text: bytes.toString("base64"),
+    };
+    const binary = answered("PUT", url, 200, {});
+    const har: Har = {
+      log: {
+        entries: [
+          answered("DELETE", url, 204, {}),
+          { ...binary, request: { ...binary.request, postData } },
+        ],
+      },
+    };
+    expect(recordedWrite(har, "DELETE", url, null)?.status).toBe(204);
+    expect(recordedWrite(har, "DELETE", url, Buffer.alloc(0))?.status).toBe(204);
+    expect(recordedWrite(har, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", url, bytes)?.status).toBe(200);
+    expect(recordedWrite(har, "PUT", url, Buffer.from(postData.text))).toBeUndefined();
+  });
+
   for (const file of files) {
     test(file, () => {
       checkContract(JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har, file);
@@ -987,6 +1251,7 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
       ["results=standing&comparisons=none", [treesAsked]],
       ["results=standing", []],
       ["comparisons=none", []],
+      ["results=standing&comparisons=none&at=0123456789abcdef0123456789abcdef01234567", []],
     ] as const) {
       const path = `/api/v1/issues/CORE-1/results?${query}`;
       expect(() => checkTreeAnswer(directories(), path, plain, treeChecks, [...headers])).toThrow(

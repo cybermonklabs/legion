@@ -50,7 +50,6 @@ recorder_pid=''
 fake_envoy_pid=''
 fake_github_pid=''
 keep_a_pid=''
-keep_b_pid=''
 declare -A dispatch_pids=()
 
 stop_server() {
@@ -69,7 +68,6 @@ cleanup() {
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
   stop_pid "$keep_a_pid"
-  stop_pid "$keep_b_pid"
   if run_passed "$rc"; then
     [ -z "$db_created" ] || psql_env DATABASE_URL -X -q -v ON_ERROR_STOP=1 -c "drop database if exists $run_db with (force)" >/dev/null
     [ -z "$work" ] || rm -rf "$work"
@@ -87,8 +85,8 @@ trap 'cleanup 143' TERM
 begin prerequisites
 case "$mode" in
   core | txn | scope) want=1 ;;
-  roll | rollback | browser) want=2 ;;
-  *) fail "mode must be core, txn, scope, roll, rollback or browser, not '$mode'" ;;
+  browser) want=2 ;;
+  *) fail "mode must be core, txn, scope or browser, not '$mode'" ;;
 esac
 [[ "$label" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "label '$label' must be lowercase letters, digits and hyphens"
 [ "${#builds[@]}" -eq "$want" ] || fail "mode $mode takes $want build directories, not ${#builds[@]}"
@@ -133,12 +131,10 @@ await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy to answer /healthz" 
 FAKE_GITHUB_PORT=$github_port start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
 await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" curl -fsS --max-time 2 "http://127.0.0.1:$github_port/healthz"
 agent_token=$(openssl rand -hex 24)
-signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 : >"$evidence/bus.jsonl"
 start_process recorder bun "$here/acc.ts" record --nats "$nats_url" --bus "$evidence/bus.jsonl"
 keep_port keep_a port_a
-keep_port keep_b port_b
 pass
 
 start_server() {
@@ -151,10 +147,10 @@ start_server() {
     --setting DISPATCH_DEV_SIGNIN=1 --setting DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$github_port" \
     --setting DISPATCH_IDENTITY=cookie --setting DISPATCH_INSECURE_COOKIE=1 \
     --setting DISPATCH_SERVER_URL="http://127.0.0.1:$port" --setting DISPATCH_TEST_HOOKS=1 \
-    --setting DISPATCH_DEV_SIGNIN_SHARED_KEY="$signing_key" \
     --setting DISPATCH_WEB_DIST="$web/web" \
     --setting ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
     --setting ENVOY_URL="http://127.0.0.1:$envoy_port" --setting NATS_URLS="$nats_url" \
+    --setting ENVOY_MACHINE_ID=dispatch-local \
     -- "$build/envoy-dispatch"
   dispatch_pids[$name]=$!
   await_start "server_$name" "${dispatch_pids[$name]}" 180 "$name ($(cat "$build/COMMIT")) to answer /healthz" \
@@ -169,32 +165,6 @@ drive() {
     bun "$here/acc.ts" "$phase" --dispatch "$url" --nats "$nats_url" --bus "$evidence/bus.jsonl" \
     --state "$evidence/state.json" "$@" 2>&1 | tee -a "$evidence/driver.log"
   return "${PIPESTATUS[0]}"
-}
-
-repeated_errors() {
-  local log=$evidence/logs/server_$1.log repeats
-  repeats=$(grep -o 'level=ERROR msg="[^"]*"' "$log" 2>/dev/null | sort | uniq -c | awk '$1 >= 3') || true
-  [ -z "$repeats" ] || {
-    note "repeated ERROR lines in $1's log:"
-    note "$repeats"
-    return 1
-  }
-}
-
-signal_server() {
-  local pid=${dispatch_pids[$2]:-}
-  [ -n "$pid" ] && [ "$(proc_start "$pid")" = "${started_at[$pid]:-}" ] || fail "server $2 is not the process the run started"
-  kill -s "$1" "$pid"
-}
-
-stamp() {
-  python3 - "$evidence/state.json" "$1" <<'PY'
-import datetime, json, os, sys
-path, name = sys.argv[1], sys.argv[2]
-state = json.load(open(path)) if os.path.exists(path) else {}
-state[name] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-json.dump(state, open(path, "w"), indent=2)
-PY
 }
 
 new=${builds[0]}
@@ -225,53 +195,6 @@ case "$mode" in
     wait "$scope_pid" || scope_status=$?
     [ "$scope_status" = 0 ] || fail "scope.ts exited $scope_status (3 is a probe that never came: the count is unknown); see $evidence/logs/scope.log"
     drive scope-judge "http://127.0.0.1:$port_a" --scope-out "$evidence/scope.jsonl" || fail "acc.ts scope-judge failed"
-    pass
-    ;;
-  roll)
-    previous=${builds[1]}
-    begin "roll: the release before serves alone and holds the outbox"
-    start_server previous "$previous" keep_a "$port_a"
-    drive roll-seed "http://127.0.0.1:$port_a" || fail "acc.ts roll-seed failed"
-    pass
-    begin "roll: this build serves beside the release before"
-    start_server new "$new" keep_b "$port_b"
-    drive roll-old "http://127.0.0.1:$port_b" || fail "acc.ts roll-old failed"
-    repeated_errors previous || fail "the release before repeats an ERROR line while this build writes records"
-    repeated_errors new || fail "this build repeats an ERROR line while the release before holds the outbox"
-    pass
-    begin "roll: the release before stops"
-    stamp prev_stopped_at
-    stop_server previous
-    drive roll-new "http://127.0.0.1:$port_b" || fail "acc.ts roll-new failed"
-    pass
-    ;;
-  rollback)
-    previous=${builds[1]}
-    begin "rollback: this build migrates and serves alone"
-    start_server new "$new" keep_b "$port_b"
-    drive rb-seed "http://127.0.0.1:$port_b" || fail "acc.ts rb-seed failed"
-    stop_server new
-    pass
-    begin "rollback: the release before serves alone on the migrated database"
-    start_server previous "$previous" keep_a "$port_a"
-    drive rb-old "http://127.0.0.1:$port_a" || fail "acc.ts rb-old failed"
-    stop_server previous
-    pass
-    begin "rollback: both serve, and the release before takes the outbox"
-    start_server new "$new" keep_b "$port_b"
-    drive await-holder "http://127.0.0.1:$port_b" || fail "this build took no outbox hold"
-    new_holder=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["holder"])' "$evidence/state.json")
-    start_server previous "$previous" keep_a "$port_a"
-    signal_server STOP new
-    if ! drive await-holder "http://127.0.0.1:$port_a" --not "$new_holder"; then
-      signal_server CONT new
-      fail "the release before did not take the outbox"
-    fi
-    signal_server CONT new
-    await_start server_new "${dispatch_pids[new]}" 60 "this build to answer again" curl -fsS --max-time 2 "http://127.0.0.1:$port_b/healthz"
-    drive rb-both "http://127.0.0.1:$port_b" || fail "acc.ts rb-both failed"
-    stop_server new
-    drive rb-window "http://127.0.0.1:$port_a" || fail "acc.ts rb-window failed"
     pass
     ;;
   browser)

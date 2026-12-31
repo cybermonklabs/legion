@@ -2553,10 +2553,10 @@ test("a row whose reference takes its name after it is measured is measured agai
     try {
       await measureNearWords(near);
       const words = () => row.container.querySelector<HTMLElement>("[data-node-words]");
-      expect(words()?.textContent, "the address was not drawn as written").toContain(address);
+      expect(words()?.textContent).toContain(`Read ${NODE_TYPE_NAMES.document} first.`);
       expect(
         row.container.querySelector("[data-node-more]"),
-        "the words written were cut"
+        "the words were cut before the name came"
       ).toBeNull();
       const frames: FrameRequestCallback[] = [];
       const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -3134,6 +3134,53 @@ test("a press on Keep open or Let close leaves the focus where it is", async () 
   }
 });
 
+test("Keep open is the shared text button in the page's palette, and a held Enter presses it once", async () => {
+  const user = userEvent.setup();
+  const pressed: boolean[] = [];
+  const view = render(<KeepOpen onPin={() => pressed.push(true)} pinned={false} tabStops={true} />);
+  try {
+    const control = view.getByRole("button", { name: CONTROL_LABELS.keep_open });
+    expect(control.hasAttribute("data-design-focus")).toBe(true);
+    expect(control.getAttribute("data-palette")).toBe("page");
+    expect(control.textContent, "the row's keys read these words").toBe(CONTROL_LABELS.keep_open);
+    await user.tab();
+    expect(control).toHaveFocus();
+    await user.keyboard("{Enter>3/}");
+    expect(pressed, "a held Enter pinned the row and let it go again").toEqual([true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row's Copy reference is the shared text button in the page's palette, and a press leaves the focus on the row", async () => {
+  const user = userEvent.setup();
+  const view = renderRow(
+    node({
+      author: { id: "bob", kind: "user" },
+      id: "comment-1",
+      reference: "dispatch://CORE-1/comment/comment-1",
+      type: "comment",
+    }),
+    { focused: true }
+  );
+  try {
+    const copy = view.getByRole("button", { name: CONTROL_LABELS.copy_reference });
+    expect(copy.hasAttribute("data-design-focus")).toBe(true);
+    expect(copy.getAttribute("data-palette")).toBe("page");
+    expect(copy.hasAttribute("data-row-copy")).toBe(true);
+    expect(copy.tabIndex, "a row's act is a Tab stop where the page's keys reach it").toBe(-1);
+    const row = view.container.querySelector<HTMLElement>("[data-node-row]");
+    act(() => row?.focus());
+    expect(document.activeElement).toBe(row);
+    await user.pointer({ keys: "[MouseLeft>]", target: copy });
+    expect(document.activeElement, "a press on Copy reference took the focus").toBe(row);
+    await user.pointer({ keys: "[/MouseLeft]", target: copy });
+    expect(await view.findByText(ANSWER_LINES.copied)).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("NodeFacts shows Copy failed and not Copied when copying a command fails", async () => {
   const user = userEvent.setup();
   const restoreCopy = stubFailedCopy();
@@ -3151,6 +3198,24 @@ test("NodeFacts shows Copy failed and not Copied when copying a command fails", 
   } finally {
     view.unmount();
     restoreCopy();
+  }
+});
+
+test("the Copy beside a command is the shared button, drawn in the page's palette", () => {
+  const view = renderRow(
+    node({
+      facts: [{ draw: "command", name: "run", value: "bun run test:web" }],
+      id: "check-1",
+      type: "check",
+    })
+  );
+  try {
+    const copy = view.getByRole("button", { name: CONTROL_LABELS.copy_command });
+    expect(copy.getAttribute("data-palette")).toBe("page");
+    expect(copy.hasAttribute("data-design-focus")).toBe(true);
+    expect(copy.textContent).toBe(CONTROL_LABELS.copy);
+  } finally {
+    view.unmount();
   }
 });
 

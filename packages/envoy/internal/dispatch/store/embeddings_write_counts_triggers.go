@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // The write counts' triggers on embeddings are the server's to install, not a migration's: CREATE
@@ -28,10 +28,9 @@ import (
 // whatever build wrote them: during a roll, the release before's writes count as this release's
 // do, and after a rollback the triggers stay and the build rolled back to is counted.
 
-// EmbeddingsWriteCountsTriggersLockTimeout bounds every lock wait of an attempt: every write of
-// embeddings queues behind its request while it waits, so it waits no longer than the migrations
-// that lock a written table for a moment do (they set `lock_timeout` to 500 ms for their own
-// statements, as internal/pgmigrate/doc.go describes).
+// EmbeddingsWriteCountsTriggersLockTimeout bounds every lock wait of an attempt: every other
+// transaction's first write of embeddings queues behind its request while it waits, so the bound is far under the migration
+// runner's own (pgmigrate.LockTimeout).
 const EmbeddingsWriteCountsTriggersLockTimeout = 500 * time.Millisecond
 
 // ErrEmbeddingsWriteCountsTriggersHeld is an attempt giving up within its lock timeout behind
@@ -147,8 +146,7 @@ func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (cove
 		return time.Time{}, false, fmt.Errorf("bound the install's lock waits: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `lock table public.embeddings in share row exclusive mode`); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return time.Time{}, false, ErrEmbeddingsWriteCountsTriggersHeld
 		}
 		return time.Time{}, false, fmt.Errorf("lock embeddings for the write counts' triggers: %w", err)

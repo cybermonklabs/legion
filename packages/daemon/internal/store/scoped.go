@@ -15,6 +15,43 @@ type factGated interface {
 	FactGate(ctx context.Context, exclusive bool) (release func(), err error)
 }
 
+type admissionScope struct{}
+
+func InAdmission(ctx context.Context) bool {
+	active, _ := ctx.Value(admissionScope{}).(bool)
+	return active
+}
+
+func LockAdmission(ctx context.Context, tx pgx.Tx) error {
+	if InAdmission(ctx) {
+		return nil
+	}
+	// Slot indexes are unique across projects in this database.
+	return pg.TakeLock(ctx, tx, pg.KeyEngine, "admission")
+}
+
+func TransactAdmission(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error) error {
+	return Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := LockAdmission(ctx, tx); err != nil {
+			return fmt.Errorf("lock admission capacity: %w", err)
+		}
+		return write(context.WithValue(ctx, admissionScope{}, true), tx)
+	})
+}
+
+// TransactKept runs write, which writes a person's kept decisions or the approval kept for a root, in one transaction. It
+// takes the exclusive tree lock and then the lock of admission before the first row. A fact and a project-wide pass hold
+// the first of the two, a pass of admission the second alone, and each can lock these rows, and the claims, of several
+// trees in an order that no other write could follow.
+func TransactKept(ctx context.Context, pool TxPool, what string, write func(context.Context, pgx.Tx) error) error {
+	return TransactScoped(ctx, pool, what, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := LockAdmission(ctx, tx); err != nil {
+			return fmt.Errorf("%s: lock admission: %w", what, err)
+		}
+		return write(ctx, tx)
+	})
+}
+
 func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
 	return transactScoped(ctx, pool, what, scope, pgx.ReadWrite, write)
 }

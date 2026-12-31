@@ -10,10 +10,11 @@ from pathlib import Path
 SERVER = "//bazel/postgres:server_pg_stat"
 
 
-def go_environment():
-    # Match the worker's compilation platform and do not let listing attach to a caller's
-    # test database or broker from TestMain.
-    env = dict(os.environ, GOWORK="auto", GOOS="linux", GOARCH="amd64", CGO_ENABLED="1",
+def go_environment(root, directory):
+    # A caller's workspace and service URLs must not affect package selection or TestMain.
+    workspace = next((str(parent / "go.work") for parent in (directory, *directory.parents)
+                      if parent.is_relative_to(root) and (parent / "go.work").is_file()), "off")
+    env = dict(os.environ, GOWORK=workspace, GOOS="linux", GOARCH="amd64", CGO_ENABLED="1",
                GOFLAGS="-mod=readonly")
     for key in ("DISPATCH_TEST_DATABASE_URL", "DISPATCH_TEST_DATABASE_URL_FROM",
                 "DISPATCH_PG_STAT_DATABASE_URL", "BROKER_TEST_DATABASE_URL",
@@ -23,17 +24,32 @@ def go_environment():
     return env
 
 
+def product_of(label):
+    for product in ("envoy", "daemon"):
+        if label == f"packages/{product}" or label.startswith(f"packages/{product}/"):
+            return product
+    return "ordinary"
+
+
+def go_tags(label):
+    """The build tags of a package's tests: every test of the Envoy module builds with testhooks, none below its infra/ does."""
+    infra = label == "packages/envoy/infra" or label.startswith("packages/envoy/infra/")
+    return ("testhooks",) if product_of(label) == "envoy" and not infra else ()
+
+
 def resolve(root, steps):
     resolved = {}
-    go_env = go_environment()
     for step in (step for step in steps if "script" not in step):
         module = root / step["dir"]
+        go_env = go_environment(root, module)
         packages = {}
         for spec in step["packages"]:
             key = (module, spec)
             if key not in resolved:
+                # An import path does not say whose package it is, so each lookup gives the tag that a package
+                # of Envoy's tests can need. The lookup reads only where the package is.
                 result = subprocess.run(
-                    ["go", "-C", str(module), "list", "-find", "-json=Dir,ImportPath", spec],
+                    ["go", "-C", str(module), "list", "-find", "-tags=testhooks", "-json=Dir,ImportPath", spec],
                     env=go_env, text=True, stdout=subprocess.PIPE, check=False,
                 )
                 if result.returncode:
@@ -56,7 +72,8 @@ def resolve(root, steps):
                     relative = "./" + relative
                 resolved[key] = (label, relative, import_path)
             label, relative, import_path = resolved[key]
-            packages.setdefault(label, dict(path=relative, spec=spec, import_path=import_path))
+            packages.setdefault(label, dict(path=relative, spec=spec, import_path=import_path,
+                                            product=product_of(label), go_tags=go_tags(label)))
         step["packages"] = packages
     return steps
 
@@ -155,20 +172,23 @@ def report_list_failure(result, module):
     sys.exit(f"go test -list exited {result.returncode} in {module} without naming a failed package")
 
 
-def test_census(module, packages, race, cache):
+def test_census(root, module, packages, race, cache):
     """List the real test binaries once per package and read Go's package-tagged output."""
-    uncached = {pkg["import_path"]: pkg["path"] for pkg in packages.values()
-                if (module, pkg["import_path"]) not in cache}
-    if uncached:
-        flags = ["-race"] if race else []
+    uncached = {}
+    for pkg in packages.values():
+        if (module, pkg["import_path"]) not in cache:
+            uncached.setdefault(tuple(pkg["go_tags"]), {})[pkg["import_path"]] = pkg["path"]
+    for tags, paths in uncached.items():
+        flags = [f"-tags={','.join(tags)}"] if tags else []
+        if race:
+            flags.append("-race")
         result = subprocess.run(
-            ["go", "-C", str(module), "test", "-json", *flags, "-list", "^Test[A-Za-z0-9_]*$",
-             *uncached.values()],
-            env=go_environment(), text=True, stdout=subprocess.PIPE, check=False,
+            ["go", "-C", str(module), "test", "-json", *flags, "-list", "^Test[A-Za-z0-9_]*$", *paths.values()],
+            env=go_environment(root, module), text=True, stdout=subprocess.PIPE, check=False,
         )
         if result.returncode:
             report_list_failure(result, module)
-        lists = {name: set() for name in uncached}
+        lists = {name: set() for name in paths}
         completed = set()
         for line in result.stdout.splitlines():
             event = json.loads(line)
@@ -181,11 +201,54 @@ def test_census(module, packages, race, cache):
                 test = event.get("Output", "").removesuffix("\n")
                 if re.fullmatch(r"Test[A-Za-z0-9_]*", test):
                     lists[package].add(test)
-        if unlisted := uncached.keys() - completed:
+        if unlisted := paths.keys() - completed:
             sys.exit(f"go test -list returned no result for {', '.join(sorted(unlisted))}")
         cache.update(((module, name), tests) for name, tests in lists.items())
     return {label: cache[module, pkg["import_path"]] for label, pkg in packages.items()}
 
+
+def described(result, packages, product):
+    paths = set(result["packages"])
+    result["product"] = product
+    result["go_tags"] = next(iter(packages.values()))["go_tags"]
+    result["package_metadata"] = {metadata["path"]: dict(dir=label, import_path=metadata["import_path"])
+                                  for label, metadata in packages.items() if metadata["path"] in paths}
+    return result
+
+
+def product_steps(step, product, packages, ownership, pg_stat, bun, ordinary_without_bazel):
+    product_tests = [name for name in step["tests"] if any(name in ownership[pkg] for pkg in packages)]
+    if not product_tests:
+        return []
+    groups = {}
+    for pkg, metadata in packages.items():
+        ordinary_tests, stat_tests = [], []
+        for name in product_tests:
+            if name in ownership[pkg]:
+                (stat_tests if name in pg_stat.get(pkg, ()) else ordinary_tests).append(name)
+        primary = "postgres_bun" if pkg in bun else "postgres"
+        for database, tests in ((primary, ordinary_tests), ("pg_stat", stat_tests)):
+            if tests:
+                groups.setdefault((database, tuple(tests)), []).append(metadata["path"])
+    ordered = sorted(groups.items(), key=lambda item: item[0][0] == "pg_stat")
+    signatures = {(pkg in bun, frozenset(pg_stat.get(pkg, ()))) for pkg in packages}
+    if len(signatures) > 1:
+        runs = [dict(database=database, packages=paths, tests=list(tests))
+                for (database, tests), paths in ordered]
+        result = dict(dir=step["dir"], packages=[pkg["path"] for pkg in packages.values()],
+                      tests=product_tests, runs=runs)
+        if probes := [path for path in result["packages"] if path in ordinary_without_bazel]:
+            result["ordinary_without_bazel"] = probes
+        return [described(result, packages, product)]
+    steps = []
+    for (database, tests), paths in ordered:
+        result = dict(dir=step["dir"], packages=paths, tests=list(tests))
+        if database != "postgres":
+            result["database"] = database
+        if probes := [path for path in paths if path in ordinary_without_bazel]:
+            result["ordinary_without_bazel"] = probes
+        steps.append(described(result, packages, product))
+    return steps
 
 
 def route(root, steps, rules, command, race):
@@ -259,44 +322,21 @@ def route(root, steps, rules, command, race):
                 result["database"] = "postgres_bun"
             if ordinary_without_bazel:
                 result["ordinary_without_bazel"] = [metadata["path"]]
-            routed.append(result)
+            routed.append(described(result, packages, metadata["product"]))
             continue
         # One package needs no census: the Go Job already detects missing names there. For
         # several packages a test absent from one is not missing if another owns it.
-        ownership = (test_census(root / step["dir"], packages, race, cache)
+        ownership = (test_census(root, root / step["dir"], packages, race, cache)
                      if len(packages) > 1 else {next(iter(packages)): set(step["tests"])})
         if missing := set(step["tests"]) - set().union(*ownership.values()):
             sys.exit(f"tests missing from all requested Go packages in {step['dir']}: {', '.join(sorted(missing))}")
-        groups = {}
+        # The runner builds a step's packages with one set of tags.
+        parts = {}
         for pkg, metadata in packages.items():
-            ordinary_tests, stat_tests = [], []
-            for name in step["tests"]:
-                if name in ownership[pkg]:
-                    (stat_tests if name in pg_stat.get(pkg, ()) else ordinary_tests).append(name)
-            primary = "postgres_bun" if pkg in bun else "postgres"
-            for database, tests in ((primary, ordinary_tests), ("pg_stat", stat_tests)):
-                if tests:
-                    groups.setdefault((database, tuple(tests)), []).append(metadata["path"])
-        ordered = sorted(groups.items(), key=lambda item: item[0][0] == "pg_stat")
-        signatures = {(pkg in bun, frozenset(pg_stat.get(pkg, ()))) for pkg in packages}
-        if len(signatures) > 1:
-            runs = [dict(database=database, packages=paths, tests=list(tests))
-                    for (database, tests), paths in ordered]
-            result = dict(dir=step["dir"], packages=[pkg["path"] for pkg in packages.values()],
-                          tests=step["tests"], runs=runs)
-            if ordinary_without_bazel:
-                result["ordinary_without_bazel"] = [
-                    path for path in result["packages"] if path in ordinary_without_bazel
-                ]
-            routed.append(result)
-            continue
-        for (database, tests), paths in ordered:
-            result = dict(dir=step["dir"], packages=paths, tests=list(tests))
-            if database != "postgres":
-                result["database"] = database
-            if probes := [path for path in paths if path in ordinary_without_bazel]:
-                result["ordinary_without_bazel"] = probes
-            routed.append(result)
+            parts.setdefault((metadata["product"], *metadata["go_tags"]), {})[pkg] = metadata
+        for (product, *_), part_packages in parts.items():
+            routed.extend(product_steps(step, product, part_packages, ownership, pg_stat, bun,
+                                        ordinary_without_bazel))
     return dict(steps=routed, postgres_settings=ordinary,
                 postgres_pg_stat_settings=[f"{key}={value}" for key, value in combined.items()])
 

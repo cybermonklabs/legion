@@ -44,9 +44,10 @@ const (
 )
 
 const (
-	pausePausedLine   = "pause: the project is paused"
-	pauseStoppedLine  = "outbox pause stop ended its stop row"
-	pauseReleasedLine = pause.HeldRowReleasedMessage
+	pausePausedLine     = "pause: the project is paused"
+	pauseStoppedLine    = "outbox pause stop ended its stop row"
+	pauseOwedLaunchLine = "supervise: the pause owes this claim its launch at the pause's end; the record committed with the claim's end"
+	pauseReleasedLine   = pause.HeldRowReleasedMessage
 )
 
 const pauseRigReason = "the model provider is refusing every request"
@@ -292,6 +293,15 @@ func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	return "sandbox-" + strings.ToLower(issue), r.sandboxes[issue]
 }
 
+func (r *pauseRuntime) IssuePod(issue string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.sandboxes[issue] {
+		return "", true
+	}
+	return "pod-" + strings.ToLower(issue), true
+}
+
 func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
 	_ ...func(context.Context, runtime.ActRead) error) error {
 	act, err := authorize(ctx)
@@ -303,6 +313,12 @@ func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, author
 	r.deleted = append(r.deleted, issue)
 	r.sandboxes[issue] = false
 	return nil
+}
+
+func (r *pauseRuntime) deletedPods() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.deleted)
 }
 
 func (r *pauseRuntime) podReads() (deleted, read []string) {
@@ -337,8 +353,8 @@ type pauseEnvoy struct {
 }
 
 type pauseEnvoyPublish struct {
-	topic, message string
-	at             time.Time
+	topic, message, payload string
+	at                      time.Time
 }
 
 func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
@@ -357,6 +373,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Topic   string `json:"topic"`
 			Message string `json:"message"`
+			Payload string `json:"payload"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -374,7 +391,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, `{"error":"the role's holder is not live","reason":"holder_lapsed","holder":"a-stopped-session","holder_state":%q}`, state)
 			return
 		}
-		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, at: e.clock.Now()})
+		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, payload: body.Payload, at: e.clock.Now()})
 		_, _ = io.WriteString(w, `{}`)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 		_, _ = io.WriteString(w, `{"deleted":true}`)
@@ -406,6 +423,18 @@ func (e *pauseEnvoy) publishedTo(token claim.Token) []pauseEnvoyPublish {
 		}
 	}
 	return to
+}
+
+func (e *pauseEnvoy) acceptedOn(topic string) []listenerPublish {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var accepted []listenerPublish
+	for _, sent := range e.sent {
+		if sent.topic == topic {
+			accepted = append(accepted, listenerPublish{Topic: sent.topic, Message: sent.message, Payload: sent.payload})
+		}
+	}
+	return accepted
 }
 
 type pauseDaemonRig struct {
@@ -563,6 +592,8 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 		}
 	}
 	r.rt.holdPod(root.Key)
+	pod, _ := r.rt.IssuePod(root.Key)
+	r.rt.ScriptIssuePod(root.Key, pod)
 }
 
 func (r *pauseDaemonRig) boot() {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -104,48 +103,34 @@ func requireDeliveredFrom(t *testing.T, got, want, stored []uint64, what string)
 }
 
 type forcedSpy struct {
-	mu      sync.Mutex
-	creates []string
-	updates int
+	hooks *testnats.Hooks
+	mark  int
 }
 
-func (r *forcedRig) spy(t *testing.T) (*forcedSpy, *natsgo.Conn) {
+func (r *forcedRig) spy() *forcedSpy {
+	return &forcedSpy{hooks: r.Hooks, mark: r.Hooks.Mark()}
+}
+
+func (s *forcedSpy) settled(t *testing.T, publishers ...*natsgo.Conn) (creates []string, updates int) {
 	t.Helper()
-	conn := testnats.Connect(t, r.URL)
-	t.Cleanup(conn.Close)
-	spy := &forcedSpy{}
-	sub, err := conn.Subscribe("$JS.API.>", func(msg *natsgo.Msg) {
-		tokens := strings.Split(msg.Subject, ".")
-		spy.mu.Lock()
-		defer spy.mu.Unlock()
+	for _, conn := range publishers {
+		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatalf("flush a publisher's requests into its server: %v", err)
+		}
+	}
+	sent := testnats.Where("sent by a client", func(e testnats.Event) bool { return e.Kind == "Client" })
+	for _, event := range s.hooks.Events(testnats.ClientPublish, testnats.After(s.mark), sent) {
+		tokens := strings.Split(event.Subject, ".")
 		switch {
 		case len(tokens) >= 6 && tokens[2] == "CONSUMER" && tokens[3] == "CREATE" && tokens[4] == Stream:
-			spy.creates = append(spy.creates, tokens[5])
+			creates = append(creates, tokens[5])
 		case len(tokens) >= 7 && tokens[2] == "CONSUMER" && tokens[3] == "DURABLE" && tokens[4] == "CREATE" && tokens[5] == Stream:
-			spy.creates = append(spy.creates, tokens[6])
+			creates = append(creates, tokens[6])
 		case len(tokens) == 5 && tokens[2] == "STREAM" && tokens[3] == "UPDATE" && tokens[4] == Stream:
-			spy.updates++
+			updates++
 		}
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	return spy, conn
-}
-
-func (s *forcedSpy) settled(t *testing.T, conn *natsgo.Conn) ([]string, int) {
-	t.Helper()
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.creates), s.updates
+	return creates, updates
 }
 
 func createdTwice(names []string) string {
@@ -168,6 +153,7 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_killed_restart")
+	r.leavePullWaiting(t, s.id, s.start)
 	killed := errors.New("the process was killed before its create")
 	var fired atomic.Int32
 	r.consumers.SetCreateFault(func(string) error {
@@ -206,7 +192,7 @@ func TestForcedOrderAPausedCreatorThatFinishesAfterAnotherProcessRegisteredCreat
 func aPausedCreator(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	ctx := testwait.Context(t)
-	spy, spyConn := r.spy(t)
+	spy := r.spy()
 	id := "ses_forced_paused_creator"
 	agent := contracts.LegacyAgentSubject(id)
 	seqs := r.publish(t, agent, forcedMessages)
@@ -237,7 +223,7 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 	err := testwait.Receive(t, "the paused creator to answer once released", first)
 	t.Logf("the paused creator answered %v once released", err)
 	forcedCleanup(t, other, id)
-	creates, _ := spy.settled(t, spyConn)
+	creates, _ := spy.settled(t, r.consumers.client.Connection(), other.client.Connection())
 	if twice := createdTwice(creates); twice != "" {
 		t.Fatalf("%s was sent to the server's create twice: %v", twice, creates)
 	}
@@ -257,13 +243,7 @@ func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_lost_after_publish")
-	var restarted SessionConsumerStart
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-		return err
-	}); err != nil {
-		t.Fatalf("restart: %v", err)
-	}
+	restarted := r.restartWithAPullWaiting(t, s.id, s.start)
 	r.RemoveFromOutside(t, r.conn, Stream, forcedName(restarted, s.id), testnats.MaxWait(t))
 	other := forcedProcess(t, r.urls)
 	var again SessionConsumerStart
@@ -540,15 +520,9 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	if _, err := js.AddConsumer(Stream, filler(filled+1)); !errors.As(err, &api) || api.ErrorCode != natsgo.ErrorCode(jetstream.JSErrCodeMaximumConsumersLimit) {
 		t.Fatalf("control: a create on the full cap answered %v, want the server's maximum consumers refusal", err)
 	}
-	spy, spyConn := r.spy(t)
+	spy := r.spy()
 
-	var restarted SessionConsumerStart
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
-		return err
-	}); err != nil {
-		t.Fatalf("the restart at a full cap: %v", err)
-	}
+	restarted := r.restartWithAPullWaiting(t, s.id, s.start)
 	got := deliveredAfter(t, s.pulledAt, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) {
 		return forcedPull(t, ctx, r.consumers, restarted, s.id)
 	})
@@ -577,7 +551,7 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	}); err != nil {
 		t.Fatalf("the filter change at a full cap: %v", err)
 	}
-	if _, updates := spy.settled(t, spyConn); updates != 0 {
+	if _, updates := spy.settled(t, r.owner.Connection(), r.consumers.client.Connection()); updates != 0 {
 		t.Fatalf("%d stream updates were sent at a full cap, want none", updates)
 	}
 }
@@ -612,6 +586,7 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	}
 	pull.Stop()
 	waitForAckPending(t, r.consumers, id, 1)
+	awaitWaiting(t, r.consumers, id, 0)
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		restarted, err = r.consumers.RestartAtFloor(ctx, id, []string{agent})
@@ -619,8 +594,12 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got := delivered(t, seqs, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, restarted, id) })
-	requireDelivered(t, got, seqs, "the restarted consumer")
+	if restarted.Created {
+		t.Fatalf("the restart = %+v, want %s kept: no pull request waits on it", restarted, forcedName(start, id))
+	}
+	want := append(seqs[:1:1], r.publish(t, agent, 1)...)
+	got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, restarted, id) })
+	requireDelivered(t, got, want, "the restarted consumer")
 }
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.

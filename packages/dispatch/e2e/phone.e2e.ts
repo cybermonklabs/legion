@@ -21,6 +21,7 @@ import {
   barAction,
   connectedDot,
   documentEditor,
+  marginCard,
   needsYouCards,
   selectEditorText,
 } from "./editor";
@@ -409,6 +410,47 @@ test("a phone can open a project document's Comments margin sheet @phone @phone-
     await page.getByRole("button", { name: /Open review panel/ }).click();
     await expect(page.getByRole("tab", { name: "Comments" })).toBeVisible();
     await expect(page.getByRole("tab", { name: "Pinned" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): twelve comments seeded, and a thread opened and closed twice.
+test("on a phone, closing a thread gives the focus back to the card that opened it, in sight @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const words = Array.from({ length: 12 }, (_, index) => `word${index + 1}`);
+  const issue = await createIssue({
+    project: "CORE",
+    spec: words.map((word) => `Here is ${word} alone.`).join("\n\n"),
+    title: "Thread opened from its card",
+  });
+  const comments: string[] = [];
+  for (const word of words) {
+    const comment = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote: `${word} alone` },
+      body: `About ${word}`,
+    });
+    comments.push(comment.id);
+  }
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await page.getByRole("button", { name: /^Open review panel/ }).tap();
+    const card = marginCard(page, comments.at(-1) ?? "").getByRole("button", { expanded: false });
+    const thread = page.getByRole("dialog", { name: "Thread" });
+    for (const close of ["Back", "Escape"]) {
+      await card.tap();
+      await expect(thread.getByRole("textbox", { name: "Reply" })).toBeFocused();
+      if (close === "Back") await thread.getByRole("button", { name: "Back" }).tap();
+      else await page.keyboard.press("Escape");
+      await expect(thread).toHaveCount(0);
+      await expect(card, `${close} lost the card`).toBeFocused();
+      await expect(card, `${close} left the card out of sight`).toBeInViewport({ ratio: 1 });
+    }
   } finally {
     await alice.close();
   }
@@ -854,4 +896,54 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await context.close();
     await setLiveSessions([]);
   }
+});
+
+// SLOW(>=2s): It seeds an issue with a spec, opens it on a 1366 px touch screen and measures the selection bar, the link box and the Edit table menu.
+test("on a wide touch screen the selection bar, the link box and the Edit table menu leave each control a touch of 44 px @phone @phone-only", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: initialMarkdown,
+    title: "Bar buttons by touch",
+  });
+  await page.setViewportSize({ height: 1024, width: 1366 });
+  await page.goto(`/issues/${issue.key}`);
+  await selectEditorText(page, "brown");
+  await expect(actionBar(page)).toHaveAttribute("data-touch", "true");
+  const sizes = await actionBar(page)
+    .getByRole("button")
+    .evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const { width, height } = button.getBoundingClientRect();
+        return { name: button.textContent, width, height };
+      })
+    );
+  expect(sizes.map(({ name }) => name)).toContain("Comment");
+  expect(sizes.filter(({ width, height }) => width < 44 || height < 44)).toEqual([]);
+
+  await page.keyboard.press("Meta+k");
+  const linkBox = page.getByRole("dialog", { name: "Link address", exact: true });
+  const middle = async (control: Locator) => {
+    const box = await control.boundingBox();
+    if (!box) throw new Error("The link box draws no such control");
+    return box.y + box.height / 2;
+  };
+  const address = await middle(linkBox.getByRole("textbox", { name: "Address", exact: true }));
+  const cancel = linkBox.getByRole("button", { name: "Cancel", exact: true });
+  expect((await middle(cancel)) - address).toBeGreaterThanOrEqual(44);
+  await cancel.click();
+  await expect(linkBox).toHaveCount(0);
+
+  await documentEditor(page).getByRole("cell", { name: "3", exact: true }).click();
+  await page.getByRole("button", { name: "Edit table", exact: true }).click();
+  const rows = await page
+    .getByRole("menu", { name: "Edit table", exact: true })
+    .getByRole("menuitem")
+    .evaluateAll((items) =>
+      items.map((item) => ({ name: item.textContent, height: item.getBoundingClientRect().height }))
+    );
+  expect(rows.map(({ name }) => name)).toContain("Delete column");
+  expect(rows.filter(({ height }) => height < 44)).toEqual([]);
 });

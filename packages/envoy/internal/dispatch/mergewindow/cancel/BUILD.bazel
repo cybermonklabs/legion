@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "cancel_test",
+    timeout = "short",
     srcs = [
         "attempt_ack_test.go",
         "attempt_lock_test.go",
@@ -53,7 +54,7 @@ go_test(
         "//packages/envoy/mergegroupcancel:merge-group-cancels.cases.json",  # keep
     ],
     embed = [":cancel"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",

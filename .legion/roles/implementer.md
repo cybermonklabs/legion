@@ -10,7 +10,8 @@
 Test prompt, skill and task-agent behavior, not their wording.
 
 - **Check commands:**
-  - **Go tests:** `go -C packages/daemon test ./internal/<package> -run '^TestName$'`. For Envoy, use `packages/envoy` instead.
+  - **Go tests:** `go -C packages/daemon test ./internal/<package> -run '^TestName$'`. For Envoy, `go -C packages/envoy test -tags testhooks ./internal/<package> -run '^TestName$'`.
+    A run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
   - **Daemon vet:** `go -C packages/daemon vet -tags e2e ./internal/<package>/` for each daemon package you changed.
   - **Package tests and types:** `(cd packages/<package> && bun test <file> -t '<test name>')`. Run `bun run typecheck` in each package you changed.
   - **Script tests:** `bun test scripts/<file>`.
@@ -26,7 +27,7 @@ Test prompt, skill and task-agent behavior, not their wording.
 
 - **Daemon API change:** Add one contract entry for the pull request. Run `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`. Leave contract numbers unchanged.
 
-- **Changelog fragment:** For each changed package listed in `.github/changelog-packages`, add a fragment under its `.changes/unreleased/`. Leave `CHANGELOG.md` unedited.
+- **Changelog fragment:** Add the fragments that `CONTRIBUTING.md` asks for. Leave `CHANGELOG.md` unedited.
 
 - When replacing a pull request, put `Replaces #N` in the new body. Put `Superseded by #N` in the old closing comment.
 
@@ -43,3 +44,23 @@ Test prompt, skill and task-agent behavior, not their wording.
   - If the component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request. The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
 
 - **Base merge across a structural move:** Use `legion-carry` if the base adds a move map under `tools/moves/`.
+
+- **Do two open pull requests conflict with each other?**
+  This repository squash-merges, so land the first on `main` as one commit whose only parent is `main`, then merge the second head onto that commit.
+  `<first>` and `<second>` are the full head commits of the pull request that lands first and of the other:
+
+  ```bash
+  git fetch origin
+  landed=$(git commit-tree "$(git merge-tree --write-tree origin/main <first>)" -p origin/main -m first)
+  git merge-tree --write-tree "$landed" <second>
+  ```
+
+  They conflict in that order when the last command exits 1, and it names the files.
+  When `git commit-tree` fails, `<first>` conflicts with `main` itself: solve that before you compare.
+  Run both orders, and answer from these results alone.
+  A merge of one head into the other, or onto a commit that also has the first head as a parent, uses another merge base: it can name conflicts that never come, and miss conflicts that do.
+
+- **An approved pull request changes your lines and lands before yours:** Do not wait for it to land.
+  Now, on a scratch branch, merge `main`, its head and yours, solve the conflicts, and give the reviewer that commit to read.
+  After it has landed, make the real merge and compare it with the scratch commit.
+  Only the difference is then new to read.

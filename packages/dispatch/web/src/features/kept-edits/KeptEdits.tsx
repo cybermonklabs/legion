@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -8,7 +9,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
@@ -16,7 +17,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { DocumentRuntime } from "../doc/runtime";
@@ -179,19 +179,15 @@ function KeptEditEntry({
             >
               {copySaid}
             </p>
-            <button
-              className={secondaryButtonCompact}
-              onClick={() => copy(insertedText)}
-              type="button"
-            >
+            <Button onClick={() => copy(insertedText)} variant="secondary-compact">
               Copy text
-            </button>
+            </Button>
           </>
         ) : null}
         {onApply === undefined ? null : (
-          <button
-            className={secondaryButtonCompact}
-            {...heldPress(applyHeld, () => {
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
               setApplying(true);
               setRefusal(undefined);
               void onApply(pressOfWrite()).catch((error: unknown) => {
@@ -199,23 +195,25 @@ function KeptEditEntry({
                 setApplying(false);
                 setRefusal("These edits could not be applied.");
               });
-            })}
-            type="button"
+            }}
+            pending={applyHeld}
+            variant="secondary-compact"
           >
             Apply to this document
-          </button>
+          </Button>
         )}
-        <button
-          className={secondaryButtonCompact}
-          {...heldPress(discardHeld, () => {
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
             setDiscarding(true);
             setRefusal(undefined);
             void discard(pressOfWrite());
-          })}
-          type="button"
+          }}
+          pending={discardHeld}
+          variant="secondary-compact"
         >
           {discardHeld ? "Discarding…" : "Discard"}
-        </button>
+        </Button>
       </div>
     </li>
   );
@@ -258,6 +256,7 @@ function useCurrentDocument({
   const writerDocument = useRef(document);
   writerDocument.current = document;
   const opens = login !== undefined && (wanted || sending);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `opened` is the trigger: each apply (`applied`) closes this connection and opens the document again, and the effect reads nothing of the count
   useEffect(() => {
     if (!opens) {
       return;
@@ -414,6 +413,7 @@ export function KeptEditsPanel({
     if (current === undefined || transportModule === undefined) return;
     return transportModule.watchDocument(current, () => setDocumentRevision((count) => count + 1));
   }, [current, transport.data]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `documentRevision` is the trigger: the live document changes in place, and each change it reports reads the entries against it again
   const grouped = useMemo(() => {
     const transportModule = transport.data;
     if (transportModule === undefined) {

@@ -602,7 +602,7 @@ git -C "$pp/a" config user.name "pin fixture"
 git -C "$pp/a" config user.email "pin-fixture@example.com"
 git -C "$pp/a" commit -q --allow-empty -m "before the release"
 old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
-printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
+printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nBASE_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
   > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
 git -C "$pp/a" add -A
 git -C "$pp/a" commit -q -m "the release"
@@ -951,7 +951,7 @@ partial_pins=packages/envoy/scripts/dispatch-build-pins.txt
 mkdir -p "$partial_pin/source/packages/envoy/scripts" "$partial_pin/tmp"
 git init -q -b main "$partial_pin/source"
 identity "$partial_pin/source"
-printf 'PREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=%s\n' "$old_pin" "$old_pin" \
+printf 'PREVIOUS_RELEASE_COMMIT=%s\nBASE_COMMIT=%s\n' "$old_pin" "$old_pin" \
   > "$partial_pin/source/packages/envoy/scripts/dispatch-build-pins.txt"
 printf 'This unrelated release input must stay absent from the partial clone.\n' > "$partial_pin/source/unrelated"
 git -C "$partial_pin/source" add -A
@@ -981,7 +981,7 @@ check "partial pin construction: only the pins file changes" \
   "$(is "$(git -C "$partial_pin/filtered" diff-tree --no-commit-id --name-only -r "$partial_source" "$filtered_pin")" "$partial_pins")"
 check "partial pin construction: the new pins blob preserves the other pin" \
   "$(is "$(git -C "$partial_pin/filtered" cat-file blob "$filtered_pin:$partial_pins")" \
-    "PREVIOUS_RELEASE_COMMIT=$partial_source"$'\n'"FIRST_ROLLOUT_COMMIT=$old_pin")"
+    "PREVIOUS_RELEASE_COMMIT=$partial_source"$'\n'"BASE_COMMIT=$old_pin")"
 check "partial pin construction: unrelated blob remains unfetched" \
   "$(is "$(contains "$partial_after" "^$unrelated_blob$")" false)"
 
@@ -1460,10 +1460,10 @@ legion_targets_run '[]'
 check "an empty list: exits 1 printing nothing, saying so" "$(is "$rc|$out|$err" "1||$empty_list")"
 # Each entry is named as JSON, so an empty one, a padded one and one holding a newline are seen.
 for entry in '""' '" darwin/arm64"' '"darwin/arm64 "' '"/arm64"' '"darwin/"' '"linux/amd64/v3"' \
-  '"Linux/amd64"' '"linux/amd64\ndarwin/arm64"' '1' 'null' '["darwin/arm64"]'; do
+  '"Linux/amd64"' '"linux/amd64\ndarwin/arm64"' '"darwin/arm64\n"' '1' 'null' '["darwin/arm64"]'; do
   legion_targets_run "[\"linux/amd64\", $entry]"
   check "the entry $entry: exits 1 printing nothing, naming it" \
-    "$(is "$rc|$out|$err" "1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, two names of lower-case letters and digits on each side of one /; refusing the list")"
+    "$(is "$rc|$out|$err" "1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, a name of lower-case letters and digits on each side of one /; refusing the list")"
 done
 legion_targets_run '"linux/amd64"'
 check "a legion key that is no list: exits 1 printing nothing, saying it could not read it" \
@@ -1490,6 +1490,107 @@ rc=$?
 set -e
 check "an argument: exits 1 printing nothing, with the usage" \
   "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error::release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets$')" '1||true')"
+legion_targets_run '["linux/amd64", "darwin/arm64", "darwin/arm64"]'
+check "a target listed twice: exits 1 printing nothing, naming it" \
+  "$(is "$rc|$out|$err" '1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target "darwin/arm64" is listed twice, and each target is built once; refusing the list')"
+legion_targets_run '["darwin/arm64", "linux/arm64"]'
+check "no linux/amd64: exits 1 printing nothing, saying the smoke test needs it" \
+  "$(is "$rc|$out|$err" '1||::error file=.github/go-release-targets.json::release-push.sh legion-targets: .github/go-release-targets.json lists no linux/amd64 legion target, and the release smoke-tests the legion build of linux/amd64; refusing the list')"
+
+echo
+echo "Case: infra-targets prints the envoy-infra targets with the checks of legion-targets"
+infra_targets_run() {
+  printf '{\n  "envoy-infra": %s\n}\n' "$1" > "$lt/.github/envoy-infra-targets.json"
+  set +e
+  out=$("$lt/.github/scripts/release-push.sh" infra-targets 2>"$lt/err")
+  rc=$?
+  set -e
+  err=$(<"$lt/err")
+}
+infra_refusal='::error file=.github/envoy-infra-targets.json::release-push.sh infra-targets:'
+infra_targets_run '["linux/amd64", "darwin/arm64"]'
+check "the real shape: exits 0, printing each target on a line of its own in the list's order" \
+  "$(is "$rc|$out|$err" $'0|linux/amd64\ndarwin/arm64|')"
+infra_targets_run '["darwin/arm64"]'
+check "no linux/amd64: exits 1 printing nothing, saying the smoke test needs it" \
+  "$(is "$rc|$out|$err" "1||$infra_refusal .github/envoy-infra-targets.json lists no linux/amd64 envoy-infra target, and the release smoke-tests the envoy-infra build of linux/amd64; refusing the list")"
+printf '{"envoy-infra": ["linux/amd64"]}\n{"envoy-infra": ["darwin/arm64"]}\n' > "$lt/.github/envoy-infra-targets.json"
+set +e
+out=$("$lt/.github/scripts/release-push.sh" infra-targets 2>"$lt/err")
+rc=$?
+set -e
+check "a file of two JSON documents: exits 1 printing nothing, saying so" \
+  "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error file=\.github/envoy-infra-targets\.json::release-push\.sh infra-targets: could not read the envoy-infra targets of .*it holds 2 JSON documents, not one')" '1||true')"
+
+echo
+echo "Case: gather-assets moves exactly the archives of each artifact, named by its target's index, into a new directory"
+ga="$work/gather-assets"
+gather_run() {
+  local layout=$1 entry
+  shift
+  rm -rf "$ga" && mkdir -p "$ga"
+  [ "$layout" = absent ] || mkdir "$ga/dl"
+  for entry in $layout; do
+    [ "$entry" != absent ] || continue
+    mkdir -p "$(dirname "$ga/dl/${entry%:empty}")"
+    if [[ $entry == *:empty ]]; then
+      : > "$ga/dl/${entry%:empty}"
+    else
+      printf '%s\n' "$entry" > "$ga/dl/$entry"
+    fi
+  done
+  set +e
+  out=$(cd "$ga" && "$release_push" gather-assets "$@" 2>&1)
+  rc=$?
+  set -e
+  gathered=$(cd "$ga" && { [ ! -d out ] || find out -type f; } | LC_ALL=C sort | tr '\n' ' ')
+}
+ga_args=(dl out a- 'x-{}.tgz' 'y-{}.tgz' -- linux/amd64 darwin/arm64)
+ga_good='a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-1/x-darwin-arm64.tgz a-1/y-darwin-arm64.tgz'
+gather_run "$ga_good" "${ga_args[@]}"
+check "each artifact holds its target's archives: exits 0, moving all four into out" \
+  "$(is "$rc|$out|$gathered|$(<"$ga/out/x-darwin-arm64.tgz")" '0||out/x-darwin-arm64.tgz out/x-linux-amd64.tgz out/y-darwin-arm64.tgz out/y-linux-amd64.tgz |a-1/x-darwin-arm64.tgz')"
+gather_run "$ga_good a-extra/x-linux-amd64.tgz" "${ga_args[@]}"
+check "an artifact of another name, holding an archive of the same name: refused, naming it, nothing moved" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds artifacts the build does not upload: a-extra|")"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz" "${ga_args[@]}"
+check "an artifact missing: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl lacks the artifacts a-1|")"
+gather_run absent "${ga_args[@]}"
+check "nothing downloaded, so no dl: refused, naming every artifact" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl lacks the artifacts a-0 a-1|")"
+gather_run "$ga_good a-0/z.tgz" "${ga_args[@]}"
+check "a file the build does not make: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl/a-0 holds what the build of linux/amd64 does not make: z.tgz|")"
+gather_run "a-0/x-darwin-arm64.tgz a-0/y-darwin-arm64.tgz a-1/x-linux-amd64.tgz a-1/y-linux-amd64.tgz" "${ga_args[@]}"
+check "each artifact holding another target's archives: refused" \
+  "$(is "$rc|$(contains "$out" '^::error::release-push\.sh gather-assets: dl/a-0 lacks x-linux-amd64\.tgz y-linux-amd64\.tgz$')|$gathered" "1|true|")"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-1/x-darwin-arm64.tgz a-1/y-darwin-arm64.tgz:empty" "${ga_args[@]}"
+check "an empty archive: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl/a-1/y-darwin-arm64.tgz is empty|")"
+gather_run "$ga_good" "${ga_args[@]}"
+set +e
+out=$(cd "$ga" && "$release_push" gather-assets "${ga_args[@]}" 2>&1)
+rc=$?
+set -e
+check "a directory to gather into that is there already: refused" \
+  "$(is "$rc|$out" "1|::error::release-push.sh gather-assets: out is there already; gather-assets makes it")"
+ga_one=(dl out a- 'x-{}.tgz' 'y-{}.tgz' -- linux/amd64)
+gather_run "x-linux-amd64.tgz y-linux-amd64.tgz" "${ga_one[@]}"
+check "one target, its one artifact downloaded straight into dl, as download-artifact does for one match: exits 0, moving both" \
+  "$(is "$rc|$out|$gathered" '0||out/x-linux-amd64.tgz out/y-linux-amd64.tgz ')"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz" "${ga_one[@]}"
+check "one target, its artifact in a directory of its own: exits 0, moving both" \
+  "$(is "$rc|$out|$gathered" '0||out/x-linux-amd64.tgz out/y-linux-amd64.tgz ')"
+gather_run "x-linux-amd64.tgz y-linux-amd64.tgz z.tgz" "${ga_one[@]}"
+check "one target, one artifact straight in dl with a file the build does not make: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds what the build of linux/amd64 does not make: z.tgz|")"
+gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-extra/x-linux-amd64.tgz" "${ga_one[@]}"
+check "one target and an artifact of another name: refused, naming it" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds artifacts the build does not upload: a-extra|")"
+gather_run "$ga_good" dl out a- 'x-{}.tgz' linux/amd64
+check "no -- before the targets: refused with the usage, nothing moved" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>...|")"
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"
@@ -1687,7 +1788,7 @@ for planted in without with; do
 done
 no_repo_run fold-orphans packages/quiet
 check "fold-orphans, no repository: refused, never an exit 0 over files it never read" \
-  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: listing the files HEAD holds under packages/ failed, so none of them was read$')" "1|true")"
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: listing the files HEAD holds under packages/ and plugins/ failed, so none of them was read$')" "1|true")"
 
 # fold-check without changie: one refusal naming the tool, where rendering each fragment to find
 # the refusals would report every one of them refused with `changie: command not found` inside
@@ -1749,7 +1850,7 @@ check "fold-check, sort failing over refused entries: refused naming the sort" \
   "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: sorting the entries of packages/two/\.changes/unreleased/ failed$')" "1|true")"
 fail_run "$rt" '' sort fold-orphans packages/quiet
 check "fold-orphans, sort failing over the unlisted files: refused naming the sort, never an exit 0" \
-  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: sorting the files under packages/ failed$')" "1|true")"
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: sorting the files under packages/ and plugins/ failed$')" "1|true")"
 fail_run "$rt" '' '' fold-orphans packages/quiet
 check "fold-orphans through the stubs failing nothing: the unlisted files are refused, sorted, as without them" \
   "$(is "$rc|$(contains "$err" "^::error::release-push\.sh fold-orphans: packages/link/$u/INFRA-1-fine\.yaml .* at HEAD: each is under the \.changes/ of a package this command was not given")" "1|true")"
@@ -1818,6 +1919,26 @@ YAML
   check "fold-check: a checkout whose every fragment renders exits 0, saying nothing" "$(is "$rc|$out" "0|")"
   check_run packages/shipped packages/quiet
   check "fold-check: a package with a .changie.yaml and no fragment, beside one whose fragments render, exits 0 saying nothing" "$(is "$rc|$out" "0|")"
+  mkdir -p "$sc/plugins/shipped"
+  cp -R "$sc/packages/shipped/." "$sc/plugins/shipped/"
+  git -C "$sc" add -A
+  git -C "$sc" commit -qm 'feat: a plugin package with the same two fragments'
+  check_run plugins/shipped packages/shipped
+  check "fold-check: a package under plugins/ renders as one under packages/ does, exiting 0 saying nothing" "$(is "$rc|$out" "0|")"
+  cat > "$sc/plugins/shipped/$u/INFRA-24-Fixd-20260101-160000.yaml" <<'YAML'
+kind: Fixd
+body: a kind the configuration does not list
+time: 2026-01-01T16:00:00Z
+custom:
+  Issue: INFRA-24
+YAML
+  git -C "$sc" add -A
+  git -C "$sc" commit -qm 'feat: a plugin fragment changie refuses'
+  check_run plugins/shipped
+  check "fold-check: a refused fragment under plugins/ is named as one under packages/ is" \
+    "$(is "$rc|$(grep -c '^::error::' <<<"$out")|$(contains "$out" "plugins/shipped/$u/INFRA-24-Fixd-20260101-160000\.yaml, where changie said: .*Fixd")" "1|1|true")"
+  git -C "$sc" rm -rq plugins/shipped
+  git -C "$sc" commit -qm 'chore: drop the plugin package'
   check_run packages/shipped=shipped-v
   check "fold-check: a tag prefix on the directory is refused: fold-check reads no release line" \
     "$(is "$rc|$(contains "$out" '^::error::release-push\.sh fold-check: package directory packages/shipped=shipped-v is not a relative path')" "1|true")"
@@ -1851,8 +1972,6 @@ YAML
 fi
 echo
 echo "Case: fold-orphans refuses a fragment of a package it was not given"
-# The graph-selected fold-orphans check runs over .github/changelog-packages, so a fragment no
-# release renders is caught before it reaches main.
 # packages/envoy is released under envoy-v; packages/daemon, which has no .changie.yaml, is not.
 ot="$work/fold-orphan"
 git init -q -b main "$ot"
@@ -1896,6 +2015,20 @@ GIT_COMMITTER_DATE=2026-07-03T12:00:00+00:00 git -C "$ot" commit -q -m "chore: a
 orphans_run packages/envoy
 check "fold-orphans: a file under .changes/ outside unreleased/ is refused too" \
   "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh fold-orphans: packages/daemon/\.changes/header\.tpl\.md at HEAD: ")" "1||true")"
+git -C "$ot" rm -rq packages/daemon/.changes
+GIT_COMMITTER_DATE=2026-07-04T12:00:00+00:00 git -C "$ot" commit -q -m "chore: remove the daemon .changes file"
+mkdir -p "$ot/plugins/pi-thing/$u"
+printf 'kind: Added\nbody: a plugin entry\n' > "$ot/plugins/pi-thing/$u/pr-3-pi-thing.yaml"
+git -C "$ot" add -A
+GIT_COMMITTER_DATE=2026-07-05T12:00:00+00:00 git -C "$ot" commit -q -m "feat: a plugin fragment"
+orphans_run packages/envoy
+check "fold-orphans: a fragment of a plugin package under plugins/ it was not given is refused" \
+  "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh fold-orphans: plugins/pi-thing/$u/pr-3-pi-thing\.yaml at HEAD: ")" "1||true")"
+orphans_run packages/envoy plugins/pi-thing
+check "fold-orphans: given that plugin package's directory, it exits 0 saying nothing" "$(is "$rc|$out|$err" "0||")"
+orphans_run packages/envoy plugins/other
+check "fold-orphans: another plugins/ directory does not stand for it" \
+  "$(is "$rc|$(contains "$err" "plugins/pi-thing/$u/pr-3-pi-thing\.yaml at HEAD: ")" "1|true")"
 orphans_run
 check "fold-orphans: no package directory is refused" \
   "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh fold-orphans: no package directory given')" "1||true")"

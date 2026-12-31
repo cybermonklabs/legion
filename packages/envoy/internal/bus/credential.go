@@ -16,7 +16,11 @@ const (
 )
 
 func credential(lookup func(string) (string, bool)) (nats.Option, error) {
-	option, keeper, err := natscred.FromEnvironment(lookup)
+	return processCredential(natscred.EnvironmentCredential(lookup))
+}
+
+func processCredential(c natscred.Credential) (nats.Option, error) {
+	option, keeper, err := c.Option()
 	if err != nil || keeper == nil {
 		return option, err
 	}
@@ -24,8 +28,7 @@ func credential(lookup func(string) (string, bool)) (nats.Option, error) {
 }
 
 func ConnectsAsStaticUser(lookup func(string) (string, bool)) bool {
-	set := func(name string) bool { _, ok := lookup(name); return ok }
-	return (set(nkeySeedFileVariable) || set(NkeySeedEnvVar)) && !set(ServiceTokenFileEnvVar) && !set(ServiceGoogleAudienceEnvVar)
+	return natscred.EnvironmentCredential(lookup).StaticUser()
 }
 
 func keepAlongside(keeper natscred.Keeper) nats.Option {
@@ -41,6 +44,17 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 	}
 }
 
+// WithProcessCredential uses the process credential c without reading credential variables from
+// the environment. An unset c presents no credential. Service keepers run beside each connection
+// until it closes; their Failed method is inert because every login reads the token again.
+func WithProcessCredential(c natscred.Credential) (DialOption, error) {
+	option, err := processCredential(c)
+	if err != nil {
+		return nil, err
+	}
+	return func(o *connectOpts) { o.credential, o.notConnected = allOf(option), nil }, nil
+}
+
 // WithCredential has a client connect as option, a credential the caller holds, such as the one
 // natscred.Session returns for a broker session, in place of the one the environment names, with
 // keeper running beside each connection the client makes until it closes (keepAlongside); a nil
@@ -50,12 +64,17 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 // handed and never falls back to another. Every other setting the environment names still applies
 // as it does without it: the refusal of a server that is not this machine's (refuseRemoteNATS)
 // and the SOCKS5 proxy (socks5Proxy).
+//
+// A first connection with a keeper dials one server at a time and tells the keeper of each that did
+// not take it, since nats.go answers for a whole list with its last server's error alone. The
+// connection then knows every server for its reconnects. Connect and ConnectOwningStream refuse a keeper.
 func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
 	credential := allOf(option)
+	var notConnected func(error)
 	if keeper != nil {
-		credential = allOf(option, keepAlongside(keeper))
+		credential, notConnected = allOf(option, keepAlongside(keeper)), keeper.Failed
 	}
-	return func(o *connectOpts) { o.credential = credential }
+	return func(o *connectOpts) { o.credential, o.notConnected = credential, notConnected }
 }
 
 func (o connectOpts) connectCredential(environment func(string) (string, bool)) (nats.Option, error) {

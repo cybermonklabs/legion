@@ -30,18 +30,10 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const (
@@ -90,100 +82,4 @@ func parseFlags(flags *flag.FlagSet, args []string, stderr io.Writer) bool {
 		return false
 	}
 	return true
-}
-
-// serverOf is the server serverURL names, which each database's own URL is built from
-// (testdb.DatabaseURL). It refuses, before anything connects, a URL pgdsn refuses (one a driver
-// would print part of the credential of) and one that is no postgres:// URL. No refusal quotes the
-// URL: url.Parse's error does, so it is not printed.
-func serverOf(serverURL string) (url.URL, error) {
-	if err := pgdsn.Refusal(urlFlag, serverURL); err != nil {
-		return url.URL{}, err
-	}
-	server, err := url.Parse(serverURL)
-	if err != nil || (server.Scheme != "postgres" && server.Scheme != "postgresql") {
-		return url.URL{}, fmt.Errorf("%s is no postgres:// or postgresql:// URL", urlFlag)
-	}
-	return *server, nil
-}
-
-func databaseURLOf(serverURL, name string) string {
-	server, _ := serverOf(serverURL)
-	return testdb.DatabaseURL(server, name)
-}
-
-// scratchDatabase is a database the command made on the server: by its name, and by the URL that
-// names it, which carries the server's password and is never printed.
-type scratchDatabase struct {
-	name, url string
-}
-
-// createDatabase makes an empty database of its own on the server serverURL names, which may name
-// a database of that server: a copy of template1's files (strategy file_copy) with JIT off
-// (testdb.WithoutJIT), as cmd/coldmigration makes one and as each template the store's tests
-// migrate is made, so each migration here runs as theirs does. Its name is prefix and random hex
-// (testdb.NewDatabaseName). A database it made and could not turn JIT off on, it drops again.
-func createDatabase(ctx context.Context, serverURL, prefix string) (scratchDatabase, error) {
-	if _, err := serverOf(serverURL); err != nil {
-		return scratchDatabase{}, err
-	}
-	name, err := testdb.NewDatabaseName(prefix)
-	if err != nil {
-		return scratchDatabase{}, err
-	}
-	if err := admin(ctx, serverURL, "create database "+name+" strategy file_copy"); err != nil {
-		return scratchDatabase{}, fmt.Errorf("create the database %s: %w", name, err)
-	}
-	database := scratchDatabase{name: name, url: databaseURLOf(serverURL, name)}
-	if err := admin(ctx, serverURL, testdb.WithoutJIT(name)); err != nil {
-		if dropErr := database.drop(ctx, serverURL); dropErr != nil {
-			return scratchDatabase{}, fmt.Errorf("turn JIT off on the database %s: %w; and %w", name, err, dropErr)
-		}
-		return scratchDatabase{}, fmt.Errorf("turn JIT off on the database %s: %w", name, err)
-	}
-	return database, nil
-}
-
-// dropTimeout bounds a drop's attempts (testdb.Drop), which a client that keeps reconnecting
-// would otherwise hold forever.
-const dropTimeout = 2 * time.Minute
-
-func (d scratchDatabase) drop(ctx context.Context, serverURL string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dropTimeout)
-	defer cancel()
-	conn, err := connect(ctx, serverURL)
-	if err != nil {
-		return fmt.Errorf("drop the database %s: %w; drop it by hand", d.name, err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	if err := testdb.Drop(ctx, conn, d.name); err != nil {
-		return fmt.Errorf("drop the database %s: %w; drop it by hand", d.name, err)
-	}
-	return nil
-}
-
-// admin runs one statement over a connection of its own to the server serverURL names: create
-// database and drop database run neither inside a transaction nor on the database they name.
-func admin(ctx context.Context, serverURL, statement string) error {
-	conn, err := connect(ctx, serverURL)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	_, err = conn.Exec(ctx, statement)
-	return err
-}
-
-// connect opens a connection to the database databaseURL names. The connect waits
-// testdb.NoDeadlineConnectTimeout at most, since pgx.Connect gives a URL that names no
-// connect_timeout no bound at all. A failed connect names the server's address and never the URL
-// (pgdsn.ConnectError).
-func connect(ctx context.Context, databaseURL string) (*pgx.Conn, error) {
-	connectCtx, cancel := context.WithTimeout(ctx, testdb.NoDeadlineConnectTimeout)
-	defer cancel()
-	conn, err := pgx.Connect(connectCtx, databaseURL)
-	if err != nil {
-		return nil, pgdsn.ConnectError(urlFlag, databaseURL, err)
-	}
-	return conn, nil
 }

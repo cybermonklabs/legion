@@ -102,6 +102,28 @@ test("? matches the shifted character and $mod matches the platform's command ke
   expect(priority.fired()).toBe(1);
 });
 
+test("a held shortcut that opens a reply field types nothing until a fresh key press", () => {
+  const { keymap, press } = harness();
+  const reply = document.createElement("textarea");
+  document.body.appendChild(reply);
+  const action = binding("reply", "r", {
+    effect: "moves the reader",
+    run: () => reply.focus(),
+    suppressRepeat: true,
+  });
+  keymap.register("inbox", [action.definition]);
+  keymap.pushScope("inbox");
+  try {
+    expect(press("r", { code: "KeyR" })).toBe(true);
+    expect(reply).toHaveFocus();
+    expect(press("r", { code: "KeyR", repeat: true, target: reply })).toBe(true);
+    expect(press("r", { code: "KeyR", target: reply })).toBe(false);
+    expect(press("r", { code: "KeyR", repeat: true, target: reply })).toBe(false);
+  } finally {
+    reply.remove();
+  }
+});
+
 test("$mod+Alt+m preserves AltGr typing away from a Mac and matches Option's physical M key on one", () => {
   const nonMac = harness();
   const nonMacComment = binding("comment", "$mod+Alt+m");
@@ -883,6 +905,32 @@ test("a fallback binding takes the press only where no other binding of its scop
   expect(ran).toEqual(["back", "close"]);
 });
 
+test("a fallback in an inner scope takes a letter that begins an outer scope's chord, with no conflict; in its own scope it still conflicts", () => {
+  const { keymap, press } = harness();
+  const inbox = binding("go-inbox", "g i");
+  const letters = binding("letters", ["g", "i"], { fallback: true });
+  keymap.register("global", [inbox.definition]);
+  expect(() => keymap.register("tree", [letters.definition])).not.toThrow();
+  keymap.pushScope("tree");
+  expect(press("g")).toBe(true);
+  expect(press("i")).toBe(true);
+  expect(letters.fired()).toBe(2);
+  expect(inbox.fired()).toBe(0);
+  expect(keymap.pending()).toBe("");
+  expect(() =>
+    keymap.register("global", [binding("global-letters", "g", { fallback: true }).definition])
+  ).toThrow(/prefix/);
+});
+
+test("describe() leaves out a binding marked help: false", () => {
+  const { keymap } = harness();
+  keymap.register("tree", [
+    binding("next", "j").definition,
+    binding("letters", ["b", "c"], { fallback: true, help: false }).definition,
+  ]);
+  expect(keymap.describe().map(({ id }) => id)).toEqual(["next"]);
+});
+
 test("conflicts counts in a text field only the bindings that fire in one", () => {
   const { keymap } = harness();
   keymap.register("inbox", [
@@ -950,6 +998,7 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
     const option = element.appendChild(document.createElement("input"));
     option.type = "radio";
     option.setAttribute("data-ask-option", "");
+    option.setAttribute("data-ask-option-key", "1");
     option.addEventListener("click", () => ran.push(`${name} option`));
     const box = element.appendChild(document.createElement("textarea"));
     box.setAttribute("data-ask-answer", "");

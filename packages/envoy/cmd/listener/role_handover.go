@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -47,20 +48,59 @@ const handoverMailCheckWindow = 30 * time.Second
 
 var errHandoverUnrecorded = errors.New("the claim landed, but the handover record of the session it replaces did not store, so claim again")
 
+func handoverRefusalText(err error, role string) string {
+	stated := errHandoverUnrecorded
+	if errors.Is(err, errHandoverUnjudged) {
+		stated = errHandoverUnjudged
+	}
+	return fmt.Sprintf("%s (role %s)", stated, role)
+}
+
 func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous, successor string) error {
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
 	}
 	if refuse := cfg.takeoverFaults.faults().handoverRecordWrite; refuse != nil {
 		if err := refuse(role, previous, successor); err != nil {
-			return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
+			return handoverUnrecorded(role, previous, successor, err)
 		}
 	}
-	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
-	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
-	if err := cfg.client.WriteHandoverRecord(writeCtx, bus.HandoverSubject(role, previous, successor), record); err != nil {
-		return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
+	if err := cfg.client.WriteHandoverRecord(ctx, bus.HandoverSubject(role, previous, successor), record); err != nil {
+		return handoverUnrecorded(role, previous, successor, err)
+	}
+	return nil
+}
+
+func checkHandover(role, previous, successor string) error {
+	if _, ok := bus.SessionConsumerName(successor); !ok {
+		return nil
+	}
+	if err := bus.CheckFilterSubject(bus.HandoverSubject(role, previous, successor)); err != nil {
+		return handoverUnrecorded(role, previous, successor, err)
+	}
+	return nil
+}
+
+func handoverUnrecorded(role, previous, successor string, err error) error {
+	return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
+}
+
+func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous, successor string, at, endsAt time.Time) error {
+	if _, ok := bus.SessionConsumerName(successor); !ok {
+		return nil
+	}
+	identity, err := cfg.client.HandoverNoticeIdentity(ctx, role, previous, successor, newNoticeIdentity())
+	if err != nil {
+		return err
+	}
+	notice, msgID, err := identifyNotice(handoverPendingNotice(previous, successor, at, endsAt), identity)
+	if err != nil {
+		return err
+	}
+	notice.SourceEventID = notice.EventID
+	if err := publishSessionNotice(ctx, cfg, successor, notice, msgID); err != nil {
+		return fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, previous, err)
 	}
 	return nil
 }
@@ -123,16 +163,23 @@ const handoverReadBound = roleHolderReadTimeout
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
 // handover record names it and the two still register as one principal (sessionSuccessorsHandler),
 // so that reply rule is held to this one too.
-func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string) (string, passVerdict, error) {
+//
+// Where the private rule hides replaced from the caller, or cannot judge it (unseen), a refusal for
+// what replaced's record says would tell that replaced exists. It is passToldPending with why instead: the
+// claim is refused as above and writes no handover record, and the claimant is told what a claim that
+// names a session with no record is told (claimHandover), or is refused as that claim is where the role
+// is too long for a record's subject (checkHandover).
+func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string, unseen bool) (string, passVerdict, error) {
+	const unrecorded = "the record of %s names no principal that a registration through a listener of this build recorded"
 	previous, state, err := recordedPrincipal(ctx, clk, known, replaced)
 	if err != nil {
 		return "", passRefused, fmt.Errorf("%w: %w", errHandoverUnjudged, err)
 	}
-	switch state {
-	case principalUnavailable:
+	switch {
+	case state == principalUnavailable:
 		return knownBucketNotOpenRefusal, passRefused, nil
-	case principalUnrecorded:
-		return fmt.Sprintf("the record of %s names no principal that a registration through a listener of this build recorded", replaced), passRefused, nil
+	case state == principalUnrecorded && !unseen:
+		return fmt.Sprintf(unrecorded, replaced), passRefused, nil
 	}
 	own, ownState, err := recordedPrincipal(ctx, clk, known, claimant)
 	if err != nil {
@@ -147,8 +194,14 @@ func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, k
 		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", claimant), passRefused, nil
 	case state == principalAbsent:
 		return "", passPending, nil
+	case state == principalUnrecorded:
+		return fmt.Sprintf(unrecorded, replaced), passToldPending, nil
 	case principal != previous:
-		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", replaced), passRefused, nil
+		refusal := passRefused
+		if unseen {
+			refusal = passToldPending
+		}
+		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", replaced), refusal, nil
 	}
 	return "", passCopies, nil
 }
@@ -203,25 +256,47 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 	case d.delivery.edge != nil:
 		return fmt.Sprintf("this edge listener hands over no messages: the unread messages of %s stay on its own subject, and a claim through a shared listener hands them to this session", replaced), nil
 	}
-	why, verdict, err := handoverRefusal(ctx, d.clk(), r, d.known, replaced, claimant)
-	switch {
-	case err != nil:
-		return "", err
-	case verdict == passRefused:
-		logger.Info("listener role claim hands over no message of the session it replaces: the rule that holds a handover to one principal refused it, for the reason logged",
-			slog.String("role", role),
-			slog.String("previous_session_id", replaced),
-			slog.String("session_id", claimant),
-			slog.String("reason", why))
-		return handoverRefusedWarning(role, replaced, took, why), nil
-	}
-	if err := publishHandover(ctx, *d.delivery, role, replaced, claimant); err != nil || verdict != passPending {
+	hidden, hideErr := d.privateProjects.holdOf(r).hidesSession(d.sessions, d.known, replaced)
+	unseen := hidden || hideErr != nil
+	took = took && !unseen
+	why, verdict, err := handoverRefusal(ctx, d.clk(), r, d.known, replaced, claimant, unseen)
+	if err != nil {
 		return "", err
 	}
-	logger.Info("listener role claim wrote a pending handover of the session it replaces: no known-session record says which principal that session registered as, so the record's passes copy nothing until one shows both sessions register as one principal",
+	claim := []slog.Attr{
 		slog.String("role", role),
 		slog.String("previous_session_id", replaced),
-		slog.String("session_id", claimant))
+		slog.String("session_id", claimant),
+	}
+	if hideErr != nil {
+		claim = append(claim, slog.String("unjudged", hideErr.Error()))
+	}
+	writeCtx, cancel := clock.WithShownTimeout(d.delivery.clk(), ctx, sendRequestBound(takeoverRecordWindow))
+	defer cancel()
+	switch verdict {
+	case passRefused, passToldPending:
+		logger.Info("listener role claim hands over no message of the session it replaces: the rule that holds a handover to one principal refused it, for the reason logged",
+			append(claim, slog.String("reason", why), slog.Bool("told_pending", verdict == passToldPending))...)
+		if verdict == passRefused {
+			return handoverRefusedWarning(role, replaced, took, why), nil
+		}
+		if err := checkHandover(role, replaced, claimant); err != nil {
+			return "", err
+		}
+	default:
+		if err := publishHandover(writeCtx, *d.delivery, role, replaced, claimant); err != nil || verdict == passCopies {
+			return "", err
+		}
+		logger.Info("listener role claim wrote a pending handover of the session it replaces: no known-session record says which principal that session registered as, so the record's passes copy nothing until one shows both sessions register as one principal", claim...)
+	}
+	if unseen {
+		at := d.delivery.now()
+		if _, err := publishPastInProcess(writeCtx, d.delivery.clk(), func() (bus.StoredAck, error) {
+			return bus.StoredAck{}, tellHandoverPending(writeCtx, *d.delivery, role, replaced, claimant, at, at.Add(handoverRecordLife))
+		}); err != nil {
+			return "", fmt.Errorf("%w: %w", errHandoverUnrecorded, err)
+		}
+	}
 	return handoverPendingWarning(role, replaced, took), nil
 }
 
@@ -277,11 +352,7 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 }
 
 func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, successor string, at, endsAt time.Time) error {
-	notice, msgID := handoverPendingNotice(record.Previous, successor, at, endsAt)
-	var told error
-	if err := cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID); err != nil {
-		told = fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, record.Previous, err)
-	}
+	told := tellHandoverPending(ctx, cfg, record.Role, record.Previous, successor, at, endsAt)
 	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
 	unread, err := handoverUnread(check, cfg, record)
 	unfinished := err != nil && ctx.Err() == nil && (check.Err() != nil || errors.Is(err, bus.ErrUnreadableSubject))
@@ -312,7 +383,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
-	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.formMail)
+	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList)
 	for {
 		if stall != nil {
 			if err := stall(ctx, record.Previous); err != nil {
@@ -335,26 +406,22 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 }
 
-func handoverPendingNotice(previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
-	key := "envoy.handover-pending." + previous + "." + successor
+func handoverPendingNotice(previous, successor string, at, endsAt time.Time) contracts.Envelope {
+	previous = rolenotice.ShownValue(previous)
 	text := strings.Join([]string{
 		"The handover to you of the messages of session " + previous + " is pending.",
 		"Envoy has no record of the principal that " + previous + " registered as, so Envoy cannot confirm that you and " + previous + " are the same principal.",
 		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when a record of " + previous + " shows that you and " + previous + " are the same principal.",
 		"The record of this handover ends at " + endsAt.UTC().Format(time.RFC3339) + ". After it ends, Envoy hands you no message of " + previous + ".",
 	}, "\n")
-	eventID := keyedEventID(key)
 	return contracts.Envelope{
-		EventID:        eventID,
 		Source:         "envoy",
-		SourceEventID:  eventID,
 		Topic:          contracts.LegacyAgentSubject(successor),
-		DedupeKey:      key,
 		IssuedAt:       at.UnixMilli(),
 		PayloadSummary: "The handover to you of the messages of session " + previous + " is pending.",
 		Payload:        text,
 		TraceID:        id.New(),
-	}, key
+	}
 }
 
 type principalRecord uint8
@@ -408,6 +475,16 @@ func messageToSession(frame roleframe.Frame, subject, session string) bool {
 func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleframe.Frame, message bus.StoredMessage) error {
 	item := frame.Envelope()
 	handed := item
+	if item.Sender != nil {
+		var entry session.SessionEntry
+		hold := cfg.private.storageHold(nil)
+		if cfg.private != nil {
+			recipient, _ := cfg.sessions.Get(successor)
+			hold = cfg.private.storageHold(cfg.private.directReaders(recipient))
+			entry, _ = cfg.sessions.Get(item.Sender.SessionID)
+		}
+		handed.Sender = reduceSenderStamp(item.Sender, hold, cfg.sessions, cfg.known, entry)
+	}
 	handed.Topic = contracts.LegacyAgentSubject(successor)
 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, message.Sequence)
 	if handed.EventID == "" {
@@ -432,8 +509,19 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	return nil
 }
 
+const handedOverMark = ":handover:"
+
 func handedOverMsgID(successor, eventID string) string {
-	return contracts.LegacyAgentSubject(successor) + ":handover:" + eventID
+	return contracts.LegacyAgentSubject(successor) + handedOverMark + eventID
+}
+
+func addressedSubject(message bus.StoredMessage) string {
+	origin := message.Keep.Origin
+	handedOn := strings.HasPrefix(message.MsgID, message.Subject+handedOverMark)
+	if handedOn && origin == contracts.LegacyAgentSubject(sessionNamedBy(origin)) {
+		return ""
+	}
+	return origin
 }
 
 func handedOverEventID(previous string, seq uint64) string {

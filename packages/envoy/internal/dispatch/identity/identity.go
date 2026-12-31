@@ -16,6 +16,10 @@ var ErrNoIdentity = errors.New("no identity")
 
 var ErrCredentialExpired = fmt.Errorf("%w: the credential has expired", ErrNoIdentity)
 
+// ErrSignInReplaced is a membership check that wrote nothing, since the sign-in it judged no longer
+// stands: a newer one may, so it is no evidence that the person's membership ended.
+var ErrSignInReplaced = fmt.Errorf("%w: the sign-in that was judged no longer stands", ErrNoIdentity)
+
 var ErrSignInUnavailable = errors.New("the sign-in issuer cannot be reached")
 
 type Identity interface {
@@ -149,16 +153,21 @@ func WriteError(w http.ResponseWriter, err error) {
 	WriteErrorWithFields(w, err, nil)
 }
 
+// ErrorFields includes the former host information in an identity error response.
+type ErrorFields struct {
+	Former  bool     `json:"former"`
+	Origins []string `json:"origins"`
+}
+
 // WriteErrorWithFields includes route-specific fields in the identity error response.
-// It takes ownership of fields so the refusal can reuse the same JSON object.
-func WriteErrorWithFields(w http.ResponseWriter, err error, fields map[string]any) {
-	if fields == nil {
-		fields = make(map[string]any, 2)
-	}
+func WriteErrorWithFields(w http.ResponseWriter, err error, fields *ErrorFields) {
 	code, message := Refusal(err)
-	fields["code"] = code.V1Name()
-	fields["error"] = message
+	answer := struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+		*ErrorFields
+	}{Code: code.V1Name(), Error: message, ErrorFields: fields}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code.V1Status())
-	_ = json.NewEncoder(w).Encode(fields)
+	_ = json.NewEncoder(w).Encode(answer)
 }

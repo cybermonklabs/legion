@@ -89,6 +89,13 @@ WHERE repository = `+quote(repository)+` AND kind = 'pr'
 GROUP BY number`+jsonRows)
 }
 
+func (s *clickhouseGitStore) mergedCloses(ctx context.Context, repository string) ([]mergedClose, error) {
+	return rowsOf[mergedClose](ctx, s.client, `SELECT DISTINCT number, repository_id, merge_commit_sha,
+    ifNull(toUnixTimestamp64Milli(merged_at), 0) AS merged_ms
+FROM events.github_pull_items
+WHERE repository = `+quote(repository)+` AND kind = 'pr' AND action = 'closed' AND merged`+jsonRows)
+}
+
 func (s *clickhouseGitStore) reviewItems(ctx context.Context, repository string) ([]reviewItem, error) {
 	return rowsOf[reviewItem](ctx, s.client, `SELECT number, review_id, action, review_state, commit_id, author,
     toUnixTimestamp64Milli(ifNull(submitted_at, received_at)) AS submitted_ms

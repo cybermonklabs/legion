@@ -1,6 +1,7 @@
 package consumernames
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,9 +15,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 const testStream = "NAMES"
 
@@ -220,6 +222,50 @@ func TestTheKVStoreSeesADeleteMarkerAsADeletedRecord(t *testing.T) {
 	}
 	if _, _, err := live.store.Read(ctx, "ses-2"); !errors.Is(err, ErrRecordDeleted) {
 		t.Fatalf("Read after a KV purge = %v, want ErrRecordDeleted", err)
+	}
+}
+
+type crossedRequester struct {
+	connRequester
+	asked, answered string
+}
+
+func (r crossedRequester) Request(ctx context.Context, msg *natsgo.Msg) (*natsgo.Msg, error) {
+	crossed := *msg
+	crossed.Data = bytes.Replace(msg.Data, []byte(r.asked), []byte(r.answered), 1)
+	return r.connRequester.Request(ctx, &crossed)
+}
+
+func TestTheKVStoreRefusesTheAnswerOfAnotherKey(t *testing.T) {
+	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone})
+	ctx := testwait.Context(t)
+	for _, key := range []string{"ses-asked", "ses-live", "ses-deleted"} {
+		if _, err := live.store.Write(ctx, key, Record{Start: 5}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kv, err := live.js.KeyValue(ctx, SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Delete(ctx, "ses-deleted"); err != nil {
+		t.Fatal(err)
+	}
+	for _, crossed := range []crossedRequester{
+		{asked: "ses-asked", answered: "ses-live"},
+		{asked: "ses-asked", answered: "ses-deleted"},
+		{asked: SentinelKey, answered: "ses-live"},
+		{asked: SentinelKey, answered: "ses-deleted"},
+	} {
+		crossed.conn = live.conn
+		store := NewKVStore(crossed)
+		read := func() error { _, _, err := store.Read(ctx, crossed.asked); return err }
+		if crossed.asked == SentinelKey {
+			read = func() error { _, err := store.State(ctx); return err }
+		}
+		if err := read(); err == nil || errors.Is(err, ErrNoRecord) || IsSelectionStateLost(err) {
+			t.Errorf("the read of %s, answered with the message of %s, = %v; want a failed read, which says nothing of what is stored", crossed.asked, crossed.answered, err)
+		}
 	}
 }
 

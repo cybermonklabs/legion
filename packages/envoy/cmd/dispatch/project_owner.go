@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -18,8 +19,14 @@ var projectOwnerActor = model.Actor{Kind: "system", ID: "envoy-dispatch project-
 
 var projectOwnerFallbackActor = model.Actor{Kind: "system", ID: "DISPATCH_PROJECT_OWNER_FALLBACK"}
 
-func giveOwnerlessProject(ctx context.Context, tx pgx.Tx, key, owner string) error {
-	return access.GiveOwnerless(ctx, tx, events.NewBroker(), key, owner, projectOwnerFallbackActor)
+func giveOwnerlessProject(broker *events.Broker) projectowners.OwnerGiver {
+	return func(ctx context.Context, tx pgx.Tx, key, owner string) (func(), error) {
+		event, err := access.GiveOwnerless(ctx, tx, broker, key, owner, projectOwnerFallbackActor)
+		if err != nil || event.ID == 0 {
+			return nil, err
+		}
+		return func() { broker.Committed(event) }, nil
+	}
 }
 
 const projectOwnerUsage = "project-owner: give a project to another owner with `envoy-dispatch project-owner <KEY> <email>`, " +

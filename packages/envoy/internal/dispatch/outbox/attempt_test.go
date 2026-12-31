@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -38,7 +40,7 @@ func (p *countingPublisher) Publish(item contracts.Envelope) error {
 	return p.fail
 }
 
-func (p *countingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *countingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -46,7 +48,7 @@ func (p *countingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 
@@ -71,38 +73,50 @@ func seedRoutedCommentReply(t *testing.T, database *store.Store, broker *events.
 
 func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	event := seedRoutedCommentReply(t, database, broker)
-	next := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
-	})
-	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", bus.ErrUnavailable)
-	publisher := &countingPublisher{fail: unreachable}
-	outbox := outboxOn(database, publisher, broker)
-	timers := clocktest.New(time.Time{})
-	stop, atRest := runResting(t, outbox, timers)
-	defer stop()
+	for _, row := range []struct {
+		send string
+		fail error
+	}{
+		{"refused before its write", fmt.Errorf("%w: bus: %w: context deadline exceeded", bus.ErrUnsent, bus.ErrUnavailable)},
+		{"lost in its write", fmt.Errorf("bus: %w: write tcp: i/o timeout", bus.ErrUnavailable)},
+	} {
+		t.Run(row.send, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			event := seedRoutedCommentReply(t, database, broker)
+			next := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
+			})
+			publisher := &countingPublisher{fail: row.fail}
+			outbox := outboxOn(database, publisher, broker)
+			epoch := time.Time{}
+			timers := clocktest.New(epoch)
+			stop, atRest := runResting(t, outbox, timers)
+			defer stop()
 
-	waitFor(t, "the first event's three chain heads tried", func() bool { return len(publisher.attempted()) >= 3 })
-	atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
-	if armed := timers.Armed(); len(armed) != 0 {
-		t.Fatalf("the released batch armed %v while NATS was unreachable, want only a wake to scan again", armed)
-	}
-	topics := publisher.attempted()
-	firstHeads := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
-	for index, topic := range topics {
-		if topic != firstHeads[index%len(firstHeads)] {
-			t.Fatalf("sent %v while NATS was unreachable, want only the first event's three chain heads at each scan", topics)
-		}
-	}
-	for _, id := range []int64{event.ID, next.ID} {
-		destinations, attempts := publishedDestinations(t, database, id)
-		if len(destinations) != 0 || attempts != 0 || publishedAt(t, database, id) != nil {
-			t.Fatalf("event %d: published_destinations %v, attempt_count %d, published %v, want it released untouched",
-				id, destinations, attempts, publishedAt(t, database, id) != nil)
-		}
+			waitFor(t, "the first event's three chain heads tried", func() bool { return len(publisher.attempted()) >= 3 })
+			atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
+			retryAt := epoch.Add(retry.BaseDelay)
+			if armed := timers.Armed(); len(armed) != 1 || !armed[0].Equal(retryAt) {
+				t.Fatalf("the holder rests with timers armed for %v on a connection that answers its probe, want one for %s", armed, retryAt)
+			}
+			topics := publisher.attempted()
+			firstHeads := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
+			for index, topic := range topics {
+				if topic != firstHeads[index%len(firstHeads)] {
+					t.Fatalf("sent %v while NATS was unreachable, want only the first event's three chain heads at each scan", topics)
+				}
+			}
+			for _, id := range []int64{event.ID, next.ID} {
+				destinations, attempts := publishedDestinations(t, database, id)
+				if len(destinations) != 0 || attempts != 0 || publishedAt(t, database, id) != nil {
+					t.Fatalf("event %d: published_destinations %v, attempt_count %d, published %v, want it released untouched",
+						id, destinations, attempts, publishedAt(t, database, id) != nil)
+				}
+			}
+		})
 	}
 }
 
@@ -122,7 +136,8 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	}
 	publisher := &countingPublisher{}
 	var logs lockedBuffer
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker,
+	registry, published := publishedCounter()
+	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, EventsPublished: published,
 		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
@@ -132,6 +147,9 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	const warning = `msg="dispatch outbox: invalid direct session destination"`
 	if strings.Contains(logs.String(), warning) {
 		t.Error("logged a direct session refusal before the failed record was stored")
+	}
+	if count := publishedTotal(t, registry); count != 0 {
+		t.Fatalf("the failed record counted %v events published, want 0", count)
 	}
 	var rejected map[string]string
 	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&rejected); err != nil {
@@ -171,6 +189,9 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	if rejected["notifications.agent.TT.victim"] == "" || strings.Count(logs.String(), warning) != 1 {
 		t.Fatalf("after retry: refusals = %v, warnings = %d; want a recorded refusal and one warning",
 			rejected, strings.Count(logs.String(), warning))
+	}
+	if count := publishedTotal(t, registry); count != 1 {
+		t.Fatalf("the successful retry counted %v events published, want 1 beside its one recorded warning", count)
 	}
 }
 
@@ -228,7 +249,7 @@ func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event
 }
 
 func denial(subject string) error {
-	return fmt.Errorf("bus: %w to %q", bus.ErrPublishDenied, subject)
+	return fmt.Errorf("bus: %w to %q", envoybustest.ErrPublishDenied, subject)
 }
 
 func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
@@ -243,7 +264,7 @@ func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 	}}
 
 	err := publishOnce(t, database, publisher, event)
-	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, unreachable) {
+	if !errors.Is(err, envoybustest.ErrPublishDenied) || !errors.Is(err, unreachable) {
 		t.Fatalf("publish returned %v, want the role route's denial and the author route's connection failure", err)
 	}
 }
@@ -284,7 +305,7 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 		{"claim", claim, []string{`publish route "role:reviewer"`, `publish claim change to "claimant"`}},
 	} {
 		err := publishOnce(t, database, publisher, tc.event)
-		if !errors.Is(err, bus.ErrPublishDenied) {
+		if !errors.Is(err, envoybustest.ErrPublishDenied) {
 			t.Fatalf("%s: publish returned %v, want a bus.ErrPublishDenied", tc.name, err)
 		}
 		for _, label := range tc.labels {
