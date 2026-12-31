@@ -61,6 +61,10 @@ const TYPED = [
 type Step = (typeof ANSWERS)[number] | (typeof PAGE_STEPS)[number] | (typeof TYPED)[number];
 
 const STEPS: readonly Step[] = [...ANSWERS, ...ANSWERS, ...PAGE_STEPS, ...PAGE_STEPS, ...TYPED];
+const ROUNDS: readonly (readonly Step[])[] = [
+  ...[...ANSWERS, ...ANSWERS, ...PAGE_STEPS].map((step) => [step]),
+  ...[...TYPED, ...TYPED].map((typed): readonly Step[] => ["reopen", typed, "leave"]),
+];
 
 interface Op {
   readonly op: "create" | "set" | "text";
@@ -94,6 +98,7 @@ interface Flight {
   readonly key: string;
   readonly request: WriteRequest;
   readonly words: string;
+  readonly typedAt: number;
   readonly settle: (outcome: Outcome) => void;
 }
 
@@ -136,6 +141,8 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   let readAt = 1;
   const wanted = new Map<Field, string>();
   let refused: string | undefined;
+  let typings = 0;
+  let retyped = false;
   let changedNoted = false;
   const clashed = new Map<Field, string>();
   const chosen = new Map<Field, string>();
@@ -313,6 +320,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       const line = lineNow();
       const held = outcome.error.code === "NODE_CHANGED" && line !== undefined;
       refused = held ? asSent(line) : flight.words;
+      retyped = typings > flight.typedAt;
       chosen.clear();
       due.clear();
       if (held) {
@@ -444,6 +452,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     const words = step.slice(at + 1);
     const field = step.startsWith("type") ? "text" : "negative";
     if (start === "opened" ? field !== "text" : lineNow() === undefined) return;
+    if (field === "text" || kind === "check") typings += 1;
     typed[field].add(words.trim());
     for (const row of rows) {
       if (row.typedBefore.get(field) !== words.trim()) row.typedBefore.delete(field);
@@ -545,14 +554,16 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       if ((body.ops ?? []).some((op) => op.op !== "create" && op.revision === undefined)) {
         faults.push("an edit of a node went out without a revision");
       }
-      if (words === refused) faults.push("refused words went out again unchanged");
+      if (words === refused && !retyped) faults.push("refused words went out again unchanged");
       refused = undefined;
+      retyped = false;
       return new Promise((resolve, reject) => {
         flights.push({
           key: bounds.key,
           request,
           settle: (outcome) =>
             "error" in outcome ? reject(outcome.error) : resolve(outcome.answer),
+          typedAt: typings,
           words,
         });
       });
@@ -1340,7 +1351,10 @@ for (const start of ["saved", "new", "opened"] as const) {
       const shortest = new Map<string, string>();
       for (let seed = FIRST_SEED; seed < FIRST_SEED + WALKS; seed += 1) {
         const roll = dice(seed * 7_919);
-        const steps = Array.from({ length: LENGTH }, () => STEPS[roll(STEPS.length)] as Step);
+        const steps =
+          seed % 2 === 0
+            ? Array.from({ length: LENGTH }, () => STEPS[roll(STEPS.length)] as Step)
+            : Array.from({ length: LENGTH / 2 }, () => ROUNDS[roll(ROUNDS.length)] ?? []).flat();
         const { fault, said } = await play(kind, start, steps);
         if (fault === undefined) continue;
         const held = shortest.get(fault);
