@@ -911,7 +911,7 @@ service_test rule {target}
         site = 'docs/site'
         check = f'//{site}:broker_reference_test'
         exception = f"DEMOTION_EXCEPTIONS = {{'{check}'}} | "
-        self.write('.github/scripts/ci-required.py', SCRIPT.read_text().replace('DEMOTION_EXCEPTIONS = ', exception))
+        self.write('.github/scripts/ci-required.py', selector_text().replace('DEMOTION_EXCEPTIONS = ', exception))
         self.write(site + '/BUILD.bazel')
         self.base = self.commit()
         self.write(site + '/BUILD.bazel', 'renamed')
@@ -1499,7 +1499,7 @@ sh_test rule //pkg/new:moved
 
     def test_only_the_base_can_grant_an_exact_label_exception(self):
         path = '.github/scripts/ci-required.py'
-        script = SCRIPT.read_text()
+        script = selector_text()
         self.write(path, script.replace('DEMOTION_EXCEPTIONS = ', "DEMOTION_EXCEPTIONS = {'//:unit'} | "))
         self.base = self.commit()
         self.write(path, script.replace('DEMOTION_EXCEPTIONS = ', "DEMOTION_EXCEPTIONS = {'//:unit_extra'} | "))
