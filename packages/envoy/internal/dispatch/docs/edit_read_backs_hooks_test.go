@@ -5,6 +5,7 @@ package docs
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"strings"
@@ -205,7 +206,8 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 		{name: "the first edit reads the whole document", op: model.EditOp{Op: "replace", Find: "Middle.", With: "Middle, changed."}, whole: true},
 		{name: "the next one reads its own blocks", op: model.EditOp{Op: "replace", Find: "Middle, changed.", With: "Middle, changed again."}},
 		{name: "so does one of the first block", op: model.EditOp{Op: "replace", Find: "First.", With: "First, changed."}},
-		{name: "so does one that adds blocks", op: model.EditOp{Op: "replace", Find: "Last.", With: "Last, changed."}},
+		{name: "one that adds a block reads the whole document in the check of its operation", op: model.EditOp{Op: "insert", After: "Last.", Markdown: "Added."}, whole: true},
+		{name: "and the next one its own blocks", op: model.EditOp{Op: "replace", Find: "Added.", With: "Added, changed."}},
 		{name: "one after a browser's edit reads the whole document", browser: true, op: model.EditOp{Op: "replace", Find: "Middle, changed again.", With: "Middle."}, whole: true},
 		{name: "and the next one its own blocks again", op: model.EditOp{Op: "replace", Find: "Middle.", With: "The end."}},
 	} {
@@ -240,25 +242,49 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 func TestAnEditOfAnOpenDocumentWeighsTheWholeOfIt(t *testing.T) {
 	t.Parallel()
 	const units = 32_000
-	service, artifactID, _ := openDocument(t, strings.Repeat(")_", units)+"\n\n"+numberedLines(10)+"Middle.\n\n"+numberedLines(10))
-	replace := func(find, with string) error {
-		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, editingSession, nil)
-		return err
-	}
-	if err := replace("Middle.", "Middle, changed."); err != nil {
-		t.Fatal(err)
-	}
-	before := roomMarkdown(t, service, artifactID)
-	with := func(units int) pmdoc.DocumentSize {
-		return pmdoc.MeasureDocument(strings.Replace(before, "Middle, changed.", strings.Repeat(")_", units), 1))
-	}
-	past := sort.Search(units, func(units int) bool { return with(units).TooHeavy() })
-	want := fmt.Sprintf("make %d elements, past the %d one document may hold (it made %d)", with(past).Elements, pmdoc.MaxDocumentElements, pmdoc.MeasureDocument(before).Elements)
+	for _, test := range []struct {
+		name  string
+		stale bool
+	}{
+		{name: "a document that reads back"},
+		{name: "a document with a block that a browser left unreadable", stale: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			logs, logger := testLogger(slog.LevelWarn)
+			service, artifactID := newTestServiceTo(t, logger)
+			service.settle = time.Hour
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, strings.Repeat(")_", units)+"\n\nfoo <div>x</div> bar\n\n"+numberedLines(10)+"Middle.\n\n"+numberedLines(10))
+			peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+			var excused int
+			if test.stale {
+				peer.editTree(deleteRun("foo "))
+				excused = 1
+			}
+			replace := func(find, with string) error {
+				_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, editingSession, nil)
+				return err
+			}
+			if err := replace("Middle.", "Middle, changed."); err != nil {
+				t.Fatal(err)
+			}
+			before := roomMarkdown(t, service, artifactID)
+			with := func(units int) pmdoc.DocumentSize {
+				return pmdoc.MeasureDocument(strings.Replace(before, "Middle, changed.", strings.Repeat(")_", units), 1))
+			}
+			past := sort.Search(units, func(units int) bool { return with(units).TooHeavy() })
+			want := fmt.Sprintf("make %d elements, past the %d one document may hold (it made %d)", with(past).Elements, pmdoc.MaxDocumentElements, pmdoc.MeasureDocument(before).Elements)
 
-	if err := replace("Middle, changed.", strings.Repeat(")_", past)); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), want) {
-		t.Errorf("an edit past the limit = %v, want it refused: %s", err, want)
-	}
-	if err := replace("Middle, changed.", strings.Repeat(")_", past-1)); err != nil {
-		t.Errorf("an edit up to the limit = %v, want it taken", err)
+			if err := replace("Middle, changed.", strings.Repeat(")_", past)); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), want) {
+				t.Errorf("an edit past the limit = %v, want it refused: %s", err, want)
+			}
+			if err := replace("Middle, changed.", strings.Repeat(")_", past-1)); err != nil {
+				t.Errorf("an edit up to the limit = %v, want it taken", err)
+			}
+			if got := strings.Count(logs.Lines(excusedBlockMessage), excusedBlockMessage); got != 2*excused {
+				t.Errorf("the two edits that were stored logged %d blocks that already read back otherwise, want %d", got, 2*excused)
+			}
+		})
 	}
 }

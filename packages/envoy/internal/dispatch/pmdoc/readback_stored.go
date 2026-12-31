@@ -109,6 +109,7 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 		return StoredVerdict{}, err
 	}
 	verdict.Excused = append(parts, verdict.Excused...)
+	verdict.Reading = TextReading{}
 	return verdict, nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -72,6 +73,30 @@ func TestTheThreeChecksParseTheSameMarkdownOnce(t *testing.T) {
 				t.Errorf("the three checks parsed documents of %v bytes, %d of them to settle the spacing of lists; want %d and %d", parsed, settling, test.parses, test.settling)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest), which a test beside it would add to.
+func TestATextThatIsRefusedIsParsedOnceToMeasureItAndOnceToJudgeIt(t *testing.T) {
+	doc := parsedDoc(t, "Intro.\n\nfoo <div>x</div> bar\n")
+	doc.Children[1].Children = doc.Children[1].Children[1:]
+	stored := renderedMarkdown(t, doc)
+	want, err := RefuseMisreadStored(nil, "", doc, stored, nil)
+	if err != nil || !errors.Is(want.Refusal, ErrRenderingRefused) {
+		t.Fatalf("the text %q is judged %+v, %v; want it refused", stored, want, err)
+	}
+	var parsed []int
+	defer CountReadBacksForTest(func(bytes int) { parsed = append(parsed, bytes) })()
+	var kept WrittenReadBack
+
+	MeasureRendering(doc, stored, &kept)
+	got, err := RefuseMisreadStored(nil, "", doc, stored, &kept)
+
+	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the text is judged %+v, %v once it was measured; want %+v", got, err, want)
+	}
+	if !slices.Equal(parsed, []int{len(stored), len(stored)}) {
+		t.Errorf("measuring and judging the text parsed %v bytes, want its %d bytes twice", parsed, len(stored))
 	}
 }
 
