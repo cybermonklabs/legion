@@ -443,6 +443,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	worker, launch, found, queued := chosen.claim, chosen.launch, chosen.found, chosen.queued
+	// MUT T3: a later attempt of a task the root architect ran goes to another claim.
+	if attempt.Previous != "" && !found && strings.HasSuffix(string(worker), "-"+string(claim.RoleArchitect)) {
+		if other, err := claim.AgentToken(w.projectID, issue, claim.Agent(claim.RoleImplementer)); err == nil {
+			worker = other
+		}
+	}
 	m, unpin, exists, err := sup.MachineOf(ctx, worker)
 	if err != nil {
 		return err
