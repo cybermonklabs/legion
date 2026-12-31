@@ -28,9 +28,9 @@ const attributionPassCalls = 100
 const attributionTurnCalls = 10
 
 const mergeOfPullRequest = `(
-				select merged.merge_commit_sha from delivery_pull_requests merged
+				select nullif(merged.merge_commit_sha, '') from delivery_pull_requests merged
 				where lower(merged.repo) = lower(pr.repo) and merged.number = pr.number and merged.merged_at is not null
-				order by merged.merged_at desc, nullif(merged.merge_commit_sha, '') is null
+				order by merged.merged_at desc, nullif(merged.merge_commit_sha, '') is null, merged.repo collate "C"
 				limit 1
 			)`
 
@@ -42,8 +42,7 @@ const unattributedPullRequestsQuery = `
 				partition by lower(pr.repo) order by pr.attribution_tried_at nulls first, pr.merged_at, pr.number
 			) as turn
 		from delivery_pull_requests pr
-		where pr.merged_at is not null and pr.merge_commit_sha is not null and pr.merge_commit_sha <> ''
-			and pr.deploy_id is null
+		where pr.merged_at is not null and pr.deploy_id is null
 			and not exists (
 				select 1 from delivery_pull_requests other
 				where lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
@@ -68,12 +67,21 @@ const deployCandidatesQuery = `
 	where lower(d.repo) = lower($1) and d.recorded_at >= $2 and d.deployed_at >= $2
 	order by d.deployed_at, d.id`
 
-const deploysOfOtherRowsQuery = `
+const deployOfOtherRow = `lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
+		and pr.deploy_id is null and pr.merged_at is not null
+		and coalesce(other.deploy_merge_sha, '') in ('', ` + mergeOfPullRequest + `)`
+
+const pullRequestsWithDeploysOfOtherRowsQuery = `
+	select distinct lower(pr.repo) as repo, pr.number
+	from delivery_pull_requests pr
+	join delivery_pull_requests other on ` + deployOfOtherRow + `
+	order by repo, number`
+
+const deployOfOtherRowQuery = `
 	update delivery_pull_requests pr
 	set deploy_id = other.deploy_id, deploy_merge_sha = other.deploy_merge_sha, deploy_attributed_at = other.deploy_attributed_at
 	from delivery_pull_requests other
-	where lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
-		and pr.deploy_id is null and pr.merged_at is not null
+	where lower(pr.repo) = lower($1) and pr.number = $2 and ` + deployOfOtherRow + `
 	returning pr.repo, pr.number, pr.merged_at`
 
 const foundDeployQuery = `
@@ -91,7 +99,7 @@ const deployOfAnotherMergeQuery = `
 	update delivery_pull_requests pr
 	set deploy_id = null, deploy_merge_sha = null, deploy_attributed_at = null, deployed_event_at = null
 	where lower(pr.repo) = lower($1) and pr.number = $2 and pr.deploy_merge_sha <> ''
-		and pr.deploy_merge_sha <> nullif(` + mergeOfPullRequest + `, '')
+		and pr.deploy_merge_sha <> ` + mergeOfPullRequest + `
 	returning pr.repo, pr.number, pr.merged_at`
 
 type unattributedPullRequest struct {
@@ -286,8 +294,27 @@ func listDeployCandidates(ctx context.Context, pool *store.Pool, pr unattributed
 
 func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
 	return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		_, err := writeAttributions(ctx, tx, deploysOfOtherRowsQuery)
-		return err
+		rows, err := tx.Query(ctx, pullRequestsWithDeploysOfOtherRowsQuery)
+		if err != nil {
+			return err
+		}
+		type pullRequest struct {
+			Repo   string
+			Number int
+		}
+		listed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pullRequest])
+		if err != nil {
+			return err
+		}
+		for _, pr := range listed {
+			if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+				return err
+			}
+			if _, err := writeAttributions(ctx, tx, deployOfOtherRowQuery, pr.Repo, pr.Number); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
