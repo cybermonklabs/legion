@@ -196,6 +196,24 @@ func ExactAbsenceCases() []ExactAbsenceCase {
 			r["cluster"] = map[string]any{"leader": "other", "replicas": []any{map[string]any{"name": "other", "current": true}}}
 			newer(r)
 		}},
+		{Name: "newer_epoch_empty_without_messages", CIOnly: true, Change: func(r map[string]any) {
+			s := state(r)
+			s["first_seq"], s["last_seq"], s["num_deleted"], s["deleted"] = 10, 9, 0, []uint64{}
+			delete(s, "messages")
+			newer(r)
+		}},
+		{Name: "newer_epoch_empty_without_first", CIOnly: true, Change: func(r map[string]any) {
+			s := state(r)
+			s["last_seq"], s["messages"], s["num_deleted"], s["deleted"] = 0, 0, 0, []uint64{}
+			delete(s, "first_seq")
+			newer(r)
+		}},
+		{Name: "newer_epoch_empty_without_last", CIOnly: true, Change: func(r map[string]any) {
+			s := state(r)
+			s["first_seq"], s["messages"], s["num_deleted"], s["deleted"] = 1, 0, 0, []uint64{}
+			delete(s, "last_seq")
+			newer(r)
+		}},
 		{Name: "receipt_above_final_tail", CIOnly: true, Change: func(r map[string]any) {
 			deleted(r)
 			state(r)["last_seq"], state(r)["messages"] = 5, 3
@@ -244,6 +262,9 @@ func ExactAbsenceCases() []ExactAbsenceCase {
 			s["first_seq"], s["last_seq"], s["messages"], s["num_deleted"], s["deleted"] = 0, json.Number("18446744073709551615"), 0, 0, []uint64{}
 		}},
 		{Name: "null_messages", Change: func(r map[string]any) { deleted(r); state(r)["messages"] = nil }},
+		{Name: "null_deleted_count", Change: func(r map[string]any) { prefix(r); state(r)["num_deleted"] = nil }},
+		{Name: "null_deleted_list", Change: func(r map[string]any) { prefix(r); state(r)["deleted"] = nil }},
+		{Name: "null_lost", Change: func(r map[string]any) { deleted(r); state(r)["lost"] = nil }},
 		{Name: "negative_deleted_count", Change: func(r map[string]any) { deleted(r); state(r)["num_deleted"] = -1 }},
 		{Name: "fractional_messages", Change: func(r map[string]any) { deleted(r); state(r)["messages"] = 7.5 }},
 		{Name: "invalid_lost_entries", Change: func(r map[string]any) {

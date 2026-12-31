@@ -47,6 +47,16 @@ func searchesSince(reads []bustest.StoredRead) []bustest.StoredRead {
 	return searches
 }
 
+func sequencesReadSince(reads []bustest.StoredRead) []uint64 {
+	var sequences []uint64
+	for _, read := range reads {
+		if read.Kind == bustest.SequenceRead && !slices.Contains(sequences, read.Seq) {
+			sequences = append(sequences, read.Seq)
+		}
+	}
+	return sequences
+}
+
 func TestNoSearchForALanesNextKeptMessageCrossesAnotherKeptMessage(t *testing.T) {
 	t.Parallel()
 	const between = 10
@@ -57,7 +67,7 @@ func TestNoSearchForALanesNextKeptMessageCrossesAnotherKeptMessage(t *testing.T)
 	s.storeOtherRoles(t, "before", between)
 	next := s.storeOne(t, lane)
 	s.storeOtherRoles(t, "after", between)
-	s.storeOne(t, lane)
+	newest := s.storeOne(t, lane)
 	find := func(what string, after uint64) {
 		t.Helper()
 		before := len(s.reads.Reads())
@@ -71,8 +81,11 @@ func TestNoSearchForALanesNextKeptMessageCrossesAnotherKeptMessage(t *testing.T)
 				t.Errorf("%s: a search of %s started at %d, want none: the server holds every publish while a search crosses blocks", what, lane, search.Seq)
 			}
 		}
-		if want := 2*between + 2; len(searches) != want {
-			t.Errorf("%s: %d searches found the message behind %d kept messages of other roles, want %d: one for each kept message crossed, one for its own and one for the lane's newest", what, len(searches), 2*between, want)
+		if want := 2*between + 1; len(searches) != want {
+			t.Errorf("%s: %d searches found the message behind %d kept messages of other roles, want %d: one for each kept message crossed and one for its own", what, len(searches), 2*between, want)
+		}
+		if sequences := sequencesReadSince(s.reads.Reads()[before:]); !slices.Equal(sequences, []uint64{newest}) {
+			t.Errorf("%s: the read asked for the sequences %v, want the lane's newest alone, at %d", what, sequences, newest)
 		}
 	}
 	find("past an ended message", ended)
@@ -95,8 +108,11 @@ func TestALanesOnlyMessageCostsNoWalk(t *testing.T) {
 		if err != nil || stored.Sequence != only {
 			t.Fatalf("the next message of %s after %d is at %d (%v), want its only one, at %d", lane, after, stored.Sequence, err, only)
 		}
-		if searches := searchesSince(s.reads.Reads()[before:]); len(searches) != 1 {
-			t.Errorf("the read of a lane's only message after %d sent the searches %+v, want one", after, searches)
+		if searches := searchesSince(s.reads.Reads()[before:]); len(searches) != 0 {
+			t.Errorf("the read of a lane's only message after %d sent the searches %+v, want none", after, searches)
+		}
+		if sequences := sequencesReadSince(s.reads.Reads()[before:]); !slices.Equal(sequences, []uint64{only}) {
+			t.Errorf("the read of a lane's only message after %d asked for the sequences %v, want %d alone", after, sequences, only)
 		}
 	}
 }
@@ -212,6 +228,103 @@ func TestAWalkTheLeaderCannotServeIsNotTheEndOfTheLane(t *testing.T) {
 	}
 }
 
+func TestASearchGoesOnFromItsProgressOnlyWhereItsWitnessReads(t *testing.T) {
+	t.Parallel()
+	const crossed = 6
+	for _, row := range []struct {
+		name  string
+		after func(t *testing.T, s unreadableStream, lane string)
+		from  uint64
+	}{
+		{name: "the witness reads again", after: func(_ *testing.T, s unreadableStream, _ string) { s.reads.Heal() }, from: crossed},
+		{name: "the witness cannot be read and a newer message stands", after: func(t *testing.T, s unreadableStream, lane string) { s.storeOne(t, lane) }},
+		{name: "the witness cannot be read and is still the newest", after: func(_ *testing.T, s unreadableStream, lane string) { s.reads.Fail(bustest.LastRead, lane, -1) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newUnreadableStream(t)
+			lane := bus.KeptRoleSubject(nextKeptRole)
+			s.storeOne(t, unreadableSubject())
+			finished := s.storeOne(t, lane)
+			s.storeOtherRoles(t, "between", crossed/2)
+			next := s.storeOne(t, lane)
+			witness := s.storeOne(t, lane)
+			s.storeOtherRoles(t, "later", 1)
+			s.reads.FailAt(witness, -1)
+			ctx, cut := context.WithCancel(testwait.Context(t))
+			defer cut()
+			walks := 0
+			s.reads.Before(func(read bustest.StoredRead) {
+				if read.Kind == bustest.NextRead && read.Seq == finished+1 {
+					if walks++; walks > 1 {
+						cut()
+					}
+				}
+			})
+			stored, searched, err := s.client.NextKeptMessage(ctx, lane, finished, bus.KeptSearch{})
+			s.reads.Before(nil)
+			if !errors.Is(err, bus.ErrUnreadableSubject) || searched.Through != finished+crossed {
+				t.Fatalf("the search whose witness at %d the leader does not return answered the message at %d (%v) with progress to %d; want bus.ErrUnreadableSubject and progress to %d: the stream still holds the witness", witness, stored.Sequence, err, searched.Through, finished+crossed)
+			}
+
+			row.after(t, s, lane)
+			before := len(s.reads.Reads())
+			stored, _, err = s.client.NextKeptMessage(testwait.Context(t), lane, finished, searched)
+
+			if err != nil || stored.Sequence != next {
+				t.Fatalf("the search that goes on found the message at %d (%v), want the one at %d", stored.Sequence, err, next)
+			}
+			if searches, want := searchesSince(s.reads.Reads()[before:]), finished+1+row.from; len(searches) == 0 || searches[0].Seq != want {
+				t.Errorf("the search that goes on read %+v, want its first from %d", searches, want)
+			}
+		})
+	}
+}
+
+func TestAKeptMessageLeftOnlyWhereTheStreamHoldsNoneThere(t *testing.T) {
+	t.Parallel()
+	s := newUnreadableStream(t)
+	lane := bus.KeptRoleSubject(nextKeptRole)
+	positionOf := func(seq uint64) bus.KeptPosition {
+		t.Helper()
+		stored, err := s.client.NextStoredMessage(testwait.Context(t), lane, seq)
+		if err != nil || stored.Sequence != seq {
+			t.Fatalf("read the message at %d of %s: %d, %v", seq, lane, stored.Sequence, err)
+		}
+		return bus.KeptPosition{Sequence: seq, Stored: stored.Time}
+	}
+	standing, unread, removed := s.storeOne(t, lane), s.storeOne(t, lane), s.storeOne(t, lane)
+	s.storeOne(t, lane)
+	stands, unreadable, left := positionOf(standing), positionOf(unread), positionOf(removed)
+	replaced := stands
+	replaced.Stored = replaced.Stored.Add(-time.Hour)
+	if err := s.js.DeleteMsg(bus.Stream, removed); err != nil {
+		t.Fatalf("remove the message at %d: %v", removed, err)
+	}
+	s.reads.FailAt(unread, -1)
+	before := len(s.reads.Reads())
+	for _, row := range []struct {
+		name  string
+		at    bus.KeptPosition
+		holds bool
+		err   error
+	}{
+		{name: "a message the stream holds", at: stands, holds: true},
+		{name: "a message the server cannot read, with a later one on its lane", at: unreadable, err: bus.ErrUnreadableSubject},
+		{name: "a message the stream removed", at: left},
+		{name: "another message at the sequence", at: replaced},
+		{name: "no message"},
+	} {
+		stored, holds, err := s.client.KeptMessageAt(testwait.Context(t), row.at)
+		if holds != row.holds || !errors.Is(err, row.err) || holds && stored.Sequence != row.at.Sequence {
+			t.Errorf("%s: the read at %d answered the message at %d, held %t, %v; want held %t and %v", row.name, row.at.Sequence, stored.Sequence, holds, err, row.holds, row.err)
+		}
+	}
+	if searches := searchesSince(s.reads.Reads()[before:]); len(searches) != 0 {
+		t.Errorf("the reads of known positions sent the searches %+v, want none", searches)
+	}
+}
+
 func TestAStreamThatLosesItsTailUnderASearchHidesNoCopy(t *testing.T) {
 	t.Parallel()
 	const roles = 3
@@ -259,7 +372,7 @@ func TestAStreamThatLosesItsTailUnderASearchHidesNoCopy(t *testing.T) {
 			defer cut()
 			var reached sync.Once
 			s.reads.Before(func(read bustest.StoredRead) {
-				if read.Kind != bustest.NextRead || read.Seq != after+row.at {
+				if read.Seq != after+row.at {
 					return
 				}
 				reached.Do(func() {
@@ -487,7 +600,7 @@ func TestOneStaleNewestMessageEndsNoSearch(t *testing.T) {
 		stale func(ended uint64) uint64
 	}{
 		{name: "it names the ended message", stale: func(ended uint64) uint64 { return ended }},
-		{name: "it names none", stale: func(uint64) uint64 { return pastEverySequence }},
+		{name: "it names no message", stale: func(uint64) uint64 { return pastEverySequence }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

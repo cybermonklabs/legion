@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -170,10 +169,8 @@ func decodeExactSequence(data []byte, seq uint64) (present, notFound bool, err e
 }
 
 type sequenceSnapshot struct {
-	first, last uint64
-	deleted     []uint64
-	lost        map[uint64]struct{}
-	newerEpoch  bool
+	state      *streamState
+	newerEpoch bool
 }
 
 func (c *Client) readSequenceSnapshot(ctx context.Context, stream string, binding SequenceBinding) (sequenceSnapshot, error) {
@@ -205,14 +202,7 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 			Replicas int               `json:"num_replicas"`
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
-		State *struct {
-			Messages   *uint64         `json:"messages"`
-			First      *uint64         `json:"first_seq"`
-			Last       *uint64         `json:"last_seq"`
-			NumDeleted json.RawMessage `json:"num_deleted"`
-			Deleted    json.RawMessage `json:"deleted"`
-			Lost       json.RawMessage `json:"lost"`
-		} `json:"state"`
+		State   *streamState           `json:"state"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Error   *nats.APIError         `json:"error"`
 	}
@@ -236,32 +226,16 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 		return sequenceSnapshot{}, errors.New("stream creation time is missing")
 	}
 	state := response.State
-	if state == nil || state.Messages == nil || state.First == nil || state.Last == nil {
+	if state == nil || !state.carries(stateMessages|stateFirst|stateLast) {
 		return sequenceSnapshot{}, errors.New("detailed stream info lacks required state fields")
 	}
-	var count uint64
-	var snapshot sequenceSnapshot
-	snapshot.first, snapshot.last = *state.First, *state.Last
-	if len(state.NumDeleted) != 0 {
-		if bytes.Equal(bytes.TrimSpace(state.NumDeleted), []byte("null")) {
-			return sequenceSnapshot{}, errors.New("deleted count is null")
-		}
-		if err := json.Unmarshal(state.NumDeleted, &count); err != nil {
-			return sequenceSnapshot{}, fmt.Errorf("invalid deleted count: %w", err)
-		}
+	if state.null&(stateNumDeleted|stateDeleted|stateLost) != 0 {
+		return sequenceSnapshot{}, errors.New("detailed stream info gives its deleted count, deleted list or lost sequences as null")
 	}
-	if len(state.Deleted) != 0 {
-		if bytes.Equal(bytes.TrimSpace(state.Deleted), []byte("null")) {
-			return sequenceSnapshot{}, errors.New("deleted list is null")
-		}
-		if err := json.Unmarshal(state.Deleted, &snapshot.deleted); err != nil {
-			return sequenceSnapshot{}, fmt.Errorf("invalid deleted list: %w", err)
-		}
-	}
-	if count != uint64(len(snapshot.deleted)) {
+	messages, first, last, count := state.Messages, state.FirstSeq, state.LastSeq, state.NumDeleted
+	if count != uint64(len(state.Deleted)) {
 		return sequenceSnapshot{}, errors.New("deleted list is incomplete")
 	}
-	messages, first, last := *state.Messages, snapshot.first, snapshot.last
 	if messages == 0 {
 		initial := first == 0 && last == 0
 		empty := last != math.MaxUint64 && first == last+1
@@ -277,30 +251,22 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 			return sequenceSnapshot{}, errors.New("stream message and deletion counts disagree with its span")
 		}
 	}
-	for i, seq := range snapshot.deleted {
-		if seq <= first || seq > last || i > 0 && seq <= snapshot.deleted[i-1] {
+	for i, seq := range state.Deleted {
+		if seq <= first || seq > last || i > 0 && seq <= state.Deleted[i-1] {
 			return sequenceSnapshot{}, errors.New("deleted sequences must increase strictly, exceed the retained first sequence, and not exceed the final tail")
 		}
 	}
-	if len(state.Lost) != 0 {
-		var lost struct {
-			Messages *[]uint64 `json:"msgs"`
-			Bytes    *uint64   `json:"bytes"`
-		}
-		if err := json.Unmarshal(state.Lost, &lost); err != nil {
-			return sequenceSnapshot{}, fmt.Errorf("invalid lost stream entries: %w", err)
-		}
-		if lost.Messages == nil || lost.Bytes == nil {
+	if state.given&stateLost != 0 {
+		switch lost := state.Lost; {
+		case state.invalid&stateLost != 0:
+			return sequenceSnapshot{}, errors.New("invalid lost stream entries")
+		case lost.Messages == nil || lost.Bytes == nil:
 			return sequenceSnapshot{}, errors.New("lost stream metadata is incomplete")
-		}
-		snapshot.lost = make(map[uint64]struct{}, len(*lost.Messages))
-		for _, seq := range *lost.Messages {
-			if seq == 0 {
-				return sequenceSnapshot{}, errors.New("lost stream metadata contains an invalid or null sequence")
-			}
-			snapshot.lost[seq] = struct{}{}
+		case slices.Contains(*lost.Messages, 0):
+			return sequenceSnapshot{}, errors.New("lost stream metadata contains an invalid or null sequence")
 		}
 	}
+	snapshot := sequenceSnapshot{state: state}
 	if binding.StreamID == "" {
 		switch epoch := StreamEpoch(response.Created); {
 		case epoch < binding.Epoch:
@@ -313,22 +279,23 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 }
 
 func (s sequenceSnapshot) absence(target SequenceTarget) error {
-	if _, lost := s.lost[target.Sequence]; lost {
+	if lost := s.state.Lost.Messages; lost != nil && slices.Contains(*lost, target.Sequence) {
 		return errors.New("stream explicitly reports the target lost")
 	}
+	first, last := s.state.FirstSeq, s.state.LastSeq
 	if s.newerEpoch {
-		if target.Sequence < s.first || target.Sequence > s.last || s.lists(target.Sequence) {
+		if target.Sequence < first || target.Sequence > last || s.lists(target.Sequence) {
 			return ErrNewerStreamLacksSequence
 		}
 		return errors.New("the stream's leader holds it at a newer epoch, and its state does not place the sequence outside it")
 	}
-	if target.ReceiptSequence != 0 && s.last < target.ReceiptSequence {
+	if target.ReceiptSequence != 0 && last < target.ReceiptSequence {
 		return errors.New("final stream tail precedes the CI receipt")
 	}
-	if target.Sequence < s.first {
+	if target.Sequence < first {
 		return nil
 	}
-	if target.Sequence > s.last {
+	if target.Sequence > last {
 		return errors.New("owed target exceeds the final stream tail")
 	}
 	if s.lists(target.Sequence) {
@@ -338,6 +305,6 @@ func (s sequenceSnapshot) absence(target SequenceTarget) error {
 }
 
 func (s sequenceSnapshot) lists(seq uint64) bool {
-	_, deleted := slices.BinarySearch(s.deleted, seq)
+	_, deleted := slices.BinarySearch(s.state.Deleted, seq)
 	return deleted
 }

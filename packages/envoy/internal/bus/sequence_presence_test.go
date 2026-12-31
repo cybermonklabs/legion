@@ -17,7 +17,7 @@ func TestExactSequenceSnapshotAcceptsZeroOmissionsAndInitialBounds(t *testing.T)
 			if err != nil {
 				t.Fatalf("valid zero-hole snapshot rejected: %v", err)
 			}
-			if snapshot.last == 0 && snapshot.absence(SequenceTarget{Sequence: 4}) == nil {
+			if snapshot.state.LastSeq == 0 && snapshot.absence(SequenceTarget{Sequence: 4}) == nil {
 				t.Error("accepted initial snapshot proved an owed above-tail target absent")
 			}
 		})
