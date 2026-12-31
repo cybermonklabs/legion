@@ -43,10 +43,8 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 	document := upload(":::requirement{#gone}\nIt goes.\n:::\n\n" + kept)
 
 	stored := key + "/quillwort-plan-md#"
-	for _, tuple := range [][]any{
-		{stored + "gone", "constrained_by", "constraint", "5d1c1f1e-7c55-4c31-9d1c-0c1a2b3c4d5e"},
-		{stored + "unread", "uncertainty", "value", "none of the three"},
-	} {
+	state := func(tuple ...any) {
+		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('block', $1, $2, $3, $4, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)
@@ -54,7 +52,9 @@ func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
 			t.Fatalf("state %v: %v", tuple, err)
 		}
 	}
+	state(stored+"gone", "constrained_by", "constraint", "5d1c1f1e-7c55-4c31-9d1c-0c1a2b3c4d5e")
 	upload(kept)
+	state(stored+"unread", "uncertainty", "value", "none of the three")
 	server.call(t, http.MethodGet, "/api/v1/issues/"+key+"/decisions", "", http.StatusOK)
 
 	server.call(t, http.MethodPost, "/api/v1/artifacts/"+document+"/_test/block-cut",
