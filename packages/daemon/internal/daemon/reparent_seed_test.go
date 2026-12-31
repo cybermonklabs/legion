@@ -25,7 +25,7 @@ const (
 
 func TestTheReparentSeedTellsTheRootItStaysItsOwnTreeWithNoDispatchRead(t *testing.T) {
 	t.Parallel()
-	want := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
+	want := fmt.Sprintf("%s is now a child of %s in Dispatch, and it is a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
 		reparentedRoot, reparentParent, reparentRan, reparentParent) +
 		fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", reparentParent)
 	pool := isolatedOutboxPool(t)
