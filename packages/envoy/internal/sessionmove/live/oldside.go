@@ -161,8 +161,12 @@ func (o oldSide) place(ctx context.Context, sessionID string, names []string, lo
 			AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
 			OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream, NumAckPending: info.NumAckPending,
 		})}
-		if lost, err := o.lost(ctx, log, confirmed.Seq, handedOutBy(info)); err != nil || lost {
+		if lost, err := o.lost(ctx, log, confirmed.Seq); err != nil || lost {
 			return nil, native.FloorUnknownStreamReplaced, err
+		}
+		if before, err := o.beforePassedOver(ctx, info, confirmed.Seq); err != nil || before < confirmed.Seq {
+			confirmed.Seq = before
+			return confirmed, "", err
 		}
 		if info.NumPending != 0 || info.NumAckPending != 0 {
 			return confirmed, "", nil
@@ -190,7 +194,7 @@ func (o oldSide) again(ctx context.Context, log bus.StreamInfo) (bus.StreamInfo,
 	return now, err
 }
 
-func (o oldSide) lost(ctx context.Context, log bus.StreamInfo, place uint64, by time.Time) (bool, error) {
+func (o oldSide) lost(ctx context.Context, log bus.StreamInfo, place uint64) (bool, error) {
 	if place == 0 {
 		return false, nil
 	}
@@ -201,14 +205,69 @@ func (o oldSide) lost(ctx context.Context, log bus.StreamInfo, place uint64, by 
 		}
 	}
 	_, lost, err := o.end.StartAt(ctx, bus.StreamPlace{Start: place + 1, Handed: place}, log.Ends(), o.storedAt)
-	switch {
-	case errors.Is(err, bus.ErrOldStreamEnd):
+	if errors.Is(err, bus.ErrOldStreamEnd) {
 		return false, sessionmove.ErrOldEnd
-	case err != nil || lost || by.IsZero():
-		return lost, err
 	}
+	return lost, err
+}
+
+func (o oldSide) beforePassedOver(ctx context.Context, info *jetstream.ConsumerInfo, place uint64) (uint64, error) {
+	by := handedOutBy(info)
+	if place == 0 || by.IsZero() {
+		return place, nil
+	}
+	since := by.Add(hubsClocksApart)
 	stored, err := o.storedAt(ctx, place)
-	return stored.After(by.Add(hubsClocksApart)), err
+	if err != nil || !stored.IsZero() && !stored.After(since) {
+		return place, err
+	}
+	topics, err := filtersOf(info)
+	if err != nil {
+		return place, err
+	}
+	for _, topic := range topics {
+		first, err := o.firstSince(ctx, topic, since)
+		if err != nil {
+			return place, err
+		}
+		if first > 0 {
+			place = min(place, first-1)
+		}
+	}
+	return place, nil
+}
+
+func (o oldSide) firstSince(ctx context.Context, topic string, since time.Time) (uint64, error) {
+	question, err := json.Marshal(struct {
+		Since time.Time `json:"start_time"`
+		Topic string    `json:"next_by_subj"`
+	}{since, topic})
+	if err != nil {
+		return 0, err
+	}
+	answer, err := o.hub.RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET."+bus.Stream, question)
+	if err != nil {
+		return 0, fmt.Errorf("read the log's first message on a topic since a time: %w", err)
+	}
+	var first struct {
+		Message *struct {
+			Topic    string    `json:"subject"`
+			Seq      uint64    `json:"seq"`
+			StoredAt time.Time `json:"time"`
+		} `json:"message"`
+		Error *jetstream.APIError `json:"error"`
+	}
+	switch err := json.Unmarshal(answer.Data, &first); {
+	case err != nil:
+		return 0, fmt.Errorf("read the answer about the log's first message since a time: %w", err)
+	case first.Error != nil && first.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+		return 0, nil
+	case first.Error != nil:
+		return 0, fmt.Errorf("read the log's first message on a topic since a time: %w", first.Error)
+	case first.Message == nil || first.Message.Seq == 0 || first.Message.StoredAt.Before(since) || !bus.SubjectContains(topic, first.Message.Topic):
+		return 0, errors.New("the answer about the log's first message on a topic since a time names another message")
+	}
+	return first.Message.Seq, nil
 }
 
 func (o oldSide) storedAt(ctx context.Context, seq uint64) (time.Time, error) {
@@ -234,12 +293,9 @@ func (o oldSide) holdsNewer(ctx context.Context, info *jetstream.ConsumerInfo) (
 	if info.Config.OptStartSeq > 0 {
 		seen = max(seen, info.Config.OptStartSeq-1)
 	}
-	topics := info.Config.FilterSubjects
-	if info.Config.FilterSubject != "" {
-		topics = append(topics, info.Config.FilterSubject)
-	}
-	if len(topics) == 0 {
-		return false, errors.New("the session's consumer names no topic")
+	topics, err := filtersOf(info)
+	if err != nil {
+		return false, err
 	}
 	for _, topic := range topics {
 		last, err := bus.LastValue(ctx, o.hub.api(), bus.Stream, topic, writer)
@@ -251,6 +307,17 @@ func (o oldSide) holdsNewer(ctx context.Context, info *jetstream.ConsumerInfo) (
 		}
 	}
 	return false, nil
+}
+
+func filtersOf(info *jetstream.ConsumerInfo) ([]string, error) {
+	topics := info.Config.FilterSubjects
+	if info.Config.FilterSubject != "" {
+		topics = append(topics, info.Config.FilterSubject)
+	}
+	if len(topics) == 0 {
+		return nil, errors.New("the session's consumer names no topic")
+	}
+	return topics, nil
 }
 
 func (o oldSide) seenLately(ctx context.Context, sessionID string) bool {
@@ -280,7 +347,13 @@ func (o oldSide) note(ctx context.Context, sessionID string, log bus.StreamInfo)
 	case !note.Counts(log.ID, o.hub.clock.Now()):
 		return nil, native.FloorUnknownExpired, nil
 	}
-	if lost, err := o.lost(ctx, log, note.Floor, stored.StoredAt); err != nil || lost {
+	lost, err := o.lost(ctx, log, note.Floor)
+	if err == nil && !lost && note.Floor > 0 {
+		var at time.Time
+		at, err = o.storedAt(ctx, note.Floor)
+		lost = at.After(stored.StoredAt.Add(hubsClocksApart))
+	}
+	if err != nil || lost {
 		return nil, native.FloorUnknownStreamReplaced, err
 	}
 	return &sessionmove.Place{Seq: note.Floor, Source: native.StartSourceNote}, "", nil

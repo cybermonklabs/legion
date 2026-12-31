@@ -62,6 +62,10 @@ Where the hub names an end of the log before the session's place, the command wa
 A server of the hub can answer with an old state of the log, and only later answers show whether the log lost messages.
 If it did lose them, the output says `place: unknown`.
 
+With three copies of the log, a server can move the old consumer past messages on its topics without a delivery, for example on a topic that the session added later.
+Then the new side starts right before the first of them, so the session can get messages from before it followed that topic.
+If the hub lost messages and the log has grown past the session's place since, the output does not say that messages are missing.
+
 You can stop the command at any time, and run the same command again: it goes on from the record.
 Before it ends, a stopped run reads the record once more and says what stands there.
 A second run takes over from the first one, which then ends and names it.

@@ -47,12 +47,25 @@ type Hub struct {
 func Start(t testing.TB, without string, also ...string) *Hub {
 	t.Helper()
 	_, url := testnats.StartConfig(t, "jetstream {}\n"+Config(t, without, also...), []string{"-js"}, true)
+	return serve(t, url, 1)
+}
+
+// StartThree serves the same as Start on three servers, each of which has a copy.
+func StartThree(t testing.TB) *Hub {
+	t.Helper()
+	return serve(t, testnats.StartClusterConfig(t, 3, Config(t, "")).URL(), 3)
+}
+
+func serve(t testing.TB, url string, copies int) *Hub {
+	t.Helper()
 	s := Open(t, url)
-	if _, err := s.JS.AddStream(s.LogConfig("log-one")); err != nil {
+	log := s.LogConfig("log-one")
+	log.Replicas = copies
+	if _, err := s.JS.AddStream(log); err != nil {
 		t.Fatal(err)
 	}
 	for _, bucket := range []string{native.TransfersBucket, consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
-		if _, err := s.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+		if _, err := s.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: copies}); err != nil {
 			t.Fatal(err)
 		}
 	}

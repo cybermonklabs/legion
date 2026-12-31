@@ -12,6 +12,7 @@ _WHOLE_MOVES = anchored([
     "TestAMoveSkipsNoMessageThatAServersCopyLacks",
     "TestAKilledMoveGoesOn",
     "TestAMoveGoesOnThoughTheFirstDeleteFails",
+    "TestAMoveBringsMailThatTheServerPassedOver",
 ])
 
 go_library(
@@ -51,6 +52,7 @@ go_test(
         "killed_test.go",
         "move_test.go",
         "old_end_test.go",
+        "passed_over_test.go",
         "signin_test.go",
         "stand_test.go",
     ],
