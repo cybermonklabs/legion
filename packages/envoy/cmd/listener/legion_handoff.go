@@ -327,7 +327,10 @@ func (h *legionHandedOff) repeat(ctx context.Context, reader copyReader, keyed b
 func readRetainedHandoff(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (*keyedRepeat, error) {
 	stored, err := storedMessageOn(ctx, reader, subject, seq)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+		if !errors.Is(err, errStoredCopyRefused) {
+			err = fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+		}
+		return nil, err
 	}
 	handoff, err := readStoredHandoff(stored, seq, item.DedupeKey)
 	if err != nil {

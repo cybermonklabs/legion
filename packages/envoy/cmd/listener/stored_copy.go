@@ -176,7 +176,7 @@ func storedCopy(ctx context.Context, reader copyReader, subject string, item con
 	return held, stored, nil
 }
 
-func decodeStoredCopy(stored bus.StoredMessage, subject string, seq uint64, dedupeKey string) (contracts.Envelope, error) {
+func decodeStoredFrame(stored bus.StoredMessage, subject string, seq uint64) (contracts.Envelope, error) {
 	frame, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
 	if refusal != "" {
 		return contracts.Envelope{}, fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyRefused, seq, subject, refusal)
@@ -184,6 +184,14 @@ func decodeStoredCopy(stored bus.StoredMessage, subject string, seq uint64, dedu
 	held, err := roleframe.DecodeEnvelope(frame.Data())
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyRefused, seq, subject, err)
+	}
+	return held, nil
+}
+
+func decodeStoredCopy(stored bus.StoredMessage, subject string, seq uint64, dedupeKey string) (contracts.Envelope, error) {
+	held, err := decodeStoredFrame(stored, subject, seq)
+	if err != nil {
+		return contracts.Envelope{}, err
 	}
 	if held.DedupeKey != dedupeKey {
 		return contracts.Envelope{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
@@ -229,7 +237,7 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 func storedMessageOn(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
 	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err == nil && stored.Subject != subject {
-		err = fmt.Errorf("the message at sequence %d is on another subject than %s", seq, subject)
+		err = fmt.Errorf("%w: the message at sequence %d is on another subject than %s", errStoredCopyRefused, seq, subject)
 	}
 	return stored, err
 }
@@ -263,7 +271,7 @@ func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Enve
 		}
 		return storedHandoffRepeat(handoff, stored.Subject, seq), nil
 	default:
-		return nil, fmt.Errorf("%w: sequence %d holds a message on %s, which is neither a copy for %s nor a hand-off subject", errStoredCopyUnread, seq, stored.Subject, item.Topic)
+		return nil, fmt.Errorf("%w: sequence %d holds a message on %s, which is neither a copy for %s nor a hand-off subject", errStoredCopyRefused, seq, stored.Subject, item.Topic)
 	}
 }
 
@@ -277,7 +285,7 @@ func readStoredHandoff(stored bus.StoredMessage, seq uint64, dedupeKey string) (
 		Envelope json.RawMessage `json:"envelope"`
 	}
 	if err := json.Unmarshal(stored.Data, &read); err != nil {
-		return listenerwire.LegionHandoff{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, stored.Subject, contracts.DecodeFault(err))
+		return listenerwire.LegionHandoff{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyRefused, seq, stored.Subject, contracts.DecodeFault(err))
 	}
 	envelope := stored
 	envelope.Data = read.Envelope
