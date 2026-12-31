@@ -382,6 +382,7 @@ export function ProofDocument({
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
   const [syncGivenUp, setSyncGivenUp] = useState(false);
+  const [refusing, setRefusing] = useState(false);
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
   const [openDecisionIndex, setOpenDecisionIndex] = useState(0);
@@ -431,9 +432,10 @@ export function ProofDocument({
   onUnavailableRef.current = onUnavailable;
   const page = surface === "page";
   const leaveTheCursor = useCallback(() => {
-    const view = constructionRef.current;
-    if (view !== undefined) leaveCursor(artifact.id, (field) => cursorLeftIn(view, field));
-  }, [artifact.id]);
+    const construction = constructionRef.current;
+    if (construction === undefined) return;
+    leaveCursor(construction.view.dom, (field) => cursorLeftIn(construction, field));
+  }, []);
   const liveAccess = useCallback(
     (connection: DocumentConnection | undefined, closed: boolean) =>
       connection !== undefined && connection === refusedConnectionRef.current
@@ -899,6 +901,7 @@ export function ProofDocument({
       }
       if (refusedConnectionRef.current === document) {
         refusedConnectionRef.current = undefined;
+        setRefusing(false);
       }
       if (tornDown !== undefined) {
         parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
@@ -1080,6 +1083,7 @@ export function ProofDocument({
                 return;
               }
               refusedConnectionRef.current = connection;
+              setRefusing(true);
               leaveTheCursor();
               construction?.setAccess("read");
               void outcome.then(({ changed, dropped, kept, keptInTab }) => {
@@ -1317,7 +1321,8 @@ export function ProofDocument({
     if (admittedReadOnly && buildBehind) return "of a retired build";
     if (isClosed || schemaReadOnly || shownLoadError !== undefined) return "closed";
     if (admission !== undefined && !newerContent) return "closed";
-    return editorHandle === undefined ? "coming back" : "there";
+    if (editorHandle === undefined || refusing) return "coming back";
+    return editorAccess(page, isClosed, schemaReadOnly) === "edit" ? "there" : "closed";
   })();
 
   return (

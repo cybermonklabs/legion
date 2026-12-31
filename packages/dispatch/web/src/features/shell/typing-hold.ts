@@ -213,17 +213,22 @@ function onInput(event: Event): void {
   }
 }
 
+/** The copy of a document that a person can see, since a page keeps others of it hidden. */
+export function shownPlaceOf(artifactId: string): HTMLElement | undefined {
+  const places = document.querySelectorAll<HTMLElement>(
+    `[${DOCUMENT_PLACE}="${CSS.escape(artifactId)}"]`
+  );
+  return [...places].find((place) => place.checkVisibility?.() !== false);
+}
+
 function pressesTheLostText(
   place: HTMLElement,
   { clientX, clientY }: MouseEvent,
   target: Element
 ): boolean {
   if (target.closest(`[${HELD_KEYS_LINE}]`) !== null) return true;
-  const id = place.getAttribute(DOCUMENT_PLACE) ?? "";
-  const now = place.isConnected
-    ? place
-    : document.querySelector(`[${DOCUMENT_PLACE}="${CSS.escape(id)}"]`);
-  if (now === null) return false;
+  const now = place.isConnected ? place : shownPlaceOf(place.getAttribute(DOCUMENT_PLACE) ?? "");
+  if (now === undefined) return false;
   const text = now.querySelector<HTMLElement>(EDITOR);
   if (now.contains(target)) {
     return text?.isContentEditable !== true && target.closest(CONTROL) === null;
@@ -249,7 +254,8 @@ function onPress(event: MouseEvent): void {
 }
 
 function onPressEnd(event: MouseEvent): void {
-  if (event.type === "click" && event.isTrusted && !pressing) onPress(event);
+  const withNoPointer = event.type === "click" && event.isTrusted && !pressing;
+  if (withNoPointer && modalOver(event.target) === undefined) onPress(event);
   readAfterTheAct();
 }
 
@@ -268,8 +274,8 @@ function onFocusLost({ relatedTarget }: FocusEvent): void {
   if (relatedTarget === null) queueMicrotask(held);
 }
 
-export function leaveCursor(document: string, read: (field: Element) => LeftCursor): void {
-  if (typing?.document === document && typing.cursor === undefined && stands(typing)) {
+export function leaveCursor(text: Element, read: (field: Element) => LeftCursor): void {
+  if (typing?.place?.contains(text) && typing.cursor === undefined && stands(typing)) {
     typing.cursor = read(typing.field);
   }
 }

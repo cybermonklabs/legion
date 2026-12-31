@@ -71,6 +71,7 @@ export function HeldKeysLine({
       element.removeAttribute("style");
     };
   }, [held]);
+  const reloads = text === "of a retired build";
   const look = tooltips
     ? `${surfaceBg} ${borderStrong} ${textSecondaryOnSurface}`
     : `${pagePaperBg} ${pageLineBorder} ${pageInkText}`;
@@ -87,8 +88,10 @@ export function HeldKeysLine({
       {...{ [HELD_KEYS_LINE]: held === undefined ? undefined : "" }}
       role={held === undefined ? undefined : "status"}
     >
-      {held === undefined ? null : <p>{reload.held ? UNSAVED_HOLD_WORDS : wordsOf(text)}</p>}
-      {held === undefined || text !== "of a retired build" ? null : (
+      {held === undefined ? null : (
+        <p>{reloads && reload.held ? UNSAVED_HOLD_WORDS : wordsOf(text)}</p>
+      )}
+      {held === undefined || !reloads ? null : (
         <Button onClick={reload.press} type="button" variant="primary">
           Reload
         </Button>

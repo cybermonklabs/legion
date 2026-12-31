@@ -131,7 +131,14 @@ async function typeInTheText(page: Page, artifactId: string, line: string): Prom
 
 async function openWithCaret(page: Page, spec = SPEC, line = "Last line."): Promise<Opened> {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", spec, title: TITLE });
+  return openIssueWithCaret(page, await createIssue({ project: "CORE", spec, title: TITLE }), line);
+}
+
+async function openIssueWithCaret(
+  page: Page,
+  issue: { readonly key: string; readonly primary_artifact_id: string },
+  line = "Last line."
+): Promise<Opened> {
   await installEditorHandles(page);
   const transport = await documentTransport(page);
   await openSpec(page, issue.key, line);
@@ -908,13 +915,38 @@ test("the comments sheet that a highlight opens on a narrow screen closes with E
   await expect(highlight).toBeVisible();
   await highlight.click();
   const sheet = page.getByRole("dialog", { name: "Review panel" });
-  await expect
-    .poll(() => sheet.evaluate((panel) => panel.contains(document.activeElement)))
-    .toBe(true);
+  await expect(sheet.getByRole("textbox", { name: "Reply" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(sheet.getByRole("button", { name: "Is this the first?" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await changesNothing(page, key, () => page.keyboard.press("2"));
   await expectLine(page, lineWords.closed);
+});
+
+// SLOW(>=2s): the document's connection closes while the server's answer to a status change is out.
+test("Enter on a button of a dialog that opens by itself while the document is gone closes it, and the hold goes on after it", async ({
+  page,
+}) => {
+  const answered = Promise.withResolvers<void>();
+  await page.route(/\/api\/v\d+\/issues\/[^/]+\/status-change$/u, async (route) => {
+    await answered.promise;
+    await route.continue();
+  });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: SPEC, title: TITLE });
+  await createIssue({ parent: issue.key, project: "CORE", title: "Work below it" });
+  const { artifactId, key, transport } = await openIssueWithCaret(page, issue);
+  await page.getByRole("button", { exact: true, name: "Close issue" }).click();
+  await typeInTheText(page, artifactId, "Last line. Typed.");
+  await loseTheEditor(page, transport);
+  answered.resolve();
+  const dialog = page.getByRole("dialog", { name: `Move ${key} to` });
+  await expect(dialog.getByRole("button", { name: "Keep as it is" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await changesNothing(page, key, () => page.keyboard.press("2"));
+  await expectLine(page, lineWords.coming);
 });
 
 async function expectKeysAct(page: Page, key: string): Promise<void> {

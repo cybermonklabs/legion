@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, onTestFinished, spyOn } from "bun:test";
 import { showUnsavedInput } from "@legion/proof-editor/editing-session";
+import type { RefusalOutcome } from "@legion/proof-editor/transport";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -15,7 +16,7 @@ import {
 import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
 import { UNSAVED_HOLD_WORDS } from "../shell/save-before-reload";
-import { holdKeysOfALostText } from "../shell/typing-hold";
+import { heldKeysNow, holdKeysOfALostText } from "../shell/typing-hold";
 
 answerTextReadsWithTheSeededText();
 
@@ -59,14 +60,27 @@ async function buildsRead(): Promise<void> {
   await act(async () => {});
 }
 
-async function documentWithCursor() {
+async function drawnDocument(surface?: "page" | "pane") {
   const fake = fakeDocumentRuntime({ editableText: true, text: "Some text." });
-  const drawn = renderProofDocument({ fake });
+  const drawn = renderProofDocument({ fake, ...(surface === undefined ? {} : { surface }) });
   await drawn.sync();
   await waitFor(() => expect(fake.editors[0]?.revealed).toBe(true));
-  act(() => fake.editors[0]?.root.focus());
+  const root = fake.editors[0]?.root;
+  if (root === undefined) throw new Error("the page built no editor");
+  return { ...drawn, fake, root };
+}
+
+async function documentWithCursor() {
+  const drawn = await drawnDocument();
+  act(() => drawn.root.focus());
   press("a");
-  return { ...drawn, fake };
+  return drawn;
+}
+
+async function hiddenCopy() {
+  const copy = await drawnDocument();
+  copy.view.container.style.display = "none";
+  return copy;
 }
 
 function line(): HTMLElement {
@@ -152,6 +166,52 @@ test("a hold whose document leaves the page whole keeps its line, at the head of
   }
 });
 
+test("a hidden copy of a document that leaves the page whole does not take its line", async () => {
+  await hiddenCopy();
+  const { view } = await documentWithCursor();
+  view.unmount();
+  press("a");
+  expect(screen.getByRole("status").textContent).toBe(CLOSED);
+});
+
+test("the line stands where the cursor was in the copy that had it, also where a hidden copy of the document goes first", async () => {
+  const hidden = await hiddenCopy();
+  const { fake, root } = await documentWithCursor();
+  spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 60, 100, 20));
+  const document = root.closest("section");
+  if (document === null) throw new Error("the editor stands in no document");
+  spyOn(document, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 200, 400));
+  await act(async () => hidden.fake.refuse());
+  await act(async () => fake.refuse());
+  press("a");
+  expect(heldKeysNow()?.at).toEqual({ left: 30, top: 60 });
+});
+
+test("in a reading pane, whose text takes no keys, the line says so once somebody else's answer took the answer box away", async () => {
+  const { root } = await drawnDocument("pane");
+  const box = root.appendChild(document.createElement("textarea"));
+  act(() => box.focus());
+  press("a");
+  box.remove();
+  press("a");
+  expect(line().textContent).toBe(CLOSED);
+});
+
+test("while the server's answer to a refused edit is out the line says that the text is coming back", async () => {
+  const { fake } = await documentWithCursor();
+  const outcome = Promise.withResolvers<RefusalOutcome>();
+  await act(async () => fake.refuseUpdate(outcome.promise));
+  expect(fake.editors[0]?.destroyed).toBe(false);
+  press("a");
+  expect(line().textContent).toBe(COMING);
+
+  await act(async () => outcome.resolve({ changed: true, dropped: 0, kept: 0, keptInTab: 0 }));
+  await waitFor(() => expect(fake.connections).toHaveLength(2));
+  await act(async () => fake.callbacks[1]?.onSynced());
+  await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
+  expect(line().textContent).toBe(THERE);
+});
+
 test("a document that stands again takes the line back from the head of the page", async () => {
   const { view } = await documentWithCursor();
   view.unmount();
@@ -164,11 +224,11 @@ test("a document that stands again takes the line back from the head of the page
   await waitFor(() => expect(screen.getAllByRole("status")).toEqual([line()]));
 });
 
-test("a page that is too old to write offers the reload in place of its line, and keeps a page whose edits are not saved", async () => {
+test("a page that is too old to write offers the reload in place of its line, keeps a page whose edits are not saved, and speaks of neither once the issue is closed", async () => {
   liveBuild = "/assets/index-next.js";
   const entry = runningPage("/assets/index-current.js");
   onTestFinished(() => entry.remove());
-  const { fake } = await documentWithCursor();
+  const { fake, rerender } = await documentWithCursor();
   await act(async () => fake.status("connected"));
   await act(async () => fake.admit(true));
   expect(screen.getByText("Reload to edit.")).toBeTruthy();
@@ -184,6 +244,8 @@ test("a page that is too old to write offers the reload in place of its line, an
     await userEvent.setup().click(within(line()).getByRole("button", { name: "Reload" }));
     expect(await within(line()).findByText(UNSAVED_HOLD_WORDS)).toBeTruthy();
     expect(reload).not.toHaveBeenCalled();
+    act(() => rerender({ isClosed: true }));
+    expect(line().textContent).toBe(CLOSED);
   } finally {
     reload.mockRestore();
   }

@@ -692,6 +692,34 @@ test("a click that came with no pointer, as a screen reader's does, ends the hol
   expect(press("a")).toEqual(free);
 });
 
+test("a click that a key makes of a button in a modal layer of the page's own ends no hold, and one of the mouse there does", async () => {
+  const root = editor();
+  root.focus();
+  lose(root);
+  const layer = document.body.appendChild(document.createElement("div"));
+  layer.setAttribute("aria-modal", "true");
+  const button = field("button", layer);
+  button.focus();
+  const click = () => {
+    const made = new MouseEvent("click", { bubbles: true, cancelable: true });
+    Object.defineProperty(made, "isTrusted", { value: true });
+    button.dispatchEvent(made);
+  };
+  for (const key of ["Enter", " "]) {
+    expect(press(key), key).toEqual(free);
+    click();
+    await settled();
+    button.blur();
+    expect(press("2"), `after ${key} on the button`).toEqual(held);
+    button.focus();
+  }
+  pointAt(button);
+  click();
+  await settled();
+  layer.remove();
+  expect(press("2"), "after the mouse").toEqual(free);
+});
+
 test("a press on a button or a link in a read-only text ends the hold, and one on its words does not", () => {
   for (const name of ["button", "a"]) {
     const root = editor(`<p>Some text.</p><p><${name}>Act</${name}></p>`);
@@ -784,7 +812,7 @@ test("the first held key shows the line, a shortcut of the browser does not, and
     const root = editor("<ul><li><p>Item</p></li></ul>");
     root.focus();
     placeCaret(root.querySelector("li p")?.firstChild);
-    leaveCursor("artifact-1", () => ({ at: { left: 3, top: 4 } }));
+    leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
     lose(root);
     press("r", { ctrlKey: true });
     press("Shift");
@@ -806,7 +834,7 @@ test("an answer box that went before its document did leaves no place for the li
   box.focus();
   write(box, "a");
   box.remove();
-  leaveCursor("artifact-1", () => ({ at: { left: 3, top: 4 } }));
+  leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
   lose(root);
   press("a");
   expect(heldKeysNow()).toEqual({ at: undefined, document: "artifact-1" });
