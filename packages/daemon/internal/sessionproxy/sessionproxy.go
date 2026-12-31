@@ -535,7 +535,12 @@ type connectorDialer struct {
 	dialer *cloudsqlconn.Dialer
 }
 
+// Dial opens no socket for a context that is already done: a writer dial that its generation's End
+// cancelled before the connector began returns at once.
 func (c connectorDialer) Dial(ctx context.Context, instance string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return c.dialer.Dial(ctx, instance)
 }
 

@@ -167,6 +167,21 @@ func TestGenerationWriterLifetime(t *testing.T) {
 			t.Fatalf("%d writer dials started, want the one held", n)
 		}
 		logged.requireLine(t, fmt.Sprintf("sessionproxy: closed a connection to %s from pid %d: its generation ended during its dial, which returned: dial the instance: context canceled", testInstance, steps.pid()))
+
+		// The production connector honors a context cancelled before its dial began: it returns
+		// that context's error without asking the Cloud SQL dialer for a socket. Its dialer here is
+		// nil, so any call into it panics.
+		cancelled, cancel := context.WithCancel(context.Background())
+		cancel()
+		var connectorErr error
+		asked := func() (asked bool) {
+			defer func() { asked = recover() != nil }()
+			_, connectorErr = connectorDialer{}.Dial(cancelled, testInstance)
+			return false
+		}()
+		if asked || !errors.Is(connectorErr, context.Canceled) {
+			t.Fatalf("the connector, given a cancelled context, asked its dialer for a socket (%t) or returned %v; want context.Canceled before any dial", asked, connectorErr)
+		}
 	})
 
 	t.Run("return-after-cancel", func(t *testing.T) {
