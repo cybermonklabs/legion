@@ -1,10 +1,41 @@
 import { sessionServiceReplyPrefix, tokenAnswerContextId } from "@legion/contracts/envoy-native";
 import { MailLink } from "../../src/native/mail-link";
-import type { SessionEvent } from "../../src/native/session";
+import type { SessionEvent, SessionRequest } from "../../src/native/session";
 import { rightsTo, SESSION } from "./hub-bench";
 import { MemoryHub } from "./memory-nats";
 import { HUB_PRESENCE } from "./role-link-cases";
 import { Timeline } from "./role-mail-runs/timeline";
+
+export const SESSION_CALLS = {
+  list: {
+    verb: "list",
+    request: {
+      start: true,
+      base: null,
+      add: [],
+      remove: [],
+      whole: false,
+      saved: [],
+      new_session: false,
+    },
+  },
+  mail: { verb: "mail", request: { after: new Map() } },
+  receipt: {
+    verb: "receipt",
+    request: {
+      mailbox_id: "m1",
+      log_id: "l1",
+      places: new Map(),
+      handled: null,
+      gaps: [],
+      given_again: [],
+    },
+  },
+  refuse: {
+    verb: "refuse",
+    request: { mailbox_id: "m1", session: SESSION, seq: 1n, reason: { kind: "unreadable" } },
+  },
+} as const satisfies Record<string, SessionRequest>;
 
 export function linked(pathChange?: () => bigint | undefined) {
   const clock = new Timeline(0, 12);

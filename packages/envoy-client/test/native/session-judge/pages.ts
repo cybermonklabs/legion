@@ -100,7 +100,7 @@ export function lateFacts(
   const page = aboveRead(given, read);
   if (page.mailbox_id !== facts.store)
     return {
-      ...facts,
+      ...(after.has(SESSION) ? facts : lowerPlace(facts, page)),
       dropped: shownIn(facts, wordsOf(page)),
       ...namedWait(facts, call, page, now),
       openAt: named === undefined && !after.has(SESSION) ? facts.newest : facts.openAt,

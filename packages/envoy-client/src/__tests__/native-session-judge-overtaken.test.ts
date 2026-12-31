@@ -174,3 +174,13 @@ test("a moment in which no list is wanted and the last answer is not saved may e
   send(b);
   expect(b.judge.faults).toEqual([]);
 });
+
+test("a whole list that is stored ends no wait of its topics, and what the host asks for then may go at once or wait it out", () => {
+  const later = { topics: ["T"], retry_after_ms: 4_000 };
+  const waiting = deferredAfter(new Map(), follow(1n), later, 1_000);
+  const wait = { from: 5_000, until: 6_000, isOver: true };
+  expect(deferredAfter(waiting, { ...follow(1n), whole: true }, undefined, 2_000).get("T")).toEqual(
+    wait
+  );
+  expect(deferredAfter(waiting, follow(1n), undefined, 5_000).has("T")).toBe(false);
+});

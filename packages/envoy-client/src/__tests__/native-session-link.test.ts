@@ -12,40 +12,10 @@ import {
   ROLE_AUTHORITY_HEADER,
 } from "@legion/contracts/envoy-native";
 import { SESSION } from "../../test/native/hub-bench";
-import { linked as rig } from "../../test/native/mail-link-bench";
+import { linked as rig, SESSION_CALLS } from "../../test/native/mail-link-bench";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import type { SessionRequest } from "../native/session";
 
-const requests: readonly [SessionRequest, SessionRequest, ...SessionRequest[]] = [
-  {
-    verb: "list",
-    request: {
-      start: true,
-      base: null,
-      add: [],
-      remove: [],
-      whole: false,
-      saved: [],
-      new_session: false,
-    },
-  },
-  { verb: "mail", request: { after: new Map() } },
-  {
-    verb: "receipt",
-    request: {
-      mailbox_id: "m1",
-      log_id: "l1",
-      places: new Map(),
-      handled: null,
-      gaps: [],
-      given_again: [],
-    },
-  },
-  {
-    verb: "refuse",
-    request: { mailbox_id: "m1", session: SESSION, seq: 1n, reason: { kind: "unreadable" } },
-  },
-];
 const mail: HeartbeatMail = {
   state: "known",
   mailbox_id: "m1",
@@ -87,7 +57,7 @@ function answer(verb: SessionRequest["verb"], request_id: string): string {
   }
 }
 
-for (const request of requests) {
+for (const request of Object.values(SESSION_CALLS)) {
   test(`${request.verb} uses the shared inbox, authority and a fresh matching id`, async () => {
     const r = rig();
     const answers: unknown[] = [];
@@ -142,7 +112,7 @@ test("cancellation ignores queued answers", async () => {
   const r = rig();
   let taken = 0;
   const drop = r.link.ask(
-    requests[1],
+    SESSION_CALLS.mail,
     () => taken++,
     () => taken++
   );
@@ -157,7 +127,7 @@ for (const pathChange of [undefined, 0n, 7n]) {
   test(`a start carries presence and its token's path change ${pathChange}`, async () => {
     const r = rig(() => pathChange);
     r.link.ask(
-      requests[0],
+      SESSION_CALLS.list,
       () => {},
       () => {}
     );

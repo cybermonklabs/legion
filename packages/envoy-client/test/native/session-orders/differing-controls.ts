@@ -69,8 +69,8 @@ export const DIFFERING_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-answers.ts",
-        "  if (mailbox_id === undefined || (",
-        "  if (mailbox_id === undefined || turn.now > 0 || (",
+        "  if (mailbox_id === undefined || mailbox_id === naming?.store) return;",
+        "  if (mailbox_id === undefined || mailbox_id === naming?.store || turn.now > 0) return;",
       ],
     ],
     expects: /^calls: no read (asks at once which mailbox|of another mailbox goes at once)/,
