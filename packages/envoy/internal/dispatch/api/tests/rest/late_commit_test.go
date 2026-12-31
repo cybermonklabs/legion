@@ -405,7 +405,7 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 // Control: with that read after the question, the ended token's write is stored.
 func TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing(t *testing.T) {
 	t.Parallel()
-	const token, project = "a-controller-behind-a-lock", apitest.BrokerTestProject
+	const token, project, assignee = "a-controller-behind-a-lock", apitest.BrokerTestProject, "bob"
 	for _, revoked := range []bool{true, false} {
 		t.Run(fmt.Sprintf("revoked: %t", revoked), func(t *testing.T) {
 			t.Parallel()
@@ -414,9 +414,15 @@ func TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing(t *te
 			rig.SaySession(token, project, apitest.BrokerTestSession)
 			rig.PublishRevision(t, project, new(apitest.BrokerTestSession), 1)
 			write := func() *http.Request {
-				request := rig.Caller.Presenting(t, http.MethodPatch, "/api/v2/projects/"+project, token, map[string]any{"default_assignee": apitest.BrokerTestPerson})
+				request := rig.Caller.Presenting(t, http.MethodPatch, "/api/v2/projects/"+project, token, map[string]any{"default_assignee": assignee})
 				request.Header.Set(contracts.IdempotencyKeyHeader, "a-setting-behind-a-lock")
 				return request
+			}
+			settings := func() int64 {
+				return apitest.CountRows(t, rig.Database, `select count(*) from projects where key = $1 and default_assignee = $2`, project, assignee)
+			}
+			if already := settings(); already != 0 {
+				t.Fatalf("the project names %s before the write, so its count proves nothing", assignee)
 			}
 			binding := lockstep.HoldRow(t, rig.Database, &lockstep.Hold{Name: "the controller's binding", Step: "binding"},
 				`select 1 from project_controllers where project_key = $1 for update`, project)
@@ -428,7 +434,7 @@ func TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing(t *te
 			fake.Advance(apitest.RevokedWithin)
 			binding.Release()
 			late := testwait.Receive(t, "the setting to be answered", answer)
-			stored := apitest.CountRows(t, rig.Database, `select count(*) from projects where key = $1 and default_assignee = $2`, project, apitest.BrokerTestPerson)
+			stored := settings()
 			if !revoked {
 				if late.Code != http.StatusOK || stored != 1 {
 					t.Errorf("the live controller's setting was answered %d %s with %d stored, want 200 and one", late.Code, late.Body, stored)
