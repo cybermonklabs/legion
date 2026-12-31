@@ -242,6 +242,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/clicmd",
+        "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/daemon",
