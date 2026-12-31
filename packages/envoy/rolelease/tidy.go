@@ -15,7 +15,10 @@ const (
 	Delete
 )
 
-const linkAge = 30 * 24 * time.Hour
+const (
+	linkAge    = 30 * 24 * time.Hour
+	tidyClocks = 20 * time.Second
+)
 
 // TidyLease says what the clean-up does with a lease, and gives the lease to write. A lease without a
 // holder ends 72 hours after its release and its last gap. One with a holder ends 30 days after the
@@ -24,10 +27,7 @@ const linkAge = 30 * 24 * time.Hour
 func TidyLease(f Facts, mailWaits bool) (Lease, Tidy) {
 	l := f.Lease
 	if l.Holder == nil {
-		last := l.ReleasedAt
-		if l.GapAt.After(last) {
-			last = l.GapAt
-		}
+		last := Latest(l.ReleasedAt, l.GapAt)
 		if !last.IsZero() && f.Now.Sub(last) >= CopyAge {
 			return l, Delete
 		}
@@ -48,4 +48,27 @@ func TidyLease(f Facts, mailWaits bool) (Lease, Tidy) {
 		return l, Delete
 	}
 	return l, Keep
+}
+
+// MayBeGone says whether a lease that was read once can have been deleted since, by what it says itself: it is
+// older than a loss of the leases that somebody has noted, or its time came to an end (TidyLease). TidyLease
+// itself cannot say so afterwards, since the holder's presence and its mail can have changed by then.
+func (l Lease) MayBeGone(now, lostAt time.Time) bool {
+	ends, age := Latest(l.ReleasedAt, l.GapAt), CopyAge
+	since := ends
+	switch {
+	case l.Holder != nil:
+		since, ends, age = Latest(l.Holder.ClaimedAt, l.Holder.HandedBackAt), l.GoneAt, linkAge
+	case l.Epoch > 0:
+		since = Latest(since, time.UnixMicro(int64(l.Epoch)))
+	}
+	return !since.After(lostAt.Add(tidyClocks)) || !ends.IsZero() && now.Sub(ends) >= age-tidyClocks
+}
+
+// Latest is the later one of two times.
+func Latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
