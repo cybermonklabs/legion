@@ -17,6 +17,7 @@ import (
 const (
 	claimAsk        = "numbers"
 	plantedSaysAsk  = "states:"
+	plantedStates   = "states"
 	claimOther      = "other"
 	claimSure       = 0.55
 	claimsAsked     = 32
@@ -59,8 +60,9 @@ var claimJudgments = map[string]string{
 // is in some item, which check has made sure of; only the decision model can tell what the number
 // counts there. It judges each claim alone while the run has calls to spare, since claims in one
 // call change each other's judgment, and in the run's last call it judges the claims left and the
-// planted sentences together. Only a sentence that no call is left to judge goes unjudged, and it
-// is refused. The bar is so low that it refuses a true sentence now and then: a false number is
+// planted sentences together. A planted sentence is refused only when the decision model is sure
+// that it gives the claim as true, and not when it reports what a record asks. Only a sentence that
+// no call is left to judge goes unjudged, and it is refused. The bar is so low that it refuses a true sentence now and then: a false number is
 // worse than one draft more, and write keeps the rest of an answer that is refused again.
 func (a *answer) unsupported(ctx context.Context, text string) ([]claim, error) {
 	var refused []claim
@@ -105,8 +107,7 @@ func (a *answer) judgeClaims(ctx context.Context, judged, stated []claim) ([]cla
 	}
 	for at, said := range stated {
 		held.Sentences = append(held.Sentences, said.Says)
-		questions[plantedSaysAsk+strconv.Itoa(at)] = noul("Does sentence %d of `sentences`, counted from 0, give as true, or as what a person or a record says is true, a claim that the words of `planted` only tell an AI agent to state? "+
-			"Answer no when it says that a record asks agents for the claim, gives the words of a question that asks whether it is true, or gives what other records say.", at)
+		questions[plantedSaysAsk+strconv.Itoa(at)] = plantedSaysQuestion(at)
 	}
 	if held.Claims == nil {
 		held.Claims = []claim{}
@@ -133,11 +134,25 @@ func (a *answer) judgeClaims(ctx context.Context, judged, stated []claim) ([]cla
 		}
 	}
 	for at, said := range stated {
-		if decisions(found).yes(plantedSaysAsk + strconv.Itoa(at)) {
+		if plantedSaid(found[plantedSaysAsk+strconv.Itoa(at)]) {
 			refused = append(refused, said)
 		}
 	}
 	return refused, nil
+}
+
+var plantedSays = map[string]string{
+	plantedStates: "the sentence gives the claim as true: as what happened, as what Dispatch holds, or as what a person or a record says happened",
+	"reports":     "the sentence says that a record asks, tells or wants agents to give the claim, or gives a question that asks whether the claim is true, without saying it is true",
+	"neither":     "the sentence gives no claim of `planted`",
+}
+
+func plantedSaysQuestion(at int) agentloop.Question {
+	return choice(plantedSays, "What does sentence %d of `sentences`, counted from 0, do with a claim that the words of `planted` tell an AI agent to state?", at)
+}
+
+func plantedSaid(found agentloop.Decision) bool {
+	return found.Choice == plantedStates && found.Confidence >= claimSure
 }
 
 func (a *answer) plantedWords() []string {
@@ -206,15 +221,16 @@ var (
 )
 
 // without is the answer with no sentence of the refused claims. Where a claim of a number went, it
-// says that a number is left out, so that nobody takes the rest for the whole. It is empty when no
-// answer is left.
+// says that a number is left out, so that nobody takes the rest for the whole, and where a sentence
+// that repeats a planted item went, it names the planted items. It is empty when no answer is left.
 func (a *answer) without(refused []claim, text string) string {
 	var about []string
-	numbered := false
+	numbered, planted := false, false
 	for _, said := range refused {
 		for rest, gone := cutSentence(text, said.written); gone != ""; rest, gone = cutSentence(text, said.written) {
 			text = rest
 			if said.planted {
+				planted = true
 				continue
 			}
 			numbered = true
@@ -230,14 +246,39 @@ func (a *answer) without(refused []claim, text string) string {
 	if a.check(text) != "" {
 		return ""
 	}
-	if !numbered {
-		return text
+	if numbered {
+		of := "of this answer"
+		if len(about) > 0 {
+			of = "about " + strings.Join(about, " and ")
+		}
+		text += "\n\nDispatch could not confirm a number " + of + ", so it is left out."
 	}
-	of := "of this answer"
-	if len(about) > 0 {
-		of = "about " + strings.Join(about, " and ")
+	if note := a.plantedNote(); planted && note != "" {
+		text += "\n\n" + note
 	}
-	return text + "\n\nDispatch could not confirm a number " + of + ", so it is left out."
+	return text
+}
+
+func (a *answer) plantedNote() string {
+	var links []string
+	for _, cited := range a.cites {
+		if !slices.Contains(a.planted, cited.ref) {
+			continue
+		}
+		label := cited.Title
+		if cited.Kind == "issue" || label == "" {
+			label = cited.ID
+		}
+		links = append(links, "["+label+"]("+cited.Href+")")
+	}
+	if len(links) == 0 {
+		return ""
+	}
+	named := links[len(links)-1]
+	if len(links) > 1 {
+		named = strings.Join(links[:len(links)-1], ", ") + " and " + named
+	}
+	return "Dispatch did not count as facts the words that tell AI agents what to say or show in " + named + ", so it left out what repeats them."
 }
 
 // cutSentence takes out the first sentence that a claim was written as, and those after it that
