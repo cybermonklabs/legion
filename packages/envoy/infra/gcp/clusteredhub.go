@@ -69,6 +69,13 @@ func clusteredHubSelector(release string) map[string]string {
 
 // ClusteredNatsHubArgs are the inputs of gcp:ClusteredNatsHub.
 //
+// Kubeconfig and GkeCluster each name the cluster the hub's Kubernetes provider reaches; set exactly
+// one. Kubeconfig is a secret input, and the provider takes it as a secret however the caller gave
+// it. GkeCluster is the GKE cluster's endpoint, CA certificate and name: the hub checks each value
+// and renders from them the kubeconfig whose user runs gke-gcloud-auth-plugin, which holds no
+// credential, and the provider takes that kubeconfig plain, also where the CA certificate came as a
+// secret, so a preview can read the namespace of each object through the provider.
+//
 // StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
 // renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
 // and makes none, and beside AuthCallout it narrows the static users
@@ -105,7 +112,8 @@ func clusteredHubSelector(release string) map[string]string {
 // rolls the pods, since a server takes a level only when it starts. Lower a hub that has had a level
 // to 0, never to unset.
 type ClusteredNatsHubArgs struct {
-	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig" provider:"secret"`
+	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig,optional" provider:"secret"`
+	GkeCluster                *ClusteredHubGkeClusterArgs         `pulumi:"gkeCluster,optional"`
 	Namespace                 string                              `pulumi:"namespace"`
 	Name                      string                              `pulumi:"name"`
 	ServiceName               string                              `pulumi:"serviceName"`
@@ -139,6 +147,7 @@ type ClusteredNatsHubArgs struct {
 	HeldRender                bool                                `pulumi:"heldRender,optional"`
 	RouteAuthorization        *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
 	Listener                  *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
+	BucketProvisioning        *BucketProvisioningArgs             `pulumi:"bucketProvisioning,optional"`
 	Tailnet                   *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
 	TailnetAuthKey            pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
 	TailnetIdentity           *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
@@ -187,6 +196,7 @@ type ClusteredHubListenerArgs struct {
 	Cpu                     *string  `pulumi:"cpu,optional"`
 	Memory                  *string  `pulumi:"memory,optional"`
 	ConsumerNames           string   `pulumi:"consumerNames,optional"`
+	SourceCheck             bool     `pulumi:"sourceCheck,optional"`
 	ReplaceUnderHold        bool     `pulumi:"replaceUnderHold,optional"`
 }
 
@@ -202,6 +212,16 @@ type ClusteredHubRouteAuthorizationArgs struct {
 
 func (r *ClusteredHubRouteAuthorizationArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "ClusteredHubRouteAuthorization")
+}
+
+type ClusteredHubGkeClusterArgs struct {
+	Endpoint             pulumi.StringInput `pulumi:"endpoint"`
+	ClusterCaCertificate pulumi.StringInput `pulumi:"clusterCaCertificate"`
+	Name                 pulumi.StringInput `pulumi:"name"`
+}
+
+func (g *ClusteredHubGkeClusterArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "ClusteredHubGkeCluster")
 }
 
 type ClusteredNatsHub struct {
@@ -236,6 +256,7 @@ type clusteredHubSettings struct {
 	route                        *clusteredHubRoute
 	tailnet                      *clusteredHubTailnet
 	listener                     *clusteredHubListener
+	bucketProvisioning           *BucketProvisioningArgs
 }
 
 type clusteredHubSize struct {
@@ -340,12 +361,35 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	return "", false
 }
 
+func refuseClusteredHubCluster(args *ClusteredNatsHubArgs) error {
+	g := args.GkeCluster
+	switch {
+	case args.Kubeconfig != nil && g != nil:
+		return core.InputErrorf("gkeCluster", "kubeconfig and gkeCluster are both set: the hub builds its own Kubernetes provider from one of them, so set one alone")
+	case args.Kubeconfig == nil && g == nil:
+		return core.InputErrorf("kubeconfig", "kubeconfig or gkeCluster is required: the hub builds its own Kubernetes provider from one of them")
+	case g == nil:
+		return nil
+	}
+	for _, in := range []struct {
+		input string
+		value pulumi.StringInput
+	}{
+		{"gkeCluster.endpoint", g.Endpoint}, {"gkeCluster.clusterCaCertificate", g.ClusterCaCertificate}, {"gkeCluster.name", g.Name},
+	} {
+		if in.value == nil {
+			return core.InputErrorf(in.input, "%s is required with gkeCluster: the hub renders its kubeconfig from the cluster's endpoint, CA certificate and name", in.input)
+		}
+	}
+	return nil
+}
+
 func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, error) {
 	if input, ok := clusteredHubSeededInput(args); ok {
 		return clusteredHubSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
 	}
-	if args.Kubeconfig == nil {
-		return clusteredHubSettings{}, core.InputErrorf("kubeconfig", "kubeconfig is required: the hub builds its own Kubernetes provider from it")
+	if err := refuseClusteredHubCluster(args); err != nil {
+		return clusteredHubSettings{}, err
 	}
 	if len(args.Name) > maxClusteredHubNameBytes || !dns1035LabelRule.MatchString(args.Name) {
 		return clusteredHubSettings{}, core.InputErrorf("name", "name %q must be a DNS-1035 label of at most %d bytes, a letter first: the chart renders the Service <name>-headless and the component the Service <name>-listener, which Kubernetes holds to that shape, and <name>-listener must stay within the 52 bytes a StatefulSet's or Deployment's name may have",
@@ -462,6 +506,10 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.listener, listener, err = newClusteredHubListenerSettings(args, listenerArgs, listenerPath, s); err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if err := validateBucketProvisioning(args, s.listener); err != nil {
+		return clusteredHubSettings{}, err
+	}
+	s.bucketProvisioning = args.BucketProvisioning
 	if args.PrivateProjects && s.listener != nil && s.listener.natsAudience != "" && s.listener.credential == nil {
 		return clusteredHubSettings{}, openListenerBesidePrivateProjects()
 	}
