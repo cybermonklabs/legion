@@ -154,12 +154,12 @@ async function main(work: string): Promise<void> {
   const created = await dispatchApi(
     brokerUrl,
     pod,
-    ["--method", "POST", "--path", "/api/v1/issues", "--body-file", "-"],
+    ["--method", "POST", "--path", "/api/v2/issues", "--body-file", "-"],
     JSON.stringify({ project, spec, title: `Filed by a job pod in ${project}` })
   );
   const key = parsed(created.body).key;
   report(
-    `[job pod] POST /api/v1/issues (${project}, body on standard input)`,
+    `[job pod] POST /api/v2/issues (${project}, body on standard input)`,
     created.exit === 0 && typeof key === "string",
     `exit ${created.exit} ${created.code}, key ${String(key)}`,
     "exit 0 -, a key"
@@ -191,13 +191,13 @@ async function main(work: string): Promise<void> {
   const elsewhere = await dispatchApi(
     brokerUrl,
     pod,
-    ["--method", "POST", "--path", "/api/v1/issues", "--body-file", "-"],
+    ["--method", "POST", "--path", "/api/v2/issues", "--body-file", "-"],
     JSON.stringify({ project: otherProject, spec, title: `Filed by a job pod in ${otherProject}` })
   );
   const personElsewhere = await dispatchApi(
     brokerUrl,
     control,
-    ["--method", "POST", "--path", "/api/v1/issues", "--body-file", "-"],
+    ["--method", "POST", "--path", "/api/v2/issues", "--body-file", "-"],
     JSON.stringify({
       project: otherProject,
       spec,
@@ -205,7 +205,7 @@ async function main(work: string): Promise<void> {
     })
   );
   report(
-    `[job pod] POST /api/v1/issues (${otherProject}, body on standard input)`,
+    `[job pod] POST /api/v2/issues (${otherProject}, body on standard input)`,
     elsewhere.exit === personElsewhere.exit && elsewhere.code === personElsewhere.code,
     `exit ${elsewhere.exit} ${elsewhere.code}`,
     `the person entry's: exit ${personElsewhere.exit} ${personElsewhere.code}`

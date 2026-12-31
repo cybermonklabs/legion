@@ -23,7 +23,7 @@ export function emptyDetailsReads(): DetailsReads {
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue({ tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
   const pinReads: PinReads = {

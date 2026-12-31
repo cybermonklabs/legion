@@ -92,7 +92,7 @@ function uploadRoute() {
   answerRequests(
     http.post("/api/v1/issues/CORE-1/artifacts", ({ request }) => record(request)),
     http.post("/api/v1/projects/CORE/artifacts", ({ request }) => record(request)),
-    http.get("/api/v1/request-keys/:key/received", () =>
+    http.get("/api/v2/request-keys/:key/received", () =>
       HttpResponse.json({ length: 0, received: 0 })
     )
   );
@@ -329,7 +329,7 @@ test.each([
         await tick(FIRST_BACKOFF_MS);
       } else {
         answerRequests(
-          http.get(`/api/v1/request-keys/${first.key}/received`, () =>
+          http.get(`/api/v2/request-keys/${first.key}/received`, () =>
             refusal("not receiving", 404, "KEY_NOT_RECEIVING")
           )
         );

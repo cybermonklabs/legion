@@ -14,6 +14,7 @@ import type {
   IssueDetails,
   IssueSummary,
   ParentStatusConflictIssue,
+  StatusChange,
   StatusChangeAnswer,
   StatusChangeEntry,
   StatusChangeInput,
@@ -54,7 +55,7 @@ export function cardHasOpenChild(issue: Pick<IssueSummary, "progress">): boolean
 export function dryRunStatusChange(
   client: QueryClient,
   key: string,
-  input: StatusChangeInput
+  input: StatusChange
 ): Promise<StatusChangeAnswer> {
   return api.send(statusChangeRequest(key, { ...input, dry_run: true }), {
     deadlineMs: REQUEST_DEADLINE_MS,
@@ -119,9 +120,9 @@ function choicesFor(issues: readonly ParentStatusConflictIssue[]): readonly Pare
 }
 
 export function optionInput(status: string, option: ParentStatusOption): StatusChangeInput {
-  const input: StatusChangeInput = { status };
-  input[option] = true;
-  return input;
+  return option === "include_children"
+    ? { include_children: true, status }
+    : { status, unlink_children: true };
 }
 
 interface StatusChangePress {

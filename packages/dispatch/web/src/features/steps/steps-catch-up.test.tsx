@@ -17,7 +17,7 @@ import { type StepsCatchUpStart, useStepsCatchUp } from "./steps-catch-up";
  * after an event that moves the steps.
  */
 
-const NO_STEPS: IssueSteps = { issue: "CORE-1", tasks: [] };
+const NO_STEPS: IssueSteps = { tasks: [] };
 
 function Reader({ start }: { start: StepsCatchUpStart }) {
   useQuery({ ...issueStepsQuery("CORE-1"), enabled: false, retry: false });

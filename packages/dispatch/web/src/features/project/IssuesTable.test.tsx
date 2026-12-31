@@ -549,7 +549,7 @@ test("a stopped epic creation retries its committed request under the same key",
   let stopped = false;
   const create = spyOn(api, "createIssue").mockImplementation(async (input, bounds) => {
     keys.push(bounds.key);
-    bounds.sent?.({ method: "POST", path: "/api/v1/issues", body: input });
+    bounds.sent?.({ method: "POST", path: "/api/v2/issues", body: input });
     if (!created.has(bounds.key)) {
       const epic = savedIssue("CORE-9");
       created.set(bounds.key, epic);
@@ -885,7 +885,7 @@ test("parent-changing actions skip closed selections and New epic refuses an all
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
   await user.click(screen.getByRole("button", { name: "Take out of epic" }));
   await screen.findByText(/Skipped 1 closed issue/);
-  expect(send.mock.calls.map(([request]) => request.path)).toEqual(["/api/v1/issues/CORE-1"]);
+  expect(send.mock.calls.map(([request]) => request.path)).toEqual(["/api/v2/issues/CORE-1"]);
   await waitFor(() => expect(screen.queryByRole("toolbar")).toBeNull());
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
   await user.click(screen.getByRole("button", { name: "New epic from these" }));
@@ -1010,8 +1010,8 @@ test("a refused merge move leaves the source open and does not post the close re
   );
   expect((await screen.findByRole("alert")).textContent).toContain("CORE-3");
   expect(requests.map(({ path }) => path)).toEqual([
-    "/api/v1/issues/CORE-3",
-    "/api/v1/issues/CORE-4",
+    "/api/v2/issues/CORE-3",
+    "/api/v2/issues/CORE-4",
   ]);
   expect(message).not.toHaveBeenCalled();
 });
@@ -1050,7 +1050,7 @@ test("Start next stops at a refused predecessor and names every issue that did n
   expect((await screen.findByRole("alert")).textContent).toContain(
     "Did not move up: CORE-3, CORE-2"
   );
-  expect(sent).toEqual(["/api/v1/issues/CORE-3"]);
+  expect(sent).toEqual(["/api/v2/issues/CORE-3"]);
   expect(writesOf(client).rows()).toHaveLength(1);
 });
 
@@ -1431,7 +1431,7 @@ test("Move to epic confirmed in its question hands the focus to the row now at t
   const confirm = within(asked).getByRole("button", { name: "Reopen it too" });
   const heard = pressAtBarOn("click", confirm, bar);
   await user.click(confirm);
-  await waitFor(() => expect(sent.filter(([kind]) => kind === "PATCH")).toHaveLength(2));
+  await waitFor(() => expect(sent.filter(([kind]) => kind === "PATCH")).toHaveLength(3));
   await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
   await act(async () => reread.resolve(issues.filter(({ key }) => key !== marked && key !== last)));
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
@@ -2138,7 +2138,7 @@ test("Start all its queued issues next moves the epic's queued children and repo
       within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
     ).toContain("now starts next")
   );
-  expect(sent).toEqual([{ path: "/api/v1/issues/CORE-3", body: { rank: { before: "CORE-2" } } }]);
+  expect(sent).toEqual([{ path: "/api/v2/issues/CORE-3", body: { rank: { before: "CORE-2" } } }]);
 });
 
 test("Finish retries a refused action's writes eight at a time", async () => {
@@ -2434,7 +2434,7 @@ test("a resumed merge posts no second reason when the source already holds it", 
   ]);
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() => expect(paths).toEqual(["/api/v1/issues/CORE-1"]));
+  await waitFor(() => expect(paths).toEqual(["/api/v2/issues/CORE-1"]));
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
 
@@ -2491,7 +2491,7 @@ test("a resumed merge whose discarded reason never landed posts it before closin
     expect(paths).toEqual([
       "/api/v1/issues/CORE-1/messages",
       "/api/v1/issues/CORE-1/messages",
-      "/api/v1/issues/CORE-1",
+      "/api/v2/issues/CORE-1",
     ])
   );
 });
@@ -2747,7 +2747,7 @@ test("no row draws Start next until every issue is in, and then the first page's
     await user.click(start);
     await waitFor(() =>
       expect(sent).toEqual([
-        { path: "/api/v1/issues/CORE-1", body: { rank: { before: "CORE-201" } } },
+        { path: "/api/v2/issues/CORE-1", body: { rank: { before: "CORE-201" } } },
       ])
     );
   } finally {
@@ -2775,7 +2775,7 @@ test("Start next from the selection bar waits for the whole read before placing 
     await user.click(start);
     await waitFor(() =>
       expect(sent).toEqual([
-        { path: "/api/v1/issues/CORE-1", body: { rank: { before: "CORE-201" } } },
+        { path: "/api/v2/issues/CORE-1", body: { rank: { before: "CORE-201" } } },
       ])
     );
   } finally {
@@ -3133,7 +3133,7 @@ test.each([
   ]);
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() => expect(paths).toEqual(["/api/v1/issues/CORE-1"]));
+  await waitFor(() => expect(paths).toEqual(["/api/v2/issues/CORE-1"]));
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
 
@@ -3674,15 +3674,14 @@ function answerEpicWrites(epics: readonly Issue[]): EpicWrite[] {
   answerStatusChanges().mockImplementation(async (key, input) => {
     sent.push(["status-change", key, input]);
     const now = held(key);
-    const moved: Issue = { ...now, closed_at: null, status: "in_progress" };
     const entry = { key, parent: null, previous_last_seq: now.last_seq, status: "in_progress" };
-    return input.dry_run
-      ? { changed: [entry], issue: now }
-      : { changed: [{ ...entry, issue: moved }], issue: moved };
+    return { changed: [entry], issue: now };
   });
   answerIssuePatches().mockImplementation(async (key, input) => {
     sent.push(["PATCH", key, input]);
-    return savedIssue(key);
+    return input.status === "in_progress"
+      ? { ...held(key), closed_at: null, status: "in_progress" }
+      : savedIssue(key);
   });
   answerMergeReasons(sent);
   const create = spyOn(api, "createIssue").mockImplementation(async (input) => {
@@ -3848,7 +3847,7 @@ test.each([
     await noticeOnceDone("Moved CORE-1 “Work CORE-1” to the epic");
     expect(sent).toEqual([
       ["status-change", "CORE-9", reopenDryRun],
-      ["status-change", "CORE-9", reopen],
+      ["PATCH", "CORE-9", reopen],
       ["PATCH", "CORE-1", { parent: "CORE-9" }],
     ]);
   }
@@ -3865,20 +3864,7 @@ test("Move to epic into an epic moved under a closed issue and closed since it w
   ];
   answerStatusChanges().mockImplementation(async (key, input) => {
     sent.push(["status-change", key, input]);
-    if (input.dry_run) return { changed, issue: epic };
-    const moved: Issue = { ...epic, closed_at: null, status: "in_progress" };
-    return {
-      changed: changed.map((entry) => ({
-        ...entry,
-        issue: {
-          ...savedIssue(entry.key),
-          closed_at: null,
-          parent: entry.parent,
-          status: entry.status,
-        },
-      })),
-      issue: moved,
-    };
+    return { changed, issue: epic };
   });
   const rows = [
     issue("CORE-1"),
@@ -3906,7 +3892,7 @@ test("Move to epic into an epic moved under a closed issue and closed since it w
   await noticeOnceDone("Moved CORE-1 “Work CORE-1” to the epic");
   expect(sent).toEqual([
     ["status-change", "CORE-9", reopenDryRun],
-    ["status-change", "CORE-9", reopen],
+    ["PATCH", "CORE-9", reopen],
     ["PATCH", "CORE-1", { parent: "CORE-9" }],
   ]);
 });
@@ -4070,11 +4056,7 @@ function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = [])
     const row = rows.find((candidate) => candidate.key === key);
     const now = epicIssue(key, row?.title ?? `Work ${key}`, row?.status ?? "triage");
     const entry = { key, parent: null, previous_last_seq: now.last_seq, status: "in_progress" };
-    if (input.dry_run) return { changed: [entry], issue: now };
-    refuse(`status-change ${key}`);
-    rewrite(rows, key, { status: "in_progress" });
-    const moved: Issue = { ...now, closed_at: null, status: "in_progress" };
-    return { changed: [{ ...entry, issue: moved }], issue: moved };
+    return { changed: [entry], issue: now };
   });
   answerIssuePatches().mockImplementation(async (key, input) => {
     sent.push(["PATCH", key, input]);
@@ -4162,7 +4144,7 @@ test("Finish of a merge whose refused move waits on a target closed since refuse
 test("Finish of a merge whose source closed since drops its refused reopen of the target from Pending changes", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("backlog");
-  const sent = answerOnRows(rows, ["status-change CORE-2"]);
+  const sent = answerOnRows(rows, ["PATCH CORE-2"]);
   const { client } = table(rows, "?group=epic&nofilter=1");
   await mergeInto(user, "CORE-1", "Target", async () => {
     rewrite(rows, "CORE-2", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
@@ -4176,7 +4158,7 @@ test("Finish of a merge whose source closed since drops its refused reopen of th
   await screen.findByRole("alert");
   expect(sent).toEqual([
     ["status-change", "CORE-2", reopenDryRun],
-    ["status-change", "CORE-2", reopen],
+    ["PATCH", "CORE-2", reopen],
   ]);
   expect(refusedWrites(client)).toEqual(["Reopen CORE-2 from the issues table"]);
   rewrite(rows, "CORE-1", { status: "done" });
