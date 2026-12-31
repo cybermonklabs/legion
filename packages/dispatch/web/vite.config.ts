@@ -118,6 +118,33 @@ const hiddenSourceMaps: Plugin = {
   },
 };
 
+function markBuild(phase: string): void {
+  console.log("census Vite phase", phase, performance.now());
+}
+
+const phaseClocks: Plugin = {
+  name: "census-phase-clock",
+  apply: "build",
+  buildStart() {
+    markBuild("build start");
+  },
+  buildEnd() {
+    markBuild("module graph complete");
+  },
+  renderStart() {
+    markBuild("chunk render start");
+  },
+  generateBundle: {
+    order: "post",
+    handler() {
+      markBuild("bundle generated");
+    },
+  },
+  closeBundle() {
+    markBuild("bundle closed");
+  },
+};
+
 const precompressedAssets: Plugin = {
   name: "precompressed-assets",
   apply: "build",
@@ -125,7 +152,9 @@ const precompressedAssets: Plugin = {
     if (options.dir === undefined) {
       throw new Error("precompressed-assets: the build names no output directory");
     }
+    markBuild("asset compression start");
     await precompressAssets(join(options.dir, "assets"));
+    markBuild("asset compression end");
   },
 };
 
@@ -184,6 +213,7 @@ export default defineConfig({
     notices.page,
     hiddenSourceMaps,
     precompressedAssets,
+    phaseClocks,
     nativeImport(
       "./src/lib/rum-sdk-loader.ts",
       "./src/lib/dispatch-rum-sdk.ts",
