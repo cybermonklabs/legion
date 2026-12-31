@@ -20,6 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: report.TaskLaunchQuery{}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.TaskLaunchEligibility{}},
 		NoCommand: "program-only:task-workflow",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportNoSessionRefusal,
-			runReportMissingRefusal, runReportConflictRefusal},
+			runReportMissingRefusal, runReportConflictRefusal,
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
 	}
 })

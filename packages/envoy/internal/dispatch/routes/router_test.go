@@ -2631,6 +2631,43 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 	}
 }
 
+// A refusal the router writes before a route answers takes the form of the version whose route the
+// request's encoded path names, as http.ServeMux reads it: each segment is decoded alone, so an
+// encoded slash or dot-dot in one never moves the path to the other version.
+//
+// Control: a form read from the decoded path answers the /api/v2 row plain and the /api/v1 row as a
+// problem.
+func TestARouterRefusalTakesTheFormOfTheRouteItsEncodedPathNames(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.ServerURL = refusalOrigin })
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", 0, testSigningKey, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const problem, plain = "application/problem+json", "application/json"
+	for _, test := range []struct{ path, contentType string }{
+		{"/api/v2/issues/..%2F..%2Fv1/comments", problem},
+		{"/api/%762/issues", problem},
+		{"/%61pi/v2/issues", problem},
+		{"/api/v1/../v2/issues", problem},
+		{"/api/v2", problem},
+		{"/api/v1/issues/..%2F..%2Fv2/comments", plain},
+		{"/api/%761/issues", plain},
+		{"/api%2Fv2/issues", plain},
+		{"/api/v2/../v1/issues", plain},
+		{"/api", plain},
+		{"/", plain},
+	} {
+		request := httptest.NewRequest(http.MethodPost, refusalOrigin+test.path, nil)
+		request.Header.Set("Origin", "http://other.example.test")
+		request.AddCookie(cookie)
+		response := routerRefusalRequest(handler, request)
+		if got := response.Header().Get("Content-Type"); response.Code != http.StatusForbidden || got != test.contentType {
+			t.Errorf("POST %s from another origin: %d under %q, want 403 under %q: %s", test.path, response.Code, got, test.contentType, response.Body)
+		}
+	}
+}
+
 // The 404 of a path no route serves, and of a method a known /api path does not serve, closes its
 // connection, under /api/v1 and /api/v2 alike, with its status, code and body as they were, under
 // Connection: close: the client's next request opens a new connection. While a release rolls out,

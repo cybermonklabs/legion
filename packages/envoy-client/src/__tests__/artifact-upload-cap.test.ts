@@ -172,6 +172,7 @@ describe("dispatch artifact --path of a file past the most one upload carries", 
       1,
       () => Response.json(LIMITS),
     ],
+    ["answers 200 with null in place of the limits", 1, () => Response.json(null)],
     [
       "fails with Dispatch's 500",
       1,

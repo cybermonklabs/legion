@@ -1177,10 +1177,20 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 var apiV2Roots = []string{"/api/v2"}
 
 func routeRefusalForm(req *http.Request) apirefusal.Form {
-	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
+	if underAPI(req, apiV2Roots) {
 		return apirefusal.V2Problem
 	}
 	return apirefusal.V1
+}
+
+func underAPI(req *http.Request, roots []string) bool {
+	segments := strings.SplitN(filepath.Clean("/"+req.URL.EscapedPath()), "/", 4)
+	if len(segments) < 3 {
+		return false
+	}
+	first, firstErr := url.PathUnescape(segments[1])
+	second, secondErr := url.PathUnescape(segments[2])
+	return firstErr == nil && secondErr == nil && slices.Contains(roots, "/"+first+"/"+second)
 }
 
 // RefuseWhileStarting answers an application request before the server opens its routes, and after
@@ -1199,7 +1209,7 @@ const apiV1Index = `</api/v2>; rel="successor-version"`
 
 func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !underAPIV1(req.URL.Path) {
+		if !underAPIV1(req) {
 			next.ServeHTTP(w, req)
 			return
 		}
@@ -1219,7 +1229,7 @@ func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 
 func (r *router) gateAPIV1Member(read http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if underAPIV1(req.URL.Path) && r.apiV1Ended() {
+		if underAPIV1(req) && r.apiV1Ended() {
 			r.answerAPIV1Ended(w, req)
 			return
 		}
@@ -1266,8 +1276,8 @@ func endedRoute(mux *http.ServeMux, req *http.Request) string {
 	return pattern
 }
 
-func underAPIV1(path string) bool {
-	return strings.HasPrefix(path, "/api/v1") && isReservedPath(filepath.Clean(path), apiV1Roots)
+func underAPIV1(req *http.Request) bool {
+	return strings.HasPrefix(req.URL.Path, "/api/v1") && underAPI(req, apiV1Roots)
 }
 
 func writeSignInRefusedPage(w http.ResponseWriter, host, email, next string, reason error) {

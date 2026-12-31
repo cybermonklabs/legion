@@ -173,6 +173,8 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 				t.Errorf("at %v, %s: the 410 carries Link %q and Sunset %q, want the Link to /api/v2 and no Sunset", at, request.what, link, response.Header().Get("Sunset"))
 			}
 		}
+		const encoded = "/api/v1/issues/..%2F..%2Fv2/comments"
+		requireCodedRefusal(t, encoded+" at "+at.String(), serveAt(handler, http.MethodGet, encoded), http.StatusGone, "API_V1_ENDED")
 		v2 := serveAt(handler, http.MethodGet, "/api/v2/block-schema")
 		if v2.Code != http.StatusOK {
 			t.Errorf("at %v: GET /api/v2/block-schema answered %d, want 200", at, v2.Code)

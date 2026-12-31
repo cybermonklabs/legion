@@ -5,7 +5,7 @@ title: API errors
 A Dispatch API refusal holds `code`, which identifies it, and `error`, which describes it for a person.
 Under `/api/v2` it is a problem (RFC 9457), served as `application/problem+json`: `type`, `title`, `status` and `detail` come before its `code`, its `error` and its other members.
 Its `detail` equals its `error`, and its `type` names the code's entry in [Problem types](/legion/dispatch/reference/problems/).
-Some refusals keep `{code, error}` under `application/json`: each refusal outside `/api/v2`, each refusal of a test hook under `/api/v2/_test/`, and the refusals of their own that the routes under `/api/v2/projects/{key}/legion/` and the route `/api/v2/settings/delivery` answer.
+Some refusals keep `{code, error}` under `application/json`: each refusal outside `/api/v2`, and those under `/api/v2` that [What a route keeps](/legion/dispatch/reference/api/#what-a-route-keeps) names.
 
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
 A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.

@@ -15,7 +15,6 @@ import { commandName } from "../dispatch-command";
 import {
   type AsOfRead,
   type DispatchClient,
-  type DispatchLimitSet,
   DispatchServiceError,
   type DocumentArtifact,
 } from "../dispatch-http";
@@ -704,16 +703,13 @@ async function fileCapRefusal(
   if (stats === undefined || !stats.isFile() || stats.size <= PICTURE_UPLOAD_MAX_BYTES) {
     return undefined;
   }
-  let limits: DispatchLimitSet;
   try {
-    limits = await client().limitSet();
+    const { file_bytes: cap, file_too_large: words } = await client().limitSet();
+    if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
+    return new DispatchServiceError("CAP_EXCEEDED", 413, words);
   } catch {
     return undefined;
   }
-  const cap = limits.file_bytes;
-  const words = limits.file_too_large;
-  if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
-  return new DispatchServiceError("CAP_EXCEEDED", 413, words);
 }
 
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {

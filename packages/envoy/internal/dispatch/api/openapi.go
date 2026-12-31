@@ -805,7 +805,7 @@ func Extensions(p core.Policy, facts RouteFacts) map[string]any {
 	if alternative := callerRuleAlternative(p.Caller); alternative != core.NoScopeRule {
 		extensions["x-oauth-alternative"] = alternative.String()
 	}
-	if facts.V2 && facts.Decoded {
+	if facts.Problem {
 		maps.Copy(extensions, v2Extensions(p, facts))
 	}
 	if facts.V2 {
@@ -1563,7 +1563,7 @@ func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
 	sorted := make([]ResponseEntry, 0, len(order))
 	for _, status := range order {
 		entry := entries[status]
-		if facts.V2 && facts.Decoded && status >= http.StatusBadRequest && !entry.Plain {
+		if facts.Problem && status >= http.StatusBadRequest && !entry.Plain {
 			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
 		}
 		sorted = append(sorted, *entry)

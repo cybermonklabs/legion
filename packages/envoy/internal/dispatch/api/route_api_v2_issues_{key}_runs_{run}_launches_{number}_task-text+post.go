@@ -22,6 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: report.TaskTextRead{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:task-workflow",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportNoSessionRefusal,
-			runReportMissingRefusal, runReportConflictRefusal, {Condition: apicode.TaskTextAbsent, Code: apicode.TaskTextMissing}},
+			runReportMissingRefusal, runReportConflictRefusal, {Condition: apicode.TaskTextAbsent, Code: apicode.TaskTextMissing},
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
 	}
 })
