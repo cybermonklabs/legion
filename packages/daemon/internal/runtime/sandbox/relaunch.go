@@ -1265,19 +1265,15 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 				return nil, fmt.Errorf("relabel sandbox %s for tree %s: %w", l.name, tree, refused)
 			}
 			ops := treeLabelOps(s, l.spec.Tree)
-			endsPod := s.mode() != modeSuspended
-			if endsPod && s.Labels[labelTree] == s.Labels[labelIssue] {
-				live, liveErr := r.store.TreeLive(ctx, r.project, l.spec.Issue)
-				home, homeErr := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
-				if err := errors.Join(liveErr, homeErr); err != nil {
-					return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
-				}
-				if !live && home == l.spec.Issue {
-					return nil, fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue is being handed over to",
-						runtime.ErrPreviousTreeInUse, l.name, s.Labels[labelTree])
-				}
-				endsPod = live || home != l.spec.Tree
+			home, held, err := r.sandboxHome(ctx, l.spec.Issue, s.Labels[labelTree])
+			if err != nil {
+				return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
 			}
+			if home != "" && labelValue(home) == s.Labels[labelTree] {
+				return nil, fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue is in; a launch of tree %s does not take it back",
+					runtime.ErrPreviousTreeInUse, l.name, s.Labels[labelTree], tree)
+			}
+			endsPod := s.mode() != modeSuspended && (home != l.spec.Tree || held != "")
 			if endsPod {
 				if l.spec.WaitForPodRound {
 					pod, err := r.pinnedIssuePod(ctx, s)

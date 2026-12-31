@@ -48,9 +48,6 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 }
 
 func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *unstructured.Unstructured) (bool, error) {
-	if !storedOwnsScopedVolume(object) {
-		return false, r.deleteSandbox(ctx, object)
-	}
 	release, err := r.lockPod(ctx, object.GetName())
 	if err != nil {
 		return false, err
@@ -65,21 +62,55 @@ func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *u
 	if !provisioned {
 		issue = s.Labels[labelIssue]
 	}
-	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
+	home, held, err := r.sandboxHome(ctx, issue, s.Labels[labelTree])
 	if err != nil {
 		return false, err
 	}
-	if kept, err := r.liveOtherSandboxHome(ctx, tree, home); err != nil || kept {
-		return kept, err
+	switch {
+	case home == "" || labelValue(home) == s.Labels[labelTree]:
+		return false, r.deleteSandbox(ctx, object)
+	case held != "":
+		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while a role of its issue still runs outside the tree the issue is in",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home, "running", held)
+		return true, nil
 	}
-	return false, r.deleteSandbox(ctx, object)
+	return true, r.relabelForHome(ctx, s, home)
 }
 
-func (r *Runtime) liveOtherSandboxHome(ctx context.Context, tree, home string) (bool, error) {
-	if home == "" || home == tree {
-		return false, nil
+func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, err error) {
+	home, err = r.store.IssueSandboxHome(ctx, r.project, issue)
+	if err != nil || home == "" || labelValue(home) == label {
+		return home, "", err
 	}
-	return r.store.TreeLive(ctx, r.project, home)
+	if home != issue {
+		if live, err := r.store.TreeLive(ctx, r.project, home); err != nil || !live {
+			return "", "", err
+		}
+	}
+	if label == labelValue(issue) {
+		if live, err := r.store.TreeLive(ctx, r.project, issue); err != nil || !live {
+			return home, "", err
+		}
+	}
+	held, err = r.store.IssueRunsElsewhere(ctx, r.project, issue, home)
+	return home, held, err
+}
+
+func (r *Runtime) relabelForHome(ctx context.Context, s *sandbox, home string) error {
+	tree := s.Labels[labelTree]
+	_, err := r.patch(ctx, s, jsonPatchOp{Op: "test", Path: labelPatchPath(labelTree), Value: tree},
+		jsonPatchOp{Op: "add", Path: labelPatchPath(labelTree), Value: labelValue(home)})
+	switch {
+	case err == nil:
+		r.log.Info("sandbox runtime: relabelled a sandbox for the tree its issue is in, keeping its pod",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home)
+	case fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient():
+		r.log.Info("sandbox runtime: did not relabel a sandbox for the tree its issue is in; the orphan sweep decides it again",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home, "error", err)
+	default:
+		return fmt.Errorf("relabel Sandbox %s for tree %s: %w", s.Name, home, err)
+	}
+	return nil
 }
 
 func (r *Runtime) treeSandboxes(ctx context.Context, tree string) ([]*unstructured.Unstructured, error) {
