@@ -32,7 +32,7 @@ func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed"
+		return kind == "node.changed" || kind == roleFailedEventType
 	}))
 	classes["events"] = events
 	return classes
@@ -40,7 +40,7 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 
 // RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
 func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, RowSecurityClasses)
+	return eventsStampSQL(nodeChangedKeysHead, beforeRoleFailed(RowSecurityClasses))
 }
 
 // RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.
