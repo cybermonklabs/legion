@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,9 +94,12 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
 				values = append(values, named...)
-				if route.Pattern == "/api/v1/references" || route.Pattern == "/api/v2/references" {
+				if slices.Contains([]string{"/api/v1/references", "/api/v2/references", "/api/v2/reference-node"}, route.Pattern) {
 					for _, value := range named {
 						values = append(values, strings.TrimPrefix(value, "dispatch://"))
+						if _, id, inIssue := strings.Cut(value, "/comment/"); inIssue {
+							values = append(values, id)
+						}
 					}
 				}
 			}
@@ -176,6 +180,8 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 		return []string{apitest.ReferenceRowsQuery("dispatch://"+of.Issue, "header").Encode()}
 	case pattern == "/api/v1/references", pattern == "/api/v2/references":
 		return []string{url.Values{"to": {"dispatch://" + of.Issue}}.Encode(), url.Values{"from": {"dispatch://" + of.Issue}}.Encode()}
+	case pattern == "/api/v2/reference-node":
+		return []string{url.Values{"to": {"dispatch://" + of.Issue}}.Encode(), url.Values{"to": {"dispatch://" + of.Issue + "/comment/" + of.Comment}}.Encode()}
 	case pattern == "/api/v1/references/questions":
 		return []string{url.Values{"kind": {"artifact"}, "id": {of.Document}}.Encode(), url.Values{"kind": {"ask"}, "id": {of.Ask}}.Encode()}
 	case strings.HasSuffix(pattern, "/reference-targets"):

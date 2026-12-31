@@ -278,6 +278,33 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			}
 		}
 	}
+	readNodes := func(when string, want func(messageConversation, messageCaller) []string) {
+		t.Helper()
+		for _, conversation := range conversations {
+			for _, reader := range readers {
+				if reader.who == limited.who {
+					continue
+				}
+				node := func(id string) *httptest.ResponseRecorder {
+					address := url.Values{"to": {"dispatch://" + f.Seen.Issue + "/message/" + id}}
+					return serve(reader.request(t, http.MethodGet, "/api/v2/reference-node?"+address.Encode(), nil))
+				}
+				id, nobodys := conversation.ids[conversation.hidden], uuid.NewString()
+				response, missing := node(id), node(nobodys)
+				body := response.Body.String()
+				if strings.Contains(body, conversation.word) {
+					t.Errorf("%s, %s: %s reads the words of the hidden agent's message in its node: %s", when, conversation.name, reader.who, body)
+				}
+				if want(conversation, reader)[1] != none {
+					if response.Code != http.StatusOK || !strings.Contains(body, id) {
+						t.Errorf("%s, %s: %s reads the node of the hidden agent's message: %d %s, want the node", when, conversation.name, reader.who, response.Code, body)
+					}
+				} else if missing.Code != http.StatusNotFound || response.Code != missing.Code || strings.ReplaceAll(body, id, nobodys) != missing.Body.String() {
+					t.Errorf("%s, %s: %s reads the node of the hidden agent's message: %d %s, and of no message: %d %s", when, conversation.name, reader.who, response.Code, body, missing.Code, missing.Body.String())
+				}
+			}
+		}
+	}
 	eventsOf := func(reader messageCaller, path string) map[string]bool {
 		t.Helper()
 		response := serve(reader.request(t, http.MethodGet, fmt.Sprintf("%s?after=%d&limit=200", path, before), nil))
@@ -335,6 +362,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		return []string{none, none, none}
 	}
 	read("while HIDDEN is private", expected)
+	readNodes("while HIDDEN is private", expected)
 	readEvents("while HIDDEN is private", expected)
 	readBroadcasts("while HIDDEN is private", false)
 	below := map[string][]string{"v1": {"/blocks", "/history"}, "v2": {"?include=blocks", "/corrections"}}
@@ -414,6 +442,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		return []string{whole, whole, whole}
 	}
 	read("control: once HIDDEN is public", everybody)
+	readNodes("control: once HIDDEN is public", everybody)
 	readEvents("control: once HIDDEN is public", everybody)
 	readBroadcasts("control: once HIDDEN is public", true)
 	if response := withSharedToken(asked); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), joinedByHidden.word) {

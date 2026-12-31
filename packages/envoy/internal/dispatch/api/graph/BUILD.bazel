@@ -46,6 +46,7 @@ go_library(
         "route_api_v2_markdown-round-trips+post.go",
         "route_api_v2_near-copy-checks_{id}+get.go",
         "route_api_v2_nodes+get.go",
+        "route_api_v2_reference-node+get.go",
         "route_api_v2_reference-reads+get.go",
         "route_api_v2_reference-row-count+get.go",
         "route_api_v2_reference-rows+get.go",

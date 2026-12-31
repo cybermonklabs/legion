@@ -125,6 +125,7 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		{"/api/v2/projects/CORE/artifacts?issue=none&slug=" + document.Slug, http.StatusOK},
 		{"/api/v2/reference-targets?" + url.Values{"ref": {"dispatch://CORE/artifact/" + document.Slug}}.Encode(), http.StatusOK},
 		{"/api/v2/references?" + url.Values{"to": {block}}.Encode(), http.StatusOK},
+		{"/api/v2/reference-node?" + url.Values{"to": {block}}.Encode(), http.StatusOK},
 		{"/api/v2/asks?" + url.Values{"source": {"ask:" + ask}}.Encode(), http.StatusOK},
 		{"/api/v2/asks/" + ask + "?include=thread", http.StatusOK},
 		{"/api/v2/comments/" + deletedComment.ID, http.StatusOK},

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/reference-node?to=<dispatch ref>` answers one node of the reference graph without its edges, which only `GET /api/v1/references?view=node` did, and `GET /api/v2/reference-reads` takes it as one of its reads.
+time: 2026-12-31T05:15:00.000000000Z
+custom:
+    Issue: INFRA-10465

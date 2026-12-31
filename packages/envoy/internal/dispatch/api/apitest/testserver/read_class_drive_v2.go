@@ -129,6 +129,7 @@ func init() {
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/near-copy-checks/{id}", "/near-copy-checks/$nearCopy", `\bfrom\s+near_copy_checks\b`)
+	read("/reference-node", "/reference-node?to=$issueRef", `\bi\.created_by,\s*i\.created_at,.*\bfrom\s+issues\s+i\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/projects/{key}/spec-sources", "/projects/$project/spec-sources", `\bfrom\s+spec_sources\s+where\s+project_key\s*=\s*\$1\s+order\s+by\s+repo\b`)

@@ -739,7 +739,8 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 	}
 
 	for _, reader := range ownerlessReaders {
-		for _, path := range []string{"/api/v1/comments/" + one, "/api/v2/comments/" + one, "/api/v1/references?" + reference(one), "/api/v2/references?" + reference(one)} {
+		for _, path := range []string{"/api/v1/comments/" + one, "/api/v2/comments/" + one, "/api/v1/references?" + reference(one), "/api/v2/references?" + reference(one),
+			"/api/v2/reference-node?" + reference(one)} {
 			answer := readTreesAs(handler, path, reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, answer)
 			var named string
@@ -757,7 +758,7 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 		}
 		for _, path := range []string{
 			"/api/v1/comments/" + every, "/api/v2/comments/" + every,
-			"/api/v1/references?" + reference(every), "/api/v2/references?" + reference(every),
+			"/api/v1/references?" + reference(every), "/api/v2/references?" + reference(every), "/api/v2/reference-node?" + reference(every),
 			"/api/v1/references/questions?" + url.Values{"kind": {"comment"}, "id": {every}}.Encode(),
 			"/api/v2/asks?" + url.Values{"source": {"comment:" + every}}.Encode(),
 		} {

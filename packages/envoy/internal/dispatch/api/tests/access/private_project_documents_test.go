@@ -209,6 +209,8 @@ var graphDocumentReads = []string{
 	"/api/v1/references?from={spec}",
 	"/api/v2/references?to={document}",
 	"/api/v2/references?from={block}",
+	"/api/v2/reference-node?to={document}",
+	"/api/v2/reference-node?to={block}",
 	"/api/v1/reference-targets?ref={document}&ref={block}&ref={spec}",
 	"/api/v2/reference-targets?ref={document}&ref={block}",
 	"/api/v1/block-links?from={document}&to={spec}",

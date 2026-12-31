@@ -44,7 +44,7 @@ func TestAnOwedBlockOfAHiddenDocumentAnswersAsAnAddressNobodyHolds(t *testing.T)
 		)
 		insert into artifact_versions (artifact_id, number, markdown) select id, 1, $2 from file`,
 		apitest.HiddenNodeSession, "# Notes\n\nThe conversation's notes.\n")
-	wholeRead := []string{"/api/v1/references?to=", "/api/v2/references?to="}
+	wholeRead := []string{"/api/v1/references?to=", "/api/v2/references?to=", "/api/v2/reference-node?to="}
 	nodeRead := []string{"/api/v1/lenses?on=", "/api/v2/lenses?on="}
 	conversation := "agent/" + apitest.HiddenNodeSession + "/"
 	for _, owed := range []struct {

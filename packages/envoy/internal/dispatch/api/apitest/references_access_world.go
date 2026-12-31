@@ -983,6 +983,11 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 			Name: "reference-targets ref=" + node.label, Of: "target " + node.label, Path: "reference-targets?ref=" + address,
 			Readable: node.readable, FirstReaderStatus: http.StatusOK, FirstReaderTagged: true,
 		}, true, third)
+		status := firstReaderStatus(node.label)
+		send([]string{"v2"}, ReferencesAccessRead{
+			Name: "reference-node to=" + node.label, Of: "reference node " + node.label, Path: "reference-node?to=" + address,
+			Readable: node.readable, FirstReaderStatus: status, FirstReaderTagged: status == http.StatusOK,
+		}, true, third)
 	}
 	if w.seed == referencesAccessSeed {
 		for _, surface := range []string{"header", "details"} {

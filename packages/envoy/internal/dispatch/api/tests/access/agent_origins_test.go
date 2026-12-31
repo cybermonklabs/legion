@@ -52,6 +52,7 @@ type originRig struct {
 	failing  *apitest.FailingStatement
 	issue    string
 	comments map[string]string
+	deleted  string
 	document string
 	events   int
 }
@@ -117,6 +118,7 @@ func (rig *originRig) write(t *testing.T) {
 			"options": []map[string]string{apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait.")}}))
 		testserver.CreatedID(t, rig.as(t, session, http.MethodPost, comments, map[string]any{"body": "The crane answers it.", "ask_id": ask}))
 		testserver.CreatedID(t, rig.as(t, session, http.MethodPost, "/api/v1/artifacts/"+rig.document+"/comments", map[string]any{"body": "The plan holds."}))
+		testserver.CreatedID(t, rig.as(t, session, http.MethodPost, "/api/v2/issues/"+parked+"/comments", map[string]any{"body": "It waits for dispatch://" + rig.issue + "."}))
 		for _, added := range []struct{ document, text string }{
 			{berths, ":::callout{#" + placeOf(session) + " kind=\"note\" title=\"\"}\nIt is dry.\n:::"},
 			{cranes, "One stands at " + berthsAddress + "#b-" + placeOf(session) + "."},
@@ -136,9 +138,9 @@ func (rig *originRig) write(t *testing.T) {
 	`, rig.document, slices.Collect(maps.Values(rig.comments)), rig.comments[agentOfBoth])
 	resolved := testserver.CreatedID(t, rig.as(t, agentNamingPrivate, http.MethodPost, comments, map[string]any{"body": "The gate is shut."}))
 	apitest.RequireTaken(t, "resolve a comment", rig.as(t, agentNamingPrivate, http.MethodPost, "/api/v1/comments/"+resolved+"/resolve", map[string]any{}), http.StatusOK)
-	deleted := testserver.CreatedID(t, rig.as(t, agentNamingPrivate, http.MethodPost, comments, map[string]any{"body": "The gate is open."}))
-	testserver.CreatedID(t, rig.AsPerson(t, http.MethodPost, comments, map[string]any{"body": "It is not.", "reply_to": deleted}))
-	apitest.RequireTaken(t, "delete a comment", rig.as(t, agentNamingPrivate, http.MethodDelete, "/api/v1/comments/"+deleted, map[string]any{}), http.StatusOK)
+	rig.deleted = testserver.CreatedID(t, rig.as(t, agentNamingPrivate, http.MethodPost, comments, map[string]any{"body": "The gate is open."}))
+	testserver.CreatedID(t, rig.AsPerson(t, http.MethodPost, comments, map[string]any{"body": "It is not.", "reply_to": rig.deleted}))
+	apitest.RequireTaken(t, "delete a comment", rig.as(t, agentNamingPrivate, http.MethodDelete, "/api/v1/comments/"+rig.deleted, map[string]any{}), http.StatusOK)
 	apitest.RequireTaken(t, "claim the issue", rig.as(t, agentNamingPrivate, http.MethodPost, "/api/v1/issues/"+rig.issue+"/claim", map[string]any{}), http.StatusOK)
 	apitest.CreatedIssue(t, "file an issue", rig.as(t, agentNamingPrivate, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.BrokerTestProject, "title": "Paint the gate", "force": true}))
@@ -218,6 +220,13 @@ func (rig *originRig) reads() []originRead {
 			originRead{path: version + "/references?" + url.Values{"to": {berthsAddress}}.Encode(), names: everyone},
 			originRead{path: version + "/block-links?" + url.Values{"from": {cranesAddress}, "to": {berthsAddress}}.Encode(), names: everyone},
 			originRead{path: version + "/issues?project=" + apitest.BrokerTestProject, names: claimant})
+	}
+	for node, writer := range map[string]string{
+		"dispatch://" + rig.issue + "/comment/" + rig.comments[agentOnceInPrivate]: agentOnceInPrivate,
+		"dispatch://" + rig.issue + "/comment/" + rig.deleted:                      agentNamingPrivate,
+		berthsAddress + "#b-" + placeOf(agentOnceInPrivate):                        agentOnceInPrivate,
+	} {
+		reads = append(reads, originRead{path: "/api/v2/reference-node?" + url.Values{"to": {node}}.Encode(), names: []string{writer}})
 	}
 	return append(reads,
 		originRead{path: "/api/v1/priorities", names: []string{agentNamingPrivate, agentOnceInPrivate}},
