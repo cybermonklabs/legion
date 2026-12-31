@@ -21,21 +21,27 @@ import (
 
 const longDocumentVersions = 2000
 
-type versionRowsDocument struct {
-	issue, spec string
-	notes       model.Artifact
+type versionRowsDocuments struct {
+	issue, charter string
+	notes          model.Artifact
 }
 
-func newVersionRowsDocument(t *testing.T, handler http.Handler, database *store.Store, project string, versions int) versionRowsDocument {
+func newVersionRowsDocuments(t *testing.T, handler http.Handler, database *store.Store, project string, versions int) versionRowsDocuments {
 	t.Helper()
 	apitest.CreateReferenceAPIProject(t, handler, project)
-	issue := apitest.CreateSpecIssue(t, handler, project, "# Spec\n\nThe spec.\n")
-	document := versionRowsDocument{
-		issue: issue.Key, spec: issue.PrimaryArtifactID,
-		notes: testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nThe notes.\n"),
+	text := func(title string) string {
+		if versions > 1 {
+			return "# " + title + "\n\nThe text.\n"
+		}
+		return "# " + title + "\n\nThe text.\n\nThe newest paragraph.\n"
+	}
+	issue := apitest.CreateSpecIssue(t, handler, project, text("Spec"))
+	document := versionRowsDocuments{
+		issue: issue.Key, notes: testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", text("Notes")),
+		charter: testserver.CreateProjectDocument(t, handler, project, "charter.md", text("Charter")).ID,
 	}
 	testserver.AwaitSettledDocuments(t, database)
-	for _, id := range []string{document.spec, document.notes.ID} {
+	for _, id := range []string{issue.PrimaryArtifactID, document.notes.ID, document.charter} {
 		if versions > 1 {
 			apitest.SeedExec(t, database, "a long history", `
 				insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, created_at, doc_update_version)
@@ -62,9 +68,9 @@ func versionCount(t *testing.T, database *store.Store, artifactID string) int {
 	return count
 }
 
-func (d versionRowsDocument) send(t *testing.T, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
+func (d versionRowsDocuments) send(t *testing.T, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	target = strings.NewReplacer("{id}", d.notes.ID, "{spec}", d.spec, "{key}", d.issue, "{slug}", d.notes.Slug).Replace(target)
+	target = strings.NewReplacer("{id}", d.notes.ID, "{charter}", d.charter, "{key}", d.issue, "{slug}", d.notes.Slug).Replace(target)
 	return apitest.DispatchRequest(t, handler, method, target, body, "alice")
 }
 
@@ -98,16 +104,16 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Store: apitest.ExplainedSessions(t, database, plans.Notice), SearchTestOptions: apitest.SearchTestOptions{SearchItemsWorkerRuns: true},
 	})
-	short, long := newVersionRowsDocument(t, handler, database, "SHORT", 1), newVersionRowsDocument(t, handler, database, "LONG", longDocumentVersions)
+	short, long := newVersionRowsDocuments(t, handler, database, "SHORT", 1), newVersionRowsDocuments(t, handler, database, "LONG", longDocumentVersions)
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum analyze artifact_versions`); err != nil {
 		t.Fatalf("vacuum artifact_versions: %v", err)
 	}
-	read := func(document versionRowsDocument, status int, method, target string, body any) (map[string]float64, *httptest.ResponseRecorder) {
+	read := func(document versionRowsDocuments, status int, method, target string, body any) (map[string]float64, *httptest.ResponseRecorder) {
 		t.Helper()
 		plans.TakeStatements(t)
 		response := document.send(t, handler, method, target, body)
 		if response.Code != status {
-			t.Fatalf("%s %s: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), status)
+			t.Errorf("%s %s: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), status)
 		}
 		testserver.AwaitSettledDocuments(t, database)
 		return versionRowsOf(t, plans.TakeStatements(t)), response
@@ -124,8 +130,8 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 		{http.MethodPost, "/api/v1/artifacts/{id}/versions", http.StatusCreated, map[string]string{"summary": "Named at v1"}},
 		{http.MethodPost, "/api/v2/artifacts/{id}/versions", http.StatusCreated, map[string]string{"summary": "Named at v2"}},
 		{http.MethodPost, "/api/v2/issues/{key}/artifacts", http.StatusCreated, map[string]string{"name": "notes.md", "content": "# Notes\n\nUploaded at v2.\n"}},
-		{http.MethodPost, "/api/v2/artifacts/{id}/comments", http.StatusCreated, map[string]string{"body": "A comment on the notes."}},
-		{http.MethodPost, "/api/v2/artifacts/{id}/asks", http.StatusCreated, map[string]string{"question": "Which way do the notes go?"}},
+		{http.MethodPost, "/api/v2/artifacts/{charter}/comments", http.StatusCreated, map[string]string{"body": "A comment on the charter."}},
+		{http.MethodPost, "/api/v2/artifacts/{charter}/asks", http.StatusCreated, map[string]string{"question": "Which way does the charter go?"}},
 		{http.MethodPost, "/api/v2/artifacts/{id}/approval-requests", http.StatusCreated, map[string]string{"summary": "Approve the notes."}},
 		{http.MethodPost, "/api/v1/artifacts/{id}/reviews", http.StatusCreated, map[string]string{"state": "approved"}},
 		{http.MethodGet, "/api/v1/artifacts/{id}/text?blocks=true", http.StatusOK, nil},
@@ -135,10 +141,10 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 		{http.MethodGet, "/api/v1/artifacts/{id}/spec-form?version=1", http.StatusOK, nil},
 		{http.MethodGet, "/api/v1/artifacts/{id}/reviews", http.StatusOK, nil},
 		{http.MethodGet, "/api/v1/artifacts/{id}/references", http.StatusOK, nil},
-		{http.MethodGet, "/api/v1/artifacts/{id}/subscribers", http.StatusOK, nil},
-		{http.MethodGet, "/api/v1/artifacts/{id}/comments", http.StatusOK, nil},
-		{http.MethodGet, "/api/v1/artifacts/{id}/asks", http.StatusOK, nil},
-		{http.MethodGet, "/api/v1/artifacts/{id}/events", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{charter}/subscribers", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{charter}/comments", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{charter}/asks", http.StatusOK, nil},
+		{http.MethodGet, "/api/v1/artifacts/{charter}/events", http.StatusOK, nil},
 		{http.MethodGet, "/api/v1/issues/{key}/artifacts/{slug}/text", http.StatusOK, nil},
 		{http.MethodGet, "/api/v1/issues/{key}/artifacts/{slug}/blocks", http.StatusOK, nil},
 		{http.MethodGet, "/api/v1/issues/{key}/artifacts/{slug}/versions/1", http.StatusOK, nil},
