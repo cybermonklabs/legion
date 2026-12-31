@@ -97,6 +97,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Run a named Go test yourself with the daemon Go build Job.
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
 
+- To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
+  The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
+  Each shard receives the full list of `Fuzz…` and `Example…` functions.
+  Shard 1 uses the suite's base label, such as `dispatch_test`.
+  Shard N uses `<target>_shard_N`.
+  `declared-tests.txt` includes cases the wrapper excludes with `-test.skip`.
+  Where a `go_test_part` takes those cases, run them under that part instead.
+  For example, `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+  `bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
+  To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
+
 - `Full CI` runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft, and not on each later push.
   A run of it holds a GitHub-hosted runner for most of an hour, and the organisation runs at most 360 hosted jobs at once, so a run of it on every push leaves the required `ci` check waiting for a runner.
   To get it for a later head, add the `full-ci` label; the run removes the label, so the next add starts another run, and if the label stays (the run's log warns), remove it and add it again.
@@ -126,6 +137,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
   Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.
+
+- The image loaders of a test that names `images` run inside the test's own time limit, and a runner that builds beside them can take most of a minute for the load and the container's start, so `//packages/envoy/internal/testnats:testnats_natslive_test`, which has 60 seconds, carries `exclusive`: Bazel runs it alone, after the builds and the other tests.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.

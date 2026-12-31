@@ -2014,6 +2014,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With `ENVOY_MESSAGE_ID_KEY_FILE` set, Go's established HMAC-SHA256 implementation takes JSON `[kind,logical]` under the deployment's shared key; the actual subject is no additional input.
   The physical id has a fixed version prefix and lowercase digest, with no clear suffix.
   Without the key, the storage id is the existing clear logical id.
+  Retries on one connection and after reconnect keep the already constructed header bytes; a later publication derives its own storage id from its own logical inputs.
   The stream drops a second message under one id on any subject, so a session that could work out an id could make another program's message vanish.
   Nothing appends to a keyed storage id or extracts logical coordinates from it.
   A keyed kept copy carries compact versioned ASCII metadata on the listener-owned role kept lanes; the lane supplies its role, its validated envelope supplies an ordinary keep's key, and a takeover copy or withdrawal mark retains the original key in unpadded base64url.
