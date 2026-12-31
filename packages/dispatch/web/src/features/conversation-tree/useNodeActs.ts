@@ -50,6 +50,7 @@ export interface UndoStep {
   readonly rows: readonly string[];
   readonly addresses: readonly string[];
   readonly text?: string;
+  readonly wrote?: string;
   readonly created?: StoredNode & { readonly line: string };
   readonly place?: NodePlace;
   readonly request?: WriteRequest;
@@ -402,7 +403,13 @@ export function useNodeActs({
       if (!remember) return;
       const was = edit.over[0]?.text ?? "";
       setUndoSteps((before) => [
-        stamp({ addresses: [storedAddress(issueKey, stored)], kind: "text", rows, text: was }),
+        stamp({
+          addresses: [storedAddress(issueKey, stored)],
+          kind: "text",
+          rows,
+          text: was,
+          wrote: text,
+        }),
         ...before,
       ]);
     },
@@ -468,7 +475,9 @@ export function useNodeActs({
     }
     if (step.kind === "text") {
       const [row] = step.rows;
-      if (row === undefined || writeBack?.(row, step.text ?? "") !== true) {
+      const stands = row === undefined ? undefined : treeNow.current.rows.get(row)?.text.trim();
+      const isOurs = row !== undefined && stands === step.wrote;
+      if (!isOurs || writeBack?.(row, step.text ?? "") !== true) {
         note(step.rows, TREE_WORDS.notes.undoChanged);
       }
       return;
@@ -491,7 +500,18 @@ export function useNodeActs({
       withRevision({ node: address, op: UNDO_OP[step.kind] ?? "restore" })
     );
     send({ act: "undo", ops, rows: step.rows, undone: step });
-  }, [forget, note, placeOps, send, takeBack, undoSteps, unsavedWords, withRevision, writeBack]);
+  }, [
+    forget,
+    note,
+    placeOps,
+    send,
+    takeBack,
+    treeNow,
+    undoSteps,
+    unsavedWords,
+    withRevision,
+    writeBack,
+  ]);
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 
