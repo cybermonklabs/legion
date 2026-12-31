@@ -507,8 +507,8 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonStaysBelowAnOpenLowerWrite(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -544,11 +544,12 @@ func TestHorizonIsNotHeldByATransactionThatWritesNoEvent(t *testing.T) {
 	defer cancel()
 	storetest.HoldTransactionIDInThePostgresDatabase(ctx, t)
 	holdTransactionIDWithoutAnEvent(ctx, t, database)
+	holdDocumentCheckpoint(ctx, t, database)
 
 	id := commitHorizonEvent(ctx, t, database)
 	horizon := NewHorizon(database.Pool)
 	if safe, err := horizon.Safe(ctx); err != nil || safe < id || horizon.Gap() != GapNone {
-		t.Fatalf("Safe while a transaction is open in another database and one that wrote no event is open here = %d, %v, gap %d; want at least %d and no gap",
+		t.Fatalf("Safe while a transaction is open in another database and two that wrote no event, one of them a document's checkpoint, are open here = %d, %v, gap %d; want at least %d and no gap",
 			safe, err, horizon.Gap(), id)
 	}
 	bounded, cancelBounded := context.WithTimeout(ctx, horizonStallAfter)
@@ -574,8 +575,8 @@ func TestHorizonProvesItsOwnObservationWithNoEventWriteOpen(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonDoesNotProveItsOwnObservationWhileAnEventWriteIsOpen(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -601,8 +602,8 @@ func TestHorizonDoesNotProveItsOwnObservationWhileAnEventWriteIsOpen(t *testing.
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonIsHeldByASessionOnlyOnceItWritesAnEvent(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -665,8 +666,8 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -1593,10 +1594,35 @@ func requireHorizonBelow(ctx context.Context, t *testing.T, horizon *Horizon, id
 	if horizon.Gap() == GapNone {
 		t.Fatalf("no gap open while a committed id above the open write's %d is observed", id)
 	}
-	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel()
-	if safe, err := horizon.Await(short); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Await while the write holding id %d is open = %d, %v; want it to wait", id, safe, err)
+	recorded := func() uint64 {
+		horizon.mu.Lock()
+		defer horizon.mu.Unlock()
+		return horizon.recorded
+	}
+	before := recorded()
+	deadline := clocktest.New(time.Now())
+	awaiting, leave := deadline.WithTimeout(ctx, time.Hour)
+	defer leave()
+	answered := make(chan observationAnswer, 1)
+	go func() {
+		safe, err := horizon.Await(awaiting)
+		answered <- observationAnswer{safe, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "five observations of its own", fmt.Sprintf("Await while the write holding id %d is open", id), answered, func() (uint64, bool) {
+		if fake, held := horizon.clock.(*clocktest.Fake); held {
+			fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 || armed[0].Sub(now) > horizonBackoffMax {
+					return now, false
+				}
+				return armed[0], true
+			})
+		}
+		made := recorded() - before
+		return made, made >= 5
+	})
+	deadline.Advance(time.Hour)
+	if got := testwait.Receive(t, "Await to return at its deadline", answered); !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("Await while the write holding id %d is open = %d, %v; want it to wait", id, got.safe, got.err)
 	}
 }
 
@@ -1662,6 +1688,23 @@ func holdTransactionIDWithoutAnEvent(ctx context.Context, t *testing.T, database
 	}
 	if _, err := holder.Exec(ctx, `insert into no_event values (1)`); err != nil {
 		t.Fatalf("write a table other than events: %v", err)
+	}
+}
+
+func holdDocumentCheckpoint(ctx context.Context, t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HELD', 'Held', 'alice')`); err != nil {
+		t.Fatalf("create the document's project: %v", err)
+	}
+	var document string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('HELD', 'held', 'Held', 'doc', '{"kind":"user","id":"alice"}') returning id`).Scan(&document); err != nil {
+		t.Fatalf("create the document: %v", err)
+	}
+	holder, _ := openEventWriter(ctx, t, database)
+	if _, err := holder.Exec(ctx, `insert into doc_checkpoints (artifact_id, ceiling, state) values ($1, 1, '\x00')`, document); err != nil {
+		t.Fatalf("write the document's checkpoint: %v", err)
 	}
 }
 

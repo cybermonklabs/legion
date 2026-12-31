@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A card that a Stop ended is no longer written with the next prompt where Claude Code had refused its
+  first write before the Stop.
+time: 2026-12-31T09:10:00Z
+custom:
+  Issue: INFRA-8612
