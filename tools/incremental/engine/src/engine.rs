@@ -5737,7 +5737,8 @@ impl<'a> Engine<'a> {
     }
 
     /// Writes the records of the units that ended, though their request did not. The plug-in cannot be asked again whether
-    /// its own known questions have the same answers, so a record with one of them is not complete.
+    /// its own known questions have the same answers, so a record with one of them is not complete. The host's record
+    /// holds no answers of the host's own, so the next run makes that stage once more.
     pub fn rescue(&mut self) -> Result<()> {
         for (_, (mut ran, outputs, used)) in std::mem::take(&mut self.ran) {
             if matches!(ran.ended, Ended::NotRun | Ended::Again) {
