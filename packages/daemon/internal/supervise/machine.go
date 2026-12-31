@@ -2369,8 +2369,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 					return err
 				}
 			case !holdsMachineTask(c.Pending):
-				m.askTaskStart(askedTaskStart{charged: charged, exempt: exempt, requested: requested, cause: cause, retryingEnded: retryingEnded})
-				return nil
+				return m.askTaskStart(ctx, askedTaskStart{charged: charged, exempt: exempt, requested: requested, cause: cause, retryingEnded: retryingEnded})
 			}
 		}
 	}
@@ -2454,14 +2453,27 @@ type askedTaskStart struct {
 // the machine would make, only asks the roster to pass over the claim's task again; the pass starts what it owes, and
 // leaves a worker whose stop still holds. The machine keeps a start it was asked for until the pass answers whether
 // a slot of it serves the claim (AnswerTaskStart). A claim whose process still runs asks for nothing.
-func (m *Machine) askTaskStart(asked askedTaskStart) {
+//
+// A start asked of a failed claim (a start row's retry, say) queues the claim again first, as an operator's retry
+// of a failed task worker does (PrepareTaskRetry): the retry has cleared the failure, and the start, the claim's
+// next task and the pass's answer all need a claim that is not failed.
+func (m *Machine) askTaskStart(ctx context.Context, asked askedTaskStart) error {
 	if m.deps.TaskStartDue == nil || m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
-		return
+		return nil
 	}
 	if asked.requested {
+		if m.claim.State == StateFailed {
+			m.log.Info("supervise: a start asked of the failed task worker queues it again, so that the task roster's pass or its machine starts it",
+				"cause", asked.cause, "budgets", m.claim.Budgets)
+			m.claim.State = StateQueued
+			if err := m.persist(ctx); err != nil {
+				return err
+			}
+		}
 		m.taskStartAsked = &asked
 	}
 	m.deps.TaskStartDue(m.current())
+	return nil
 }
 
 // AnswerTaskStart takes the task roster's answer to the start this machine asked it for (askTaskStart): served
