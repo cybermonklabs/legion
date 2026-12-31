@@ -75,6 +75,7 @@ type PullRequestHead struct {
 	keptForID                bool
 	creditableByID           bool
 	owesRead                 bool
+	commitRead               bool
 }
 
 func (h PullRequestHead) attributionRules() (credited, uncredited int) {
@@ -546,6 +547,10 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.creditableByID = head.creditableByID || again.creditableByID
 		}
 	}
+	idsBefore, err := commitReadIdentityBefore(ctx, tx, head, stored)
+	if err != nil {
+		return headWritten{}, err
+	}
 	applied, marked, issue, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
@@ -555,6 +560,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		head.AttributionReason = "GitHub's id shows another pull request than the one credited to " + *left
 	}
 	written := headWritten{repo: head.Repo, applied: applied, overtaken: overtaken}
+	if err := writeCommitReadMark(ctx, tx, head, applied, idsBefore); err != nil {
+		return headWritten{}, err
+	}
 	if applied {
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
@@ -607,6 +615,47 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	return written, nil
+}
+
+const endCommitReadMark = `delete from pull_request_commit_read_heads where repo = lower($1) and number = $2`
+
+// commitReadIdentityBefore is the IDs of the stored row that a commit read writes, nil where it
+// writes no stored row.
+func commitReadIdentityBefore(ctx context.Context, tx pgx.Tx, head PullRequestHead, stored bool) (*pullIdentity, error) {
+	if !head.commitRead || !stored {
+		return nil, nil
+	}
+	var ids pullIdentity
+	if err := tx.QueryRow(ctx, `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
+		from pull_request_heads where repo = $1 and number = $2`, head.Repo, head.Number).Scan(&ids.repositoryID, &ids.pullID); err != nil {
+		return nil, fmt.Errorf("read the IDs of %s#%d: %w", head.Repo, head.Number, err)
+	}
+	return &ids, nil
+}
+
+// writeCommitReadMark marks a row whose IDs a result's commit read wrote: the row it made, or the
+// stored row whose IDs it changed. No launch or report takes the pull request's identity from a
+// marked row, and an event of the pull request ends the mark.
+func writeCommitReadMark(ctx context.Context, tx pgx.Tx, head PullRequestHead, applied bool, before *pullIdentity) error {
+	var err error
+	switch {
+	case head.FromEvent && applied && head.PullRepositoryID > 0 && head.PullRequestID > 0:
+		_, err = tx.Exec(ctx, endCommitReadMark, head.Repo, head.Number)
+	case head.commitRead && applied:
+		var was pullIdentity
+		if before != nil {
+			was = *before
+		}
+		_, err = tx.Exec(ctx, `insert into pull_request_commit_read_heads (repo, number)
+			select lower(h.repo), h.number from pull_request_heads h
+			where h.repo = $1 and h.number = $2 and ($3::boolean
+				or (coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)) <> ($4::bigint, $5::bigint))
+			on conflict do nothing`, head.Repo, head.Number, before == nil, was.repositoryID, was.pullID)
+	}
+	if err != nil {
+		return fmt.Errorf("write the commit read mark of %s#%d: %w", head.Repo, head.Number, err)
+	}
+	return nil
 }
 
 func storedHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int) (string, error) {
@@ -1522,6 +1571,12 @@ func (a HeadAnswers) args() []any {
 	}
 }
 
+// CIRecordRepo is, for a pull_request_heads row h, the repository whose CI record and CI checks map
+// the results read at its head: the repository Dispatch read the pull request through
+// (read_via), else its own. The merge bot's landing guard reads the same expression
+// (mergebotstore.Store.CIRecordRevisions).
+const CIRecordRepo = `coalesce(h.read_via, h.repo)`
+
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
@@ -1529,7 +1584,7 @@ var headsAttributedQuery = `
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
 			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, ci_read_whole_sha, ci_read_whole_asks
 		from (
-			select coalesce(h.read_via, h.repo) as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
+			select ` + CIRecordRepo + ` as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
 				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks
 			from pull_request_heads h
@@ -3135,6 +3190,7 @@ func (a *Attributor) ReadCommitPulls(
 			return pulls, err
 		}
 		head := headRow(key, readVia, payload, attributed, nil)
+		head.commitRead = true
 		head.HeldRepositoryID = heldIdentity(repoFull, key, payload).storedHeldID()
 		head.unreadMarks = marks
 		if attributed.complete {

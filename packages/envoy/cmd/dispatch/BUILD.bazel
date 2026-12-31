@@ -170,6 +170,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
@@ -190,6 +191,7 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/access",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/delivery",
@@ -285,6 +287,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
@@ -585,6 +588,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=2"],
         cases = [
+            "TestAProcessStartedWhileNATSIsDownServesAndConnectsLater",
             "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
             "TestMigrateExitsNonZeroWhenARequiredPassFails",
         ],
@@ -731,6 +735,21 @@ _DISPATCH_TEST_PARTS = [
         cases = ["TestDispatchNamesAMissingStreamAgainEachMinute"],
         rule = dict(
             name = "dispatch_missing_stream_line_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = [
+            "TestALaterConnectionOfTheStartGoesToTheServerThatTheFirstIsOn",
+            "TestASilentNATSHoldsNoLaterConnectionOfTheStart",
+        ],
+        rule = dict(
+            name = "dispatch_silent_nats_start_test",
             size = "small",
             timeout = "short",
             of = "dispatch_test",
@@ -1010,6 +1029,7 @@ go_test(
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchlog/dispatchlogtest",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
@@ -1019,7 +1039,6 @@ go_test(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/hosttool",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/ciphertoken",
@@ -1830,6 +1849,23 @@ dispatch_build_test(
         "x86_64",
     ],
     test = "TestThePreviousReleaseServesTheSchemaOfThisTree",
+    tools = ["jq"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_ruleset_wake_previous_test",
+    size = "small",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    deadline = 60,
+    env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence",
     tools = ["jq"],
 )
 

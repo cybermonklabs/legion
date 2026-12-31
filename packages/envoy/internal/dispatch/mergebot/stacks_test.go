@@ -3,7 +3,6 @@ package mergebot_test
 import (
 	"context"
 	"maps"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -108,9 +107,8 @@ func TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven(t 
 func TestMergeBotReadyRecordsChecksForAnUnprovenStack(t *testing.T) {
 	t.Parallel()
 	prs := append(githubStack(1, 3), plainPulls(4, 1)...)
-	prs[1].SuccessfulChecks = slices.DeleteFunc(slices.Clone(prs[1].SuccessfulChecks), func(c string) bool { return c == mergebot.CIOKCheck })
-	prs[1].FailedChecks = []string{mergebot.CIOKCheck}
 	in := windowPass(t, prs)
+	removeObservedCheck(&in.Snapshot.PullRequests[1], mergebot.CIOKCheck)
 	in.Mode = mergebot.ModeLand
 	want := readyUnprovenRows(prs, 1, 2, 3)
 	want[1].Check = "ci-ok"
@@ -186,7 +184,7 @@ func TestMergeBotStackSettingReachesTheLandGroup(t *testing.T) {
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, GroupSizes: mergebot.GroupSizes{botRepo: 8}, Stacks: tc.stacks,
 				Store: s, Stagings: s, Now: func() time.Time { return botPassAt },
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true}, nil
+					return acceptedIssueResults(), nil
 				}}
 			mergebot.StagingEvaluationForTest(bot, botRepo, in.Snapshot, in.Evaluation)
 			if !mergebot.RecordGroupForTest(t.Context(), bot, botRepo) || len(s.groups) != 1 {

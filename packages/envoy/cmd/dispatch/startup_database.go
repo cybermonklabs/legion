@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -21,27 +22,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+func migrationOptions(budget time.Duration) []store.OpenOption {
+	return []store.OpenOption{store.WithIndexBuildBudget(budget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real()})}
+}
+
 func storeOpenOptions(boot bootConfig) []store.OpenOption {
-	opts := []store.OpenOption{store.WithIndexBuildBudget(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget))}
-	if boot.LargeTableBytes > 0 {
-		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
-	}
-	if boot.ExtraMigrations != "" {
-		opts = append(opts, store.WithExtraMigrations(os.DirFS(boot.ExtraMigrations)))
-	}
-	if len(boot.RetiredIndexes) > 0 {
-		opts = append(opts, store.WithRetiredIndexes(boot.RetiredIndexes...))
-	}
-	return opts
+	return append(migrationOptions(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget)), boot.storeOptions()...)
 }
 
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
@@ -53,7 +48,7 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 
 func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
 	database, err := openConfiguredStore(ctx, boot, append(storeOpenOptions(boot), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
-		store.WithIdleSessionEnded(idleSessionEnded))...)
+		store.WithIdleSessionEnded(idleSessionEnded), store.WithIdentity(uuid.New()))...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,21 +137,16 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
-	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
+	mergeWindow := boot.MergeWindowRepos
 	if (appCfg == nil || appCfg.PEM == "") && boot.ResultsGitHubTokenSource == nil {
-		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
+		mergeWindow = nil
 	}
 	if err := delivery.ConfigureTaskReadinessRepositories(ctx, database.Pool, mergeWindow); err != nil {
 		slog.Error("dispatch: record the repositories GitHub readiness watches", "error", err)
 		startup.exitBoot()
 	}
-	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
-	if err != nil {
-		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
-		startup.exitBoot()
-	}
-	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
-		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).
+		WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
@@ -203,8 +193,6 @@ func (startup *startupState) openDatabase() {
 	}
 	startup.database = database
 	startup.mergeWindow = mergeWindow
-	startup.approvalCheck = approvalCheck
-	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
 	startup.webDistDir = webDistDir
 	startup.release = release

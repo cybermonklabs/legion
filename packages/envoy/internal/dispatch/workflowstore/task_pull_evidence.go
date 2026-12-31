@@ -62,7 +62,8 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		       h.state, h.attribution_complete,
 		       exists (select from pull_request_heads other
 		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo),
-		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
+		       case when `+commitReadMarked("h")+` then 0 else coalesce(h.pull_repository_id, 0) end,
+		       case when `+commitReadMarked("h")+` then 0 else coalesce(h.pull_request_id, 0) end
 		from pull_request_heads h`+taskPullRepositoryJoins+`
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
@@ -538,9 +539,7 @@ const taskPullEvidenceQuery = `
 	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
 	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
 	       coalesce(w.github_readiness#>>'{rules,ref}' =
-	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref)
-	          and (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
-	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false),
+	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref), false),
 	       coalesce(case when w.github_readiness->>'conflict' = 'CONFLICTING' then
 	           h.repo = (select p.repo from pull_request_heads p
 	                     where p.number = h.number and p.pull_repository_id = h.pull_repository_id

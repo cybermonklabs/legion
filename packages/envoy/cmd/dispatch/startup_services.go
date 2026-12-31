@@ -79,6 +79,7 @@ func (startup *startupState) prepareServices() {
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		ProcessID:   database.Pool.Identity().String(),
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
 	})
@@ -324,5 +325,5 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 }
 
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
-	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
+	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID}
 }

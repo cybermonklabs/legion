@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -128,13 +129,40 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if _, err = advisorystore.LockMergeBotStagingStart(staging.Repo).Exec(ctx, tx); err != nil {
 		return false, err
 	}
+	members := memberRowsOf(staging.Members)
+	// A member whose GitHub facts hold no rules (null) has no facts the window can judge now: a
+	// ruleset wake drops them until a readiness read under the rules GitHub applies now, as does a
+	// read whose rules read failed. Nor does a member whose facts row holds no GitHub facts at all
+	// (github_readiness SQL null, or JSON that is not an object): bool_or skips a SQL null, so the
+	// check answers false for it, never null. The judgment the bot holds read them under rules that
+	// may have changed, so no staging starts until the window judges the member again. Nor does one
+	// start where a member's facts of the judged rules' branch were read again under rules of another
+	// Version (HeldRulesVersion) since the judgment: the judgment chose the group by other facts.
+	// Facts that hold no rules key are read. The members' facts rows stay locked shared, in key order
+	// as the wake locks them, until the start commits: a wake that commits first is read here, and
+	// one that commits after waits for the start.
+	var unread bool
+	if err = tx.QueryRow(ctx, `with held as (
+			select coalesce(jsonb_typeof(f.github_readiness), 'null') <> 'object'
+				or coalesce(f.github_readiness->'rules' = 'null'::jsonb
+					or $4 <> '' and f.github_readiness->'rules'->>'ref' = $3
+						and f.github_readiness->'rules'->'checks'->>'Version' is distinct from $4, false) as unread
+			from pull_request_window_facts f
+			where f.repo = lower($1) and f.number in (select (m->>'number')::int from jsonb_array_elements($2::jsonb) m)
+			order by f.number for share of f)
+		select coalesce(bool_or(unread), false) from held`,
+		staging.Repo, members, staging.HeldRulesRef, staging.HeldRulesVersion).Scan(&unread); err != nil || unread {
+		return false, err
+	}
 	if staging.RequireCurrentGroup {
+		// The group must be the current judgment's, and the starting bot must hold that judgment:
+		// it compared the rules of the judgment it holds with the rules GitHub applies now.
 		var current bool
-		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement
+		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement and j.judgement = $2
 			and coalesce(nullif(p.pending,''),p.completed) = d.input
 			from merge_window_decision_inputs d join merge_window_passes p on p.repo=d.repo
 			join merge_bot_judgements j on j.repo=d.repo
-			where d.repo=$1 for share of d,p,j`, staging.Repo).Scan(&current)
+			where d.repo=$1 for share of d,p,j`, staging.Repo, staging.HeldJudgement).Scan(&current)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -172,16 +200,19 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
 		return false, nil
 	}
-	members := memberRowsOf(staging.Members)
+	var deadline any
+	if at, ok := ctx.Deadline(); ok {
+		deadline = at
+	}
 	// The latest staging that ended on a result stands for the same contents at the same base,
 	// except for land, which lands only a staging it started and that ended in land: land tests
 	// again what another mode tested, and what passed in drain, which landed nothing.
 	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits,started_mode,tester)
- select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,''),$8 where not exists (
- select 1 from (select base_sha,members,started_mode,ended_mode,tester from merge_bot_stagings where repo=$1 and ended_at is not null and verdict in ('passed','lands','leaves','splits','conflict') order by ended_at desc,id desc limit 1) e
+ select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,''),$8 where ($9::timestamptz is null or clock_timestamp() < $9) and not exists (
+ select 1 from (select s.base_sha,s.members,s.started_mode,s.ended_mode,s.tester from merge_bot_stagings s where s.repo=$1 and `+stagingResult+` order by s.ended_at desc,s.id desc limit 1) e
  where e.base_sha=$5 and e.tester=$8 and ($7<>'land' or (e.started_mode='land' and e.ended_mode='land')) and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
- on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode, stagingTester(staging.Tester))
+ on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode, stagingTester(staging.Tester), deadline)
 	if err != nil {
 		return false, err
 	}
@@ -383,6 +414,11 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 		}
 		for _, l := range left {
 			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, stagingLeftRow(repo, id, l)...); err != nil {
+				return false, err
+			}
+		}
+		if verdict == mergebot.StagingPassed || verdict == mergebot.StagingLands {
+			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, delivery.MergeWindowRefreshChannel, repo); err != nil {
 				return false, err
 			}
 		}

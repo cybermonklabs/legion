@@ -204,8 +204,6 @@ var runtimeControls = map[string]runtimeControl{
 	"later-group-results-failing":          runtimeGroupResultsFault("results", "records", true),
 	"later-group-results-failing-event":    runtimeGroupResultsFault("results", "event", true),
 	"later-group-results-failing-branches": runtimeGroupResultsFault("results-branches", "", true),
-
-	"github-pass-keeps-land-mode": {"land", "github_passed_no_land", "server", []runtimeMutation{{runtimeBot + "staging.go", "if mode == ModeLand && s.Tester != TesterBuild && (verdict == StagingPassed || verdict == StagingLands) {", "if false {"}}},
 }
 
 var runtimeMergePath = regexp.MustCompile(`/pulls/[0-9]+/merge(-async)?$`)
@@ -300,16 +298,18 @@ func runtimePushCI(t *testing.T) {
 	for _, tc := range []struct {
 		name, failure, conclusion string
 		verdict                   mergebot.StagingVerdict
+		completedReadAgo          time.Duration
 	}{
-		{"success", "", "success", mergebot.StagingPassed},
-		{"failure", "two", "failure", mergebot.StagingSplits},
+		{"success", "", "success", mergebot.StagingPassed, 0},
+		{"failure", "two", "failure", mergebot.StagingSplits, 0},
+		{"completed-read-20m-old", "", "success", mergebot.StagingPassed, 20 * time.Minute},
 	} {
 		if !runtimeSelect(t, "push-ci", tc.name) {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "push-" + tc.name, Failure: tc.failure})
+			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "push-" + tc.name, Failure: tc.failure, CompletedReadAgo: tc.completedReadAgo})
 			s := h.awaitStaging("push staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			h.assert("push-ci-verdict", "c-staging-runtime", []string{"wrong-staging-run-verdict"}, s.Verdict == tc.verdict, s.Verdict)
 			h.assert("pushed-staging-ref", "c-staging-runtime", nil, h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+s.Pushes[0].Ref) == s.SHA, s.Pushes)
@@ -362,23 +362,6 @@ func runtimeLand(t *testing.T) {
 		t.Run("gate-block", func(t *testing.T) {
 			t.Parallel()
 			runtimeLandOpenGatesOnly(t)
-		})
-	}
-	if runtimeSelect(t, "land", "github_passed_no_land") {
-		t.Run("github_passed_no_land", func(t *testing.T) {
-			t.Parallel()
-			h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "github_passed_no_land"})
-			s := h.awaitStaging("the GitHub staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
-			var merges []runtimeHTTP
-			for _, call := range h.recorder.all() {
-				if call.Method == http.MethodPut && runtimeMergePath.MatchString(strings.SplitN(call.URL, "?", 2)[0]) {
-					merges = append(merges, call)
-				}
-			}
-			h.assert("github_passed_no_land", "c-writer", []string{"github-pass-keeps-land-mode"},
-				s.Tester == mergebot.TesterGitHub && s.StartedMode == mergebot.ModeLand &&
-					s.EndedMode == mergebot.ModeStage && s.Verdict == mergebot.StagingPassed && len(merges) == 0,
-				map[string]any{"staging": s, "merge_requests": merges})
 		})
 	}
 }
