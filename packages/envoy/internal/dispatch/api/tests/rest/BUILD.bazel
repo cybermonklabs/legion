@@ -337,4 +337,5 @@ test_parts(
         "capability_matrix_issues_test",
         "capability_matrix_posts_test",
     ],
+    part_tools = {"on_request_test": ["jj"]},
 )
