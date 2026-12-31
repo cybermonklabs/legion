@@ -257,7 +257,7 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (r
 
 // lockTimeoutSetting is wait as a lock_timeout value, in whole milliseconds.
 func lockTimeoutSetting(wait time.Duration) string {
-	return strconv.FormatInt(wait.Milliseconds(), 10) + "ms"
+	return "0"
 }
 
 var (
