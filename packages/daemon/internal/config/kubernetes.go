@@ -821,13 +821,28 @@ func checkBlockWorkSelection(sandbox SandboxConfig) error {
 		}
 	}
 	if sandbox.Virtual != nil {
-		if len(issues) == 0 && len(sandbox.Virtual.Repositories) != 0 {
-			return fmt.Errorf("%s selects every microVM issue, which includes the issues of %s.repositories: name the selected issues in %s.issues", key, virtualKey, key)
+		if err := checkBlockWorkOverlap(key, issues, virtualKey, "virtual", sandbox.Virtual.Issues, sandbox.Virtual.Repositories); err != nil {
+			return err
 		}
-		for index, issue := range sandbox.Virtual.Issues {
-			if len(issues) == 0 || slices.Contains(issues, issue) {
-				return fmt.Errorf("%s selects %s, which already uses a virtual workspace", key, entryNamed(virtualKey+".issues", index, issue))
-			}
+	}
+	if sandbox.Lattice != nil {
+		if err := checkBlockWorkOverlap(key, issues, latticeKey, "Lattice", sandbox.Lattice.Issues, sandbox.Lattice.Repositories); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkBlockWorkOverlap refuses a Block selection that can take an issue another workspace mode
+// selects. A Block selection with no issues takes every microVM issue, so it overlaps any selected
+// repository; a named issue overlaps when the mode names the same issue.
+func checkBlockWorkOverlap(key string, issues []string, modeKey, mode string, modeIssues, modeRepositories []string) error {
+	if len(issues) == 0 && len(modeRepositories) != 0 {
+		return fmt.Errorf("%s selects every microVM issue, which includes the issues of %s.repositories: name the selected issues in %s.issues", key, modeKey, key)
+	}
+	for index, issue := range modeIssues {
+		if len(issues) == 0 || slices.Contains(issues, issue) {
+			return fmt.Errorf("%s selects %s, which already uses a %s workspace", key, entryNamed(modeKey+".issues", index, issue), mode)
 		}
 	}
 	return nil

@@ -65,15 +65,23 @@ func TestTheLoaderReadsTheLatticeCASource(t *testing.T) {
 	for _, tc := range []struct {
 		name, ca string
 		system   bool
+		refused  bool
 	}{
 		{name: "system trust", ca: ", ca: system", system: true},
 		{name: "a null source, as absent", ca: ", ca: null"},
+		{name: "an empty source, refused", ca: ", ca: ''", refused: true},
 		{name: "no source"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			settings := "      lattice: {server: 'https://lattice.example:8443', repositories: [Acme/Widgets]" + tc.ca + "}\n"
 			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+settings), noEnv)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "runtime.kubernetes.sandbox.lattice.ca must be system") {
+					t.Fatalf("LoadForValidation = %v, want the empty CA source refused", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
