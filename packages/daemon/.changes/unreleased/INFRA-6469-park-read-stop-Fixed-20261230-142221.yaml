@@ -7,9 +7,10 @@ body: >-
   park keeps running. An explicit backlog by a person or the controller
   (status_rights with no status change) stops the issue itself with that
   writer, also on a child that is parked already. A person's todo that the
-  daemon missed now frees a child that holds its own earlier stop, and a read
-  that must wait for a stop's grant still releases that grant, so the next
-  read resumes the issue.
+  daemon missed now frees a child that holds its own earlier stop. When the
+  issue worker's read of an issue must wait for a stop's task grant, on any
+  of its paths, it still releases that grant, so a later read resumes the
+  issue.
 time: 2026-12-30T14:22:21Z
 custom:
   Issue: INFRA-6469

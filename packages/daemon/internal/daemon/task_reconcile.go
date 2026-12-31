@@ -1765,7 +1765,7 @@ func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispat
 		}
 	}
 	if waiting != "" {
-		return nil, fmt.Errorf("resume of %s waits for its task custody to be released: %s", snapshot.Issue, waiting)
+		return nil, fmt.Errorf("resume of %s %w: %s", snapshot.Issue, errStopReleasePending, waiting)
 	}
 	if pending {
 		return nil, fmt.Errorf("resume of %s %w", snapshot.Issue, errStopReleasePending)
