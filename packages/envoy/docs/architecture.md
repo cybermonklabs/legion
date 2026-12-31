@@ -4169,7 +4169,8 @@ where another writer has changed the row since. A topic that an unsubscribe thro
 named since stays out
 (`keepNewerTopics`, `cmd/listener/private_projects.go`, and `store.TopicRemoval`). The refusal reads the entry once more after
 it gave a role or a topic back, and takes it again where the entry no longer names the project:
-another refused registration can have narrowed the entry in between, and found nothing to take. A registration
+another refused registration can have narrowed the entry in between, and found nothing to take.
+Where the session has stopped by then, no entry refuses the role or the topic, so it stays. A registration
 reads its row again after it wrote its entry and stores what is gone (`rowKeeps`, `cmd/listener/api.go`). The removal
 writes no role claim (`store.Registry.RemoveTopics`): a claim that it marked as handed back would not
 be renewed, and the newer registration would lose the role. A role claim writes the entry last, so

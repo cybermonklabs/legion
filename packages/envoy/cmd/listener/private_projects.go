@@ -208,7 +208,7 @@ func releaseJudgedRoles(ctx context.Context, d *listenerDeps, hold *edgeTopicHol
 	err = errors.Join(held.rolesErr, err)
 	for len(released) > 0 {
 		hold.logReleased(released)
-		entry, newer, readErr := newerEntry(ctx, d, hold, held)
+		entry, _, newer, readErr := newerEntry(ctx, d, hold, held)
 		if !newer {
 			return err
 		}
@@ -245,7 +245,7 @@ func rolesNoNewerHolds(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	if len(held.roles) == 0 {
 		return nil, nil
 	}
-	entry, newer, err := newerEntry(ctx, d, hold, held)
+	entry, _, newer, err := newerEntry(ctx, d, hold, held)
 	if err != nil {
 		return nil, fmt.Errorf("read the entry of %s before its roles are released: %w", hold.sessionID, err)
 	}
@@ -258,15 +258,15 @@ func leavesRoleOut(entry session.SessionEntry, role string) bool {
 	return entry.BrokerToken && !roleOfProjects(role, entry.TokenProjects().Received())
 }
 
-func newerEntry(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) (entry session.SessionEntry, newer bool, err error) {
-	entry, found, err := d.sessions.ReadEntry(ctx, hold.sessionID)
-	return entry, err != nil || found && !(held.entry.SameRegistration(entry) && !leavesOut(entry.TokenProjects().Received(), hold.projects)), err
+func newerEntry(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) (entry session.SessionEntry, found, newer bool, err error) {
+	entry, found, err = d.sessions.ReadEntry(ctx, hold.sessionID)
+	return entry, found, err != nil || found && !(held.entry.SameRegistration(entry) && !leavesOut(entry.TokenProjects().Received(), hold.projects)), err
 }
 
 func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, removal *store.TopicRemoval, sent *interestMutation) (restored []string, err error) {
 	defer func() { removal.End() }()
 	for len(removal.Taken) > 0 {
-		kept, err := newerTopics(ctx, d, hold, held, removal.Taken)
+		kept, _, err := newerTopics(ctx, d, hold, held, removal.Taken)
 		if len(kept) == 0 {
 			return restored, err
 		}
@@ -275,9 +275,9 @@ func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, 
 		if err != nil || restoreErr != nil || len(stored) == 0 {
 			return restored, errors.Join(err, restoreErr)
 		}
-		still, err := newerTopics(ctx, d, hold, held, stored)
+		still, found, err := newerTopics(ctx, d, hold, held, stored)
 		leaving := topicsBeside(stored, still)
-		if err != nil || len(leaving) == 0 {
+		if err != nil || !found || len(leaving) == 0 {
 			return restored, err
 		}
 		again, err := d.registry.RemoveTopics(ctx, hold.sessionID, leaving, sent)
@@ -294,19 +294,19 @@ func topicsBeside(topics, without []string) []string {
 	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return slices.Contains(without, topic) })
 }
 
-func newerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, topics []string) ([]string, error) {
-	entry, newer, err := newerEntry(ctx, d, hold, held)
+func newerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, topics []string) (kept []string, found bool, err error) {
+	entry, found, newer, err := newerEntry(ctx, d, hold, held)
 	if err != nil || newer && !entry.BrokerToken {
-		return topics, err
+		return topics, found, err
 	}
 	refused := topics
 	if newer {
 		if refused, _, err = (&privateHold{allowed: entry.TokenProjects().Received(), issued: entry.Projects, source: hold.private.source}).refusedTopics(hold.sessionID, topics); err != nil {
-			return topics, err
+			return topics, found, err
 		}
 	}
 	lanes, err := d.registry.HeldLanes(ctx, hold.sessionID, refused)
-	return append(topicsBeside(topics, refused), lanes...), err
+	return append(topicsBeside(topics, refused), lanes...), found, err
 }
 
 type recordedAccess struct {

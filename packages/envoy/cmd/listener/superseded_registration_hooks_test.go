@@ -352,17 +352,19 @@ func (c *accessCase) requireRowFollowsPriv(t *testing.T, want bool) {
 // refused one then stores the topic again. The record names it again, also where the session stops
 // before the refused registration completes the record, since a stopped session sends no heartbeat that
 // would repair it, and where another listener stored the newer registration and the stop, and this
-// one's copy of the session's entry shows neither.
+// one's copy of the session's entry shows neither. The row keeps the topic where the session stops before
+// the refused registration judges the stored topic once more: no entry refuses it then.
 func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
 	for _, row := range []struct {
-		name             string
-		stops, elsewhere bool
+		name                     string
+		stops, unread, elsewhere bool
 	}{
-		{"the session goes on", false, false},
-		{"the session stops once the topic is judged again", true, false},
-		{"the session registers and stops on another listener", true, true},
+		{name: "the session goes on"},
+		{name: "the session stops before the topic is judged again", stops: true, unread: true},
+		{name: "the session stops once the topic is judged again", stops: true},
+		{name: "the session registers and stops on another listener", stops: true, elsewhere: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -417,6 +419,10 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 					c.requireRecordFollowsPriv(t, false)
 					newerEnded.Store(true)
 				case newerEnded.Load() && restored.CompareAndSwap(false, true) && row.stops:
+					if row.unread {
+						stop(1, nil)
+						return
+					}
 					entries.arm(accessSession, func(context.Context, int) error { return nil }, stop)
 				}
 			}}
