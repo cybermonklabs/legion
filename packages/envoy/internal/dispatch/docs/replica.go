@@ -278,17 +278,9 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 
 	before := r.rendering
 	blocks, stale := r.touch(view, fragment, fragmentChanged, note)
-	published, taken := r.publishedOn(txn, view)
+	_, _ = r.publishedOn(txn, view)
 	switch {
 	case stale:
-	case taken && published.rendering.madeUnder(served):
-		if r.rereadAsks(view, blocks) {
-			r.paths.noteReused.Add(1)
-			r.take(note, before, published.rendering, view, blocks, inFragment)
-			r.lastTaken = takenRendering{mark: published.mark, seq: note.seq}
-			r.finish(blocks, fragmentChanged)
-			return note
-		}
 	case !inFragment && before != nil:
 		r.paths.noteUntouched.Add(1)
 		note.asks, note.verdict = r.asks, verdictInsideSchema
