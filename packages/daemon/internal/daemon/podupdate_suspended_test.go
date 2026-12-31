@@ -40,7 +40,7 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, volumeAt time.Time
 
 	rig.tick()
 	for _, role := range passedOverWorkers {
-		rig.awaitAsked(role, podUpdateRound)
+		rig.awaitInRound(role, podUpdateRound)
 	}
 	for _, role := range passedOverSuspended {
 		rig.awaitRound(role, podUpdateRound)
@@ -149,7 +149,7 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 	rig.drifts(roundBreakingDrift)
 
 	rig.tick()
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
+	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.signal(claim.RoleTester, "c0ffee")
 	rig.settleAll()
@@ -208,7 +208,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 
 		rig.tick()
 		for _, role := range passedOverWorkers {
-			rig.awaitAsked(role, podUpdateRound)
+			rig.awaitInRound(role, podUpdateRound)
 			rig.signal(role, "a1b2c3d")
 		}
 		rig.awaitReplacement(1, "once both workers answered")
@@ -225,7 +225,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		rig.drifts(podUpdateDrift)
 
 		rig.tick()
-		rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+		rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 		rig.awaitRound(claim.RoleArchitect, podUpdateRound)
 		for range 3 {
 			rig.tick()
@@ -276,7 +276,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 
 		rig.tick()
 		for _, role := range passedOverWorkers {
-			rig.awaitAsked(role, podUpdateRound)
+			rig.awaitInRound(role, podUpdateRound)
 		}
 		rig.awaitRound(claim.RolePlanner, podUpdateRound)
 		rig.signal(claim.RoleImplementer, "a1b2c3d")

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1667,4 +1668,49 @@ func TestPodUpdateAnOpenRoundKeepsANewTaskForTheNewPod(t *testing.T) {
 		}
 		h.wantPrompts(sent)
 	})
+}
+
+func TestPodUpdateARoundThatEndsWithNoReplacementWakesTheTaskLaunchItHeld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		endFirst bool
+		wantWake bool
+	}{
+		{name: "a live process out of its round is reported free", wantWake: true},
+		{name: "a process that ended wakes its launch by its own end", endFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := updateHarness(t, podUpdateContract)
+			h.inPod(testRoundPod)
+			h.openUpdate(testRound, testReasons)
+			if tc.endFirst {
+				h.observe(runtime.Gone)
+			}
+			var mu sync.Mutex
+			var woken []Claim
+			h.m.OnDurableState(func(c Claim, state ClaimState) {
+				if state != StateIdle {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				woken = append(woken, c)
+			})
+
+			h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
+
+			mu.Lock()
+			defer mu.Unlock()
+			if !tc.wantWake {
+				if len(woken) != 0 {
+					t.Fatalf("the round's end reported %+v, want nothing: no live process waits for a task", woken)
+				}
+				return
+			}
+			if len(woken) != 1 || woken[0].UpdateRound != "" || woken[0].InOpenPodRound() {
+				t.Fatalf("the round's end reported %+v, want one report of the claim out of its round, which wakes the task launch the round held", woken)
+			}
+		})
+	}
 }

@@ -132,7 +132,7 @@ func TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift(t
 
 	route.answered(podUpdateIssue, requestedRound)
 	for _, role := range roles {
-		rig.awaitAsked(role, podUpdateRound)
+		rig.awaitInRound(role, podUpdateRound)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times before any role answered", len(calls))
@@ -720,7 +720,7 @@ func TestAnExplicitUpdateRequestReplacesAPodWhoseDriftAloneOpensNoRound(t *testi
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 	route.answered(podUpdateIssue, requestedRound)
 	for _, role := range roles {
-		if c := rig.awaitAsked(role, podUpdateRound); c.UpdateReasons != requestedPodUpdateReasons {
+		if c := rig.awaitInRound(role, podUpdateRound); c.UpdateReasons != requestedPodUpdateReasons {
 			t.Fatalf("the %s records the reasons %q, want %q", role, c.UpdateReasons, requestedPodUpdateReasons)
 		}
 	}

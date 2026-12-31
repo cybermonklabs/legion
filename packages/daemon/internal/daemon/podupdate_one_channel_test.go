@@ -46,6 +46,29 @@ func (r *podUpdateRig) asksOn(issue string) []record.UpdateAsk {
 	return asks
 }
 
+func (r *podUpdateRig) askedOf(role claim.Role) int {
+	r.t.Helper()
+	n := 0
+	for _, ask := range r.asks() {
+		if ask.Role == role {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *podUpdateRig) deliveredTo(role claim.Role) int {
+	r.listener.mu.Lock()
+	defer r.listener.mu.Unlock()
+	n := 0
+	for _, publish := range r.listener.delivered {
+		if publish.topic == r.roleTopic(role) {
+			n++
+		}
+	}
+	return n
+}
+
 func (r *podUpdateRig) prompts() map[claim.Role]int {
 	r.t.Helper()
 	sent := map[claim.Role]int{}

@@ -219,13 +219,15 @@ These hold the pod:
 
 - a machine of a claim of the issue that is deciding something (`deciding`);
 
-- background work that a role's last activity report names, and a role that has sent no report since its last turn started (`background`, `unreported`).
-  A role that has had no turn at all is not held for a missing report: it has started no background work, and its plugin reports only at the end of a turn.
+- background work that a role's last activity report names, also where a turn started after that report (`background`).
+  A report that has not come holds nothing, so a role whose plugin never reports after a turn keeps no pod without limit.
   A role launched into the pod after the round opened is weighed too;
 
 - a role that the launcher runs (an agent program, or a task by command), only in a turn and until the launcher sends that turn's end, which the launcher holds back until Dispatch has answered each report the turn saved (`reportOwed`).
-  Such a role sends no activity report, so it gets no hold for background work or for a missing report.
-  The daemon keeps that owed end in memory alone, so a daemon restart forgets it;
+  Such a role sends no activity report, so it gets no hold for background work.
+  The daemon keeps that owed end in memory alone.
+  After a daemon restart, such a role holds the pod as a turn does until its launcher says its state, which says whether a turn runs (`turnUnread`).
+  A report that the launcher sends again and that gets no final answer holds the pod until the launcher sends the end of its turn (`reportOwed`), so a turn that ended before the restart still holds the pod while its report waits;
 
 - the project's pause: while the project is paused no round opens over a pod and none replaces one, and a round already open waits for the resume, which starts again the roles the pause stopped (`roundClock.held`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
 
@@ -236,15 +238,16 @@ A claim whose launch waits on the round's pod runs no process there, so it holds
 The activity report is the one the close of a left pod reads ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)): what the role's plugin last sent to `POST /legion/v1/claims/activity` about its session's own subagents and background jobs.
 Oh My Pi's plugin reads its session's jobs every 5 seconds, and sends a report when what it read changes and at the end of each run that was not aborted; Claude Code's plugin sends one from its `Stop` hook.
 An async job that never ends, such as a file watcher, holds every round of its issue for as long as it runs.
-An Oh My Pi run that was aborted sends no report at its end, so its claim holds the round until its next report.
+An Oh My Pi run that was aborted sends no report at its end, so the report before it decides.
 When an Oh My Pi run ends in a session other than the one its claim registered, the plugin logs a warning that it skipped the activity report.
-A Claude Code role has no report before its first `Stop`, so it holds the round until that `Stop`.
+A Claude Code role has no report before its first `Stop`, so its background work holds nothing until that `Stop`.
 A service that a role started with a name is in no report: it holds nothing, and it goes with the pod.
-Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `reportOwed`, `background` with the kinds of work each claim reports, and `unreported`.
+Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `reportOwed`, and `background` with the kinds of work each claim reports.
 While the round waits, it keeps its slot under `pod_update_max_open_rounds`.
 
 While the round is open, a task that the agent has not begun waits for the new pod (`podRoundHoldsNextTask`, `internal/supervise/delivery.go`), and the daemon binds no new task to a live session in the round's pod (`runSelectedTask`, `internal/daemon/task_launch.go`).
 A task already begun goes on, and holds the pod until it ends (above).
+A round that ends with no replacement wakes the task it held in the same step: the claim's machine sends the held delivery, and reports its live process free, which wakes the task's launch (`wakeHeldTaskLaunch`, `internal/supervise/table.go`).
 A claim whose round an earlier release recorded as answered also gets no new task until the round ends (`answeredOpenRound`).
 
 A replacement that uses a repository cache also waits, once nothing holds the pod, if that cache is not ready.
@@ -255,7 +258,6 @@ The replacement asks once more, under the pod's own launch turn and immediately 
 the daemon reads the issue's claims from the store again — which is how a claim created since the sweep read its list, such as the next phase's role launched into the kept pod, is counted — and checks the same holds, the project's pause among them, at the clock as it stands then.
 A hold found then, or a turn that a role of the issue started after the replacement began, aborts it:
 nothing is evicted, the round stays open, and the next sweep decides again.
-A role whose process ended after its last turn with no report since is not held for that report, but the last word first has the runtime confirm that the process is gone.
 Then the daemon evicts the pod through the Kubernetes Eviction API, with the pod's UID as a precondition (`evictRoundPod`, `internal/runtime/sandbox/evict.go`), and it suspends the Sandbox only after Kubernetes has accepted the eviction, because Agent Sandbox at once makes a running Sandbox's pod again from its old template.
 A 404 or a 409 means the pod of that name is not the pod the round named, and the daemon does nothing to it.
 A 429, from a disruption budget, keeps the pod, and the next sweep asks again for the same pod.

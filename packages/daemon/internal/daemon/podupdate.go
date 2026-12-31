@@ -405,17 +405,20 @@ type replacementReading struct {
 // that uses the plugin keeps it while its task is unfinished, between turns and in a declared wait
 // too; a turn, a machine's decision and the background work such a role reports keep it as well. An
 // agent that the launcher runs keeps it in a turn and until the end of its last turn has come, which
-// the launcher sends only after Dispatch answered each report that the turn saved.
+// the launcher sends only after Dispatch answered each report that the turn saved. Until its launcher
+// has said its state to this daemon, as after a restart, such an agent keeps it as a turn would.
 type roundHolds struct {
 	tasks      []string
 	deciding   []string
 	working    []string
+	unread     []string
 	reports    []string
 	background backgroundHold
 }
 
 func (h roundHolds) hold() bool {
-	return len(h.tasks) > 0 || len(h.deciding) > 0 || len(h.working) > 0 || len(h.reports) > 0 || h.background.holds()
+	return len(h.tasks) > 0 || len(h.deciding) > 0 || len(h.working) > 0 || len(h.unread) > 0 ||
+		len(h.reports) > 0 || h.background.holds()
 }
 
 func (h roundHolds) attributes() []any {
@@ -423,7 +426,7 @@ func (h roundHolds) attributes() []any {
 	for _, named := range []struct {
 		key    string
 		claims []string
-	}{{"unfinishedTask", h.tasks}, {"deciding", h.deciding}, {"working", h.working}, {"reportOwed", h.reports}} {
+	}{{"unfinishedTask", h.tasks}, {"deciding", h.deciding}, {"working", h.working}, {"turnUnread", h.unread}, {"reportOwed", h.reports}} {
 		if len(named.claims) > 0 {
 			attributes = append(attributes, named.key, named.claims)
 		}
@@ -442,8 +445,11 @@ func (h roundHolds) refusal() string {
 	if len(h.working) > 0 {
 		named = append(named, "the turn of "+strings.Join(h.working, ", ")+" runs now")
 	}
+	if len(h.unread) > 0 {
+		named = append(named, "the launcher of "+strings.Join(h.unread, ", ")+" has not said to this daemon whether a turn runs")
+	}
 	if len(h.reports) > 0 {
-		named = append(named, strings.Join(h.reports, ", ")+" waits for Dispatch's answer to a report that its last turn saved")
+		named = append(named, strings.Join(h.reports, ", ")+" waits for Dispatch's answer to a report that it saved")
 	}
 	if h.background.holds() {
 		named = append(named, h.background.refusal())
@@ -462,7 +468,10 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 			continue
 		}
 		if clock.runs.ordered(c.Token, c.Generation) {
-			if clock.runs.owesTurnEnd(c.Token, c.Generation) {
+			switch {
+			case !clock.runs.stateTold(c.Token, c.Generation) && runsInItsPod(c):
+				holds.unread = append(holds.unread, name)
+			case clock.runs.owesTurnEnd(c.Token, c.Generation):
 				holds.reports = append(holds.reports, name)
 			}
 			continue
@@ -470,11 +479,14 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 		if startedOnUnfinishedTask(c) {
 			holds.tasks = append(holds.tasks, name)
 		}
-		if !reportWaivedByProcessEnd(c) {
-			holds.background.weigh(c)
-		}
+		holds.background.weigh(c)
 	}
 	return holds
+}
+
+// runsInItsPod says that the process of a claim lives in the pod its claim records.
+func runsInItsPod(c supervise.Claim) bool {
+	return c.Locator != nil && !c.RunsNothing() && c.ProcessEndedAt().IsZero()
 }
 
 // startedOnUnfinishedTask says that the living process of a claim has begun its task, whose delivery
@@ -756,70 +768,31 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 
 func (s *supervision) replacementDue(issue, round, operation string, at time.Time) func(context.Context) error {
 	return func(ctx context.Context) error {
-		current, err := s.readReplacementEligibility(ctx, issue, round, at)
+		members, err := s.readReplacementEligibility(ctx, issue, round, at)
 		if err != nil {
 			return err
 		}
-		if confirmed := current.waived; len(confirmed) > 0 {
-			if err := s.confirmEndsWithoutReports(ctx, confirmed); err != nil {
-				return err
-			}
-			current, err = s.readReplacementEligibility(ctx, issue, round, at)
-			if err != nil {
-				return err
-			}
-			for _, c := range current.waived {
-				if !slices.ContainsFunc(confirmed, func(prior supervise.Claim) bool {
-					return prior.Token == c.Token && prior.Generation == c.Generation && prior.Locator.Incarnation == c.Locator.Incarnation
-				}) {
-					return fmt.Errorf("%w: the exit of %s has not been confirmed for its missing activity report", errReplacementNotDue, roundClaimName(c.Role, c.Token))
-				}
-			}
-		}
-		return s.holdRoundMembers(ctx, round, operation, current.members)
+		return s.holdRoundMembers(ctx, round, operation, members)
 	}
 }
 
-type replacementEligibility struct {
-	members, waived []supervise.Claim
-}
-
-func (s *supervision) readReplacementEligibility(ctx context.Context, issue, round string, at time.Time) (replacementEligibility, error) {
+func (s *supervision) readReplacementEligibility(ctx context.Context, issue, round string, at time.Time) ([]supervise.Claim, error) {
 	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
-		return replacementEligibility{}, fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
+		return nil, fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
 	}
 	group := s.noticeGroup(claimsOf(claims, issue))
 	clock := s.roundClockNow()
 	if clock.held() {
-		return replacementEligibility{}, fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
+		return nil, fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
 	}
 	if turned := turnsSince(group, at); len(turned) > 0 {
-		return replacementEligibility{}, fmt.Errorf("%w: %s started a turn after the replacement decision began", errReplacementNotDue, strings.Join(turned, ", "))
+		return nil, fmt.Errorf("%w: %s started a turn after the replacement decision began", errReplacementNotDue, strings.Join(turned, ", "))
 	}
 	if holds := s.readRoundHolds(group, round, clock); holds.hold() {
-		return replacementEligibility{}, fmt.Errorf("%w: %s", errReplacementNotDue, holds.refusal())
+		return nil, fmt.Errorf("%w: %s", errReplacementNotDue, holds.refusal())
 	}
-	current := replacementEligibility{members: group}
-	for _, c := range group {
-		if inRoundPod(c, round) && reportWaivedByProcessEnd(c) {
-			current.waived = append(current.waived, c)
-		}
-	}
-	return current, nil
-}
-
-func (s *supervision) confirmEndsWithoutReports(ctx context.Context, waived []supervise.Claim) error {
-	for _, c := range waived {
-		observation, err := s.runtime.Probe(ctx, *c.Locator)
-		if err != nil {
-			return fmt.Errorf("%w: cannot confirm the exit of %s, whose activity report is missing: %w", errReplacementNotDue, roundClaimName(c.Role, c.Token), err)
-		}
-		if observation.Kind != runtime.Gone || observation.Locator.Claim != c.Token || observation.Locator.Incarnation != c.Locator.Incarnation {
-			return fmt.Errorf("%w: the runtime did not confirm the exit of %s, whose activity report is missing (read %q)", errReplacementNotDue, roundClaimName(c.Role, c.Token), observation.Kind)
-		}
-	}
-	return nil
+	return group, nil
 }
 
 func (s *supervision) holdRoundMembers(ctx context.Context, round, operation string, group []supervise.Claim) (result error) {
@@ -2113,63 +2086,42 @@ func workingClaims(group []supervise.Claim) []string {
 	return working
 }
 
+// backgroundHold is the background work that the last activity report of a role that uses the plugin
+// names. A report that has not come holds nothing: only work that a report names holds the pod, so a
+// role whose plugin never reports after a turn keeps no pod without limit.
 type backgroundHold struct {
-	running    map[string][]string
-	unreported []string
+	running map[string][]string
 }
 
 func (h backgroundHold) holds() bool {
-	return len(h.running) > 0 || len(h.unreported) > 0
+	return len(h.running) > 0
 }
 
 func (h backgroundHold) attributes() []any {
-	var attributes []any
-	if len(h.running) > 0 {
-		attributes = append(attributes, "background", h.running)
+	if len(h.running) == 0 {
+		return nil
 	}
-	if len(h.unreported) > 0 {
-		attributes = append(attributes, "unreported", h.unreported)
-	}
-	return attributes
+	return []any{"background", h.running}
 }
 
 func (h backgroundHold) refusal() string {
-	named := make([]string, 0, len(h.running)+len(h.unreported))
+	named := make([]string, 0, len(h.running))
 	for _, label := range slices.Sorted(maps.Keys(h.running)) {
 		named = append(named, fmt.Sprintf("%s reports background work (%s)", label, strings.Join(h.running[label], ", ")))
-	}
-	for _, label := range h.unreported {
-		named = append(named, label+" has sent no report since its last turn")
 	}
 	return strings.Join(named, "; ")
 }
 
-func reportWaivedByProcessEnd(c supervise.Claim) bool {
-	ended := c.ProcessEndedAt()
-	return !c.Gone() && !ended.IsZero() && !c.LastTurnStart.After(ended) &&
-		claim.ReadSessionWork(c.ActivityAt, c.LastTurnStart, c.ActivityBackground) == claim.WorkUnreported
-}
-
+// weigh holds the pod for the background work that the claim's last report names, also where a turn
+// started after that report: a turn ends no job that the report named.
 func (h *backgroundHold) weigh(c supervise.Claim) {
-	if c.RunsNothing() {
+	if c.RunsNothing() || c.ActivityAt.IsZero() || !c.ActivityBackground {
 		return
 	}
-	switch claim.ReadSessionWork(c.ActivityAt, c.LastTurnStart, c.ActivityBackground) {
-	case claim.WorkRunning:
-		if h.running == nil {
-			h.running = map[string][]string{}
-		}
-		h.running[roundClaimName(c.Role, c.Token)] = c.ActivityKinds
-	case claim.WorkUnreported:
-		// An agent that has had no turn has started no background work, and its plugin reports only at
-		// a turn's end. Held, it would keep the pod forever: the open round keeps from it the task
-		// whose turn would report.
-		if c.LastTurnStart.IsZero() {
-			return
-		}
-		h.unreported = append(h.unreported, roundClaimName(c.Role, c.Token))
-	case claim.WorkSettled:
+	if h.running == nil {
+		h.running = map[string][]string{}
 	}
+	h.running[roundClaimName(c.Role, c.Token)] = c.ActivityKinds
 }
 
 func podProcess(group []supervise.Claim, round string) (supervise.Claim, bool) {

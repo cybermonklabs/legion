@@ -646,10 +646,7 @@
 ["TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld"]	120
 ["TestPodUpdateAskForARoundTheClaimLeftPublishesNothing"]	120
 ["TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure"]	120
-["TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound"]	120
 ["TestPodUpdateAskNobodyHoldsFinishesTheRow"]	120
-["TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce"]	120
-["TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued"]	120
 ["TestPodUpdateBackgroundNoReportAtAllHoldsTheRound"]	120
 ["TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound"]	120
 ["TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing"]	120

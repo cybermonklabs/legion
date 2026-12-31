@@ -449,7 +449,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			}
 			rig.drifts(roundBreakingDrift)
 			rig.tick()
-			rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+			rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 			rig.awaitRound(claim.RolePlanner, podUpdateRound)
 			switch tc.destination {
 			case podUpdateCorrectedRepo:
@@ -538,7 +538,7 @@ func TestAReplacementSettlesWhenItsRepositoryBecomesUnreadable(t *testing.T) {
 	rig.drifts(roundBreakingDrift)
 
 	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RolePlanner, podUpdateRound)
 	rig.s.plan.recordedRepository = func(context.Context, string) (string, error) {
 		if len(rig.replacements()) > 0 {
@@ -582,7 +582,7 @@ func TestARepositoryCorrectionBreaksItsPodButAnExplicitRequestDoesNot(t *testing
 			}
 			rig.tick()
 			for _, role := range roles {
-				if c := rig.awaitAsked(role, podUpdateRound); runtime.Breaks(c.UpdateReasons) != tc.corrected {
+				if c := rig.awaitInRound(role, podUpdateRound); runtime.Breaks(c.UpdateReasons) != tc.corrected {
 					t.Fatalf("the %s's round records the reasons %q, want them to break the pod only for a correction", role, c.UpdateReasons)
 				}
 			}
@@ -613,7 +613,7 @@ func TestARepositoryCorrectionSettlesItsRecordedTargetAfterRestart(t *testing.T)
 	rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 	rig.tick()
 	for _, role := range landedRoles {
-		rig.awaitAsked(role, podUpdateRound)
+		rig.awaitInRound(role, podUpdateRound)
 	}
 	for _, role := range landedRoles {
 		rig.signal(role, "a1b2c3d")

@@ -627,9 +627,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
   The round asks no agent anything and reads no workspace.
   An agent of a role that uses the plugin holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report or the task leaves the plan.
-  A turn, a machine of the issue in a decision, background work an agent reports, and an agent that sent no report since its last turn hold the pod as well.
-  An agent that the launcher runs holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved; the daemon keeps that owed end in its process, so a daemon that restarts forgets it.
+  A turn, a machine of the issue in a decision, and background work that an agent's last report names hold the pod as well; a report that has not come holds nothing.
+  An agent that the launcher runs holds the pod in a turn and until the launcher sends that turn's end, which it holds back until Dispatch has answered each report the turn saved.
+  The daemon keeps that owed end in its process.
+  After a restart, such an agent holds the pod as a turn does until its launcher says its state, and a report the launcher sends again with no final answer holds it until the end of its turn comes.
   While the round is open, a task that its agent has not begun waits for the new pod, and the daemon binds no new task to a session in the round's pod.
+  A round that ends with no replacement wakes that task at once.
 
 - A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
   A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.

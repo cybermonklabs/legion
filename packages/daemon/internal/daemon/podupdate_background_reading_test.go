@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"encoding/json"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -68,16 +70,25 @@ func stoppedProcess(c supervise.Claim) supervise.Claim {
 	return c
 }
 
-// launcherRuns says that the launcher runs the claims given, and that each of the owing ones ended a
-// turn whose end the launcher still holds back.
+// launcherRuns says that the launcher runs the claims given and has said each one's state, and that
+// each of the owing ones ended a turn whose end the launcher still holds back.
 func launcherRuns(ordered []supervise.Claim, owing ...supervise.Claim) *taskwayRuns {
+	runs := unreadLauncherRuns(ordered)
+	for _, c := range owing {
+		runs.agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation, Turn: "turn-1"})
+	}
+	for _, c := range ordered {
+		runs.agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation})
+	}
+	return runs
+}
+
+// unreadLauncherRuns says that the launcher runs the claims given, and that it has said no state to
+// this daemon, as after the daemon's restart.
+func unreadLauncherRuns(ordered []supervise.Claim) *taskwayRuns {
 	agents, registry := taskway.NewAgents(), taskway.NewRegistry()
 	for _, c := range ordered {
 		registry.Ordered(c.Token, taskway.Run{Generation: c.Generation})
-	}
-	for _, c := range owing {
-		agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation, Turn: "turn-1"})
-		agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation})
 	}
 	return &taskwayRuns{agents: agents, runs: registry}
 }
@@ -88,14 +99,13 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 	// Long after any bound the round once had: no hold of the round ends with time.
 	later := podUpdateStart.Add(72 * time.Hour)
 	tests := []struct {
-		name       string
-		group      func(t *testing.T) []supervise.Claim
-		runs       func(group []supervise.Claim) *taskwayRuns
-		now        time.Time
-		wait       replacementWait
-		holds      roundHolds
-		named      map[string][]string
-		unreported []string
+		name  string
+		group func(t *testing.T) []supervise.Claim
+		runs  func(group []supervise.Claim) *taskwayRuns
+		now   time.Time
+		wait  replacementWait
+		holds roundHolds
+		named map[string][]string
 	}{
 		{
 			name: "a report read at the instant the last turn started counts, and one that names nothing running holds nothing",
@@ -109,28 +119,38 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 			wait: replacementReady,
 		},
 		{
-			name: "a report read before the last turn started holds the round as a role with no report",
+			name: "a role whose last report, from before its last turn, names nothing running holds nothing, however long no report comes",
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
 					roundMember(t, claim.RoleImplementer, podUpdatePod),
 					reportedAt(roundMember(t, claim.RoleTester, podUpdatePod), podUpdateStart.Add(-time.Second)),
 				}
 			},
-			now:        later,
-			wait:       waitsForHolds,
-			unreported: []string{holdName(t, claim.RoleTester)},
+			now:  later,
+			wait: replacementReady,
 		},
 		{
-			name: "a claim with no report since its turn holds the round as a role with no report",
+			name: "a role that had a turn and never sent a report holds nothing, however long no report comes",
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
 					reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{}),
 					roundMember(t, claim.RoleTester, podUpdatePod),
 				}
 			},
-			now:        before,
-			wait:       waitsForHolds,
-			unreported: []string{holdName(t, claim.RoleImplementer)},
+			now:  later,
+			wait: replacementReady,
+		},
+		{
+			name: "background work that a report from before the last turn names still holds the round",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					reportedAt(runningReport(roundMember(t, claim.RoleImplementer, podUpdatePod), "async-job"), podUpdateStart.Add(-time.Second)),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			now:   later,
+			wait:  waitsForHolds,
+			named: map[string][]string{holdName(t, claim.RoleImplementer): {"async-job"}},
 		},
 		{
 			name: "an agent that has had no turn and sent no report holds nothing",
@@ -310,6 +330,65 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 			wait:  waitsForHolds,
 			holds: roundHolds{reports: []string{holdName(t, claim.RoleImplementer)}},
 		},
+		{
+			name: "an agent the launcher runs holds the round as a turn until its launcher says its state, as after the daemon's restart",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{}),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			runs:  func(group []supervise.Claim) *taskwayRuns { return unreadLauncherRuns(group[:1]) },
+			now:   later,
+			wait:  waitsForHolds,
+			holds: roundHolds{unread: []string{holdName(t, claim.RoleImplementer)}},
+		},
+		{
+			name: "an agent the launcher runs whose process ended holds nothing while its launcher says nothing",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					stoppedProcess(reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{})),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			runs: func(group []supervise.Claim) *taskwayRuns { return unreadLauncherRuns(group[:1]) },
+			now:  later,
+			wait: replacementReady,
+		},
+		{
+			name: "an agent the launcher runs holds the round while a report it sent has no final answer, as after the daemon's restart, until the end of its turn comes",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{}),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			runs: func(group []supervise.Claim) *taskwayRuns {
+				runs := launcherRuns(group[:1])
+				runs.agents.Undelivered(group[0].Token, group[0].Generation)
+				return runs
+			},
+			now:   later,
+			wait:  waitsForHolds,
+			holds: roundHolds{reports: []string{holdName(t, claim.RoleImplementer)}},
+		},
+		{
+			name: "the end of the turn of an undelivered report ends its hold",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{}),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			runs: func(group []supervise.Claim) *taskwayRuns {
+				runs := launcherRuns(group[:1])
+				runs.agents.Undelivered(group[0].Token, group[0].Generation)
+				runs.agents.Ended(group[0].Token, group[0].Generation, "turn-before-the-restart")
+				return runs
+			},
+			now:  later,
+			wait: replacementReady,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,16 +401,14 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 
 			holds := s.readRoundHolds(group, podUpdateRound, clock)
 			if !slices.Equal(holds.tasks, tc.holds.tasks) || !slices.Equal(holds.deciding, tc.holds.deciding) ||
-				!slices.Equal(holds.working, tc.holds.working) || !slices.Equal(holds.reports, tc.holds.reports) {
-				t.Errorf("the round's holds name tasks %v, deciding %v, working %v, reports %v; want %v, %v, %v, %v",
-					holds.tasks, holds.deciding, holds.working, holds.reports,
-					tc.holds.tasks, tc.holds.deciding, tc.holds.working, tc.holds.reports)
+				!slices.Equal(holds.working, tc.holds.working) || !slices.Equal(holds.unread, tc.holds.unread) ||
+				!slices.Equal(holds.reports, tc.holds.reports) {
+				t.Errorf("the round's holds name tasks %v, deciding %v, working %v, unread %v, reports %v; want %v, %v, %v, %v, %v",
+					holds.tasks, holds.deciding, holds.working, holds.unread, holds.reports,
+					tc.holds.tasks, tc.holds.deciding, tc.holds.working, tc.holds.unread, tc.holds.reports)
 			}
 			if got := holds.background.running; !maps.EqualFunc(got, tc.named, slices.Equal[[]string]) {
 				t.Errorf("the round's holds name background %v, want %v", got, tc.named)
-			}
-			if got := holds.background.unreported; !slices.Equal(got, tc.unreported) {
-				t.Errorf("the round's holds name unreported %v, want %v", got, tc.unreported)
 			}
 
 			reading := s.readReplacement(group, podUpdateRound, clock)
@@ -354,7 +431,7 @@ func TestPodUpdateHoldNamesEveryClaimOfTheSameRole(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			first := runningReport(roundMember(t, claim.RoleImplementer, podUpdatePod), "subagent")
-			second := reportedAt(roundMember(t, claim.RoleTester, podUpdatePod), time.Time{})
+			second := runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "async-job")
 			if sameRole {
 				second.Role = claim.RoleImplementer
 				token, err := claim.AgentToken(podUpdateProject, podUpdateIssue, "implementer-2")
@@ -365,23 +442,23 @@ func TestPodUpdateHoldNamesEveryClaimOfTheSameRole(t *testing.T) {
 			}
 			firstName := string(first.Role) + " " + string(first.Token)
 			secondName := string(second.Role) + " " + string(second.Token)
-			wantRunning := map[string][]string{firstName: {"subagent"}}
-			wantUnreported := []string{secondName}
+			wantRunning := map[string][]string{firstName: {"subagent"}, secondName: {"async-job"}}
 			matches := func(hold backgroundHold) bool {
-				return maps.EqualFunc(hold.running, wantRunning, slices.Equal[[]string]) &&
-					slices.Equal(hold.unreported, wantUnreported)
+				return maps.EqualFunc(hold.running, wantRunning, slices.Equal[[]string])
 			}
 			s := &supervision{supervisor: &supervisor{}, log: quietLogger()}
 			holds := s.readRoundHolds([]supervise.Claim{first, second}, podUpdateRound, roundClock{now: podUpdateStart})
 			if !matches(holds.background) {
-				t.Errorf("hold = %+v, want running %v and unreported %v", holds.background, wantRunning, wantUnreported)
+				t.Errorf("hold = %+v, want running %v", holds.background, wantRunning)
 			}
-			wantAttributes := []any{"background", wantRunning, "unreported", wantUnreported}
+			wantAttributes := []any{"background", wantRunning}
 			if got := holds.attributes(); !reflect.DeepEqual(got, wantAttributes) {
 				t.Errorf("hold attributes = %v, want %v", got, wantAttributes)
 			}
-			wantRefusal := firstName + " reports background work (subagent); " +
-				secondName + " has sent no report since its last turn"
+			wantRefusal := firstName + " reports background work (subagent); " + secondName + " reports background work (async-job)"
+			if secondName < firstName {
+				wantRefusal = secondName + " reports background work (async-job); " + firstName + " reports background work (subagent)"
+			}
 			if got := holds.refusal(); got != wantRefusal {
 				t.Errorf("hold refusal = %q, want %q", got, wantRefusal)
 			}
@@ -408,5 +485,28 @@ func TestPodUpdateRoundListsNameEveryClaim(t *testing.T) {
 	if slices.Equal(workingClaims(claims[1:]), wantNames) ||
 		slices.Equal(namesOf(claims[1:]), wantNames) {
 		t.Error("the second-only list matched both claims")
+	}
+}
+
+func TestPodUpdateAReportWithNoFinalAnswerHoldsItsRunUntilTheEndOfItsTurn(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
+	agents, registry := taskway.NewAgents(), taskway.NewRegistry()
+	registry.Ordered(token, taskway.Run{Generation: 3})
+	runs := &taskwayRuns{agents: agents, runs: registry}
+	// A restarted daemon: the launcher says no turn runs, and the end of its last turn is still owed.
+	agents.Took(token, taskway.AgentState{Connection: 1, Generation: 3})
+	if runs.owesTurnEnd(token, 3) {
+		t.Fatal("the run owes a turn end before any report came")
+	}
+	if _, _, err := runs.SendReport(t.Context(), token, json.RawMessage(`{}`)); !errors.Is(err, errReportsUnwired) {
+		t.Fatalf("the report got the error %v, want errReportsUnwired, which is no final answer", err)
+	}
+	if !runs.owesTurnEnd(token, 3) {
+		t.Fatal("a report with no final answer holds nothing; the launcher keeps it on the pod's disk")
+	}
+	agents.Ended(token, 3, "turn-1")
+	if runs.owesTurnEnd(token, 3) {
+		t.Fatal("the end of the report's turn left the run holding its pod")
 	}
 }

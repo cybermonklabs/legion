@@ -2398,7 +2398,23 @@ func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	return m.sendPending(ctx)
+	if err := m.sendPending(ctx); err != nil {
+		return err
+	}
+	m.wakeHeldTaskLaunch()
+	return nil
+}
+
+// wakeHeldTaskLaunch tells the daemon that the live process of this claim is out of its update round.
+// While the round was open, the daemon bound no new task to that process (the workflow's
+// runSelectedTask), and only an end of the process would have woken that launch again. A round that
+// ends with no replacement ends no process, so this report wakes the launch in the same step.
+func (m *Machine) wakeHeldTaskLaunch() {
+	c := m.current()
+	if c.Locator == nil || !c.ProcessEndedAt().IsZero() || c.State != StateReady && c.State != StateIdle {
+		return
+	}
+	m.report(c, StateIdle)
 }
 
 func (m *Machine) endCurrentPluginRound(ctx context.Context) error {

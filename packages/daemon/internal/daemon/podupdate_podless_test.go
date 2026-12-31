@@ -618,7 +618,7 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 		rig.handle(launching, rig.lookStart(launching))
 		rig.launchedIntoRoundPod(launching)
 		rig.registerInto(launching, podUpdatePod)
-		rig.awaitAsked(launching, podUpdateRound)
+		rig.awaitInRound(launching, podUpdateRound)
 		rig.wantPodKept("the answers")
 
 		if m, ok := rig.sup.Machine(rig.tokens[holder]); !ok {

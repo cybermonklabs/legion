@@ -187,7 +187,7 @@ func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved
 
 			rig.tick()
 
-			first := rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+			first := rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 			if first.UpdateReasons != podUpdateRepositoryReason {
 				t.Errorf("%s's round reasons = %q, want %q", podUpdateIssue, first.UpdateReasons, podUpdateRepositoryReason)
 			}
@@ -201,7 +201,7 @@ func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved
 				}
 				hold.let()
 			}
-			other := rig.awaitAskedOf(second, defaultChangeSecondRound)
+			other := rig.awaitInRoundOf(second, defaultChangeSecondRound)
 			if other.UpdateReasons != podUpdateRepositoryReason {
 				t.Errorf("%s's round reasons = %q, want %q", defaultChangeSecondIssue, other.UpdateReasons, podUpdateRepositoryReason)
 			}

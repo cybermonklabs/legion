@@ -363,10 +363,10 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 	rig.tick()
 	rig.awaitRound(implementer, podUpdateRound)
 	if end == endThroughAProcess {
-		rig.awaitAsked(tester, podUpdateRound)
+		rig.awaitInRound(tester, podUpdateRound)
 	}
 	if kind == answeredInPod {
-		rig.awaitAsked(implementer, podUpdateRound)
+		rig.awaitInRound(implementer, podUpdateRound)
 		rig.signal(implementer, "c0ffee")
 	}
 
@@ -462,7 +462,7 @@ func firstOfVolumeTo(t *testing.T, end roundPodEnd) *podUpdateRig {
 
 	rig.tick()
 	rig.awaitRound(implementer, podUpdateRound)
-	rig.awaitAsked(tester, podUpdateRound)
+	rig.awaitInRound(tester, podUpdateRound)
 	rig.signal(tester, "c0ffee")
 	switch end {
 	case endRecreated:
@@ -816,7 +816,7 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 
 	rig.tick()
 	rig.awaitRound(implementer, podUpdateRound)
-	rig.awaitAsked(tester, podUpdateRound)
+	rig.awaitInRound(tester, podUpdateRound)
 	if c := rig.claimOf(implementer); kind != neverRunSuspended && (c.State != supervise.StateQueued || c.UpdateTaskedAt != nil) {
 		t.Fatalf("the implementer is %s, asked at %v; want it queued and never asked: the round asks no claim whose session ended",
 			c.State, c.UpdateTaskedAt)

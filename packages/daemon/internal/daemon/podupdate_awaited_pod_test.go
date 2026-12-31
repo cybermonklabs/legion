@@ -171,7 +171,7 @@ func TestPodUpdateGoesThroughAProcessASecondClaimStartsWhileTheFirstWaits(t *tes
 	rig.diesRefused(claim.RoleImplementer)
 	rig.startInPod(claim.RoleTester, podUpdatePod)
 
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
+	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	waiting := rig.awaitClaim(claim.RoleImplementer, "the round recorded on the claim that waits", func(c supervise.Claim) bool {
 		return c.UpdateRound == podUpdateRound
 	})
@@ -205,7 +205,7 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, drift string, wait
 	rig.diesRefused(waiting)
 
 	rig.tick()
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
+	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(waiting, podUpdateRound)
 	rig.signal(claim.RoleTester, "c0ffee")
 	replaced := rig.awaitReplacement(1, "once the tester answered")
@@ -245,8 +245,8 @@ func TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides(t *test
 	rig.drifts(roundBreakingDrift)
 
 	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
+	rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
+	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "c0ffee")
 	rig.refuseUntilReplaced(claim.RoleImplementer)
 	rig.diesRefused(claim.RoleImplementer)
@@ -368,7 +368,6 @@ func TestPodUpdateReplacesThePodANewAgentWaitsOnBesideAnAgentThatEndedInAnEarlie
 	rig.tick()
 	rig.awaitRound(claim.RoleArchitect, podUpdateRound)
 	rig.awaitRound(claim.RoleReviewer, podUpdateRound)
-	rig.signal(claim.RoleArchitect, "")
 	rig.settleAll()
 	rig.tick()
 	rig.awaitReplacement(1, "for the reviewer, whose slot the pod was built without")
@@ -802,7 +801,7 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 			c.Session, c.Locator, c.AwaitsPod, podUpdatePod)
 	}
 	rig.tick()
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
+	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
 	ended := rig.claimOf(claim.RoleTester).Locator
