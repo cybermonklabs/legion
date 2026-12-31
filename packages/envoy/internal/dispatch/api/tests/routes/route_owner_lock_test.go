@@ -52,6 +52,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the project default repository route", route: "PUT /api/v1/projects/{key}/default-repository (putProjectDefaultRepository)", ready: readyProjectDefaultRepository},
 	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload},
 	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id}", ready: readyAskFollow},
+	{name: "the comment thread follow route", route: "PUT /api/v2/comments/{id}/followers/{session_id}", ready: readyThreadFollow},
 }
 
 // TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
@@ -446,6 +447,24 @@ func readyAskFollow(t *testing.T, base testserver.RouteFixture) apitest.LockedIt
 			}
 			if followers := fixture.RowCount(t, `select count(*) from ask_followers where ask_id = $1 and session_id = 's3'`, ask.ID); followers != 1 {
 				t.Fatalf("the ask has %d followers named s3, want the one the route added", followers)
+			}
+		})
+}
+
+func readyThreadFollow(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+	t.Helper()
+	fixture := base.Issue(t, "Thread follow")
+	comment := apitest.CreateReferenceAPIComment(t, fixture.Handler, fixture.IssueKey, "Who follows this?").ID
+	return fixture.RouteWrite(t, "the thread's follower row",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/comments/"+comment+"/followers/s3", nil, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("follow the thread once the lock was released: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+			if followers := fixture.RowCount(t, `select count(*) from comment_thread_follows where comment_id = $1 and session_id = 's3' and follows`, comment); followers != 1 {
+				t.Fatalf("the thread has %d followers named s3, want the one the route added", followers)
 			}
 		})
 }
