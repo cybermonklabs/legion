@@ -27,6 +27,7 @@ type Member struct {
 
 type References struct {
 	Members           []Member
+	MemberLinks       map[string]model.ReferenceLink
 	Links, LinkedFrom []model.ReferenceLink
 }
 
@@ -413,6 +414,11 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		return References{}, err
 	}
 	members := []Member{}
+	memberLinks := map[string]model.ReferenceLink{}
+	join := func(node resolvedNode, refKey string, row linkRow) {
+		members = append(members, Member{Kind: node.Kind, Address: node.Ref, RefKey: refKey, Depth: 1, Via: row.via})
+		memberLinks[refKey] = model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via}
+	}
 	for _, row := range out {
 		node, found := nodes[[2]string{row.kind, row.id}]
 		if !found {
@@ -420,19 +426,20 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		}
 		if row.movedTo != nil {
 			if lens, seen := nodes[[2]string{graphstore.KindLens, *row.movedTo}]; seen {
-				members = append(members, Member{Kind: graphstore.KindLens, Address: lens.Ref, RefKey: row.id, Depth: 1, Via: row.via})
+				join(lens, row.id, row)
 				continue
 			}
 		}
 		if node.Kind == graphstore.KindArtifact {
-			members = append(members, Member{Kind: graphstore.KindArtifact, Address: node.Ref, RefKey: node.refKey, Depth: 1, Via: row.via})
+			join(node, node.refKey, row)
 		}
 	}
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
 	return References{
-		Members:    members,
-		Links:      related(out, nodes, origins),
-		LinkedFrom: related(in, nodes, origins),
+		Members:     members,
+		MemberLinks: memberLinks,
+		Links:       related(out, nodes, origins),
+		LinkedFrom:  related(in, nodes, origins),
 	}, nil
 }
 
