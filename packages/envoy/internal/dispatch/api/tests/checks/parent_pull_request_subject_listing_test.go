@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -411,8 +412,151 @@ func TestAParentScopedReadRefreshesNoMergeTimeOfRowsMainNamedByTheirReadVia(t *t
 		return refreshes
 	}
 	mainRefreshes := read(t, false)
+	if mainRefreshes != 0 {
+		t.Fatalf("control: main's rows asked GitHub for the merged pull requests in %d requests, want 0", mainRefreshes)
+	}
 	if refreshes := read(t, true); refreshes > mainRefreshes {
 		t.Errorf("the read asked GitHub for the merged pull requests in %d requests, main's rows in %d", refreshes, mainRefreshes)
+	}
+}
+
+// linkThroughFork links the parent's pull request acme-upstream/widgets#number from r's issue, with
+// the fork as its head's repository, read through the fork (read_via acme/widgets) where readVia is
+// true. Main's linked arm asked read_via is null, so main held the row by the link only where
+// readVia is false.
+func linkThroughFork(t *testing.T, r *parentMatrixRig, number int, readVia bool) {
+	t.Helper()
+	r.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		r.Issue, fmt.Sprintf("https://github.com/%s/pull/%d", matrixParent, number))
+	r.Exec(t, `update pull_request_heads set head_repo = $2, head_repo_id = $3, read_via = case when $4::boolean then $2 end
+		where repo = $1 and number = $5`, matrixParent, matrixFork, apitest.TestRepositoryIDOf(matrixFork), readVia, number)
+}
+
+// TestAResultsReadListsNoCheckRunsOfAParentPullRequestReadThroughTheForkThatTheIssueOnlyLinks: the
+// issue, in a third repository, links the parent's open pull request acme-upstream/widgets#71, read
+// through the fork, at H1, and the listener holds no record. Main's linked arm asked read_via is
+// null, so main held no row and listed nothing. This branch holds the row from what Dispatch stored
+// (AttributedHead.OutsideMain) and lists nothing, for a check naming no ci_repo, one naming the fork
+// and one naming the parent, in the issue's read and in the read at H1. The control is the same
+// link to a row main held (read_via null): the read lists a check run listing there, so the count
+// sees a linked row's listing.
+//
+// Mutant: a linked row is main's whatever its read_via (no OutsideMain), so the read lists GitHub.
+func TestAResultsReadListsNoCheckRunsOfAParentPullRequestReadThroughTheForkThatTheIssueOnlyLinks(t *testing.T) {
+	t.Parallel()
+	checks := apitest.CheckStatesBlock("un", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "The unit job runs.") + "\n" + preSwitchParentChecks
+	read := func(t *testing.T, readVia bool, query string) (fork, parent int) {
+		t.Helper()
+		r, github := newPreSwitchParentRig(t, checks, true, map[string][]map[string]any{
+			matrixFork:   {apitest.CompletedRun(902, apitest.CheckStatesJob, "success")},
+			matrixParent: {apitest.CompletedRun(901, apitest.CheckStatesJob, "success")},
+		})
+		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixThird)
+		apitest.WriteHead(t, r.Database, matrixParent, 71, apitest.EachHeadH1, "open", "")
+		linkThroughFork(t, r, 71, readVia)
+		assertCreditedAtH1(t, r, 0)
+		_, made := subjectLineAtH1(t, r, github, "un", query)
+		return githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"),
+			githubRequestsTo(made, "/repos/"+matrixParent+"/commits/"+apitest.EachHeadH1+"/check-runs")
+	}
+	for _, at := range []string{"", "?at=" + apitest.EachHeadH1} {
+		name := "the issue's read"
+		if at != "" {
+			name = "the read at H1"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if fork, parent := read(t, false, at); fork+parent == 0 {
+				t.Fatalf("control: the read listed no check runs of a linked row main held (fork %d, parent %d)", fork, parent)
+			}
+			if fork, parent := read(t, true, at); fork != 0 || parent != 0 {
+				t.Errorf("the read listed the fork's check runs %d times and the parent's %d times, where main held no row and listed none", fork, parent)
+			}
+		})
+	}
+}
+
+// TestAResultsReadRefreshesNoMergeTimeOfParentPullRequestsReadThroughTheForkThatTheIssueOnlyLinks:
+// the issue, in a third repository, links the parent's merged pull requests acme-upstream/widgets#71
+// and #72, read through the fork, with no merge time and an older attribution rule, so a read that
+// orders them refreshes them from GitHub (fillMergeTimes). Main held neither and refreshed nothing;
+// this branch refreshes no row main did not hold (mergedInOrderAsMain). The control is the same
+// links to rows main held (read_via null): the read refreshes both.
+//
+// Mutant: a linked row is main's whatever its read_via (no OutsideMain), so the read refreshes both.
+func TestAResultsReadRefreshesNoMergeTimeOfParentPullRequestsReadThroughTheForkThatTheIssueOnlyLinks(t *testing.T) {
+	t.Parallel()
+	const forkH0 = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+	check := apitest.CheckStatesBlock("un", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "The unit job runs.")
+	read := func(t *testing.T, readVia bool) (refreshes int) {
+		t.Helper()
+		r, github := newPreSwitchParentRig(t, check, true, map[string][]map[string]any{
+			matrixFork:   {apitest.CompletedRun(902, apitest.CheckStatesJob, "success")},
+			matrixParent: {apitest.CompletedRun(901, apitest.CheckStatesJob, "success")},
+		})
+		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixThird)
+		apitest.WriteHead(t, r.Database, matrixParent, 71, apitest.EachHeadH1, "merged", "")
+		apitest.WriteHead(t, r.Database, matrixParent, 72, forkH0, "merged", "")
+		r.Exec(t, `update pull_request_heads set merged_at = null, attribution_rule = 0 where number in (71, 72)`)
+		linkThroughFork(t, r, 71, readVia)
+		linkThroughFork(t, r, 72, readVia)
+		_, made := subjectLineAtH1(t, r, github, "un", "")
+		for _, request := range made {
+			if strings.Contains(request.Path, "/pulls/7") {
+				refreshes++
+			}
+		}
+		return refreshes
+	}
+	if refreshes := read(t, false); refreshes == 0 {
+		t.Fatalf("control: the read asked GitHub for no merged pull request main held by the issue's links")
+	}
+	if refreshes := read(t, true); refreshes != 0 {
+		t.Errorf("the read asked GitHub for the merged pull requests in %d requests, where main held no row and asked none", refreshes)
+	}
+}
+
+// TestTheSettlerAsksNoWholeReadOfAParentPullRequestReadThroughTheForkThatTheIssueOnlyLinks: the
+// issue, in a third repository, links the parent's open pull request acme-upstream/widgets#71, read
+// through the fork, whose listener record at H1 holds a run but not the whole run list, so a settle
+// that holds the row asks a whole read of it, which the CI reconcile answers from GitHub
+// (askWholeReads). Main's settle held no row the issue only links through the fork, and asked
+// nothing; this branch asks nothing of it (OutsideMain). The control is the same row attributed to
+// the issue, main's by its attributed arm: the settle asks a whole read.
+//
+// Mutant: a linked row is main's whatever its read_via (no OutsideMain), so the settle asks.
+func TestTheSettlerAsksNoWholeReadOfAParentPullRequestReadThroughTheForkThatTheIssueOnlyLinks(t *testing.T) {
+	t.Parallel()
+	asked := func(t *testing.T, attributed bool) bool {
+		t.Helper()
+		r, _ := newPreSwitchParentRig(t, preSwitchParentChecks, true, map[string][]map[string]any{
+			matrixFork: {apitest.CompletedRun(902, apitest.CheckStatesJob, "success")},
+		})
+		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixThird)
+		issue := ""
+		if attributed {
+			issue = r.Issue
+		}
+		apitest.WriteHead(t, r.Database, matrixParent, 71, apitest.EachHeadH1, "open", issue)
+		linkThroughFork(t, r, 71, true)
+		if attributed {
+			r.Exec(t, `update pull_request_heads set issue_key = $1 where repo = $2 and number = 71`, r.Issue, matrixParent)
+		}
+		r.Listener.Webhook("acme", "widgets", 71, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "success", apitest.CiRunCompletedAt)
+		r.settle(t)
+		var whole bool
+		if err := r.Database.Pool.QueryRow(t.Context(), `select ci_read_whole_sha is not distinct from head_sha
+			or coalesce(ci_read_whole_scoped, '{}'::jsonb) <> '{}'::jsonb from pull_request_heads where repo = $1 and number = 71`,
+			matrixParent).Scan(&whole); err != nil {
+			t.Fatalf("read the whole-read requests of %s#71: %v", matrixParent, err)
+		}
+		return whole
+	}
+	if !asked(t, true) {
+		t.Fatalf("control: the settle asked no whole read of a row main held by attribution")
+	}
+	if asked(t, false) {
+		t.Errorf("the settle asked a whole read of %s#71, which the issue only links through the fork, where main asked none", matrixParent)
 	}
 }
 

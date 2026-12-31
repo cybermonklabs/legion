@@ -64,7 +64,8 @@ func CheckStateSubjects(ctx context.Context, q Queryer, heads []delivery.Attribu
 				scoped = &reads
 			}
 			add(head.CommitRepo(), head.HeadSHA, CheckStatePullRequest{Number: head.Number, Branch: branch, HeadRef: head.HeadRef, RowRepo: rowRepo,
-				WholeRead: head.CIReadWholeSHA, WholeAsks: head.CIReadWholeAsks, OrdinaryRepo: ciOrdinaryRepo(head), ScopedReads: scoped})
+				WholeRead: head.CIReadWholeSHA, WholeAsks: head.CIReadWholeAsks, OrdinaryRepo: ciOrdinaryRepo(head), ScopedReads: scoped,
+				OutsideMain: head.OutsideMain})
 			repos, numbers = append(repos, head.CommitRepo()), append(numbers, head.Number)
 			branches, rowRepos, headRefs = append(branches, branch), append(rowRepos, rowRepo), append(headRefs, head.HeadRef)
 		}

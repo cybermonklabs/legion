@@ -510,7 +510,9 @@ func checkStatesListenerRecordAt(ctx context.Context, records delivery.CIRecords
 
 	var whole ciWholeReads
 	for _, pr := range head.PullRequests {
-		if pr.IsFormer {
+		// Main's settle held no row its read of the issue's heads did not return, so it asked, kept
+		// and cleared no whole read of it (OutsideMain).
+		if pr.IsFormer || pr.OutsideMain {
 			continue
 		}
 		state, found := held[pr.Number]

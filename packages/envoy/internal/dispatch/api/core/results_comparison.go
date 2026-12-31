@@ -267,11 +267,13 @@ func (c *ComparisonReader) derivedAtNamedHead(ctx context.Context, issueKey stri
 
 // headSubject is one pull request row a check is decided at: its basis, the repository of its
 // head's commit (repo), and listing, the repository main lists the row's GitHub check runs in, the
-// row's ordinary CI repository (ciOrdinaryRepo); "" where the subject names no row.
+// row's ordinary CI repository (ciOrdinaryRepo); "" where the subject names no row. outsideMain is
+// whether main did not hold the row (AttributedHead.OutsideMain): it lists nothing (ciHeadsOf).
 type headSubject struct {
-	basis   model.CheckBasis
-	repo    string
-	listing string
+	basis       model.CheckBasis
+	repo        string
+	listing     string
+	outsideMain bool
 }
 
 func noBases(reason string) comparison {

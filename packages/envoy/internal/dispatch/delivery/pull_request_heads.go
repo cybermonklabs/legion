@@ -1416,6 +1416,12 @@ type AttributedHead struct {
 	CIReadWholeSHA   string
 	CIReadWholeAsks  int64
 	CIReadWholeScope ScopedCIReads
+	// OutsideMain is whether main's read of the issue's heads did not return the row: one the issue
+	// only links (LinkedRepo) that is read through the fork (read_via) or known only from a fork's
+	// commit read-through (onlyCIForkRepair). Main's linked arm asked read_via is null and kept the
+	// fork-only row under the fork, which the link to the parent does not name. A reader holds the
+	// row from what Dispatch stored, and asks GitHub nothing for it that main did not ask.
+	OutsideMain bool
 }
 
 // ApplicabilityBranch is the branch a check can name in the pull request's repository.
@@ -1867,21 +1873,23 @@ var headsAttributedQuery = `
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, repo) as merge_rank,
 		lower(head_repo) = lower(repo) and pull_request_head_in_repo(repo, number) as in_repo,
 		ci_ordinary_repo, coalesce(ci_read_whole_sha, ''), ci_read_whole_asks,
-		` + CurrentScopedCIReads + ` from (
+		` + CurrentScopedCIReads + `, outside_main from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
 			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, head_repo, merged_at, attribution_rule,
-			ci_ordinary_repo, ` + headCIReadWholeColumns + `
+			ci_ordinary_repo, ` + headCIReadWholeColumns + `, outside_main
 		from (
 			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
 				pull_request_head_repository(h.repo, h.head_repo, h.read_via) as head_repo, h.merged_at, h.attribution_rule,
-				` + ciOrdinaryHeadRepository + ` as ci_ordinary_repo, h.ci_read_whole_sha, h.ci_read_whole_asks, h.ci_read_whole_scoped
+				` + ciOrdinaryHeadRepository + ` as ci_ordinary_repo, h.ci_read_whole_sha, h.ci_read_whole_asks, h.ci_read_whole_scoped,
+				false as outside_main
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged')
 			union all
 			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
 				pull_request_head_repository(h.repo, h.head_repo, h.read_via), h.merged_at, h.attribution_rule,
-				` + ciOrdinaryHeadRepository + `, h.ci_read_whole_sha, h.ci_read_whole_asks, h.ci_read_whole_scoped
+				` + ciOrdinaryHeadRepository + `, h.ci_read_whole_sha, h.ci_read_whole_asks, h.ci_read_whole_scoped,
+				` + linkedOutsideMain + `
 			from linked_pulls l
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged')
@@ -1889,6 +1897,12 @@ var headsAttributedQuery = `
 		order by lower(repo), number, head_sha, checked_at, event_at, linked_repo desc
 	) h
 	order by greatest(checked_at, event_at) desc nulls last, number desc, repo`
+
+// linkedOutsideMain is whether main's read of the issue's heads (HeadsAttributedTo) did not
+// return the linked row h: main's linked arm asked read_via is null, and kept the row known only from
+// a fork's commit read-through under the fork, which the issue's link to the parent does not name.
+// A row the issue's key also holds was main's by its attributed arm (AttributedHead.OutsideMain).
+const linkedOutsideMain = `(h.issue_key is distinct from $1 and (h.read_via is not null or ` + onlyCIForkRepair + ` is true))`
 
 var (
 	headsAttributedWriterRead   = "with recursive " + linkedPullRequestTerms() + ",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
@@ -1977,7 +1991,7 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 		var scope *ScopedCIReads
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
 			&head.LinkedRepo, &head.HeadRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo,
-			&head.CIOrdinaryRepo, &head.CIReadWholeSHA, &head.CIReadWholeAsks, &scope); err != nil {
+			&head.CIOrdinaryRepo, &head.CIReadWholeSHA, &head.CIReadWholeAsks, &scope, &head.OutsideMain); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		if scope != nil {

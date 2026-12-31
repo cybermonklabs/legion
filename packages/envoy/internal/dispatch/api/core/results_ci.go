@@ -1295,7 +1295,10 @@ func ciHeadsOf(subjects []headSubject) ([]delivery.NewestHead, ciListings) {
 	for _, subject := range subjects {
 		head := delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit}
 		heads = withCIHead(heads, head)
-		listings.add(head, cmp.Or(subject.listing, subject.repo))
+		// A row main did not hold reads the record Dispatch stored, as no listing of main's (ciListings).
+		if !subject.outsideMain {
+			listings.add(head, cmp.Or(subject.listing, subject.repo))
+		}
 	}
 	sortCIHeads(heads)
 	return heads, listings
@@ -1315,11 +1318,14 @@ type ciHeadSet struct {
 }
 
 // add takes row as a subject head of the set: its head, one per commit as withCIHead keeps them,
-// and its ordinary CI repository as a listing (ciListings).
+// and its ordinary CI repository as a listing (ciListings), where main held the row; a row main did
+// not hold (AttributedHead.OutsideMain) reads the record Dispatch stored.
 func (set *ciHeadSet) add(row delivery.AttributedHead) {
 	head := row.Newest()
 	set.heads = withCIHead(set.heads, head)
-	set.listings.add(head, ciOrdinaryRepo(row))
+	if !row.OutsideMain {
+		set.listings.add(head, ciOrdinaryRepo(row))
+	}
 }
 
 // withNamedCommit adds every row at the named commit at to the set. Where a read scoped to scope

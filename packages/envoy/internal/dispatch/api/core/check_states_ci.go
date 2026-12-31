@@ -54,6 +54,9 @@ type checkStatePullRequest struct {
 	// else its ordinary CI record repository (ciOrdinaryRepo).
 	OrdinaryRepo string                  `json:"-" dispatch:"private"`
 	ScopedReads  *delivery.ScopedCIReads `json:"-" dispatch:"private"`
+	// OutsideMain is whether main's read of the issue's heads did not return the row
+	// (delivery.AttributedHead.OutsideMain): the settle asks, keeps and clears no whole read of it.
+	OutsideMain bool `json:"-" dispatch:"private"`
 }
 
 type CheckStateCI struct {

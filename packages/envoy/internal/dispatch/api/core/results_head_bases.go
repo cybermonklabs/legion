@@ -150,13 +150,15 @@ func (c *ComparisonReader) mainScopedListings(ctx context.Context, heads []deliv
 	return listings
 }
 
-// mainMatches is whether main's read scoped to repository scope matched row: main named a row by
-// its read_via, else its own repository (HeadsAttributedTo's coalesce(read_via, repo)), and kept the
-// fork's row of a pull request whose CI repair names the fork alone under the fork. Both are the
-// row's ordinary CI repository (ciOrdinaryRepo). Example: a parent's merged pull request read through
-// the fork (read_via acme/widgets) was main's row of acme/widgets.
+// mainMatches is whether main's read scoped to repository scope, or naming none (""), matched row:
+// main held only the rows its read of the issue's heads returned (AttributedHead.OutsideMain), and
+// named a row by its read_via, else its own repository (HeadsAttributedTo's coalesce(read_via,
+// repo)), and kept the fork's row of a pull request whose CI repair names the fork alone under the
+// fork. Both are the row's ordinary CI repository (ciOrdinaryRepo). Example: a parent's merged pull
+// request read through the fork (read_via acme/widgets) was main's row of acme/widgets where the
+// issue holds it, and no row of main's where the issue only links it.
 func mainMatches(row delivery.AttributedHead, scope string) bool {
-	return strings.EqualFold(ciOrdinaryRepo(row), scope)
+	return !row.OutsideMain && (scope == "" || strings.EqualFold(ciOrdinaryRepo(row), scope))
 }
 
 func (c *ComparisonReader) noHeadBases(ctx context.Context, issueKey, unread string) comparison {
@@ -184,15 +186,17 @@ func (c *ComparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 	return c.server.fillMergeTimes(ctx, c.fills, rows)
 }
 
-// mergedInOrderAsMain is mergedInOrder for a read scoped to repository scope (none: mergedInOrder).
-// Main matched a scope by the repository it named a row by (mainMatches), and refreshed the merge
-// times of those rows only where it matched two or more. A row this read adds by its head's
-// repository (repositoryHeads), such as a closed parent's pull request whose head is the fork's
-// commit, and a row main matched alone, are ordered by the merge time the row holds or one this read
-// already refreshed, and are not refreshed here: where neither holds one, the rows are not in order.
-// So the read asks GitHub for no merge time main did not ask for.
+// mergedInOrderAsMain is mergedInOrder for a read scoped to repository scope, or naming none ("").
+// Main matched a scope by the repository it named a row by, and held only the rows its read of the
+// issue's heads returned (mainMatches), and refreshed the merge times of those rows only where it
+// matched two or more. A row this read adds by its head's repository (repositoryHeads), such as a
+// closed parent's pull request whose head is the fork's commit, a row main did not hold, such as a
+// parent's pull request read through the fork that the issue only links, and a row main matched
+// alone, are ordered by the merge time the row holds or one this read already refreshed, and are not
+// refreshed here: where neither holds one, the rows are not in order. So the read asks GitHub for no
+// merge time main did not ask for.
 func (c *ComparisonReader) mergedInOrderAsMain(ctx context.Context, heads []delivery.AttributedHead, scope string) bool {
-	if scope == "" || len(heads) < 2 {
+	if len(heads) < 2 {
 		return c.mergedInOrder(ctx, heads)
 	}
 	mainRows := 0
@@ -243,12 +247,13 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 		basis := headBasis(head, issueRepo)
 		bases = append(bases, basis)
 		if open && head.Open {
-			subjects = append(subjects, headSubject{basis: basis, repo: head.CommitRepo(), listing: ciOrdinaryRepo(head)})
+			subjects = append(subjects, headSubject{basis: basis, repo: head.CommitRepo(), listing: ciOrdinaryRepo(head), outsideMain: head.OutsideMain})
 		}
 	}
 	if !open && ordered {
 		if newest := newestMergedHead(heads); newest >= 0 {
-			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].CommitRepo(), listing: ciOrdinaryRepo(heads[newest])})
+			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].CommitRepo(), listing: ciOrdinaryRepo(heads[newest]),
+				outsideMain: heads[newest].OutsideMain})
 		}
 	}
 	return bases, subjects
