@@ -32,7 +32,7 @@ func RootStopAt(events []RootStopEvent, hold int64) RootStop {
 	for _, event := range events {
 		switch {
 		case event.Seq <= stop.Hold:
-		case event.Stops:
+		case event.Stops || !event.Resumes:
 			stop = RootStop{Hold: event.Seq}
 		case event.Resumes && stop.Resume == 0:
 			stop.Resume = event.Seq
