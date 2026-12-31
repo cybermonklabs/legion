@@ -575,13 +575,19 @@ func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, 
 	})
 }
 
-func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, token claim.Token, generation uint64) error {
+func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0
-			from claims c where c.token = l.claim_token and c.token = $1 and c.generation = $2
-			and c.issue = l.issue and c.locator is null and c.state = any($3)
-			and l.process_generation = $2 and l.session = '' and l.process_locator is null and l.ended_at is null`,
-			token, generation, claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0
+			from claims c where c.token = l.claim_token and c.token = $7 and c.generation = $8 and $8 > 0
+			and c.issue = l.issue and c.locator is null and c.state = any($9)
+			and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
+			and l.binding_id = $5::uuid and l.team_run = $6::uuid and l.claim_token = $7
+			and l.process_generation in (0, $8) and l.session = '' and l.process_locator is null and l.ended_at is null`,
+			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, generation,
+			claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrTaskCustodyChanged
+		}
 		return err
 	})
 }
@@ -758,12 +764,9 @@ func (s *Store) bindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
 	})
 }
 
-// MarkTaskRecoveryNotice ties this exact reservation to the standalone recovery notice its claim
-// owes, while the claim still holds the exact end of the process that notice was delivered to. The
-// write re-proves that end, the claim's queued state, the predecessor launch the reservation
-// replaces and the standalone delivery inside its own transaction, so the mark can only be made
-// from the evidence the caller read. It outlives the claim write that advances the generation and
-// clears that end, and it is what later says this reservation and this notice owned the advance.
+// MarkTaskRecoveryNotice binds a reservation to the claim's pending standalone notice.
+// The preceding launch must either hold the claim's exact process end or have ended
+// without a process while carrying the same notice.
 func (s *Store) MarkTaskRecoveryNotice(ctx context.Context, saved SavedTaskLaunch, notice string) error {
 	if notice == "" || saved.Launch <= 1 {
 		return ErrTaskCustodyChanged
@@ -774,11 +777,13 @@ func (s *Store) MarkTaskRecoveryNotice(ctx context.Context, saved SavedTaskLaunc
 			  join pending_task_deliveries d on d.claim_token = c.token and d.delivery_id = $8 and d.task_launch is null
 			  join task_agent_launches prior on prior.claim_token = c.token
 			where c.token = l.claim_token and c.issue = l.issue and c.state = 'queued'
-			  and c.locator is not null and c.process_ended_at is not null and c.process_ended_generation = c.generation
 			  and prior.issue = l.issue and prior.task_key = l.task_key and prior.attempt = l.attempt
 			  and prior.team_run = l.team_run and prior.launch = l.launch - 1
-			  and prior.ended_at = c.process_ended_at and prior.process_generation = c.generation
-			  and prior.process_locator = c.locator and prior.process_locator->>'incarnation' = c.process_ended_incarnation
+			  and (c.locator is not null and c.process_ended_at is not null and c.process_ended_generation = c.generation
+			       and prior.ended_at = c.process_ended_at and prior.process_generation = c.generation
+			       and prior.process_locator = c.locator and prior.process_locator->>'incarnation' = c.process_ended_incarnation
+			       or prior.recovery_notice = $8 and prior.ended_at is not null and prior.process_generation = 0
+			       and prior.process_locator is null and prior.session = '')
 			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
 			  and l.task_key = $5 and l.team_run = $6::uuid and l.claim_token = $7
 			  and l.ended_at is null and l.process_generation = 0 and l.process_locator is null and l.session = ''
