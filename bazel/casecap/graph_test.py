@@ -438,6 +438,22 @@ class CaseGraphTests(unittest.TestCase):
                     compare(retained, retained, defaults, problems, base_tests=base_tests)
                     self.assertEqual((len(problems), len(warnings)), counts, (problems, warnings))
 
+    def test_an_unread_package_can_keep_a_recorded_cap_but_cannot_move_it(self):
+        before = rows(row(limit=120))
+        for head, ceilings, diagnostic in (
+            (rows(row(limit=119)), {A: 119}, None),
+            (rows(row(limit=121)), {A: 121}, "cap rose from 120 to 121 seconds"),
+            (rows(row(B, limit=119, origin=f'["{A}","go",{OLD}]')), {B: 119}, "no target at the change base"),
+        ):
+            with self.subTest(head=head):
+                problems = []
+                compare(head, before, ceilings, problems, base_tests=set(), unloaded_packages={"//a"})
+                if diagnostic is None:
+                    self.assertEqual(problems, [])
+                else:
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(diagnostic, problems[0])
+
     def test_the_row_of_a_split_test_finds_its_parts_at_the_change_base(self):
         retained = rows(row())
         for base_tests, count in (

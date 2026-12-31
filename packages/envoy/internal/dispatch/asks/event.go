@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,11 +53,11 @@ func (e *Event) Append(b *store.WriteBatch, broker *events.Broker, written func(
 		return fmt.Errorf("%w: %s of ask %s", errEventAppendedTwice, e.Event.Type, e.askID)
 	}
 	e.takeLastAnchor()
+	queue := broker.QueueAppendWithLogins
 	if e.namesOpening {
-		if err := e.appendNamingOpening(b, broker, written); err != nil {
-			return err
-		}
-	} else if err := broker.QueueAppendWithLogins(b, e.Event, e.logins, written); err != nil {
+		queue = broker.QueueAppendNamingOpening
+	}
+	if err := queue(b, e.Event, e.logins, written); err != nil {
 		return err
 	}
 	e.appended = true
@@ -94,39 +92,6 @@ func (e *Event) takeLastAnchor() {
 		payload.Anchor = anchor
 		e.Event.Payload = payload
 	}
-}
-
-func (e *Event) appendNamingOpening(b *store.WriteBatch, broker *events.Broker, written func(model.Event)) error {
-	var stored model.Event
-	if err := broker.QueueAppendWithLogins(b, e.Event, e.logins, func(event model.Event) { stored = event }); err != nil {
-		return err
-	}
-	b.Queue("name the opening of an ask that its own transaction closes", `
-		update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(opened.id))
-		from (
-			select id from events
-			where type = 'ask.opened' and payload->>'id' = $1
-			order by id desc limit 1
-		) opened
-		where events.id = `+store.LatestEventID+`
-		returning opened.id
-	`, e.askID).QueryRow(func(row pgx.Row) error {
-		var opened int64
-		if err := row.Scan(&opened); err != nil {
-			return fmt.Errorf("name the opening of ask %s, whose event must be appended first: %w", e.askID, err)
-		}
-		switch payload := stored.Payload.(type) {
-		case model.AskEventPayload:
-			payload.OpenedEventID = &opened
-			stored.Payload = payload
-		case model.AskAnsweredEventPayload:
-			payload.OpenedEventID = &opened
-			stored.Payload = payload
-		}
-		written(stored)
-		return nil
-	})
-	return nil
 }
 
 func handOut[T any](u *Unsent, ask Ask, kind model.EventPayload[T], who model.Actor, payload T, event Event) *Event {

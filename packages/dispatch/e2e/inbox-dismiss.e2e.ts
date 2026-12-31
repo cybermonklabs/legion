@@ -1,10 +1,5 @@
 /** @stack real dismiss and restore writes, bulk requests, refusals and reloads */
-import {
-  INBOX_DISMISSED_PAGE,
-  type InboxDismissSeen,
-  inboxThreadRow,
-  type MyRepliesResponse,
-} from "@legion/contracts";
+import { INBOX_DISMISSED_PAGE, type InboxDismissSeen, inboxThreadRow } from "@legion/contracts";
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 
 import { setLiveSessions } from "./agents";
@@ -16,7 +11,7 @@ import {
   listMyReplies,
   patchIssue,
 } from "./api";
-import { isDismissedPage } from "./dismissed-seed";
+import { isDismissedPage, readDismissedPage } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { controlRow } from "./filters";
 import { pressDone, typeFilterCount } from "./inbox-filter";
@@ -449,7 +444,7 @@ test("Select all dismisses every row of the group in one request that names each
     await pressDone(page, "done");
     await page.mouse.move(0, 0);
     await expect(page).toHaveURL(/[?&]show=done(&|$)/);
-    const firstPage = (await (await first).json()) as MyRepliesResponse;
+    const firstPage = await readDismissedPage(await first);
     expect(firstPage.next_cursor).toBeTruthy();
     await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE));
     const more = page.locator('[data-inbox-show-more="done"]');

@@ -316,6 +316,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		Answer
 		SlackChannels *[]string `json:"slack_channels"`
 	}
+	// arch: sends id=broker-dispatch-check in="Secrets broker" to="Dispatch server" via="HTTP or HTTPS" crosses="Project membership, repository lists, and the issue, specification and ask used to decide access" direction="two-way" when="BROKER_PROJECT_ACCESS_URL or BROKER_JUDGE_DISPATCH_URL"
 	status, err := c.get(ctx, MembershipPath(project), query, &wire)
 	whole, marked := orKeptPublic(ctx)
 	switch {

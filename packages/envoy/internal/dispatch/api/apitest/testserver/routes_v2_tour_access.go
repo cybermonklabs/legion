@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -68,6 +69,15 @@ func accessTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/access/person", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{Query: url.Values{"person": {listed}}, As: TourBearer(tour.ServiceTokens.MintAs(t, apitest.TourAccessAccount))}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/access/logins", Internal: true, Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Body: map[string]any{"session": "an-agent-with-a-new-login", "person": "", "projects": []string{tour.Project(t)}, "project_scope": cipheroauth.ProjectScopeNamed},
+					As:   TourBearer(tour.ServiceTokens.MintAs(t, apitest.TourAccessAccount)),
+				}
 			},
 		},
 		{

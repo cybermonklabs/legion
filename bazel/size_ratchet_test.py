@@ -730,6 +730,84 @@ class SizeRatchetTest(unittest.TestCase):
             ),
         )
 
+    def test_a_package_the_base_does_not_load_is_compared_with_the_list_alone(self):
+        broken, broken_unlisted, sharded = "//broken:listed_test", "//broken:unlisted_test", "//broken:sharded_test"
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+        self.base_list.write_text(row() + row(broken, deadline=300))
+        base = [rule(deadline=180), '{"type": "UNLOADED", "package": "//broken"}']
+        repaired = [
+            rule(deadline=180),
+            rule(broken, deadline=300),
+        ]
+        unlisted_rules = [
+            rule(broken_unlisted),
+            rule(sharded, size="small", shards=2),
+        ]
+        rows = row() + row(broken, deadline=300)
+
+        result = self.check(repaired, rows, base=base, summary="outside //broken")
+        self.assertEqual(len(result.warnings), 1, result.warnings)
+        self.assertTrue(result.warnings[0].startswith("test size ratchet:"))
+        self.assertIn(BASE, result.warnings[0])
+        self.assertIn("//broken", result.warnings[0])
+        self.assertNotIn(broken, result.base_graph.rules)
+        self.assertEqual(result.base_graph.unloaded, {"//broken"})
+        allowances = RuleGraph(result.unloaded_allowance_rules)
+        self.assertEqual(allowances.tests(), [broken])
+        self.assertIn("deadline:300", allowances.values(broken, "tags"))
+        self.check(repaired, rows, base=[base[1], '{"type": "UNLOADED", "package": "//pkg"}'])
+        self.check(
+            [*repaired, *unlisted_rules], rows, base=base,
+            errors=(
+                f"{broken_unlisted}: unlisted test budget",
+                f"{sharded}: unlisted shard_count 2",
+            ),
+        )
+
+        for case, graph, entries, errors in (
+            (
+                "a budget above the base's row",
+                [repaired[0], rule(broken, deadline=301)],
+                row() + row(broken, deadline=301),
+                (f"{broken}: deadline rose from 300 to 301",),
+            ),
+            (
+                "a graph deadline above an unchanged exception",
+                [repaired[0], rule(broken, deadline=301)],
+                rows,
+                (
+                    f"{broken}: deadline rose from 300 to 301",
+                    f"{broken}: exception disagrees with target",
+                ),
+            ),
+            (
+                "a listed target without a base shard count",
+                [repaired[0], rule(broken, deadline=300, shards=2)],
+                rows,
+                (f"{broken}: the base shard_count is unknown",),
+            ),
+            (
+                "a row the base's list lacks",
+                [*repaired, unlisted_rules[0]],
+                rows + row(broken_unlisted, deadline=None),
+                (f"{broken_unlisted}: exception added after the change base",),
+            ),
+            (
+                "a budget in a package the base loads",
+                [rule(deadline=181), repaired[1]],
+                rows,
+                (f"{LABEL}: deadline rose from 180 to 181", f"{LABEL}: exception disagrees with target"),
+            ),
+            (
+                "an unlisted test in a package the base loads",
+                [*repaired[:2], rule(MOVED)],
+                rows,
+                (f"{MOVED}: unlisted test budget",),
+            ),
+        ):
+            with self.subTest(case=case):
+                self.check(graph, entries, base=base, errors=errors)
+
     def test_saved_base_graph_sets_the_budget_limit_without_a_query(self):
         base_rules = self.work / "captured-base.jsonl"
         base_rules.write_text("\n".join((rule(deadline=120), BASE_RULES[1])) + "\n")

@@ -110,7 +110,16 @@ The task role needs the matching AWS role-token policy and the broker's `topolog
 The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
 Use the dedicated bucket operator for the copied listener buckets.
 
-Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
+Give `aws:Dispatch` the NATS address and one identity of its own at the message servers.
+For a broker-backed hub, set `natsAudience` and `ownReplyInbox`.
+Dispatch then signs in as its task role, with a token that its task keeps current.
+Register `dispatch/<component name>/*` with its task role's ARN in the broker's `BROKER_NATS_SERVICES` before you set `natsAudience`.
+The broker compares the whole ARN, and you know it before the role exists: `arn:aws:iam::<account>:role<iamPath><namePrefix><component name>-task-role`.
+Without the input `iamPath`, the path is `/<component name>/`, so the role of a Dispatch called `dispatch` is `arn:aws:iam::<account>:role/dispatch/dispatch-task-role`.
+The output `taskRoleArn` holds it.
+As for a listener with `natsAudience`, outbound web identity federation has to be on in the AWS account, and the broker needs `BROKER_AWS_OIDC_ISSUER` and `BROKER_NATS_AWS_AUDIENCE`.
+Write no user and password into `natsUrl` or `nativeNatsUrls` then: the component refuses them, since Dispatch would sign in with them and never with its role.
+For a seeded Dispatch, set `natsSeedSecretArn` to a separate Secrets Manager seed and omit `natsAudience`.
 Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
 Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
@@ -217,8 +226,8 @@ Cloud Monitoring evaluates a five-minute sum and uses its PromQL incident closur
 For a managed receiver on Google Cloud Run or Amazon Fargate, give the component an explicit provider, references to the two signing secrets, and a digest-pinned `envoy-intake-receiver` image from a release that stores events in Pub/Sub or SQS.
 When upgrading, pin `image` on Amazon or `receiverImage` on Google to the matching release's receiver digest.
 Use different identities for the listener and the resend command.
-Use the page destinations for sustained refusals, sustained work-queue backlog and listener crashes.
-Send one-hour failure warnings and failed-queue notices to destinations that do not page.
+Use the page destinations for sustained refusals, sustained work-queue backlog, listener crashes and refused listener writes to the failed queue.
+Send one-hour failure warnings and notices about deliveries already in the failed queue to destinations that do not page.
 
 Cloud Run and Fargate receivers load signing secrets at startup.
 Update the stored secret and roll out receivers with the new value in the same change window as the sender.
@@ -696,9 +705,8 @@ then by cause:
 
 ### Rotating the hold signing key
 
-`BROKER_NATS_HOLD_SIGNING_KEYS` is the one list every hold row,
-record, log entry, record delete and cutover row verifies against, and so is every records-only
-copy (`internal/bus/kvrecords`), which is signed with the same key. Every signature names its key:
+`BROKER_NATS_HOLD_SIGNING_KEYS` is the one list every hold row, record, log entry, record delete and cutover row verifies against.
+Every signature names its key:
 it is `<key id>.<signature>`, the key id the unpadded base64url of the first 8 bytes of the public
 key's SHA-256 (`signedrecord.KeyID`), which holds no key material. A record whose key has left the
 list reads as unknown, and a done record that does then refuses every `released` restore, naming
@@ -714,7 +722,7 @@ takes any write a listed key signs. So a rotation goes in this order:
 2. Sign with the new key alone, and destroy the old private key: the operator's commands hold only
    the newest private key. Then, in a routine rotation, run one hold under the new key, which
    re-signs the hold row, and within it re-sign the cutover row of the family `session` with
-   `PutCutover` at the state it holds, so the first read in step 3 lists neither and step 4 deletes
+   `PutCutover` at the state it holds, so the read in step 3 lists neither and step 4 deletes
    neither. The broker takes no other family, so a cutover row of another one stays signed by the
    old key: step 3 lists it, and step 4 deletes it.
 3. Read which stored rows the old key signed, by its id (`<old>` below), in the login's database: the
@@ -731,23 +739,8 @@ takes any write a listed key signs. So a rotation goes in this order:
    union all select 'nats_cutover', family from nats_cutover where split_part(sig, '.', 1) in ('<old>', sig);
    ```
 
-   Then read which records-only copies it signed, with `<copies>` the directory the copies are
-   kept under: each copy is a directory whose `manifest.sig` opens with its key's id and a dot, or
-   holds no dot when it was written before signatures named their key. The read first counts the
-   copies, and when the directory holds none it says so on stderr, naming the directory. Its exit
-   status is 0 when it lists a copy the old key signed, 1 when the directory holds copies and none
-   is the old key's (the clean answer), and 2 when the directory holds no copy at all, so a wrong
-   directory never reads as clean, to a person or to a script that reads stdout or the exit status.
-   It runs in a subshell, so pasted into an interactive shell its exit does not close that shell:
-
-   ```sh
-   ( count=$(find <copies> -name manifest.sig | wc -l)
-   if [ "$count" -eq 0 ]; then echo "no manifest.sig under <copies>: not the records-only copies' directory" >&2; exit 2; fi
-   grep -rlE --include=manifest.sig '^(<old>\.|[^.]+$)' <copies> )
-   ```
-
 4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name,
-   in the same database, every row the first read lists, the hold row and the cutover rows included,
+   in the same database, every row the read lists, the hold row and the cutover rows included,
    and for each log entry it lists, first the journal of that entry's hold, since the journal names
    the entry (one the new key wrote last, of a hold that began under the old key, still names rows
    the old key signed, and the restore reads a journal naming rows its log does not hold as
@@ -772,9 +765,8 @@ takes any write a listed key signs. So a rotation goes in this order:
    family's row, fails on one left signed by a key no longer listed), and the streams census, which
    runs only once every family it declares has a `done` cutover row (INFRA-4015's plan), exits
    naming that step until the family is converted again, so a `hub-restore` hold, which a census
-   completes, cannot complete either. Each copy the second read lists stops reading once the old
-   key leaves the list: take it again with the new key, and delete the old one. Then remove the old
-   key from the list, restart each broker replica (a replica that served the old row refuses an
+   completes, cannot complete either.
+   Then remove the old key from the list, restart each broker replica (a replica that served the old row refuses an
    emptied or cut-back log under it until it starts again), and restore the row, when the read
    listed the hold row: `Bootstrap` when the log is empty, otherwise the restore at the gen its
    `RestoreGenError` names.
@@ -782,5 +774,5 @@ takes any write a listed key signs. So a rotation goes in this order:
 A key removed because it leaked takes step 4 as soon as no hold is live, since what it signed can
 no longer be trusted, and its cutover rows are deleted rather than re-signed, since it may have
 signed one no conversion wrote. When a hold is live, do steps 1 and 2 first, end the live hold
-with the new key (`hold release`, or `hold abort` once a command stopped), and only then run both
-reads in step 3 with the leaked key's id and follow step 4 as written.
+with the new key (`hold release`, or `hold abort` once a command stopped), and only then run the
+read in step 3 with the leaked key's id and follow step 4 as written.

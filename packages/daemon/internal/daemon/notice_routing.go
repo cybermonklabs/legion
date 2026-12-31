@@ -471,7 +471,7 @@ func (r *outbox) stampBehindUndelivered(ctx context.Context, row record.OutboxRo
 	if since.IsZero() {
 		return time.Time{}, nil
 	}
-	now := r.now().UTC()
+	now := r.clockNow().UTC()
 	if reached := since.Add(taskFinishedUndeliveredAge); now.Before(reached) {
 		return reached, nil
 	}
@@ -500,7 +500,7 @@ func (r *outbox) stampRefusedTaskEnd(ctx context.Context, row record.OutboxRow) 
 		return nil
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.StampFirstAttempt(ctx, tx, row.ID, row.LeaseToken, r.now().UTC())
+		return record.StampFirstAttempt(ctx, tx, row.ID, row.LeaseToken, r.clockNow().UTC())
 	}); err != nil {
 		return fmt.Errorf("write the first attempt of the task end row %d refused before its publish: %w", row.ID, err)
 	}

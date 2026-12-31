@@ -99,11 +99,11 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	var parent createdIssue
 	if left.child {
 		parent, _ = r.approvedIssue("Parent of the held tester")
-		r.person(http.MethodPatch, "/api/v1/issues/"+parent.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}},
+		r.person(http.MethodPatch, "/api/v2/issues/"+parent.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}},
 			http.StatusOK, &parent)
 	}
 	created, spec := r.approvedIssueIn(releaseTitle, parent.Key)
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": workflow.PhaseStatus(left.stands()), "labels": []string{"legion"}},
+	r.person(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": workflow.PhaseStatus(left.stands()), "labels": []string{"legion"}},
 		http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: releaseTitle})
 	r.on(created.Key)

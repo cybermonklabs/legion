@@ -2784,15 +2784,14 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listIssueAsks("CORE-1");
   await api.listIssueAskThreads("CORE-1");
   await api.getAsk("ask-1");
-  await api.listMyAnswers({ limit: 50, offset: 100 });
-  await api.listMyAnswers({
-    project: ["CORE", "OPS"],
-    root: "CORE-1",
-    through_token: "reviewer",
-    since: "2026-01-01T00:00:00Z",
-    until: "2026-02-01T00:00:00Z",
-    limit: 10,
-    offset: 20,
+  await api.listMyAnswersV2({ limit: 50, offset: 100 });
+  await api.listMyAnswersV2({ label: ["Frontend", "ops"], limit: 50, offset: 0 });
+  await api.listMyThreadsV2({
+    before: "2026-10-12T00:00:00Z,comment-9",
+    kind: ["reply", "agent"],
+    label: ["Frontend"],
+    limit: 200,
+    state: "dismissed",
   });
   await api.listMyReplies({ limit: 50 });
   await api.listMyReplies({ issue: "CORE-1", limit: 200 });
@@ -2856,7 +2855,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/projects"],
     ["GET", "/api/v1/issues"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
-    ["POST", "/api/v1/issues"],
+    ["POST", "/api/v2/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
@@ -2865,10 +2864,11 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
     ["GET", "/api/v1/asks/ask-1"],
-    ["GET", "/api/v1/me/answers?limit=50&offset=100"],
+    ["GET", "/api/v2/me/answers?limit=50&offset=100"],
+    ["GET", "/api/v2/me/answers?label=Frontend&label=ops&limit=50&offset=0"],
     [
       "GET",
-      "/api/v1/me/answers?project=CORE&project=OPS&root=CORE-1&through_token=reviewer&since=2026-01-01T00%3A00%3A00Z&until=2026-02-01T00%3A00%3A00Z&limit=10&offset=20",
+      "/api/v2/me/threads?before=2026-10-12T00%3A00%3A00Z%2Ccomment-9&kind=reply&kind=agent&label=Frontend&limit=200&state=dismissed",
     ],
     ["GET", "/api/v1/me/replies?limit=50"],
     ["GET", "/api/v1/me/replies?issue=CORE-1&limit=200"],
@@ -3277,6 +3277,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
   await api.removeAskFollower("ask-1", "planner/1", keyed("press-3"));
   await api.disconnectGitHubAccount(keyed("press-4"));
   await api.revokeAgentToken("token-1", keyed("press-5"));
+  await api.releaseIssueClaim("CORE-1", keyed("press-6"));
 
   expect(
     stub.requests.map(({ init, path }) => ({
@@ -3300,9 +3301,9 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
     },
     {
       keepalive: true,
-      key: null,
+      key: "press-3",
       method: "DELETE",
-      path: "/api/v1/asks/ask-1/followers/planner%2F1",
+      path: "/api/v2/asks/ask-1/followers/planner%2F1",
     },
     { keepalive: true, key: "press-4", method: "DELETE", path: "/api/v2/me/github-account" },
     {
@@ -3311,6 +3312,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       method: "DELETE",
       path: "/api/v2/tokens/token-1",
     },
+    { keepalive: true, key: null, method: "DELETE", path: "/api/v1/issues/CORE-1/claim" },
   ]);
 });
 

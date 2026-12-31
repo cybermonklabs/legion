@@ -537,6 +537,12 @@ func (w *TaskWorkflow) returnableAttempt(a *TaskAttempt) bool {
 		(w.Plan.TaskByKey(a.TaskKey) == nil || w.localInputsMatchPlan(a, *task))
 }
 
+func (w *TaskWorkflow) roundReturns(a *TaskAttempt) bool {
+	return w.returnableAttempt(a) && slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return slices.Contains(round.Failed, a.ID) && w.roundInputsCurrent(round)
+	})
+}
+
 // LegacyTaskRetry returns the current evidence for a settled failure that an earlier daemon can take.
 func (w *TaskWorkflow) LegacyTaskRetry(slot *TaskSlot) *report.TaskRetry {
 	source := w.Attempt(slot.Attempt)

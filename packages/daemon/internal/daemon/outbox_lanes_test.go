@@ -1157,3 +1157,35 @@ func TestTheDaemonsOutboxListsCorePointsOnItsClockAndNoticesOnWallTimeWhenItsClo
 		t.Fatalf("the core-point lane lists %+v (%v), want point 1, due on the daemon's clock, and not point 2, due on the wall clock", decoded, err)
 	}
 }
+
+// An outbox that a test builds as a literal can leave now nil, where newOutbox sets time.Now. Its
+// first publish writes the row's first attempt before the send, so that write reads the wall clock
+// and does not panic.
+func TestAnOutboxWithNoClockSetStampsTheFirstAttemptOfItsFirstPublish(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	publisher := &holderPublisher{}
+	runner := &outbox{project: "legion", log: quietLogger(), notices: publisher, pool: pool, records: record.NewStore()}
+	token := mustClaimToken(t, "LEGION-471", claim.RoleTester)
+	topic := notify.RoleTopicPrefix + string(token)
+	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-471",
+		record.RoleMessage{Role: string(token), Body: "a message for the tester"}, time.Now()))
+
+	before := time.Now().Truncate(time.Microsecond)
+	if _, err := runner.publishTo(ctx, row, topic, "a message for the tester", "a message for the tester"); err != nil {
+		t.Fatalf("the publish of outbox row %d from an outbox with no clock set: %v", row.ID, err)
+	}
+	after := time.Now()
+	if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic {
+		t.Fatalf("the listener took %d publishes and delivered %+v, want the one message to %s", attempts, delivered, topic)
+	}
+	var first *time.Time
+	if err := pool.QueryRow(ctx, `select first_attempt_at from outbox where id = $1`, row.ID).Scan(&first); err != nil {
+		t.Fatalf("read the first attempt of outbox row %d: %v", row.ID, err)
+	}
+	if first == nil || first.Before(before) || first.After(after) {
+		t.Fatalf("outbox row %d has the first attempt %v, want one on the wall clock from %s to %s", row.ID, first,
+			before.UTC().Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
+	}
+}

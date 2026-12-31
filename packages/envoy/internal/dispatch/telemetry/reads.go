@@ -276,6 +276,7 @@ func (s *storedTime) UnmarshalJSON(data []byte) error {
 
 // query runs statement as the reader's login in JSONEachRow and decodes each row as T.
 func query[T any](ctx context.Context, r *Reader, view, statement string) ([]T, error) {
+	// arch: sends id=dispatch-ch-board in="Dispatch server" to="ClickHouse" via="ClickHouse SQL over HTTP or HTTPS" crosses="Dashboard metrics and event summaries" direction="two-way" when="DISPATCH_CLICKHOUSE_URL"
 	answer, err := r.client.Query(ctx, statement+"\nFORMAT JSONEachRow")
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", view, err)

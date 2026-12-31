@@ -46,6 +46,7 @@ export function composeRequest(
   return {
     anchor,
     ask: { multiple, options: submittedAskOptions(askOptions), urgency },
+    ...(kind === "ask" ? { authoredQuestion: true as const } : {}),
     draft,
     edit: edit === undefined ? undefined : editOf(edit, saveEdit, draft, followed, snapshot),
     ...(edit === undefined ? {} : { trimsBody: EDIT_TRIMS_BODY }),

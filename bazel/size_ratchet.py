@@ -7,10 +7,10 @@ import re
 import shlex
 import subprocess
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from bazel_patterns import QueryFailed, RuleGraph, values
+from bazel_patterns import QueryFailed, RuleGraph, empty_unloaded, values
 from ratchet_moves import consume_move, take_shard
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
@@ -176,7 +176,7 @@ def public_tests(graph):
 def graph_budgets(graph, problems):
     budgets = {}
     runnable = public_tests(graph)
-    if not runnable:
+    if not runnable and not graph.unloaded:
         problems.append(
             "the rule graph contains no runnable tests; test budgets are unknown"
         )
@@ -203,6 +203,10 @@ def shard_count(rule):
     if type(value) is not int:
         raise ValueError("expected one Bazel shard_count")
     return value
+
+
+def in_packages(label, packages):
+    return label.partition(":")[0] in packages
 
 
 def shard_counts(graph, labels, problems):
@@ -368,7 +372,10 @@ def compare(head, budgets, shards, before, caps, problems, earlier):
             )
         if label not in budgets:
             continue
-        if source not in earlier.budgets:
+        previous_budget = earlier.budgets.get(source)
+        if source == label and in_packages(label, earlier.unloaded):
+            previous_budget = old.budget
+        if previous_budget is None:
             if row is not None and budgets[label].exceptional():
                 problems.append(
                     f"{label}: the change base has no runnable {source} whose budget this exception keeps; "
@@ -376,10 +383,10 @@ def compare(head, budgets, shards, before, caps, problems, earlier):
                 )
             continue
         rises = []
-        compare_budget(label, budgets[label], earlier.budgets[source], caps, rises)
+        compare_budget(label, budgets[label], previous_budget, caps, rises)
         if row is not None and row != before.get(label):
             compare_budget(label, budgets[label], old.budget, caps, rises)
-        origin, budget = earlier.budgets[source], budgets[label]
+        origin, budget = previous_budget, budgets[label]
         if shard and not rises and (budget.size, budget.timeout) != (origin.size, origin.timeout):
             rises.append(
                 f"{label}: from {source}: a test that takes a shard keeps the size and timeout of its source "
@@ -443,13 +450,33 @@ def base_exceptions(base, files):
     )
 
 
+def allowance_rule_lines(rows, unloaded):
+    """Express committed allowances for budget checkers that accept a rule graph."""
+    for label, row in rows.items():
+        if not in_packages(label, unloaded):
+            continue
+        budget = row.budget
+        attributes = [
+            {"name": "size", "stringValue": budget.size},
+            {"name": "timeout", "stringValue": budget.timeout},
+        ]
+        if budget.deadline is not None:
+            attributes.append({"name": "tags", "stringListValue": [f"deadline:{budget.deadline}"]})
+        yield json.dumps({
+            "type": "RULE",
+            "rule": {"name": label, "ruleClass": "sh_test", "attribute": attributes},
+        })
+
+
 def base_tree(scratch):
     """The worktree of the change base that base_graph adds in scratch and removes."""
     return scratch.resolve() / "size-base"
 
 
 def base_graph(base, scratch):
+    tested = Path.cwd()
     tree = base_tree(scratch)
+    startup_flags = ("--batch", f"--output_base={tree.parent / 'size-base-output'}")
 
     def worktree(action, *args):
         result = subprocess.run(
@@ -466,12 +493,15 @@ def base_graph(base, scratch):
     worktree("add", "--quiet", "--detach", str(tree), base)
     try:
         with contextlib.chdir(tree):
-            return RuleGraph.load(
-                startup_flags=(
-                    "--batch",
-                    f"--output_base={tree.parent / 'size-base-output'}",
-                ),
-            )
+            try:
+                return RuleGraph.load(startup_flags=startup_flags)
+            except QueryFailed:
+                unloaded = empty_unloaded(tested, startup_flags)
+                if not unloaded:
+                    raise
+            graph = RuleGraph.load(startup_flags=startup_flags)
+            graph.unloaded.update(unloaded)
+            return graph
     except (QueryFailed, KeyError, TypeError, ValueError) as error:
         raise ValueError(
             f"cannot read the rule graph at change base {base}: {error}"
@@ -488,6 +518,7 @@ class Earlier:
     budgets: dict[str, Budget]
     shards: dict[str, int]
     caps: dict[str, int]
+    unloaded: set[str] = field(default_factory=set)
 
     def changed(self, label, budget, row):
         return (self.budgets.get(label), self.rows.get(label)) != (budget, row)
@@ -539,8 +570,11 @@ def ledger(counts, budgets, rows, earlier, moved_from, problems, warnings, inher
                 findings.append(f"{label}: unlisted shard_count {shards}; use at most one shard")
         else:
             if earlier is not None:
-                old_count = earlier.shards.get(moved_from.get(label, label), 1)
-                if shards > max(1, old_count):
+                source = moved_from.get(label, label)
+                old_count = earlier.shards.get(source, 1)
+                if shards > 1 and in_packages(source, earlier.unloaded):
+                    problems.append(f"{label}: the base shard_count is unknown; use at most one shard")
+                elif shards > max(1, old_count):
                     problems.append(
                         f"{label}: shard_count rose from {old_count} to {shards}"
                     )
@@ -781,7 +815,7 @@ def earlier_state(earlier_graph, before, caps):
     shards = shard_counts(earlier_graph, budgets, unknown)
     if unknown:
         raise ValueError("\n".join(unknown))
-    return Earlier(before, budgets, shards, caps)
+    return Earlier(before, budgets, shards, caps, earlier_graph.unloaded)
 
 
 @dataclass
@@ -791,6 +825,7 @@ class CheckResult:
     caps: dict[str, int] | None
     errors: list[str]
     warnings: list[str]
+    unloaded_allowance_rules: tuple[str, ...]
 
 
 def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
@@ -800,6 +835,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     shards = shard_counts(graph, budgets, problems)
     head = caps = None
     summary = None
+    allowance_rules = ()
     try:
         rc = limits(RC, required=False)
         pins = workflow_timeout_pins(CI_WORKFLOW)
@@ -811,6 +847,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     except (OSError, ValueError) as error:
         problems.append(str(error))
     base = files = earlier = previous_graph = None
+    unloaded = ()
     relative = []
     moved_from = {}
     try:
@@ -837,6 +874,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                         previous_graph = RuleGraph(line for line in answer if line.strip())
                 except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
                     raise ValueError(f"{base_rules}: {error}") from error
+            unloaded = sorted(previous_graph.unloaded)
             try:
                 earlier = earlier_state(previous_graph, before, caps)
             except ValueError as error:
@@ -844,9 +882,13 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                     raise ValueError(f"{base_rules}: {error}") from error
                 raise
             moved_from = compare(head, budgets, shards, before, caps, relative, earlier)
+            if unloaded:
+                retained = {label: before[label] for label in before.keys() & head.keys() & budgets.keys()}
+                allowance_rules = tuple(allowance_rule_lines(retained, earlier.unloaded))
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "
                 f"and each test's budget with the rule graph at {base}"
+                + (f" outside {' '.join(unloaded)}" if unloaded else "")
             )
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         relative.extend(
@@ -877,6 +919,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             case_problems,
             case_warnings,
             base_tests=earlier.budgets.keys() if earlier is not None else None,
+            unloaded_packages=unloaded,
         )
     return CheckResult(
         base if files is not None else None,
@@ -884,7 +927,17 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
         caps,
         [f"test size ratchet: {problem}" for problem in problems]
         + [f"test case ratchet: {problem}" for problem in case_problems],
-        [f"test size ratchet: the change base has this already: {finding}" for finding in inherited]
+        [
+            f"test size ratchet: the change base {base} does not load {' '.join(unloaded)}. "
+            "In those packages, committed exceptions bound existing allowances, and an unlisted test "
+            "must be small and short with a deadline of at most 60 seconds. No base shard counts or "
+            "Bun commands could be read there."
+        ] * bool(unloaded)
+        + [
+            f"test size ratchet: the change base has this already: {finding}"
+            for finding in inherited
+        ]
         + [f"test size ratchet: {warning}" for warning in warnings]
         + [f"test case ratchet: {warning}" for warning in case_warnings],
+        allowance_rules,
     )

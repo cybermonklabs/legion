@@ -67,6 +67,7 @@ go_library(
         "search_ranked_words.go",
         "search_reads.go",
         "search_record.go",
+        "search_references.go",
         "search_request.go",
         "search_rerank.go",
         "search_rerank_passage.go",
@@ -80,7 +81,10 @@ go_library(
         "suggestions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",

@@ -13,6 +13,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
+import { MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
 import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -40,10 +41,14 @@ import { replyRow } from "../threads/replies-fixture";
 import {
   answerEntry,
   answeredAsk,
+  answeringV2,
   answersPage,
+  answersV2Of,
   dismissedAskThread,
   replyEntry,
   SHIP_ANSWER,
+  threadingV2,
+  threadsV2Of,
   throughToken,
 } from "./done-fixture";
 import { installInboxApiMocks, mockCommentThreadReads, selectWords } from "./inbox-fixture";
@@ -106,7 +111,9 @@ function doneReads({
   marks?: MyAgreementsResponse | Error;
 }) {
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(dismissed)));
+  restores.push(
+    spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage(dismissed)))
+  );
   restores.push(
     marks instanceof Error
       ? spyOn(api, "listMyAgreements").mockRejectedValue(marks)
@@ -115,7 +122,9 @@ function doneReads({
   restores.push(
     issue === undefined ? mockIssueReads() : spyOn(api, "getIssue").mockImplementation(issue)
   );
-  const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => answers());
+  const listMyAnswers = spyOn(api, "listMyAnswersV2").mockImplementation(
+    answeringV2(async () => answers())
+  );
   restores.push(listMyAnswers);
   return listMyAnswers;
 }
@@ -1559,14 +1568,16 @@ test("Show more reads the next page of answers and draws it", async () => {
   const listMyAnswers = doneReads({
     answers: () => answersPage(firstPage, 51, 0),
   });
-  listMyAnswers.mockImplementation(async ({ offset }) =>
-    offset === 0
-      ? answersPage(firstPage, 51, 0)
-      : answersPage(
-          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
-          51,
-          50
-        )
+  listMyAnswers.mockImplementation(
+    answeringV2(async ({ offset }) =>
+      offset === 0
+        ? answersPage(firstPage, 51, 0)
+        : answersPage(
+            [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+            51,
+            50
+          )
+    )
   );
   const { unmount } = renderInbox("/?show=done");
   try {
@@ -1614,14 +1625,16 @@ test("Show more pressed without a connection hands the focus on once the last pa
     })
   );
   const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
-  listMyAnswers.mockImplementation(async ({ offset }) =>
-    offset === 0
-      ? answersPage(firstPage, 51, 0)
-      : answersPage(
-          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
-          51,
-          50
-        )
+  listMyAnswers.mockImplementation(
+    answeringV2(async ({ offset }) =>
+      offset === 0
+        ? answersPage(firstPage, 51, 0)
+        : answersPage(
+            [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+            51,
+            50
+          )
+    )
   );
   const { unmount } = renderInbox("/?show=done", { main: true });
   try {
@@ -1685,10 +1698,12 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
   const user = userEvent.setup();
   let refuse = true;
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+  restores.push(spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage([]))));
   restores.push(mockIssueReads());
   restores.push(
-    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([answerEntry({ event_id: 101 })]))
+    spyOn(api, "listMyAnswersV2").mockResolvedValue(
+      answersV2Of(answersPage([answerEntry({ event_id: 101 })]))
+    )
   );
   const marks = spyOn(api, "listMyAgreements").mockImplementation(async () => {
     if (refuse) throw new Error("Dispatch is down");
@@ -1724,7 +1739,7 @@ test("the answers and their Agree marks that Dispatch refuses to read stand in l
   ];
   try {
     await waitFor(() => expect(lines()).toHaveLength(1));
-    spyOn(api, "listMyAnswers").mockRejectedValue(refused);
+    spyOn(api, "listMyAnswersV2").mockRejectedValue(refused);
     await act(() => queryClient.invalidateQueries({ queryKey: myAnswersQuery().queryKey }));
     await waitFor(() => expect(lines()).toHaveLength(2));
     for (const line of lines()) {
@@ -1761,21 +1776,24 @@ function donePages(list: "answers" | "dismissed threads") {
   );
   restores.push(mockCommentThreadReads([]));
   const lastThread = replyRow("c-last", { dismissed_at: "2026-10-07T00:00:00Z" });
-  doneReads({ answers: () => answersPage([]) }).mockImplementation(async ({ offset }) => {
-    if (list !== "answers") return answersPage([otherAnswer]);
-    if (offset === 50) return answersPage([lastAnswer], 51, 50);
-    await firstRead();
-    return answersPage(answers, 51, 0);
-  });
-  spyOn(api, "listMyReplies").mockImplementation(async (input) => {
-    if (input?.state !== "dismissed") return dismissedPage([]);
-    if (list === "answers") {
-      return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
-    }
-    if (input?.cursor === "next") return dismissedPage([lastThread]);
-    await firstRead();
-    return { ...dismissedPage(threads), next_cursor: "next" };
-  });
+  doneReads({ answers: () => answersPage([]) }).mockImplementation(
+    answeringV2(async ({ offset }) => {
+      if (list !== "answers") return answersPage([otherAnswer]);
+      if (offset === 50) return answersPage([lastAnswer], 51, 50);
+      await firstRead();
+      return answersPage(answers, 51, 0);
+    })
+  );
+  spyOn(api, "listMyThreadsV2").mockImplementation(
+    threadingV2(async (input) => {
+      if (list === "answers") {
+        return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
+      }
+      if (input?.before !== undefined) return dismissedPage([lastThread]);
+      await firstRead();
+      return { ...dismissedPage(threads), limit: threads.length };
+    })
+  );
   restores.push(
     spyOn(api, "getAsk").mockImplementation(async (id) =>
       askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
@@ -1966,10 +1984,7 @@ test("Done narrowed to one agent says nothing of a failed refresh of the answers
     ).length;
   try {
     await waitFor(() => expect(pages.listed()).toBe("51"));
-    spyOn(api, "listMyReplies").mockImplementation(async (input) => {
-      if (input?.state !== "dismissed") return dismissedPage([]);
-      throw new Error("Dispatch is down");
-    });
+    spyOn(api, "listMyThreadsV2").mockRejectedValue(new Error("Dispatch is down"));
     spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
     pages.state.first = "down";
     await act(() => client.invalidateQueries());
@@ -2057,21 +2072,23 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
     })
   );
   const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
-  listMyAnswers.mockImplementation(async ({ offset }) =>
-    offset === 0
-      ? answersPage(firstPage, 51, 0)
-      : answersPage(
-          [
-            answerEntry({
-              ask_id: "ask-token",
-              at: "2026-10-07T00:00:00Z",
-              event_id: 2000,
-              through_token: throughToken(["approve"]),
-            }),
-          ],
-          51,
-          50
-        )
+  listMyAnswers.mockImplementation(
+    answeringV2(async ({ offset }) =>
+      offset === 0
+        ? answersPage(firstPage, 51, 0)
+        : answersPage(
+            [
+              answerEntry({
+                ask_id: "ask-token",
+                at: "2026-10-07T00:00:00Z",
+                event_id: 2000,
+                through_token: throughToken(["approve"]),
+              }),
+            ],
+            51,
+            50
+          )
+    )
   );
   restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
   const { unmount } = renderInbox("/?show=done&answered_by=agent");
@@ -2411,13 +2428,13 @@ function answeredWithDismissedThread({ around = false }: { around?: boolean } = 
     : [answerEntry()];
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
   restores.push(
-    spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
-      dismissedPage(asked.state === "dismissed" ? dismissed : [])
+    spyOn(api, "listMyThreadsV2").mockImplementation(
+      threadingV2(async () => dismissedPage(dismissed))
     )
   );
   restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
   restores.push(mockIssueReads());
-  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answersPage(answers)));
+  restores.push(spyOn(api, "listMyAnswersV2").mockResolvedValue(answersV2Of(answersPage(answers))));
   restores.push(
     spyOn(api, "getAsk").mockImplementation(async (id) =>
       askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
@@ -2883,11 +2900,15 @@ function disappearingAnsweredRow(withThread = false) {
   let dismissed = withThread ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [];
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
   restores.push(
-    spyOn(api, "listMyReplies").mockImplementation(async () => dismissedPage(dismissed))
+    spyOn(api, "listMyThreadsV2").mockImplementation(
+      threadingV2(async () => dismissedPage(dismissed))
+    )
   );
   restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
   restores.push(mockIssueReads());
-  restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+  restores.push(
+    spyOn(api, "listMyAnswersV2").mockImplementation(answeringV2(async () => answersPage(answers)))
+  );
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
   );
@@ -3005,13 +3026,17 @@ test.each([
     let answers = [answerEntry()];
     restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
     restores.push(
-      spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
-        dismissedPage(asked.state === "dismissed" ? dismissed : [])
+      spyOn(api, "listMyThreadsV2").mockImplementation(
+        threadingV2(async () => dismissedPage(dismissed))
       )
     );
     restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
     restores.push(mockIssueReads());
-    restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+    restores.push(
+      spyOn(api, "listMyAnswersV2").mockImplementation(
+        answeringV2(async () => answersPage(answers))
+      )
+    );
     restores.push(
       spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
     );
@@ -3106,10 +3131,14 @@ test.each([
     const user = userEvent.setup();
     let answers = [answerEntry()];
     restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-    restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+    restores.push(spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage([]))));
     restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
     restores.push(mockIssueReads());
-    restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+    restores.push(
+      spyOn(api, "listMyAnswersV2").mockImplementation(
+        answeringV2(async () => answersPage(answers))
+      )
+    );
     restores.push(
       spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
     );
@@ -3158,3 +3187,65 @@ test.each([
     }
   }
 );
+
+function labeledAnswer(askId: string, labels: readonly string[], at: string): MyAnswerRow {
+  return Object.assign(
+    answerEntry({
+      ask_id: askId,
+      at,
+      question: `Ship ${askId}?`,
+      ref: `/issues/CORE-1/asks/${askId}`,
+    }),
+    { labels: [...labels] }
+  );
+}
+
+function labeledDoneReads(rows: readonly MyAnswerRow[]) {
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
+  restores.push(mockIssueReads());
+  restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
+  const threads = spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage([])));
+  const answers = spyOn(api, "listMyAnswersV2").mockImplementation(
+    answeringV2(async () => answersPage([...rows]))
+  );
+  restores.push(threads, answers);
+  return { answers, threads };
+}
+
+test("in Done, an answer that the read under a label returned stays listed where the page's own letter rule would not match its label", async () => {
+  const { answers } = labeledDoneReads([
+    labeledAnswer("ask-far", ["release"], "2026-10-08T02:00:00Z"),
+  ]);
+  const { unmount } = renderInbox("/?show=done&label=ops");
+  try {
+    await waitFor(() =>
+      expect(answers.mock.calls.map(([page]) => page?.label ?? [])).toContainEqual(["ops"])
+    );
+    await waitFor(() => expect(rowIds()).toEqual(["ask-far"]));
+  } finally {
+    unmount();
+  }
+});
+
+test("in Done, picks past the reads' limit of labels stay off both reads and narrow the rows on the page", async () => {
+  const picks = Array.from({ length: MAX_ISSUE_LABELS + 1 }, (_, at) => `label-${at + 1}`);
+  const { answers, threads } = labeledDoneReads([
+    labeledAnswer("ask-every", picks, "2026-10-08T02:00:00Z"),
+    labeledAnswer("ask-short", picks.slice(0, MAX_ISSUE_LABELS), "2026-10-08T01:00:00Z"),
+  ]);
+  const { unmount } = renderInbox(
+    `/?show=done&${picks.map((label) => `label=${label}`).join("&")}`
+  );
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-every"]));
+    const sent = [...answers.mock.calls, ...threads.mock.calls].map(([page]) => page?.label ?? []);
+    expect(sent, "a read under the first picks").toContainEqual(picks.slice(0, MAX_ISSUE_LABELS));
+    expect(
+      sent.filter((labels) => labels.length > MAX_ISSUE_LABELS),
+      "a read under more labels than the server takes"
+    ).toEqual([]);
+  } finally {
+    unmount();
+  }
+});

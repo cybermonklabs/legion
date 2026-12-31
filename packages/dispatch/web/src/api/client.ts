@@ -817,7 +817,7 @@ export function credentialDismissalRequest(recordId: string): WriteRequest<void>
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
-  return writeRequest("delete", "/api/v1/asks/{id}/followers/{session_id}", {
+  return writeRequest("delete", "/api/v2/asks/{id}/followers/{session_id}", {
     id,
     session_id: sessionId,
   }) as WriteRequest<void>;
@@ -1498,6 +1498,7 @@ export class DispatchApiClient {
           headers: [...sent.headers, ...page, ...(header === undefined ? [] : [header])],
         };
         const upload = uploadFor(outgoing, this.upload);
+        // arch: sends id=web-dispatch-frontdoor in="Dispatch web page" to="Other outside services" via="HTTP or HTTPS, and ws or wss" crosses="Browser page requests, API requests, and socket upgrades" direction="two-way" when="listener or publicOrigin"
         answer =
           upload === undefined
             ? await this.fetchImpl(path, outgoing)
@@ -1553,6 +1554,7 @@ export class DispatchApiClient {
     signal: AbortSignal | undefined,
     lastEventId?: string
   ): Promise<Response> {
+    // arch: sends id=web-going in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS, with server-sent events" crosses="Questions about Dispatch work and streamed answers from Going" direction="two-way" when="DISPATCH_COMMAND_BAR_MODEL_KIND"
     return this.response(
       path,
       {
@@ -1726,10 +1728,12 @@ export class DispatchApiClient {
   }
 
   listProjects() {
+    // arch: sends id=web-projects in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Projects, work lists, priorities, and issue edits" direction="two-way"
     return this.read("/api/v1/projects", {});
   }
 
   getProjectAccess(project: string) {
+    // arch: sends id=web-settings in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Project membership, access, and daemon settings" direction="two-way"
     return this.read("/api/v2/projects/{key}/access", { key: project });
   }
 
@@ -1804,6 +1808,7 @@ export class DispatchApiClient {
   }
 
   getArchitecture(project: string) {
+    // arch: sends id=web-architecture in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Project component maps, repository sources, and sync requests" direction="two-way"
     return this.read("/api/v2/projects/{key}/architecture", { key: project });
   }
 
@@ -1815,6 +1820,7 @@ export class DispatchApiClient {
   }
 
   createAgentToken(input: Body<"/api/v2/me/agent-tokens", "post">, bounds: WriteBounds) {
+    // arch: sends id=web-credentials in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Agent tokens, machine logins, sign-ins, credential requests, and grant decisions" direction="two-way"
     return this.post("/api/v2/me/agent-tokens", {}, input, bounds);
   }
 
@@ -1862,6 +1868,7 @@ export class DispatchApiClient {
     options: Omit<Query<"/api/v2/search-results", "get">, "q"> = {},
     init: { signal?: AbortSignal } = {}
   ) {
+    // arch: sends id=web-search in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Search terms, filters, matches, and resolved references" direction="two-way"
     return this.read("/api/v2/search-results", {}, { q: query, ...options }, init);
   }
 
@@ -1878,6 +1885,7 @@ export class DispatchApiClient {
   }
 
   createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {
+    // arch: sends id=web-going in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS, with server-sent events" crosses="Questions about Dispatch work and streamed answers from Going" direction="two-way" when="DISPATCH_COMMAND_BAR_MODEL_KIND"
     return this.post("/api/v2/going-requests", {}, input, bounds);
   }
 
@@ -1900,11 +1908,12 @@ export class DispatchApiClient {
     );
   }
 
-  createIssue(input: Body<"/api/v1/issues", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/issues", {}, input, bounds);
+  createIssue(input: Body<"/api/v2/issues", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/issues", {}, input, bounds);
   }
 
   getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
+    // arch: sends id=web-issue in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Issue details, conversation, links, activity, and verification results" direction="two-way"
     return this.read("/api/v1/issues/{key}", { key }, query);
   }
 
@@ -1966,6 +1975,7 @@ export class DispatchApiClient {
       readonly shape?: "counts" | "list";
     } = {}
   ): Promise<MyInboxRead> {
+    // arch: sends id=web-inbox in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Inbox sections, unread counts, dismissals, and read state" direction="two-way"
     return this.exchange(
       routeUrl("/api/v2/me/inbox", {}, query),
       {},
@@ -2044,6 +2054,7 @@ export class DispatchApiClient {
   }
 
   listAgents() {
+    // arch: sends id=web-agents in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Agent presence, pod status, stream history, and interrupts" direction="two-way"
     return this.read("/api/v1/agents", {});
   }
 
@@ -2085,6 +2096,7 @@ export class DispatchApiClient {
   }
 
   createAsk(key: string, input: Body<"/api/v1/issues/{key}/asks", "post">, bounds: WriteBounds) {
+    // arch: sends id=web-conversations in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Questions, answers, approvals, comments, and messages" direction="two-way"
     return this.post("/api/v1/issues/{key}/asks", { key }, input, bounds);
   }
 
@@ -2151,6 +2163,7 @@ export class DispatchApiClient {
       { id },
       instructions === undefined ? undefined : { instructions }
     );
+    // arch: sends id=web-writing in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS, with server-sent events" crosses="Rewrite instructions, definition requests, and streamed text" direction="two-way" when="DISPATCH_REWRITE_DEFINE_MODEL_KIND"
     return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
@@ -2171,8 +2184,12 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  listMyAnswers(page: Query<"/api/v1/me/answers", "get">, signal?: AbortSignal) {
-    return this.read("/api/v1/me/answers", {}, page, { signal });
+  listMyAnswersV2(page: Query<"/api/v2/me/answers", "get">, signal?: AbortSignal) {
+    return this.read("/api/v2/me/answers", {}, page, { signal });
+  }
+
+  listMyThreadsV2(page: Query<"/api/v2/me/threads", "get">, signal?: AbortSignal) {
+    return this.read("/api/v2/me/threads", {}, page, { signal });
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
@@ -2488,6 +2505,7 @@ export class DispatchApiClient {
   }
 
   getArtifactText(id: string) {
+    // arch: sends id=web-documents in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Specifications, plans, document versions, reviews, and uploaded files" direction="two-way"
     return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
   }
 
@@ -2807,6 +2825,7 @@ export class DispatchApiClient {
   }
 
   async whoAmI(signal?: AbortSignal): Promise<AuthenticatedUser> {
+    // arch: sends id=web-session in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Sign-in session and caller identity" direction="two-way"
     const user = await this.json<AuthenticatedUser>("/auth/whoami", { signal });
     setDispatchOrigins(user.origins ?? []);
     return user;
@@ -2821,6 +2840,7 @@ export class DispatchApiClient {
   }
 
   postPushSubscription(input: Body<"/api/v2/me/push-subscriptions", "post">, bounds: WriteBounds) {
+    // arch: sends id=web-push-subscription in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Browser-created push subscription endpoint and keys submitted to Dispatch" direction="two-way" when="DISPATCH_PUSH_VAPID_KEY or DISPATCH_PUSH_VAPID_KEY_FILE"
     return this.post("/api/v2/me/push-subscriptions", {}, input, bounds);
   }
 
@@ -2846,6 +2866,7 @@ export class DispatchApiClient {
   readStream(path: string, signal: AbortSignal, lastEventId?: string): Promise<Response> {
     const headers: [string, string][] = [["Accept", "text/event-stream"]];
     if (lastEventId !== undefined) headers.push(["Last-Event-ID", lastEventId]);
+    // arch: sends id=web-writing in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS, with server-sent events" crosses="Rewrite instructions, definition requests, and streamed text" direction="two-way" when="DISPATCH_REWRITE_DEFINE_MODEL_KIND"
     return this.response(path, { cache: "no-store", headers, signal }, null);
   }
 
