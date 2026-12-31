@@ -85,6 +85,7 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 }
 
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
+	ctx = WithHeldViewer(ctx, b.viewer)
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`
@@ -156,7 +157,12 @@ func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			write := p0Write{priority: args.Priority}
 			_, write.namesPriority = fields["priority"]
 			_, write.namesParent = fields["parent"]
-			if args.Parent != "" {
+			if args.Parent == "" {
+				write.namesParent, err = movesSeenParent(ctx, b.Q, issue.Key, nil, write.namesParent)
+				if err != nil {
+					return err
+				}
+			} else {
 				parent, err := b.priorityParent(ctx, args.Parent, earlier)
 				if err != nil {
 					return err

@@ -44,6 +44,10 @@ func (s *Server) judgeDocumentEdit(ctx context.Context, q Queryer, caller RuleCa
 		return RuleAtCallOf(apicode.PreconditionFailed,
 			"the document service holds the precondition to the live document's tokens, which only the call itself reads"), nil
 	}
+	if !input.Precondition.ChecksContent() && docs.RemovesByBlock(input.Ops) {
+		return RuleAtCallOf(apicode.EditPreconditionRequired,
+			"the edit carries no token, and only the call itself reads whether an op removes text that it does not quote"), nil
+	}
 	return RuleAtCallOf(apicode.TargetNotFound,
 		"the document service finds each op's anchor in the live document, which only the call itself reads"), nil
 }

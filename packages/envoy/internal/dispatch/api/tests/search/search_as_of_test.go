@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -467,7 +468,7 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 	w := newSearchAtCutWorld(t, "ASNF", "Fill the keyword table", "The fill's notes.")
 	w.Comment(t, "The lighthouse log, before the fill.")
 	before := w.Cut(t)
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
+	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		refusal := requireNotFilled(t, w.handler, testserver.WithAsOf(t, path+"?"+apitest.Keywords("lighthouse").Encode(), before))
 		if through := refusal.Header().Get(contracts.DispatchAsOfFilledThroughHeader); through != "" {
 			t.Errorf("%s with no fill names %s %q, want none: the fill has reached no time", path, contracts.DispatchAsOfFilledThroughHeader, through)
@@ -483,7 +484,7 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 		t.Fatalf("read the comment's event: %v", err)
 	}
 	cut := apitest.DatabaseCut(t, w.database)
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
+	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		refusal := requireNotFilled(t, w.handler, testserver.WithAsOf(t, path+"?"+apitest.Keywords("lighthouse").Encode(), cut))
 		through := refusal.Header().Get(contracts.DispatchAsOfFilledThroughHeader)
 		reach, err := time.Parse(time.RFC3339Nano, through)
@@ -775,7 +776,7 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 	apitest.CreateSuggestionProject(t, w.handler, other)
 	document := testserver.CreateProjectDocument(t, w.handler, other, "Seamanship", "# Seamanship\n\nThe watch bill.\n")
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")
-	apitest.SeedExec(t, w.database, "the ask's typed block in a document of "+other,
+	facts.ExecItems(t, w.database.Pool,
 		`update public.asks set block_artifact_id = $1, block_id = 'seeded-block' where id = $2`, document.ID, ask)
 	w.Settle(t)
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", cutItem{kind: "ask", id: ask}.owner(), apitest.AngledVector(0.9, 3))

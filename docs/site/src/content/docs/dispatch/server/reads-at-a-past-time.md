@@ -25,6 +25,7 @@ The block index can be rewritten after a version is saved with no record of when
 A reply's event carries the block that it quotes as it was then, but no event carries the blocks of a comment or message, so that block's text or removal state at a later cut cannot be reconstructed; the block of a deleted post reads removed with no text at every cut, even one before the delete.
 Stored markdown preserves typed-block ids, but not untyped-block identities or table row and cell ids; the historical block index can identify an untyped block only where it retains the version and the text is unique.
 An old document version stored without a token has no dated record from which to recover one.
+The removal of a document deletes its row, so a read at any cut lists no document that was removed since, even one that existed at the cut, and the answer does not say so.
 The review-hash fill appends no event and records no fill time, so a backfilled review's hash and source are unknown at a cut.
 The person an ask waits on can be unknown where no event at the cut records the project default.
 The migration that filled approval-request documents appended no event, so an ask whose latest event at the cut predates 2026-11-04T16:42Z can lack them.
@@ -54,6 +55,7 @@ These tables decide who may read, as it stands now:
 - `item_person_mentions` decides which logins a limited member can see in the answer.
 
 - `graph_nodes` gives only a node's visibility (`refs.VisibleKind`, `refs.VisibleEnd`), because the store keeps no history of it.
+  For a direct message it also gives the parties and the writer, so that `access.DirectMessageClause` decides whether the caller may read it today.
 
 These tables hold content, and a read at a cut uses only the rows that the cut allows:
 
@@ -98,6 +100,8 @@ Dispatch does not compare a read-only token's cut with `now()`, because the brok
 
 On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode (`400 INVALID_AS_OF`), because `url.ParseQuery` can drop the pair that names the requested cut.
 A client must require `Dispatch-As-Of` when it asks for a cut, because a build without past-time support can ignore the query parameter and answer the present.
+`GET /api/v2/issues/{key}/asks` rejects `artifact` at a cut (`400 AS_OF_NOT_SERVED`), because the list of one document's asks at a cut leaves out the asks copied into the document.
+The list without `artifact` holds every ask of the issue at the cut, and each row names its document in `block_artifact.id`, else in `anchor.artifact_id`.
 
 ## Search at a cut
 
@@ -136,16 +140,19 @@ In the event log on 2026-11-19, an event was up to 249 s older than an event wit
 A shadow gives every row its table held at the cut, so a statement that keeps few of them can first pick those by a test of the present rows, and then read only the picked rows at the cut.
 The pick can hold a row too many, which the statement's own test of the row at the cut leaves out, and never one too few.
 `GET /api/v1/asks/open` picks, of the asks of its project or its session that the caller may see, those that are open now or that closed after the cut by their row's own time (`asof.OpenAskCandidates`).
-With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
+`GET /api/v2/asks` picks the same asks by the same condition, for its rows and for its counts.
+With `since`, `GET /api/v1/asks/open` also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
-`GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
+The two reads of a session's answers, `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`, pick the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
 The text of a document builds only the asks whose row names its issue, since an ask block can move to another document of the issue, or, where the text is on no issue, the asks whose row names the document.
 A block with no ask of its own can be a copy, and the read that looks for its source builds the asks of the same issue, or of the project's documents that are on no issue.
 The state of a delivery attempt is `sent` once a reply answered it at the cut, and else comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
 So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
 A pick that is joined takes a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents or issues, and write what does not fit in memory to disk.
-`GET /api/v1/issues` filters and orders an issue that nobody touched since the cut by its row as it stands (`asof.IssueRowsAtCut`), and builds only the others from their events.
-It then builds each issue it lists by its key, so the issues it does not list and that nobody touched add no read of events, except that `closed_since` and `closed_before` read one event of each closed issue.
+The issue lists, `GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`, filter and order an issue that nobody touched since the cut by its row as it stands, and build only the others from their events (`asof.IssueRowsAtCut`).
+Each then builds the issues it lists by their keys, so the issues it does not list and that nobody touched add no read of events, except that a filter of the closing time (`closed_since` and `closed_before`, or `closed_from` and `closed_to`) reads one event of each closed issue.
+At the present the `/api/v2` lists read tables that are kept up to date with each write and hold no past state, such as `issue_resolved`, `priority_members` and `issue_last_event`, so at a cut they send a statement of their own that names none of them (`core.answerIssueListV2AtCut`).
+A page of an `/api/v2` list at a cut is found again from its `offset`, and the same `as_of` gives each page the same list, so an issue made, moved or closed between two pages is neither skipped nor shown twice.
 An issue's row can speak for the cut because each write of a column that `asof.IssueRowsAtCut` names raises `updated_at` to at least its event's time: a write that changes one without raising it would show in the past.
 A post kept for a role with no holder has a receipt that names no agent.
 From the reply that answers it on, a read at a cut names the agent that its row names.

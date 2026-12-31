@@ -367,17 +367,17 @@ func TestPrioritiesRead(t *testing.T) {
 	listedBacklog := apitest.ListedIssueKeys(t, handler, apitest.BacklogTabListing)
 	for key, why := range notFaulted {
 		if slices.Contains(listedBacklog, key) {
-			t.Fatalf("%s answers %s, want it left out: %s", apitest.BacklogTabListing, key, why)
+			t.Fatalf("the issues of %s hold %s, want it left out: %s", apitest.BacklogTabListing, key, why)
 		}
 	}
 	if len(listedBacklog) != wantBacklog {
-		t.Fatalf("%s answers %d issues, want the read's %d", apitest.BacklogTabListing, len(listedBacklog), wantBacklog)
+		t.Fatalf("the filters %s keep %d issues, want the read's %d", apitest.BacklogTabListing, len(listedBacklog), wantBacklog)
 	}
-	scoped := "/api/v1/issues?advances=pace-the-work&open=true"
+	const scoped = "advances=pace-the-work&open=true"
 	scopedKeys := apitest.ListedIssueKeys(t, handler, scoped)
 	for key := range notFaulted {
 		if !slices.Contains(scopedKeys, key) {
-			t.Fatalf("%s answers %v, want %s among them: it advances pace-the-work", scoped, scopedKeys, key)
+			t.Fatalf("the issues of %s are %v, want %s among them: it advances pace-the-work", scoped, scopedKeys, key)
 		}
 	}
 
@@ -473,7 +473,7 @@ func TestThePrioritiesReadCountsWorkWhenNoPriorityIsLive(t *testing.T) {
 		"id": "only-goal", "title": "Only goal", "description": "The one priority.", "owner": "alice",
 	}, "alice")
 	issue := apitest.SeedPriorityIssue(t, handler, "CORE", "Work under the only goal", "in_progress", "", []string{"only-goal"})
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/only-goal", nil, "alice"); deleted.Code != http.StatusNoContent {
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/only-goal", nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete only-goal: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 

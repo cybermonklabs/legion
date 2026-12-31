@@ -26,7 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest, half int) {
+const cutTokenWalks = 4
+
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest, walk int) {
 	rig := testserver.NewAsOfRig(t)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
@@ -60,7 +62,7 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	}
 	asked := 0
 	for index, name := range answers {
-		if index%2 != half {
+		if index%cutTokenWalks != walk {
 			continue
 		}
 		asked++
@@ -92,9 +94,9 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 			}
 		})
 	}
-	t.Logf("half %d read %d of the %d routes whose declaration states kind asOfAnswers", half, asked, len(answers))
+	t.Logf("walk %d read %d of the %d routes whose declaration states kind asOfAnswers", walk, asked, len(answers))
 	if asked == 0 {
-		t.Fatalf("half %d of the %d routes whose declaration states kind asOfAnswers is empty, so the token was sent to none", half, len(answers))
+		t.Fatalf("walk %d of the %d routes whose declaration states kind asOfAnswers is empty, so the token was sent to none", walk, len(answers))
 	}
 }
 

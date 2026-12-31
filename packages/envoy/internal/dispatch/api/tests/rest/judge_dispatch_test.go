@@ -411,6 +411,11 @@ func assertJudgeUsesPublicContentOnly(t *testing.T, broker *apitest.ContractRig,
 func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)
+	started := time.Now()
+	if err := api.ServerBackgroundForTest(f.rig.Served).PrepareOpenAPI(); err != nil {
+		t.Fatalf("render the /api/v2 OpenAPI document before serving, as the dispatch command does: %v", err)
+	}
+	t.Logf("the server rendered its /api/v2 OpenAPI document in %s, before the first request for it", time.Since(started))
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge route scope", map[string]any{"spec": "# Scope"})
 	ask := f.answeredAsk(t, issue, "Does this route require a separate credential?")
 	account := f.issuer.MintMethod(t, apitest.ServiceTokenAudience)
@@ -632,12 +637,13 @@ func TestTheJudgeIsRefusedEveryOtherQueryOfItsV2Reads(t *testing.T) {
 		{issuePath, "?exclude=artifacts&include=legion", served},
 		{issuePath, "?exclude=artifacts&%69nclude=legion", served},
 		{issuePath, "?include=", malformed},
-		{issuePath, "?as_of=2026-01-01T00:00:00Z", malformed},
+		{issuePath, "?as_of=2026-01-01T00:00:00Z", http.StatusNotFound},
+		{issuePath, "?as_of=no-time", malformed},
 		{askPath, "?session=example-reader", served},
 		{askPath, "?include=thread", served},
 		{askPath, "?include=mark", http.StatusForbidden},
 		{askPath, "?include=thread,mark", http.StatusForbidden},
-		{askPath, "?as_of=2026-01-01T00:00:00Z", malformed},
+		{askPath, "?as_of=2026-01-01T00:00:00Z", http.StatusNotFound},
 		{askPath, "?as_of=no-time", malformed},
 	} {
 		target := row.path + row.query
