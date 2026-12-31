@@ -1,0 +1,11 @@
+//go:build testhooks
+
+package rest_test
+
+var _ = shotReadPathsByModule.Add("shotReadPathsByModule", map[string]func(c shotCorpus) map[string]string{
+	"documents": func(c shotCorpus) map[string]string {
+		return map[string]string{
+			"/api/v2/projects/{key}/artifacts": "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
+		}
+	},
+})
