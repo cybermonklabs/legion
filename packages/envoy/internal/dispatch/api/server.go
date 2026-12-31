@@ -883,6 +883,7 @@ func routeLayerTable() []routeLayer {
 		// (withinSeenTarget).
 		{applies: everyRoute, wrap: (*server).withinSeenTarget, judge: (*server).judgeSeenTarget},
 		{applies: everyRoute, wrap: (*server).resolveIDPrefixes, judge: (*server).judgeIDPrefixes},
+		{applies: everyRoute, wrap: (*server).hideAgentOrigins, judge: (*server).judgesNothing},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.refuseUnstorableParameters(route.Pattern, next)
 		}, judge: (*server).judgesNothing},

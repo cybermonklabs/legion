@@ -1069,6 +1069,7 @@ func checkOwnerlessRecordVisibility[T any](t *testing.T, kind string, write func
 	private := rig.Issue(t, apitest.PrivateTestProject, "A private step run", nil)
 	public := rig.Issue(t, apitest.BrokerTestProject, "A public step run", nil)
 	rig.MakePrivate(t)
+	recordSightDaemons(t, rig)
 	path := "/api/v2/issues/" + private
 	apitest.RequireTaken(t, "the full member's token names only the allowed project", rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), http.StatusNotFound)
 	apitest.RequireTaken(t, "the token naming the private project sees the original issue", rig.Send(t, apitest.NamingToken, http.MethodGet, path, nil), http.StatusOK)
@@ -1181,6 +1182,13 @@ func checkOwnerlessRecordVisibility[T any](t *testing.T, kind string, write func
 	}
 }
 
+func recordSightDaemons(t *testing.T, rig *testserver.PrivateProjectRig) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "each daemon recorded in the project it serves", `
+		insert into session_projects (session_id, project_key) select $1::text || served.key, served.key from unnest($2::text[]) as served(key)
+	`, core.LegionDaemonSessionPrefixForTest, []string{apitest.PrivateTestProject, apitest.BrokerTestProject})
+}
+
 func writeSignedSightStep(t *testing.T, rig *testserver.PrivateProjectRig, project, issue string) apitest.RecordedEvent[model.StepRecordedEventPayload] {
 	t.Helper()
 	id := uuid.NewString()
@@ -1286,6 +1294,7 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 			private := rig.Issue(t, apitest.PrivateTestProject, "A step whose grant will be revoked", nil)
 			public := rig.Issue(t, apitest.BrokerTestProject, "A public step control", nil)
 			rig.MakePrivate(t)
+			recordSightDaemons(t, rig)
 			by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
 			apitest.AccessWrite(t, rig.Database, "grant the second full member access to the private project", func(tx pgx.Tx) error {
 				_, _, err := access.AddPrincipal(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, access.PrincipalPerson, recordRevokedReader, by)
