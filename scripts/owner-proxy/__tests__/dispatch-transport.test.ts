@@ -8,6 +8,10 @@ const transport = new URL(
   "../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts",
   import.meta.url
 ).pathname;
+const requiredRead = new URL(
+  "../../../skills/owner-proxy/scripts/lib/judge-read-failures.ts",
+  import.meta.url
+).pathname;
 const dispatch = new URL("../../../packages/envoy-client/bin/dispatch.ts", import.meta.url)
   .pathname;
 const fixtureBearer = "fixture-owner-bearer";
@@ -21,7 +25,7 @@ unset AGENT_SECRETS_MACHINE_IDENTITY
 DISPATCH_TOKEN="$FIXTURE_RELEASED_BEARER" exec "$FIXTURE_BUN" "$FIXTURE_DISPATCH" "$@"
 `;
 
-async function verifyOwnerRead(fileSelectors: boolean) {
+async function verifyOwnerRead(fileSelectors: boolean, unavailable?: number) {
   const directory = mkdtempSync(join(tmpdir(), "owner-proxy-dispatch-"));
   const verified: string[] = [];
   const server = Bun.serve({
@@ -35,7 +39,7 @@ async function verifyOwnerRead(fileSelectors: boolean) {
       verified.push(path);
       return path === "/auth/whoami"
         ? Response.json({ kind: "user", login: "owner@example.com", event_head: "42" })
-        : new Response(null, { status: 404 });
+        : new Response(null, { status: unavailable ?? 404 });
     },
   });
   try {
@@ -44,11 +48,17 @@ async function verifyOwnerRead(fileSelectors: boolean) {
     writeFileSync(
       driver,
       `import { readAsDispatchOwner } from ${JSON.stringify(transport)};
-const value = await readAsDispatchOwner({
+import { UnreadableDispatchFact } from ${JSON.stringify(requiredRead)};
+const config = {
   owner: { email: "owner@example.com", github: "example-owner" },
   credentials: { dispatch: { read: "READER" }, grant_ttl: 60000 },
-}, "/auth/whoami");
-console.log(JSON.stringify({ value, parentBroker: process.env.DISPATCH_TOKEN_BROKER }));
+};
+try {
+  const value = await readAsDispatchOwner(config, ${JSON.stringify(unavailable ? "/api/v1/whoami" : "/auth/whoami")});
+  console.log(JSON.stringify({ value, parentBroker: process.env.DISPATCH_TOKEN_BROKER }));
+} catch (error) {
+  console.log(JSON.stringify({ answeredWithoutFact: error instanceof UnreadableDispatchFact }));
+}
 `
     );
     const child = Bun.spawn([process.execPath, driver], {
@@ -79,11 +89,18 @@ console.log(JSON.stringify({ value, parentBroker: process.env.DISPATCH_TOKEN_BRO
       new Response(child.stderr).text(),
     ]);
     expect(code, stderr || stdout).toBe(0);
-    expect(JSON.parse(stdout)).toEqual({
-      value: { kind: "user", login: "owner@example.com", event_head: "42" },
-      parentBroker: "1",
-    });
-    expect(verified).toEqual(["/auth/whoami"]);
+    if (unavailable) {
+      expect(verified).toContain("/api/v1/whoami");
+      expect(JSON.parse(stdout)).toEqual({
+        answeredWithoutFact: unavailable === 404 || unavailable === 410,
+      });
+    } else {
+      expect(JSON.parse(stdout)).toEqual({
+        value: { kind: "user", login: "owner@example.com", event_head: "42" },
+        parentBroker: "1",
+      });
+      expect(verified).toEqual(["/auth/whoami"]);
+    }
   } finally {
     server.stop(true);
     rmSync(directory, { recursive: true });
@@ -99,6 +116,12 @@ test(
 test(
   "inherited token files cannot override the released owner bearer",
   () => verifyOwnerRead(true),
+  25_000
+);
+
+test.each([{ status: 404 }, { status: 410 }, { status: 503 }])(
+  "the attested owner read preserves the outcome of HTTP $status",
+  ({ status }) => verifyOwnerRead(false, status),
   25_000
 );
 

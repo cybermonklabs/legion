@@ -1,5 +1,6 @@
-import { captureCommand } from "../../lib/commands.ts";
+import { captureCommand, dispatchApiAnswer } from "../../lib/commands.ts";
 import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
+import { requireDispatchReadAnswer } from "../../lib/judge-read-failures.ts";
 
 export type DispatchRead = (config: ProxyConfig, path: string, asOf?: string) => Promise<unknown>;
 
@@ -68,6 +69,8 @@ export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
     ) {
       return undefined;
     }
+    const answer = dispatchApiAnswer(result.code, result.stdout, result.stderr);
+    if (answer.status === 404 || answer.status === 410) requireDispatchReadAnswer(path, answer);
     throw new Error(
       `Dispatch owner read failed (exit ${result.code}): ${detail || result.stderr.trim()}`
     );
