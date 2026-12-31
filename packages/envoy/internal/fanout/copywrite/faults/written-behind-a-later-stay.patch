@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -347,7 +347,7 @@
+@@ -349,7 +349,7 @@
  			}
  			continue
  		}
