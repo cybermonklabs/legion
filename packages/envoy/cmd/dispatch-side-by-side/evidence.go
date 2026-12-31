@@ -25,6 +25,7 @@ type evidence struct {
 	Setup       int          `json:"setup,omitempty"`
 	Differences []parting    `json:"differences"`
 	Rewritten   bool         `json:"rewritten,omitempty"`
+	TimeForm    bool         `json:"time_form,omitempty"`
 	Base        sideEvidence `json:"base"`
 	Head        sideEvidence `json:"head"`
 }
@@ -55,11 +56,15 @@ type sentRequest struct {
 }
 
 func (r *runner) keep(at int, request sidebyside.Request, sides [2]served, differences []comparison.Difference, rewritten bool) error {
-	if r.evidence == nil || len(differences) == 0 && !rewritten {
+	if r.evidence == nil {
+		return nil
+	}
+	formed := r.cmp.NamesTimeForm(at)
+	if len(differences) == 0 && !rewritten && !formed {
 		return nil
 	}
 	kept := evidenceOf(at, request, sides, differences)
-	kept.Rewritten = rewritten
+	kept.Rewritten, kept.TimeForm = rewritten, formed
 	if err := r.evidence.Encode(kept); err != nil {
 		return fmt.Errorf("keep what both sides did at request %d: %w", at, err)
 	}
@@ -69,7 +74,7 @@ func (r *runner) keep(at int, request sidebyside.Request, sides [2]served, diffe
 func evidenceOf(at int, request sidebyside.Request, sides [2]served, differences []comparison.Difference) evidence {
 	kept := evidence{Request: at, World: request.World, Mount: request.Mount, Step: request.Step, Caller: request.Caller, Setup: request.Setup, Differences: []parting{}}
 	for _, found := range differences {
-		kept.Differences = append(kept.Differences, parting{Where: found.Where, Row: found.Row, Base: found.Base, Head: found.Head, Passing: found.Passing})
+		kept.Differences = append(kept.Differences, partingOf(found))
 	}
 	for which, into := range map[comparison.Side]*sideEvidence{comparison.Base: &kept.Base, comparison.Head: &kept.Head} {
 		done := sides[which]
@@ -85,13 +90,17 @@ func evidenceOf(at int, request sidebyside.Request, sides [2]served, differences
 	return kept
 }
 
+func partingOf(found comparison.Difference) parting {
+	return parting{Where: found.Where, Row: found.Row, Base: found.Base, Head: found.Head, Passing: found.Passing}
+}
+
 func evidenceWriter(to io.Writer) *json.Encoder {
 	lines := json.NewEncoder(to)
 	lines.SetEscapeHTML(false)
 	return lines
 }
 
-func joinEvidence(out string, runs []worldRun, dir func(k int) string) error {
+func joinEvidence(out string, runs []worldRun, timeForms []comparison.Difference, dir func(k int) string) error {
 	joined, err := os.Create(filepath.Join(out, differingFile))
 	if err != nil {
 		return err
@@ -100,14 +109,36 @@ func joinEvidence(out string, runs []worldRun, dir func(k int) string) error {
 	into := evidenceWriter(joined)
 	number := numbering(runs)
 	for k, run := range runs {
-		if err := renumberEvidence(filepath.Join(dir(k), differingFile), number[k], into); err != nil {
+		if err := renumberEvidence(filepath.Join(dir(k), differingFile), number[k], timeForms, into); err != nil {
 			return fmt.Errorf("the world %q: %w", run.name, err)
 		}
 	}
 	return joined.Close()
 }
 
-func renumberEvidence(path string, number func(at int) int, into *json.Encoder) error {
+type joinedEvidence struct {
+	evidence
+	Differences []json.RawMessage `json:"differences"`
+	Base        json.RawMessage   `json:"base"`
+	Head        json.RawMessage   `json:"head"`
+}
+
+func (line *joinedEvidence) addTimeForms(found []comparison.Difference) error {
+	line.TimeForm = false
+	for _, one := range found {
+		if one.Request != line.Request {
+			continue
+		}
+		added, err := json.Marshal(partingOf(one))
+		if err != nil {
+			return err
+		}
+		line.Differences = append(line.Differences, added)
+	}
+	return nil
+}
+
+func renumberEvidence(path string, number func(at int) int, timeForms []comparison.Difference, into *json.Encoder) error {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -118,18 +149,21 @@ func renumberEvidence(path string, number func(at int) int, into *json.Encoder) 
 	defer file.Close()
 	lines := json.NewDecoder(bufio.NewReader(file))
 	for {
-		var line struct {
-			evidence
-			Differences json.RawMessage `json:"differences"`
-			Base        json.RawMessage `json:"base"`
-			Head        json.RawMessage `json:"head"`
-		}
+		var line joinedEvidence
 		if err := lines.Decode(&line); errors.Is(err, io.EOF) {
 			return os.Remove(path)
 		} else if err != nil {
 			return fmt.Errorf("read %s: %w", path, err)
 		}
 		line.Request = number(line.Request)
+		if line.TimeForm {
+			if err := line.addTimeForms(timeForms); err != nil {
+				return err
+			}
+			if len(line.Differences) == 0 && !line.Rewritten {
+				continue
+			}
+		}
 		if err := into.Encode(line); err != nil {
 			return err
 		}

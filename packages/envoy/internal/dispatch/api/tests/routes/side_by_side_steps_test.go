@@ -92,6 +92,36 @@ func TestAFileOfThisPackageAddsAStepThatTheRecorderListsAndRecords(t *testing.T)
 	}
 }
 
+// The tour's own step of the route has a world that the run does not serve, so nothing of the route is sent
+// within a run and its refusals are named as a gap. A step from outside stands in for neither.
+func TestAStepFromOutsideIsSentForItselfAloneOnARouteWhoseOwnStepIsNot(t *testing.T) {
+	t.Parallel()
+	const file, route, why = "side_by_side_steps_test.go", "PUT /api/v2/going-runs/{id}/plan-review", "the step sets up a tour of its own"
+	registry := testserver.CopyTourRegistry()
+	registry.AddTourSteps("a steps file", func() []testserver.TourStep {
+		return []testserver.TourStep{{
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Name: "as a steps file adds it", Status: http.StatusOK,
+			Setup: func(t *testing.T, _ *testserver.RouteTour) testserver.TourRequest {
+				t.Error("the step from outside is set up for a request that is not its own")
+				return testserver.TourRequest{}
+			},
+		}}
+	})
+	added := slices.DeleteFunc(withinRuns(registry.Steps()), func(step testserver.TourStep) bool { return step.File != file })
+	if len(added) != 1 || strings.Contains(added[0].Name, "within a run") {
+		t.Fatalf("the recorder lists %+v of the steps file, want its one step alone", sideBySideStepList(added))
+	}
+	rec := &sideBySideRecording{}
+	rec.recordRefusals(t, nil, map[string][]testserver.TourStep{route: added}, []sidebyside.Unbuilt{{Mount: route, Reason: why}}, t.Logf)
+	var want []sidebyside.UnmadeFor
+	for _, refusal := range tourRefusals[route] {
+		want = append(want, sidebyside.UnmadeFor{Mount: route, Unmade: sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: refusal.Name, Reason: "a gap: " + why}})
+	}
+	if len(want) == 0 || !slices.Equal(rec.unmade, want) {
+		t.Errorf("the recorder names %+v as not sent, want each refusal of the route, %+v", rec.unmade, want)
+	}
+}
+
 // The run compares what GET /api/v2/reference-reads answers for each single read it can serve. A read
 // that the program's list gains is sent with no edit here, and is named with the reason where the tour
 // makes nothing that it can read.

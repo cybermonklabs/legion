@@ -20,8 +20,8 @@ var (
 		"serve the world this file names on the database it names until standard input closes, for cmd/dispatch-side-by-side")
 )
 
-// SideBySide reports whether this process lists, records or serves for cmd/dispatch-side-by-side.
-func SideBySide() bool {
+// InSideBySideRun reports whether this process lists, records or serves for cmd/dispatch-side-by-side.
+func InSideBySideRun() bool {
 	return *SideBySideList != "" || *SideBySideRecord != "" || *SideBySideServe != ""
 }
 
