@@ -133,7 +133,8 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 
 // TestAGoneCheckTakesTheRisksThatItsWriterMayNotSee: a version drops a check that a risk of another project rests
 // on, and a requirement that a constraint of that project holds. Both pointers are taken back, also where the
-// version's writer may not see that project. The store refuses such a pointer today, so the test writes the rows.
+// version's writer may not see that project. The store refuses such a pointer today, so the test writes the rows, and
+// where the build has no row policy on graph_tuples yet, it makes one that hides them.
 //
 // Control: read the pointers, or append their retractions, on the request's own role.
 func TestAGoneCheckTakesTheRisksThatItsWriterMayNotSee(t *testing.T) {
@@ -194,6 +195,7 @@ func TestAGoneCheckTakesTheRisksThatItsWriterMayNotSee(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			hideRows(t, database.Pool, "graph_tuples", `(from_kind <> '`+graphstore.KindRisk+`' and to_kind <> '`+graphstore.KindConstraint+`') or 'HIDRISK' = `+seenProject)
 			second := version("c-kept")
 			record = document.writeVersion(t, 2, second.markdown, writer)
 			ctx := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: reads.sees(parentProject("GONE"))})

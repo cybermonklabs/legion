@@ -47,21 +47,32 @@ func seedHiddenTargets(t *testing.T, visibility string) (requests *store.Pool, o
 	sees := func(projects ...string) context.Context {
 		return store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: projects})
 	}
-	open := storetest.Request
 	if visibility == "public" {
-		open = storetest.RequestAsReleased
+		return storetest.RequestAsReleased(t, database).Pool, sees("PUB"), sees("PRIV", "PUB")
 	}
-	return open(t, database).Pool, sees("PUB"), sees("PRIV", "PUB")
+	const target = `(to_kind <> 'issue' or split_part(to_id, '-', 1) = ` + seenProject + `)`
+	hideRows(t, database.Pool, "refs", target+` and (from_kind <> 'comment' or
+		(select split_part(c.issue_key, '-', 1) from comments c where c.id::text = refs.from_id) = `+seenProject+`)`)
+	hideRows(t, database.Pool, "block_refs", target)
+	hideRows(t, database.Pool, "comment_block_refs", target)
+	return storetest.Request(t, database).Pool, sees("PUB"), sees("PRIV", "PUB")
 }
 
-// seenLinks is how many of the stored links of table a writer reads on their own role: sees, once the table has its row
-// policy, and until then every one.
-func seenLinks(t *testing.T, q store.Queryer, table string, sees, stored int) int {
+const seenProject = `any(string_to_array(current_setting('dispatch.viewer_sees', true), ','))`
+
+func hideRows(t *testing.T, pool *store.Pool, table, seen string) {
 	t.Helper()
-	if storetest.PolicyOn(t, q, table) {
-		return sees
+	if storetest.PolicyOn(t, pool, table) {
+		return
 	}
-	return stored
+	for _, statement := range []string{
+		`alter table ` + table + ` enable row level security`,
+		`create policy rows_of_seen_projects on ` + table + ` to ` + store.RequestRole + ` using (` + seen + `)`,
+	} {
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("hide rows of %s: %v", table, err)
+		}
+	}
 }
 
 func inHiddenTargetsWrite(t *testing.T, ctx context.Context, requests *store.Pool, write func(pgx.Tx)) {
@@ -84,7 +95,8 @@ func issueTargets(project string, from, to int) []Target {
 
 // TestAWriteCountsTheTargetsThatItsWriterMayNotSee: a text of PUB keeps one link to an issue of PRIV, loses one and
 // gains one. What the write takes back, what it stores and what its event names are the same for a writer who misses
-// PRIV as for one who sees it.
+// PRIV as for one who sees it. Where the build has no row policy on a table of links yet, each test here makes one in its
+// own database, so that the writer's own role misses the link.
 //
 // Control: read the held targets or the changed ones on the request's own role, as the first check does.
 func TestAWriteCountsTheTargetsThatItsWriterMayNotSee(t *testing.T) {
@@ -140,8 +152,8 @@ func TestAWriteCountsTheTargetsThatItsWriterMayNotSee(t *testing.T) {
 		sees    int
 	}{{"a writer who misses PRIV", outsider, hiddenTargetsOutsiders, 0}, {"a writer who sees PRIV", insider, hiddenTargetsInsiders, 2}} {
 		did, own := write(writer.ctx, writer.comment)
-		if sees := seenLinks(t, requests, "refs", writer.sees, 2); len(own) != sees {
-			t.Errorf("%s reads %d of the 2 links on their own role, want %d", writer.name, len(own), sees)
+		if len(own) != writer.sees {
+			t.Errorf("%s reads %d of the 2 links on their own role, want %d", writer.name, len(own), writer.sees)
 		}
 		if !reflect.DeepEqual(did, want) {
 			t.Errorf("%s: %+v\nwant %+v", writer.name, did, want)
@@ -219,8 +231,8 @@ func TestADocumentThatOnlyAHiddenCommentLinksToIsCited(t *testing.T) {
 		sees int
 	}{{"a writer who misses PRIV", outsider, 0}, {"a writer who sees PRIV", insider, 1}} {
 		inHiddenTargetsWrite(t, writer.ctx, requests, func(tx pgx.Tx) {
-			if own := countOf(t, writer.ctx, tx, `select count(*) from refs where to_kind = 'artifact' and to_id = 'PUB/cited'`); own != seenLinks(t, requests, "refs", writer.sees, 1) {
-				t.Errorf("%s reads %d links to the document on their own role, of whose projects they see %d", writer.name, own, writer.sees)
+			if own := countOf(t, writer.ctx, tx, `select count(*) from refs where to_kind = 'artifact' and to_id = 'PUB/cited'`); own != writer.sees {
+				t.Errorf("%s reads %d links to the document on their own role, want %d", writer.name, own, writer.sees)
 			}
 			for _, document := range []struct {
 				id, refKey string
@@ -253,10 +265,10 @@ func TestAWriteTakesBackTheHiddenLinksOfItsBlocks(t *testing.T) {
 		sees int
 	}{{"a writer who misses PRIV", outsider, 0}, {"a writer who sees PRIV", insider, 1}} {
 		for _, item := range []struct {
-			name, table, count, id string
-			index                  func(tx pgx.Tx, body string) ([]Target, error)
+			name, count, id string
+			index           func(tx pgx.Tx, body string) ([]Target, error)
 		}{
-			{"a document", "block_refs", `select count(*) from block_refs where artifact_id = $1 and to_id = 'PRIV-1'`, hiddenTargetsFree, func(tx pgx.Tx, body string) ([]Target, error) {
+			{"a document", `select count(*) from block_refs where artifact_id = $1 and to_id = 'PRIV-1'`, hiddenTargetsFree, func(tx pgx.Tx, body string) ([]Target, error) {
 				number := 1
 				if body == unlinked {
 					number = 2
@@ -270,7 +282,7 @@ func TestAWriteTakesBackTheHiddenLinksOfItsBlocks(t *testing.T) {
 					version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, TypedFacts{})
 				return moved, err
 			}},
-			{"a comment", "comment_block_refs", `select count(*) from comment_block_refs where comment_id = $1 and to_id = 'PRIV-1'`, hiddenTargetsOutsiders, func(tx pgx.Tx, body string) ([]Target, error) {
+			{"a comment", `select count(*) from comment_block_refs where comment_id = $1 and to_id = 'PRIV-1'`, hiddenTargetsOutsiders, func(tx pgx.Tx, body string) ([]Target, error) {
 				return IndexItem(writer.ctx, tx, ItemComment, hiddenTargetsOutsiders, body, testOrigins, at, text.ExtractAt(body, testOrigins), nil)
 			}},
 		} {
@@ -292,7 +304,7 @@ func TestAWriteTakesBackTheHiddenLinksOfItsBlocks(t *testing.T) {
 				for _, step := range []struct {
 					when, body string
 					own, want  int
-				}{{"with the link", linked, seenLinks(t, requests, item.table, writer.sees, 1), 1}, {"without it", unlinked, 0, 0}} {
+				}{{"with the link", linked, writer.sees, 1}, {"without it", unlinked, 0, 0}} {
 					moved, err := item.index(tx, step.body)
 					if err != nil {
 						t.Fatalf("%s, %s, %s: %v", writer.name, item.name, step.when, err)
