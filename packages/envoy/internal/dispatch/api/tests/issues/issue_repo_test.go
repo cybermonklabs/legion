@@ -11,12 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestIssueRepoResolvesThroughParentsThenTheProjectDefault(t *testing.T) {
@@ -219,14 +222,25 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "DEEP")
 	testserver.SetDefaultRepository(t, handler, "DEEP", "acme/widgets")
 	const length = 2000
-	if _, err := database.Pool.Exec(ctx, `
+	seedStarted := time.Now()
+	seedIssuesWithBatchedProjections(t, database, "DEEP", `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		select 'DEEP-' || n, 'DEEP', n, 'Deep ' || n, case when n = 1 then null else 'DEEP-' || (n - 1) end,
 		       '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
 		from generate_series(1, $1::int) n
 		order by n
-	`, length); err != nil {
-		t.Fatalf("insert a %d-issue chain: %v", length, err)
+	`, length)
+	t.Logf("seeded the %d-issue chain in %s", length, time.Since(seedStarted))
+	var projected int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*)
+		from issues i join issue_resolved r on r.issue_key = i.key
+		where i.project_key = 'DEEP' and r.repo is null and r.repo_too_deep = (i.number > $1)
+	`, core.ParentDepthCapForTest+1).Scan(&projected); err != nil {
+		t.Fatalf("read the seeded repository projection: %v", err)
+	}
+	if projected != length {
+		t.Fatalf("the seeded repository projection is correct for %d of %d issues", projected, length)
 	}
 	var steps int
 	if err := database.Pool.QueryRow(ctx, `
@@ -282,6 +296,37 @@ func TestIssueRepoWalkStopsAtTheDepthCap(t *testing.T) {
 		t.Fatalf("list a project with a chain past the cap: status=%d, want 500", listed.Code)
 	}
 	t.Logf("listed DEEP (refused) in %s", time.Since(started))
+}
+
+func seedIssuesWithBatchedProjections(t *testing.T, database *store.Store, project, statement string, args ...any) {
+	t.Helper()
+	ctx := t.Context()
+	apitest.AccessWrite(t, database, "seed issues of "+project, func(tx pgx.Tx) error {
+		return writeIssueFixtureRows(ctx, tx, project, statement, args...)
+	})
+}
+
+func writeIssueFixtureRows(ctx context.Context, tx pgx.Tx, project, statement string, args ...any) error {
+	if _, err := tx.Exec(ctx, `
+		alter table issues disable trigger issues_priority_members_insert, disable trigger issues_issue_resolved_insert
+	`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		select priority_members_recompute(keys, null, false), issue_resolved_recompute(keys, false)
+		from (select array_agg(key) as keys from issues where project_key = $1) seeded
+	`, project); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		set constraints task_progress_owe_issues immediate;
+		alter table issues enable trigger issues_priority_members_insert, enable trigger issues_issue_resolved_insert;
+		set constraints task_progress_owe_issues deferred
+	`)
+	return err
 }
 
 func TestIssueRepoRefusesToResolveALoopedParentChain(t *testing.T) {
