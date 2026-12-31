@@ -144,7 +144,7 @@ func ConsumerRepairs() []string {
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.INFO."+topology.CICopiesStream)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
@@ -628,7 +628,7 @@ func DispatchOutboxInbox(machineID string) string {
 // (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
 // (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
-// session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
+// session no store of the listener's holds (internal/dispatch/api/conversations/message_queue_publish.go).
 //
 // Dispatch may also publish private.*.notifications.dispatch.record.>, the private form of a
 // project's Legion records. NATS cannot require its first project token to equal the record's own,
