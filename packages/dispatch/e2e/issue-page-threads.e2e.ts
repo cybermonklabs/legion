@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 
 import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
-import type { Locator, Page, Response } from "@playwright/test";
+import type { Locator, Page, Response, Route } from "@playwright/test";
 
 import type { LiveServerFrame } from "../web/src/api/types";
 import { plainDelivery } from "../web/src/features/conversation/delivery";
@@ -1796,17 +1796,15 @@ test("addresses of a comment on Outline text open its thread and focus the named
       await composer.getByRole("button", { name: "Cancel reply" }).click();
     }
 
-    await page.route(
-      (url) => url.pathname === `/api/v1/comments/${text}`,
-      (route) =>
-        route.fulfill({
-          json: {
-            ...envelope,
-            comment: { ...comment, anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
-          },
-        }),
-      { times: 1 }
-    );
+    const readsPosition = (url: URL) => url.pathname === `/api/v1/comments/${text}`;
+    const failPosition = (route: Route) =>
+      route.fulfill({
+        json: {
+          ...envelope,
+          comment: { ...comment, anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+        },
+      });
+    await page.route(readsPosition, failPosition);
     await untilRoutesSeeRequests(page);
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
     await gotoIssue(page, rootPath);
@@ -1820,6 +1818,7 @@ test("addresses of a comment on Outline text open its thread and focus the named
     await expect(row.getByText("merges them by last activity", { exact: false })).toBeVisible();
     await expect(addressed.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
     await expect(addressed).toBeFocused();
+    await page.unroute(readsPosition, failPosition);
     await failure.getByRole("button", { exact: true, name: "Retry" }).click();
     await expect(failure).toHaveCount(0);
     const card = row.locator(`[data-text-margin] [data-margin-item="${text}"]`);
@@ -1839,29 +1838,21 @@ test("addresses of a comment on Outline text open its thread and focus the named
     const draft = "A draft held through the position refresh.";
     await replyField.fill(draft);
 
-    const readsPosition = (url: URL) => url.pathname === `/api/v1/comments/${text}`;
-    await page.route(
-      readsPosition,
-      (route) =>
-        route.fulfill({
-          json: {
-            ...envelope,
-            comment: { ...comment, anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
-          },
-        }),
-      { times: 1 }
-    );
+    await page.route(readsPosition, failPosition);
     await untilRoutesSeeRequests(page);
+    const traffic = watchApiRequests(page);
     const refreshed = page.waitForResponse((response) => readsPosition(new URL(response.url())));
     const reply = "A new reply while the editor is open.";
     await createComment(seed.key, { body: reply, reply_to: text });
-    expect(await (await refreshed).json()).toMatchObject({
-      comment: { anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+    await expectQueriesSettled(page, traffic, async () => {
+      expect(await (await refreshed).json()).toMatchObject({
+        comment: { anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+      });
     });
-    await nextFrames(page);
     await expect(card.getByText(reply, { exact: true })).toBeVisible();
     await expect(replyField).toHaveValue(draft);
     await replyField.clear();
+    await page.unroute(readsPosition, failPosition);
 
     await changeIssueStatus(seed.key, { status: "done" });
     await gotoIssue(page, rootPath);
@@ -2864,22 +2855,12 @@ test("a late text comment position answer keeps the reader's zoom", async ({ bro
   await phase(browser, seedThreads, async (page, seed) => {
     const { text } = seed.comments;
     const path = `/api/v1/comments/${text}`;
-    const released = Promise.withResolvers<void>();
     const traffic = watchApiRequests(page);
-    let held = false;
-    await page.route(
-      endsWith(path),
-      async (route) => {
-        held = true;
-        await released.promise;
-        await route.continue();
-      },
-      { times: 1 }
-    );
+    const held = await holdRequests(page, "GET", endsWith(path));
 
     try {
       await gotoIssue(page, `/issues/${seed.key}/comments/${text}`);
-      await expect.poll(() => held).toBe(true);
+      await expect.poll(held.count).toBeGreaterThan(0);
       const outside = nodeRow(page, "spec#b-r1");
       await expect(outside).toBeVisible();
       const branch = await focusRow(page, "spec#b-r3");
@@ -2891,7 +2872,7 @@ test("a late text comment position answer keeps the reader's zoom", async ({ bro
       const zoomedOffsets = await offsets();
 
       const answered = answerTo(page, "GET", path);
-      released.resolve();
+      await held.release();
       await expectQueriesSettled(page, traffic, async () => {
         const response = await answered;
         expect(response.status()).toBe(200);
@@ -2906,7 +2887,7 @@ test("a late text comment position answer keeps the reader's zoom", async ({ bro
       await expect(branch).toBeInViewport();
       expect(await offsets()).toEqual(zoomedOffsets);
     } finally {
-      released.resolve();
+      await held.release();
     }
   });
 });

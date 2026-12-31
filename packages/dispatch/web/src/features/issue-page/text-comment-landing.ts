@@ -68,6 +68,7 @@ export function useAddressedTextThread(
   const comment = commentQuery(thread?.key);
   const position = useQuery({
     ...comment,
+    queryKey: [...comment.queryKey, "position"],
     meta: { ...comment.meta, positionArtifactId: artifact?.id },
     ...EVENT_FRESH,
     enabled: needsPosition && readsSettled,
