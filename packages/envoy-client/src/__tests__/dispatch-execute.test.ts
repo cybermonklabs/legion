@@ -6445,7 +6445,7 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires a nonblank reason\. An ordinary close posts it before closing; a fold or an ended close records it on the event/
+        /status done requires a nonblank reason\. An ordinary close posts it before closing; a fold records it on the event/
       );
     }
   });
@@ -6598,40 +6598,100 @@ describe("executeDispatchTool", () => {
       writeRetry,
     });
 
-  test("an ended close sends its reason as fold_reason in one PATCH, with no carrier and no message", async () => {
-    const server = closingServer({
-      message: () => {
-        throw new Error("an ended close posted a separate reason message");
-      },
-      patch: () =>
-        response({ key: "ACME-175", title: "x", status: "done", labels: [], route: null }),
-    });
-    const result = await endedCall(server.fetchImpl);
-    expect(server.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
-    expect(server.requests[1]?.body).toMatchObject({
-      status: "done",
-      fold_reason: "The work ended without delivery.",
-      expected_sequence: 31,
-    });
-    for (const field of ["folded_into", "ended", "reason"]) {
-      expect(server.requests[1]?.body).not.toHaveProperty(field);
-    }
-    expect(result.text).toContain("closed as ended");
+  function closeServer(answer: () => Response) {
+    const requests: Array<{ method: string; pathname: string; body?: unknown }> = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? "GET";
+      const pathname = new URL(String(url)).pathname;
+      requests.push({
+        method,
+        pathname,
+        ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
+      });
+      if (method === "POST" && pathname === "/api/v2/issues/ACME-175/close") return answer();
+      throw new Error(`unexpected request: ${method} ${pathname}`);
+    }) as typeof fetch;
+    return { requests, fetchImpl };
+  }
+
+  const closeRecord = (outcome: string, reason: string) => ({
+    issue: "ACME-175",
+    request_id: "01234567-0000-4000-8000-000000000175",
+    expected_revision: 31,
+    actor: { kind: "session", id: "session-42" },
+    outcome,
+    code: null,
+    reason,
+    revision: 32,
+    answered_at: "2026-12-31T08:00:00Z",
   });
 
-  test("ended with folded_into is refused before any request", async () => {
-    const server = closingServer({
-      message: () => {
-        throw new Error("the reason must not be posted");
-      },
-      patch: () => {
-        throw new Error("the close must not be sent");
-      },
-    });
-    await expect(endedCall(server.fetchImpl, { folded_into: "ACME-176" })).rejects.toThrow(
-      /ended goes with status done and without folded_into/
+  test("an ended close posts one close request with a new request_id, the reason and the revision, and no message", async () => {
+    const server = closeServer(() =>
+      response(closeRecord("closed", "The work ended without delivery."))
     );
-    expect(server.requests).toEqual([]);
+    const result = await endedCall(server.fetchImpl);
+    expect(server.requests.map(({ method, pathname }) => `${method} ${pathname}`)).toEqual([
+      "POST /api/v2/issues/ACME-175/close",
+    ]);
+    expect(server.requests[0]?.body).toEqual({
+      request_id: expect.stringMatching(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      ),
+      expected_revision: 31,
+      reason: "The work ended without delivery.",
+    });
+    expect(result.text).toContain("ACME-175 closed as cancelled");
+    expect(result.details).toMatchObject({ outcome: "closed", disposition: "cancelled" });
+  });
+
+  test("an ended close prints a verified close, and an issue that was already closed", async () => {
+    const verified = await endedCall(
+      closeServer(() => response(closeRecord("closed", ""))).fetchImpl
+    );
+    expect(verified.text).toContain("ACME-175 closed as verified");
+    const already = await endedCall(
+      closeServer(() => response(closeRecord("already_closed", ""))).fetchImpl
+    );
+    expect(already.text).toContain("ACME-175 was already closed");
+  });
+
+  test("an ended close prints Dispatch's refusal with its code and reason", async () => {
+    const server = closeServer(() =>
+      response(
+        {
+          ...closeRecord("refused", "ACME-175 stays open: its children ACME-176 are not done."),
+          code: "CLOSE_CHILD_OPEN",
+          error: "ACME-175 stays open: its children ACME-176 are not done.",
+        },
+        409
+      )
+    );
+    await expect(endedCall(server.fetchImpl)).rejects.toThrow(
+      /CLOSE_CHILD_OPEN: ACME-175 stays open: its children ACME-176 are not done\..*ACME-175 was not closed/
+    );
+  });
+
+  test("ended is refused before any request with folded_into, another field, or without status done, a reason or an expected sequence", async () => {
+    for (const [change, refusal] of [
+      [
+        { folded_into: "ACME-176" },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ title: "A new title" }, /ended goes with status done, reason and expected_sequence alone/],
+      [
+        { status: "retro", reason: undefined },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ reason: undefined }, /status done requires a nonblank reason/],
+      [{ expected_sequence: undefined }, /A fold or an ended close requires --expected-sequence/],
+    ] as const) {
+      const server = closeServer(() => {
+        throw new Error("the close must not be sent");
+      });
+      await expect(endedCall(server.fetchImpl, change)).rejects.toThrow(refusal);
+      expect(server.requests).toEqual([]);
+    }
   });
 
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {

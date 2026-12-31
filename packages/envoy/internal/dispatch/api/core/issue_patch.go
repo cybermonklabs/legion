@@ -679,7 +679,7 @@ func (s *Server) PrepareIssueWrite(
 
 	named := make([]string, 0, 3+len(inheriting))
 	unseenFold := fold != nil && fold.unseen
-	if fold != nil && !unseenFold && fold.target != "" {
+	if fold != nil && !unseenFold {
 		named = append(named, fold.target)
 	}
 	if parent != nil && !read.parentAbsent {
@@ -901,9 +901,6 @@ func (s *Server) PrepareIssueWrite(
 	plan := issueWritePlanOfPatch(call, read, before)
 	statusAuthority, labelController, err := s.patchStatusRights(ctx, tx, call, before, plan, provenSessions, labels, labelsAfter, reopen, read)
 	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	if err := refuseEndedCloseWithOpenChildren(ctx, tx, fold, key); err != nil {
 		return IssueWriteResult{}, err
 	}
 	if err := scope.judgeParentStatus(ctx, tx, plan, callerProject); err != nil {

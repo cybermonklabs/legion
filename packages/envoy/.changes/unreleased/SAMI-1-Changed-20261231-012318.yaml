@@ -1,11 +1,8 @@
 kind: Changed
 body: |-
-  A managing architect can now close work that ended without delivery in one write: `PATCH /api/v2/issues/{key}` with `status` done, `fold_reason` and `expected_sequence`, and no `folded_into`.
-  The ended close takes the proven architect of the child's current parent, or the proven architect of the nearest issue above the child, up to its Legion root, that has a proven architect when the child has no other proven architect. The walk up stops at an issue that the Legion daemon reports as its own tree root.
-  Dispatch refuses an ended close with `409 CLOSE_CHILD_OPEN` while a direct child of the issue is not done, in every project. `CLOSE_CHILD_OPEN` is now also answered on `/api/v1`.
-  Dispatch records that ended close as cancelled with the reason and no carrier, never as passed, and keeps the check results. The ended close does not go through the verified close's basis.
-  A fold still takes the proven architect of the child's current parent. `GET /api/v2/issues/{key}/close` returns an ended close's reason.
-  The capability check refuses `ended` with `folded_into`, without status done or without a reason, as the command does.
+  A reasoned close request (`POST /api/v2/issues/{key}/close` with a reason) now also takes the proven architect of the nearest issue above the child, in its Legion tree, that has a proven architect, when the child has no other proven architect and its parent has none.
+  The walk up stops at the Legion-labelled root, at an issue that the Legion daemon reports as its own tree root, and before an issue that reports a tree other than the child's own. The current managing parent's proven architect keeps its right.
+  The capability check now judges that close route, and `dispatch_issue_update` with `ended` reaches it: it answers `CLOSE_CHILD_OPEN`, `CLOSE_CALLER_FORBIDDEN` and `CLOSE_REVISION_STALE` as the call does.
 time: 2026-12-31T01:23:18Z
 custom:
     Issue: SAMI-1

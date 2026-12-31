@@ -554,14 +554,15 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold or an ended close records it on the event";
+  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
   "A fold or an ended close requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path /api/v1/issues/<child> and pass it as --expected-sequence. If the reply is lost, repeat the same command with the original value.";
-const ISSUE_UPDATE_ENDED_RULE = "ended goes with status done and without folded_into";
-const ISSUE_UPDATE_ENDED_REFUSAL = `${ISSUE_UPDATE_ENDED_RULE}: an ended close closes work that ended without delivery and names no carrier. Use folded_into alone for a fold.`;
+const ISSUE_UPDATE_ENDED_RULE =
+  "ended goes with status done, reason and expected_sequence alone, and without folded_into";
+const ISSUE_UPDATE_ENDED_REFUSAL = `${ISSUE_UPDATE_ENDED_RULE}: an ended close sends one close request to Dispatch for work that was abandoned or superseded, and names no carrier. Use folded_into alone for a fold, and send other fields in a call of their own.`;
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -668,16 +669,17 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const reasonProblem = issueReasonProblem(input);
   const optionsProblem = issueStatusOptionsProblem(value as Readonly<Record<string, unknown>>);
   const ended = input.ended === true;
+  const fields = value as Readonly<Record<string, unknown>>;
+  const endedAlone = ISSUE_UPDATE_PATCH_FIELDS.every(
+    (field) => field === "ended" || fields[field] === undefined
+  );
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
     [
       input.folded_into === undefined || input.status === "done",
       "folded_into goes only with status done.",
     ],
-    [
-      !ended || (input.status === "done" && input.folded_into === undefined),
-      ISSUE_UPDATE_ENDED_REFUSAL,
-    ],
+    [!ended || (input.status === "done" && endedAlone), ISSUE_UPDATE_ENDED_REFUSAL],
     [
       (input.folded_into === undefined && !ended) || input.expected_sequence !== undefined,
       ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL,

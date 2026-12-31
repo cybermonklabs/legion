@@ -883,7 +883,8 @@ export function createLegionTool(deps: {
         "- A child ends one of three ways. " +
         "Work that is done and delivered closes by Dispatch's verified close: call `close_root` for the child, and do not write its status. " +
         "Work that moves to another issue is folded into that carrier. " +
-        "Work that ended without delivery, or that is no longer needed, is closed as ended. " +
+        "Work that was abandoned or superseded is closed as ended: Dispatch's reasoned close cancels it. " +
+        "Delivered work whose checks fail or have not run is not ended: fix it and call `close_root`. " +
         "Before a fold or an ended close, preserve the child's work and move its dependents as below. " +
         "If the child has its own architect, message that architect with the reason first: it stops the child's remaining tasks with `stop_task`, which holds the child. " +
         "Read the child's last_seq with `dispatch api --path /api/v1/issues/<child>`. " +
@@ -892,13 +893,17 @@ export function createLegionTool(deps: {
         "The carrier is the issue that takes over the work. " +
         "To close the child as ended, run `dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>` " +
         "from the proven session of the architect of its current parent, or of the nearest issue above it in its tree that has a proven architect when the child has no other proven architect. " +
-        "Dispatch records a cancelled close with the reason, never a pass, and the child's checks need not pass. " +
+        "Say in the reason why the work was abandoned or superseded. " +
+        "The CLI sends one reasoned close request to Dispatch. `close_root` asks Dispatch for a verified close instead, and sends no reason. " +
+        "When nothing blocks a verified close, Dispatch closes the child as verified. " +
+        "Otherwise it records a cancelled close with the request ID and the reason, never a pass, and keeps the child's check results. " +
         "Dispatch refuses the ended close with `CLOSE_CHILD_OPEN` while a child of that child is not done: end that one first. " +
-        "If the reply is lost, repeat the same command with the original sequence. " +
-        "If Dispatch refuses the fold or the ended close with `STATUS_WRITE_NOT_PERMITTED`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch. " +
+        "If the reply is lost, read the child: `done` means the close landed. " +
+        "If Dispatch refuses the fold with `STATUS_WRITE_NOT_PERMITTED`, or the ended close with `CLOSE_CALLER_FORBIDDEN`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch. " +
         "For each issue that waits on this child, change its blocker before the fold: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
-        "Before an ended close, decide for each such issue whether it can run without the child's work, since the close meets its blocker. " +
+        "Dispatch counts a cancelled blocker as met, so before an ended close move or remove the link of each issue that waits on the child: " +
+        "point it at the issue that now carries the work, or remove the link only if it can run without the child's work. " +
         "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
         "Have the worker push any work the carrier needs before the fold.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +

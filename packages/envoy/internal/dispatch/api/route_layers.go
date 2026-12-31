@@ -71,7 +71,7 @@ func (s *server) judgeCallerRule(_ context.Context, _ core.Queryer, caller core.
 	rule := step.Route.Caller
 	var refusal error
 	switch rule.Kind {
-	case core.CallerSignedInForAPI, core.CallerPersonForAPI, core.CallerFollowerForAPI:
+	case core.CallerSignedInForAPI, core.CallerPersonForAPI, core.CallerFollowerForAPI, core.CallerIssueCloserForAPI:
 		return layerJudgement{}, nil
 	case core.CallerBearerForAPI:
 		refusal = core.BearerRefusal(rule)
@@ -88,6 +88,16 @@ func (s *server) judgeCallerRule(_ context.Context, _ core.Queryer, caller core.
 
 func (*server) judgeCallerRuleLate(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
 	rule := step.Route.Caller
+	if rule.Kind == core.CallerIssueCloserForAPI {
+		var input core.IssueCloseInput
+		if step.Decoded != nil {
+			input, _ = step.Decoded.Body.(core.IssueCloseInput)
+		}
+		if core.IssueCloserRefuses(caller, step.Path.PathValue("key"), input) {
+			return layerJudgement{refusal: core.Errorf(core.CallerRuleRefusalCode(rule), "%s", core.CallerKindFactsOf(rule.Kind).Message)}, nil
+		}
+		return layerJudgement{}, nil
+	}
 	if rule.Kind != core.CallerFollowerForAPI || core.ActsForAnySession(caller.Actor, caller.Human) {
 		return layerJudgement{}, nil
 	}

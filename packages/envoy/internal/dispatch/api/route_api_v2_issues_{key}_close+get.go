@@ -29,9 +29,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
 			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +
 			"close_request_id is the request ID that close names: a verified close's or a parent's reasoned cancellation's close request, " +
-			"and null for a fold, an ended close, an ordinary close or an open issue. A cancelled close returns its close_sequence. " +
-			"A fold, a cancelled close whose close_request_id is null and that names the issue that carries its work, also returns folded_into and reason for a readable receiving issue. " +
-			"An ended close, a cancelled close with neither close_request_id nor folded_into, returns its reason. " +
+			"and null for a fold, an ordinary close or an open issue. A cancelled close returns its close_sequence. " +
+			"A fold, a cancelled close whose close_request_id is null, also returns folded_into and reason for a readable receiving issue. " +
 			"Request is the record of the issue's newest close request or null if it has none. A cancelled request records the parent's reason. " +
 			"A refusal names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
 		Handler: (&server{Server: s}).readIssueClose, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
@@ -83,11 +82,8 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				answer.Disposition, answer.CloseRequestID = &mark.Disposition, mark.RequestID
 				if mark.Disposition == model.IssueCloseCancelled {
 					answer.CloseSequence = seq
-					switch project, ok := contracts.IssueProject(mark.FoldedInto); {
-					case ok && sees(project):
+					if project, ok := contracts.IssueProject(mark.FoldedInto); ok && sees(project) {
 						answer.FoldedInto, answer.Reason = mark.FoldedInto, mark.Reason
-					case mark.FoldedInto == "" && mark.RequestID == nil:
-						answer.Reason = mark.Reason
 					}
 				}
 			} else {

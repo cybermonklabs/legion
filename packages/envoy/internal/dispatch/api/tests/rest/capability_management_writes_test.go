@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -140,9 +141,8 @@ func judgedIssueUpdate(t *testing.T, writer judgedManagementWriter, key string, 
 	return step, call
 }
 
-// TestAFoldOfAChildIsJudgedAsItsCall: the check of a close that folds a child into another issue,
-// or closes it as ended with no carrier, answers as the call does. The rows of one list share a
-// tree, so those after a taken fold send it again.
+// TestAFoldOfAChildIsJudgedAsItsCall: the check of a close that folds a child into another issue
+// answers as the call does. The rows of one list share a tree, so those after a taken fold send it again.
 func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.ListedProject.Serving)
@@ -182,7 +182,6 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		{{name: "with no sequence", writer: architect, without: "expected_sequence", want: apitest.WantRuleAtCallAnswering("INVALID_ISSUE", http.StatusBadRequest)}},
 		{{name: "at an older sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: apitest.WantDenied("ISSUE_CHANGED")}},
 		{{name: "of a child that an ordinary close ended", writer: architect, closed: true, want: apitest.WantDenied("ISSUE_CLOSED")}},
-		{{name: "as ended, with no carrier", writer: architect, change: map[string]any{"ended": true}, without: "folded_into", want: apitest.WantAllowed()}},
 		{
 			{name: "by the parent's architect", writer: architect, want: apitest.WantAllowed()},
 			{name: "sent again", writer: architect, want: apitest.WantAllowed()},
@@ -206,7 +205,6 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 				body := maps.Clone(arguments)
 				body["fold_reason"] = body["reason"]
 				delete(body, "reason")
-				delete(body, "ended")
 				step, call := judgedIssueUpdate(t, each.writer, tree.Child, arguments, body)
 				if step.Verdict != each.want.Verdict || step.Reason != each.want.Reason || step.Code != each.want.Code {
 					t.Fatalf("the step is %+v, want %s; its call answered %d %s", step, each.want, call.Status, call.Body)
@@ -215,6 +213,50 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestAnEndedCloseIsJudgedAsTheCloseItSends: the check of dispatch_issue_update with ended judges
+// the close request that the command sends. The nearest tree architect's close of an issue with an
+// open child is denied CLOSE_CHILD_OPEN, as its call is; a session with no architect role in the
+// tree is denied CLOSE_CALLER_FORBIDDEN, as its call is; and once the child is closed, the check
+// leaves the close to its call, which closes the issue.
+func TestAnEndedCloseIsJudgedAsTheCloseItSends(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ProvenSessionsRigOn(t, testserver.ListedProject.Serving)
+	tree := rig.ManagedTree(t, apitest.WorkingChild)
+	issue := rig.Issue(t, nil, tree.Child, "in_progress")
+	open := rig.Issue(t, nil, issue, "in_progress")
+	const reason = "The work was superseded."
+	judge := func(t *testing.T, as apitest.LegionCredential, key string, want apitest.MatrixWant) {
+		t.Helper()
+		sequence := apitest.IssueLastSeq(t, rig.Database, key)
+		asked := as.Send(t, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
+			"command": "dispatch_issue_update", "targets": map[string]any{"issue": key},
+			"policy": map[string]any{"status": "done", "ended": true, "reason": reason, "expected_sequence": sequence},
+		})
+		if asked.Code != http.StatusOK {
+			t.Fatalf("the check of the ended close of %s answered %d %s", key, asked.Code, asked.Body)
+		}
+		step := apitest.OneStep(t, key, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, asked))
+		answered := as.Send(t, http.MethodPost, "/api/v2/issues/"+key+"/close", map[string]any{
+			"request_id": uuid.NewString(), "expected_revision": sequence, "reason": reason,
+		})
+		call := apitest.CallResult{Status: answered.Code, Body: answered.Body.String()}
+		if answered.Code != http.StatusOK {
+			call.Code = apitest.DecodeBody[apitest.RefusalAnswer](t, answered).Code
+		}
+		if step.Method+" "+step.Route != "POST /api/v2/issues/{key}/close" || step.Verdict != want.Verdict || step.Reason != want.Reason || step.Code != want.Code {
+			t.Fatalf("the step of the ended close of %s is %+v, want %s on POST /api/v2/issues/{key}/close; its call answered %d %s",
+				key, step, want, call.Status, call.Body)
+		}
+		apitest.RequireStepAsCall(t, key, step, call, want)
+	}
+	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	judge(t, architect, issue, apitest.WantDenied("CLOSE_CHILD_OPEN"))
+	judge(t, rig.ProvenSession(t, "ses-no-architect-in-the-tree"), open, apitest.WantDenied("CLOSE_CALLER_FORBIDDEN"))
+	judge(t, architect, open, apitest.WantRuleAtCallAnswering("PARENT_STATUS_CONFLICT", http.StatusOK))
+	judge(t, architect, issue, apitest.WantRuleAtCallAnswering("PARENT_STATUS_CONFLICT", http.StatusOK))
+	testserver.RuleRig{Database: rig.Database}.RequireIssue(t, issue, "done", tree.Child)
 }
 
 // TestAResumeOfAParkedChildIsJudgedAsItsCall: the architect who parked a child resumes it, and the

@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  The architect's instructions now name three ways a child ends: `close_root` for delivered work, a fold into the issue that carries its work, and an ended close with `dispatch issue-update --status done --ended` for work that ended without delivery.
-  They message the child's own architect only when the child has one.
+  The architect's instructions now name three ways a child ends: `close_root` for a verified close of delivered work, a fold into the issue that carries its work, and `dispatch issue-update --status done --ended` for Dispatch's reasoned cancellation of abandoned or superseded work.
+  They say not to end delivered work whose checks fail, and to move or remove each dependent's link before the close. They message the child's own architect only when the child has one.
 time: 2026-12-31T01:23:18Z
 custom:
     Issue: SAMI-1

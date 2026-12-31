@@ -36,7 +36,12 @@ const refusalCode = /* @__PURE__ */ lazySchema("verifiedCloseRefusalCode", () =>
 /**
  * The body of `POST /api/v2/issues/{key}/close`. One request ID names one request at one
  * expected revision: a repeat of the ID replays its first answer, and a request at a new
- * revision takes a new ID.
+ * revision takes a new ID. A `reason` asks to cancel work that was abandoned or superseded. It
+ * takes the proven architect of the issue's current managing parent or, when the issue has no
+ * other proven architect, of the nearest issue above it in its Legion tree that has one. Dispatch
+ * refuses it with `CLOSE_CHILD_OPEN` while a child is open and closes the issue as verified when
+ * nothing blocks. Otherwise it records a cancelled close with the request ID and the reason,
+ * never a pass, and keeps the check results.
  */
 export const VerifiedCloseRequestSchema = /* @__PURE__ */ lazySchema(
   "VerifiedCloseRequestSchema",
@@ -44,7 +49,10 @@ export const VerifiedCloseRequestSchema = /* @__PURE__ */ lazySchema(
     z.object({
       request_id: z.uuid(),
       expected_revision: revision,
-      reason: z.string().refine((reason) => reason.trim().length > 0 && !reason.includes("\0")).optional(),
+      reason: z
+        .string()
+        .refine((reason) => reason.trim().length > 0 && !reason.includes("\0"))
+        .optional(),
     })
 );
 
@@ -101,10 +109,8 @@ export const VerifiedCloseStateSchema = /* @__PURE__ */ lazySchema("VerifiedClos
 
 /**
  * The `close` member of an `issue.closed` event identifies a verified, cancelled, or ordinary
- * close. A parent cancellation records the same reason as the close request.
- * A fold records the revision its original request used in `expected_sequence`. An ended close is a
- * cancelled close with no request_id and no folded_into: it records the reason of work that ended
- * without delivery.
+ * close. A reasoned cancellation records the request ID and the reason of its close request.
+ * A fold records the revision its original request used in `expected_sequence`.
  */
 export const IssueClosedDispositionSchema = /* @__PURE__ */ lazySchema(
   "IssueClosedDispositionSchema",

@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  `dispatch_issue_update` takes `ended`, the ended close of work that ended without delivery, with its validation.
-  Its description names who may close a child as ended: the architect of its current parent, or of the nearest issue above it in its Legion tree that has a proven architect when the child has no other proven architect. A fold still takes the current parent's architect.
+  `dispatch_issue_update` takes `ended`, a reasoned close request to `POST /api/v2/issues/{key}/close` for work that was abandoned or superseded, with its validation: status done, a reason and `expected_sequence` alone, and no `folded_into`.
+  Its description names who may send it, when not to use it, that Dispatch records a cancelled close with the request ID and the reason, never a pass, and that a cancelled blocker counts as met.
 time: 2026-12-31T01:23:18Z
 custom:
     Issue: SAMI-1

@@ -15,6 +15,7 @@
 ["TestRowsIndexesTheProjectByKey"]	300
 ["TestSlotWaitersIsTheLinesMembersThatWaitForASlotAlone"]	300
 ["TestTheBootListingAndTheTickReReadWriteTheClaim"]	300
+["TestTheMirrorKeepsADependentWaitingOnAReasonedCancellation"]	300
 ["TestTheSlotsReadingUsesDispatchsHolderComparisons"]	300
 ["TestUnfinishedHoldsOnEveryBlockerThatIsNotDone"]	300
 ["TestUnfinishedOfJudgesAListWhoseIssueHasNoRow"]	300

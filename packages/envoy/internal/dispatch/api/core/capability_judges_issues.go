@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 var (
 	_ = DeclareCapabilityJudge("POST /api/v2/issues", (*Server).judgeIssueCreate, JudgeReadsTargets)
+	_ = DeclareCapabilityJudge("POST /api/v2/issues/{key}/close", (*Server).judgeIssueClose)
 )
 
 func IssueWriterOf(ctx context.Context, q Queryer, caller RuleCaller, supplied *model.Actor) (IssueWriter, error) {
@@ -29,6 +31,63 @@ func IssueWriterOf(ctx context.Context, q Queryer, caller RuleCaller, supplied *
 		}
 	}
 	return caller.Writing(actor.Recorded()), nil
+}
+
+func (s *Server) judgeIssueClose(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error) {
+	input := step.Decoded.Body.(IssueCloseInput)
+	key := step.Path.PathValue("key")
+	var project string
+	var parent *string
+	if err := q.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
+		return nil, Errorf(apicode.IssueNotFound, "issue not found")
+	} else if err != nil {
+		return nil, err
+	}
+	if err := closeInputProblem(input); err != nil {
+		return nil, err
+	}
+	writer, err := IssueWriterOf(ctx, q, caller, nil)
+	if err != nil {
+		return nil, err
+	}
+	request := newIssueCloseRequest(ctx, input, writer, project)
+	held, found, err := request.readHeld(ctx, q, key)
+	if err != nil {
+		return nil, err
+	}
+	if err := request.authorize(ctx, q, writer, key, project, parent, held, found); err != nil {
+		return nil, err
+	}
+	if found {
+		if err := request.refuseChangedRequest(held); err != nil {
+			return nil, err
+		}
+		return RuleAtCallOf(apicode.CloseRequestReused, "a repeated request_id answers the record of its first close, which the call returns"), nil
+	}
+	before, err := s.LoadIssue(ctx, q, key)
+	if err != nil {
+		return nil, err
+	}
+	if before.Status == "done" && (request.reason == "" || request.Expected == int64(before.LastSeq)) {
+		return nil, nil
+	}
+	if request.Expected != int64(before.LastSeq) {
+		return nil, Errorf(apicode.CloseRevisionStale, "%s", closeRevisionStaleReason(before, request.Expected))
+	}
+	children, err := openChildren(ctx, q, key)
+	if err != nil {
+		return nil, err
+	}
+	if len(children) > 0 {
+		reason, _ := CloseChildReason(key, children, request.sees)
+		return nil, Errorf(apicode.CloseChildOpen, "%s", reason)
+	}
+	if request.reason != "" {
+		return RuleAtCallOf(apicode.ParentStatusConflict, "a close with a reason cancels what verification finds unfinished, and writes the issue's "+
+			"status through the shared status write, which checks the parent-status rule under the issue's lock"), nil
+	}
+	return RuleAtCallOf(apicode.CloseCheckPending, "the close reads the issue's pull requests, delivery, checks, defects and asks under its lock, "+
+		"on GitHub-derived state that only the call reads"), nil
 }
 
 func originalReferenceReadable(ctx context.Context, q Queryer, caller RuleCaller, of ProjectPathForAPI, path PathValues) error {
@@ -194,9 +253,6 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 	}
 	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, provenSessions, labels, labelsAfter, reopen, read)
 	if err != nil {
-		return nil, err
-	}
-	if err := refuseEndedCloseWithOpenChildren(ctx, q, read.fold, key); err != nil {
 		return nil, err
 	}
 	if rule.On() {

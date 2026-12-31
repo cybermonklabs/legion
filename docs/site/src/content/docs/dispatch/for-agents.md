@@ -542,14 +542,24 @@ Verification document to remove any check that no longer applies. An issue with 
 request closes as before. See [Statuses](/legion/dispatch/issues-and-projects/#statuses) for the refusal
 codes.
 
-Work that ended without delivery does not wait for its checks.
-The proven architect of its current parent closes it as ended:
-`dispatch issue-update --issue <KEY> --status done --ended --reason '<why>' --expected-sequence <last_seq>`.
-When the issue has no other proven architect, the proven architect of the nearest issue above it
-in its Legion tree that has one can close it too.
-That walk up stops at an issue that the Legion daemon reports as its own tree root.
-Dispatch refuses the ended close with `409 CLOSE_CHILD_OPEN` while a direct child of the issue is not done.
-Dispatch records the issue as cancelled with that reason, never as passed, and the checks keep their results.
+An architect can cancel work that was abandoned or superseded.
+Run `dispatch issue-update --issue <KEY> --status done --ended --reason '<why>' --expected-sequence <last_seq>`
+from the proven session of the architect of the issue's current parent.
+When the issue has no other proven architect,
+the proven architect of the nearest issue above it in its Legion tree that has one can run it too.
+That walk up stops at the Legion-labelled root,
+at an issue that the Legion daemon reports as its own tree root,
+and before an issue that reports a tree other than the issue's own.
+The command sends one reasoned close request to `POST /api/v2/issues/{key}/close`.
+Dispatch refuses it with `409 CLOSE_CHILD_OPEN` while a direct child of the issue is not done.
+When nothing blocks a verified close, Dispatch closes the issue as verified.
+Otherwise Dispatch records a cancelled close with the request ID and the reason, never a pass,
+and the checks keep their results.
+
+Do not end delivered work whose checks fail or have not run: fix the work or the checks.
+Say in the reason why the work was abandoned or superseded.
+Dispatch counts a cancelled blocker as met,
+so before the close, move or remove the link of each issue that waits on the cancelled issue.
 
 ## References
 

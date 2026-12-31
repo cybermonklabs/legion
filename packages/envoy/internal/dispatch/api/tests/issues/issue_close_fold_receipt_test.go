@@ -3,8 +3,11 @@
 package issues_test
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -12,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // newestCloseSeq is the sequence of the issue's newest issue.closed event.
@@ -118,4 +123,230 @@ func TestTheCloseReadNamesTheRequestOfAVerifiedCloseAndNoneForAnOrdinaryClose(t 
 	if read["disposition"] != "ordinary" || !present || named != nil {
 		t.Fatalf("the ordinary close read is %+v, want disposition ordinary and close_request_id present and null", read)
 	}
+}
+
+func closeWithReason(t *testing.T, rig *testserver.LegionStatusRig, as apitest.LegionCredential, key, reason string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	requestID := uuid.NewString()
+	return as.Send(t, http.MethodPost, "/api/v2/issues/"+key+"/close", map[string]any{
+		"request_id": requestID, "expected_revision": apitest.IssueLastSeq(t, rig.Database, key), "reason": reason,
+	}), requestID
+}
+
+// TestTheNearestTreeArchitectCancelsEndedWorkWithAReason: the proven architect of a grandparent
+// that manages a child whose parent has no architect closes the child's ended work with a reason
+// on the close route, although the child has a merged pull request and a Verification check with a
+// recorded failure and no standing pass. Dispatch records a cancelled close with the request and
+// the reason, keeps the check results, and records no pass. A person's ordinary close of the child
+// is refused for its checks. A session with no architect role in the chain and the child's own
+// architect are refused, and so is the grandparent's architect while the child has an architect of
+// its own.
+func TestTheNearestTreeArchitectCancelsEndedWorkWithAReason(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+		if base == "main" && head == apitest.MergeCommit {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	}))
+	testserver.SetDefaultRepository(t, rig.Handler, apitest.BrokerTestProject, apitest.CloseRepo)
+	grandparent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	parent := rig.Issue(t, nil, grandparent, "testing")
+	child := rig.Issue(t, nil, parent, "testing")
+	const childArchitect = "ses-architect-of-the-ended-child"
+	rig.PublishRoles(t, child, testserver.ArchitectOf(childArchitect))
+	proof := testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}, Issue: child}
+	const check = "ended-check"
+	proof.ApproveVerification(t, apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, "The command exits successfully."))
+	proof.ProtectedMerge(t, 71)
+	recorded := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+child+"/results", apitest.ResultBody(check, "fail", apitest.HeadCommit, nil))
+	apitest.RequireTaken(t, "a person records a failure of the check", recorded, http.StatusCreated)
+	failure := apitest.DecodeBody[struct {
+		Result struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}](t, recorded).Result.ID
+	if failure == "" {
+		t.Fatalf("the recorded failure answered %s, want its id", recorded.Body)
+	}
+	proof.PassStands(t, check, model.PassStandsNo)
+
+	ordinary := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "done"})
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, ordinary); ordinary.Code != http.StatusConflict || refusal.Code != "ISSUE_CHECKS_NOT_PASSING" {
+		t.Fatalf("a person's ordinary close answered %d %s, want 409 ISSUE_CHECKS_NOT_PASSING", ordinary.Code, ordinary.Body)
+	}
+	const reason = "The work ended without delivery: the product dropped the feature."
+	keys := []string{grandparent, parent, child}
+	before := childStatusSnapshotOf(t, rig, keys...)
+	ancestor := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	for _, refused := range []apitest.LegionCredential{rig.ProvenSession(t, "ses-no-architect-in-the-chain"), rig.ProvenSession(t, childArchitect), ancestor} {
+		response, _ := closeWithReason(t, rig, refused, child, reason)
+		testserver.WantCloseError(t, response, apicode.CloseCallerForbidden)
+	}
+	requireChildStatusUnchanged(t, rig, before, keys...)
+
+	rig.PublishRoles(t, child)
+	response, requestID := closeWithReason(t, rig, ancestor, child, reason)
+	if record := testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest); record.Actor != (core.IssueCloseActorForTest{Kind: "session", ID: apitest.ChildStatusArchitect}) ||
+		record.RequestID != requestID || record.Reason != reason {
+		t.Fatalf("the grandparent's architect's close answered %+v, want its session, request %s and reason %q", record, requestID, reason)
+	}
+	testserver.RuleRig{Database: rig.Database}.RequireIssue(t, child, "done", parent)
+	if mark := proof.ClosedMark(t); mark == nil || mark.Disposition != "cancelled" || mark.Reason != reason || mark.FoldedInto != "" ||
+		mark.RequestID == nil || *mark.RequestID != requestID || mark.Actor.ID != apitest.ChildStatusArchitect {
+		t.Fatalf("the close event holds the mark %+v, want cancelled by the grandparent's architect with request %s, reason %q and no folded_into", mark, requestID, reason)
+	}
+	read := rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+child+"/close", nil)
+	apitest.RequireTaken(t, "read the close", read, http.StatusOK)
+	state := apitest.DecodeBody[map[string]any](t, read)
+	if _, carried := state["folded_into"]; carried || state["disposition"] != "cancelled" || state["close_request_id"] != requestID ||
+		state["close_sequence"] != newestCloseSeq(t, rig, child) {
+		t.Fatalf("the close read is %+v, want a cancellation with close_request_id %s at its close event and no folded_into", state, requestID)
+	}
+	kept := false
+	for _, result := range apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, child), check).Results {
+		kept = kept || result.ID == failure && result.Verdict == "fail" && result.Retracted == nil
+	}
+	var rows int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from check_results where id::text = $1`, failure).Scan(&rows); err != nil {
+		t.Fatalf("read the record of result %s: %v", failure, err)
+	}
+	if !kept || rows != 1 {
+		t.Fatalf("after the close the failure %s is in the results read: %t, and its record has %d rows, want it unretracted and one row", failure, kept, rows)
+	}
+	proof.PassStands(t, check, model.PassStandsNo)
+}
+
+// TestAReasonedCloseStopsAtTheTreeRootTheIssueReports: the walk to the nearest architect stops at
+// the tree root that the daemon reports. An outer root's architect may not cancel a reparented
+// Legion root that reports itself as its tree root and has no architect, nor a child of that root,
+// while the root has an architect of its own or after that architect left. The outer architect's
+// cancellation of a grandchild whose parent has no architect is the control that the walk reaches
+// past one level, and the reparented root's architect cancels its own child. With no Legion label on
+// the chain, the architect of an ancestor that still reports itself as a tree root may not cancel.
+func TestAReasonedCloseStopsAtTheTreeRootTheIssueReports(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
+	outer := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	const reason = "The work ended without delivery."
+	read := testserver.RuleRig{Database: rig.Database}
+	root := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	middle := rig.Issue(t, nil, root, "testing")
+	leaf := rig.Issue(t, nil, middle, "testing")
+	response, _ := closeWithReason(t, rig, outer, leaf, reason)
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	read.RequireIssue(t, leaf, "done", middle)
+
+	reparented := rig.Issue(t, []string{"legion"}, middle, "testing")
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, reparented, legion.FieldTree, fmt.Sprintf("%q", reparented), time.Now())
+	below := rig.Issue(t, nil, reparented, "testing")
+	response, _ = closeWithReason(t, rig, outer, reparented, reason)
+	testserver.WantCloseError(t, response, apicode.CloseCallerForbidden)
+	const ownArchitect = "ses-architect-of-the-reparented-root"
+	rig.PublishRoles(t, reparented, testserver.ArchitectOf(ownArchitect))
+	response, _ = closeWithReason(t, rig, outer, below, reason)
+	testserver.WantCloseError(t, response, apicode.CloseCallerForbidden)
+	rig.PublishRoles(t, reparented)
+	response, _ = closeWithReason(t, rig, outer, below, reason)
+	testserver.WantCloseError(t, response, apicode.CloseCallerForbidden)
+	read.RequireIssue(t, reparented, "testing", middle)
+	read.RequireIssue(t, below, "testing", reparented)
+
+	rig.PublishRoles(t, reparented, testserver.ArchitectOf(ownArchitect))
+	response, _ = closeWithReason(t, rig, rig.ProvenSession(t, ownArchitect), below, reason)
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	read.RequireIssue(t, below, "done", reparented)
+
+	const formerArchitect = "ses-architect-of-a-root-that-lost-its-label"
+	unlabelled := newFoldParentAtTesting(t, rig, formerArchitect)
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, unlabelled, legion.FieldTree, fmt.Sprintf("%q", unlabelled), time.Now())
+	between := rig.Issue(t, nil, unlabelled, "testing")
+	orphan := rig.Issue(t, nil, between, "testing")
+	apitest.LegionExec(t, rig.Database, `update issues set labels = '{}' where key = $1`, unlabelled)
+	response, _ = closeWithReason(t, rig, rig.ProvenSession(t, formerArchitect), orphan, reason)
+	testserver.WantCloseError(t, response, apicode.CloseCallerForbidden)
+	read.RequireIssue(t, orphan, "testing", between)
+}
+
+// TestAReasonedCloseStopsBeforeAnIssueOfAnotherTree: a child at work in one tree, which a person
+// moves under an issue of another tree whose parent holds that tree's architect, still reports its
+// first tree, so the other tree's architect may not cancel it. Once the daemon reports the child in
+// the other tree, the same request closes it.
+func TestAReasonedCloseStopsBeforeAnIssueOfAnotherTree(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
+	const reason = "The work moved and ended without delivery."
+	first := newFoldParentAtTesting(t, rig, "ses-architect-of-the-first-tree")
+	child := rig.Issue(t, nil, first, "in_progress")
+	const otherArchitect = "ses-architect-of-the-other-tree"
+	other := newFoldParentAtTesting(t, rig, otherArchitect)
+	under := rig.Issue(t, nil, other, "testing")
+	reported := time.Now().Add(-time.Minute)
+	for _, key := range []string{other, under} {
+		apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, key, legion.FieldTree, fmt.Sprintf("%q", other), reported)
+	}
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, child, legion.FieldTree, fmt.Sprintf("%q", first), reported)
+	apitest.RequireTaken(t, "a person moves the child under the other tree", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+child,
+		map[string]any{"parent": under}), http.StatusOK)
+	read := testserver.RuleRig{Database: rig.Database}
+	read.RequireIssue(t, child, "in_progress", under)
+
+	architect := rig.ProvenSession(t, otherArchitect)
+	response, _ := closeWithReason(t, rig, architect, child, reason)
+	testserver.WantCloseError(t, response, apicode.CloseCallerForbidden)
+	read.RequireIssue(t, child, "in_progress", under)
+
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, child, legion.FieldTree, fmt.Sprintf("%q", other), time.Now())
+	response, _ = closeWithReason(t, rig, architect, child, reason)
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	read.RequireIssue(t, child, "done", under)
+}
+
+// TestAReasonedCloseByTheTreeArchitectWaitsForEachDirectChild: the nearest tree architect's
+// reasoned close of an issue with a direct child that is not done is refused 409 CLOSE_CHILD_OPEN,
+// naming the child. Once that architect cancels the child, the same close is taken.
+func TestAReasonedCloseByTheTreeArchitectWaitsForEachDirectChild(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	const reason = "The parent work was dropped."
+	root := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	middle := rig.Issue(t, nil, root, "testing")
+	issue := rig.Issue(t, nil, middle, "testing")
+	open := rig.Issue(t, nil, issue, "testing")
+	response, _ := closeWithReason(t, rig, architect, issue, reason)
+	testserver.WantCloseRefused(t, response, apicode.CloseChildOpen, open)
+	read := testserver.RuleRig{Database: rig.Database}
+	read.RequireIssue(t, issue, "testing", middle)
+	read.RequireIssue(t, open, "testing", issue)
+
+	response, _ = closeWithReason(t, rig, architect, open, reason)
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	response, _ = closeWithReason(t, rig, architect, issue, reason)
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	read.RequireIssue(t, issue, "done", middle)
+}
+
+// TestAReasonedCloseTakesTheNearestArchitectAbove: the direct parent's proven architect cancels a
+// child that has an architect of its own, and the grandparent's architect is refused while the
+// parent has an architect.
+func TestAReasonedCloseTakesTheNearestArchitectAbove(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
+	const reason = "The work was superseded."
+	grandparent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	parent := rig.Issue(t, nil, grandparent, "testing")
+	const parentArchitect = "ses-architect-of-the-parent"
+	rig.PublishRoles(t, parent, testserver.ArchitectOf(parentArchitect))
+	child := rig.Issue(t, nil, parent, "testing")
+	rig.PublishRoles(t, child, testserver.ArchitectOf("ses-architect-of-the-child"))
+	sibling := rig.Issue(t, nil, parent, "testing")
+	read := testserver.RuleRig{Database: rig.Database}
+
+	response, _ := closeWithReason(t, rig, rig.ProvenSession(t, apitest.ChildStatusArchitect), sibling, reason)
+	testserver.WantCloseError(t, response, apicode.CloseCallerForbidden)
+	read.RequireIssue(t, sibling, "testing", parent)
+	response, _ = closeWithReason(t, rig, rig.ProvenSession(t, parentArchitect), child, reason)
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	read.RequireIssue(t, child, "done", parent)
 }

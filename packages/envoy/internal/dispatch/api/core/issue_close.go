@@ -170,7 +170,7 @@ func (c *issueCloseRequest) authorize(ctx context.Context, q Queryer, writer Iss
 	if !c.parentOnly || found && held.Actor == c.actor && provesManagingCloseSession(writer, project) {
 		return nil
 	}
-	return authorizeManagingParentClose(ctx, q, writer, key, project, parent)
+	return authorizeManagingParentClose(ctx, q, writer, key, project, parent, c.reason != "")
 }
 
 func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
@@ -206,12 +206,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	case before.Status == "done" && (c.reason == "" || c.Expected == record.Revision):
 		record.Outcome = closeOutcomeAlreadyClosed
 	case c.Expected != record.Revision:
-		result := "stays open"
-		if before.Status == "done" {
-			result = "is already closed"
-		}
-		record.refuse(apicode.CloseRevisionStale, fmt.Sprintf("%s %s: its revision is %d, not the %d this close expected. "+
-			"Read the issue again and close it at its current revision under a new request_id.", before.Key, result, record.Revision, c.Expected))
+		record.refuse(apicode.CloseRevisionStale, closeRevisionStaleReason(before, c.Expected))
 	default:
 		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.sees, c.Inclusions)
 		if err != nil {
@@ -249,6 +244,15 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 func (record *IssueCloseRecord) refuse(code apicode.Code, reason string) {
 	name := code.Name()
 	record.Outcome, record.Code, record.Reason = closeOutcomeRefused, &name, reason
+}
+
+func closeRevisionStaleReason(before model.Issue, expected int64) string {
+	result := "stays open"
+	if before.Status == "done" {
+		result = "is already closed"
+	}
+	return fmt.Sprintf("%s %s: its revision is %d, not the %d this close expected. "+
+		"Read the issue again and close it at its current revision under a new request_id.", before.Key, result, before.LastSeq, expected)
 }
 
 func (c *issueCloseRequest) queueClosed(b *store.WriteBatch, key string) {

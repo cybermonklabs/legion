@@ -11,6 +11,7 @@ import type {
   SearchResultKind,
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
   AnswerCut,
@@ -265,9 +266,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const status = optionalString(args, "status");
   const reason = optionalString(args, "reason");
   const foldedInto = optionalString(args, "folded_into");
-  const ended = args.ended === true;
-  const foldLike = foldedInto !== undefined || ended;
-  const foldName = ended ? "ended close" : "fold";
   const title = optionalString(args, "title");
   const route = optionalString(args, "route");
   const parent = optionalNullableString(args, "parent");
@@ -288,6 +286,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     : undefined;
   const removeExternalLink = optionalString(args, "remove_external_link");
   const options = issueStatusOptionsOf(args);
+  if (args.ended === true) {
+    return await endedCloseCommand(context, issueKey, reason, expectedSequence);
+  }
   let before: IssueDetails;
   try {
     before = await client.getIssue(issueKey);
@@ -308,7 +309,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     advances === undefined
       ? undefined
       : { advances, ...defined("advances_revision", advancesRevision) };
-  if (status === "done" && !foldLike && typeof before.closed_at === "string") {
+  if (status === "done" && foldedInto === undefined && typeof before.closed_at === "string") {
     throw refusalWithCode(
       new DispatchServiceError("ISSUE_CLOSED", 409, "issue is closed"),
       `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
@@ -318,7 +319,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
   if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
   let closingNote: ClosingNote | undefined;
-  if (reason !== undefined && !foldLike) {
+  if (reason !== undefined && foldedInto === undefined) {
     try {
       const message = await client.message(issueKey, { body: reason, actor });
       closingNote = {
@@ -365,7 +366,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     after = await client.updateIssue(issueKey, {
       ...(status === undefined ? {} : { status }),
       ...defined("folded_into", foldedInto),
-      ...defined("fold_reason", foldLike ? reason : undefined),
+      ...defined("fold_reason", foldedInto === undefined ? undefined : reason),
       ...(title === undefined ? {} : { title }),
       ...(labels === undefined ? {} : { labels }),
       ...(labelsAdd === undefined ? {} : { labels_add: labelsAdd }),
@@ -385,13 +386,13 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   } catch (error) {
     if (error instanceof DispatchWriteLandedError) throw error;
     if (
-      foldLike &&
+      foldedInto !== undefined &&
       expectedSequence !== undefined &&
       error instanceof DispatchWriteUnsettledError
     ) {
       throw unsettledWithAccount(
         error,
-        `the ${foldName} may already have taken effect. To recover the answer, repeat the same ${foldName} with --expected-sequence ${expectedSequence}`
+        `the fold may already have taken effect. To recover the answer, repeat the same fold with --expected-sequence ${expectedSequence}`
       );
     }
     const answered = error instanceof DispatchWriteUnsettledError ? error.last : error;
@@ -428,7 +429,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       : [`reason posted as message ${closingNote.id} (${closingNote.ref})`]),
     ...(status === undefined ? [] : [`status ${before.status} -> ${after.status}`]),
     ...(foldedInto === undefined ? [] : [`folded into dispatch://${foldedInto}`]),
-    ...(ended ? ["closed as ended"] : []),
     ...(title === undefined ? [] : [`title "${after.title}"`]),
     ...(labels === undefined && labelsAdd === undefined
       ? []
@@ -503,6 +503,50 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   return withWriteRecipients(result, after, {
     additional: closingNote ? [closingNote.answer] : [],
   });
+}
+
+async function endedCloseCommand(
+  context: CommandContext,
+  issueKey: string,
+  reason: string | undefined,
+  expectedSequence: number | undefined
+): Promise<DispatchToolResult> {
+  if (reason === undefined || expectedSequence === undefined) {
+    throw new Error(
+      "--ended closes the issue through Dispatch's reasoned close and needs --status done, --reason and --expected-sequence"
+    );
+  }
+  let record: VerifiedCloseRecord;
+  try {
+    record = await context.client.closeIssue(issueKey, {
+      request_id: crypto.randomUUID(),
+      expected_revision: expectedSequence,
+      reason,
+    });
+  } catch (error) {
+    throw refusalWithCode(error, `${issueKey} was not closed`);
+  }
+  let disposition: "verified" | "cancelled" | undefined;
+  let told = "was already closed, so this close changed nothing";
+  if (record.outcome === "closed" && record.reason !== "") {
+    disposition = "cancelled";
+    told =
+      "closed as cancelled: Dispatch recorded the reason on the cancelled close, recorded no pass, and kept the check results";
+  } else if (record.outcome === "closed") {
+    disposition = "verified";
+    told =
+      "closed as verified: nothing blocked a verified close, so Dispatch recorded a verified close and kept the reason on the close request";
+  }
+  return {
+    text: `${issueKey} ${told} (request ${record.request_id}, revision ${record.revision}).`,
+    details: {
+      issue: issueKey,
+      request_id: record.request_id,
+      outcome: record.outcome,
+      ...defined("disposition", disposition),
+      revision: record.revision,
+    },
+  };
 }
 
 export async function claimCommand(context: CommandContext): Promise<DispatchToolResult> {
