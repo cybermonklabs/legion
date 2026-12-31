@@ -82,7 +82,7 @@ describe("the broker's refusals as it writes them", () => {
       `${several}the session ${fixed}.`,
       `${pods}the session ${fixed}, which every pod of it may use, so its pods are registered for no name.`,
     ];
-    for (const fixed of ["OPS.Release", "ops@example.com/Release+1"]) {
+    for (const fixed of ["OPS.Release", "Fleet/Release+1"]) {
       for (const text of [...single(fixed), ...listed(fixed)]) {
         expect(isKnownBrokerRefusal(text, sent), text).toBe(true);
       }
