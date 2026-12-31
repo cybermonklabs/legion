@@ -32,6 +32,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { everyRow } from "./every-row";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
@@ -558,12 +559,6 @@ export const usersQuery = () =>
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-export const architectureSourcesQuery = () =>
-  queryOptions({
-    queryKey: ["architecture-sources"],
-    queryFn: () => api.listArchitectureSources(),
-  });
-
 export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
@@ -781,25 +776,18 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
     },
   });
 
-export async function listAllProjectDocuments(
+export function listAllProjectDocuments(
   project: string,
   includeDeleted = false
 ): Promise<ArtifactV2[]> {
-  const documents: ArtifactV2[] = [];
-  let offset = 0;
-  for (;;) {
-    const page = await api.listProjectArtifacts(project, {
+  return everyRow((offset) =>
+    api.listProjectArtifacts(project, {
       issue: "none",
       ...(includeDeleted ? { include_deleted: true } : {}),
       limit: 200,
       offset,
-    });
-    const rows = page.items ?? [];
-    documents.push(...rows);
-    const next = nextOffsetPage({ offset: page.offset, rows, total: page.total });
-    if (next === undefined || rows.length === 0) return documents;
-    offset = next;
-  }
+    })
+  );
 }
 
 export const projectDocumentsQuery = (project: string) =>

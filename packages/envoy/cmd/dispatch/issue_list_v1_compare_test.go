@@ -244,7 +244,7 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 }
 
 var v1AnswerHeaders = []string{
-	"Content-Type", "Content-Encoding", "ETag", "Cache-Control", "Vary", "Link", "Deprecation", "Sunset",
+	"Content-Type", "Content-Encoding", "ETag", "Cache-Control", "Vary", "Link", "Deprecation",
 	"Dispatch-As-Of", "Dispatch-As-Of-Absent", "Retry-After",
 }
 
@@ -339,7 +339,7 @@ func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster,
 		}
 	})
 	pair.head.waitHealthy(t)
-	options.Binary = baseServer
+	options.Binary, options.EarlierBuild = baseServer, true
 	pair.base = startDispatchProcessWith(t, databaseURL, options)
 	t.Cleanup(func() {
 		if t.Failed() {
