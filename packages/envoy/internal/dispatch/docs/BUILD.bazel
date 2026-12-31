@@ -447,6 +447,7 @@ go_test(
         "ask_text_hooks_test.go",
         "ask_text_test.go",
         "asked_text_resident_test.go",
+        "attribute_history_hooks_test.go",
         "attribute_history_test.go",
         "authors_hooks_test.go",
         "authors_test.go",

@@ -1241,9 +1241,9 @@ type laterGraphTuplesIndex struct {
 // graph_edges read the tuples into one node through, as an in-direction edge read sends it
 // (dispatch://INFRA-7284, api's
 // TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex). Its predicate is
-// the list of the kinds of node the graph resolves and those arms' own tests of kinds, word for
-// word, which the edge read's own text proves and a read that names none of those tests or binds
-// the node's kind cannot, so it is no read index of this package: CurrentIn reads every
+// the list of the kinds of node the graph resolves and tests of kinds that each tuple those arms
+// read passes, which the edge read's own text proves and a read that names none of those tests or
+// binds the node's kind cannot, so it is no read index of this package: CurrentIn reads every
 // kind into a node and keeps graph_tuples_as_of_in (storeReads). Its key list is written as
 // indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns the
 // index includes are read with the keys they follow. graph_tuples_block_owner_key is the index
