@@ -188,7 +188,7 @@ func TestTheJobsOfATurnInWhichTheProgramDiedAreInTheJournalWhenItEnds(t *testing
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r, script := scripted(t)
-		script.took = []agentrun.Job{{ID: "job:One", Name: "job One"}}
+		script.took = []agentrun.Job{{ID: "job:One", Name: "job One"}, {ID: "job:Two", Name: "job Two", Blocks: []acp.ContentBlock{acp.TextBlock(result)}}}
 		r.launch()
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
@@ -196,7 +196,15 @@ func TestTheJobsOfATurnInWhichTheProgramDiedAreInTheJournalWhenItEnds(t *testing
 		}
 		r.turn("m-1", "Do it.").next()
 		pass(time.Millisecond)
-		wantHeld(t, r, "job:One")
+		wantHeld(t, r, "job:One", "job:Two")
+		script.failed.Store(false)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("OK") }
+		r.dies()
+		pass(time.Hour)
+		if got := r.prompts(); !strings.Contains(strings.Join(got[1:], "\n"), ran+"\n- job One"+done+"\n- job Two") {
+			t.Errorf("the prompts are %q, want that One ran and that Two had ended", got)
+		}
+		wantHeld(t, r)
 	})
 }
 
