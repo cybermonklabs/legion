@@ -496,16 +496,16 @@ func TestFileIsTheSecondLineForWordsThatMayBeANewIssueButAreNotFiled(t *testing.
 		reading Reading
 		second  bool
 	}{
-		"a report of a fault":                {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenReport] = 0.02, 0.89 })}, true},
-		"a title read as a request":          {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenTitle] = 0.6, 0.31 })}, true},
-		"a title and a report at most 0.3":   {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenTitle] = 0.7, 0.2 })}, false},
-		"words that want file and are done":  {Reading{Writes: create, Asked: wanting(LineFile, 0.55, nil)}, true},
-		"words that are filed":               {Reading{Writes: create, Asked: wanting(LineFile, 0.9, nil)}, false},
-		"a title that changes an item":       {Reading{Writes: change, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenTitle] = 0.9 })}, false},
-		"a title of words to find":           {Reading{Writes: create, Asked: wanting(LineSearch, 0.6, func(a *Asked) { a.Written[writtenTitle], a.Finds = 0.9, 0.9 })}, false},
-		"a change":                           {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, nil)}, false},
-		"words that find":                    {Reading{Finds: true}, false},
-		"nothing asked":                      {Reading{Writes: create}, false},
+		"a report of a fault":               {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenReport] = 0.02, 0.89 })}, true},
+		"a title read as a request":         {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenTitle] = 0.8, 0.13 })}, true},
+		"a title and a report at most 0.15": {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenTitle] = 0.8, 0.1 })}, false},
+		"words that want file and are done": {Reading{Writes: create, Asked: wanting(LineFile, 0.55, nil)}, true},
+		"words that are filed":              {Reading{Writes: create, Asked: wanting(LineFile, 0.9, nil)}, false},
+		"a title that changes an item":      {Reading{Writes: change, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenTitle] = 0.9 })}, false},
+		"a title of words to find":          {Reading{Writes: create, Asked: wanting(LineSearch, 0.6, func(a *Asked) { a.Written[writtenTitle], a.Finds = 0.9, 0.9 })}, false},
+		"a change":                          {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, nil)}, false},
+		"words that find":                   {Reading{Finds: true}, false},
+		"nothing asked":                     {Reading{Writes: create}, false},
 	} {
 		if second := FileSecond(row.reading); second != row.second {
 			t.Errorf("%s gives File second %v, want %v", name, second, row.second)

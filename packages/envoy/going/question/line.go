@@ -36,7 +36,7 @@ const (
 	moreDoubt       = 0.5
 	instructionSure = 0.6
 	doPossible      = 0.2
-	fileBelow       = 0.3
+	fileBelow       = 0.15
 )
 
 var wantedLines = []string{LineAsk, LineDo, LineFile, LineSearch}
@@ -239,8 +239,9 @@ func FirstLine(r Reading) (line string, decided bool) {
 }
 
 // FileSecond says that File is the line below the first line: the words could be a new issue's
-// title or a report of a fault, over 0.3 together, or want file most, but FirstLine does not file
-// them, and they change no existing item and do not only give words to find.
+// title or a report of a fault, over 0.15 together, or want file most, but FirstLine does not file
+// them, and they change no existing item and do not only give words to find. Eleven of twelve
+// reads of bare titles that FirstLine did not file read over 0.15 together.
 func FileSecond(r Reading) bool {
 	if line, _ := FirstLine(r); line == LineFile || r.Finds || r.Writes == nil || r.Asked == nil || r.Writes.Change {
 		return false
