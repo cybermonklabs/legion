@@ -65,6 +65,7 @@ const (
 	RuleCatchupSessionImport   Rule = "catchup-session-import"
 	RuleCatchupSessionPublish  Rule = "catchup-session-publish"
 	RuleCatchupLiveExport      Rule = "catchup-live-export"
+	RuleLeaseWatchCrossing     Rule = "lease-watch-crossing"
 	RuleFanoutCrossing         Rule = "fanout-crossing"
 	RuleReaderReset            Rule = "reader-reset"
 	RuleClosedListCaptured     Rule = "closed-list-captured"
