@@ -15,7 +15,7 @@ def _postgres_snapshot_impl(ctx):
         ctx.executable.builder.path,
         tar.tarinfo.binary.path,
         output.path,
-    ]
+    ] + [ctx.expand_location(arg, targets = ctx.attr.builder_inputs) for arg in ctx.attr.builder_args]
     scripts = [ctx.file._script]
     command = 'bash "$@"'
     if ctx.attr.check:
@@ -30,7 +30,7 @@ def _postgres_snapshot_impl(ctx):
         # shared cache. It names the machine that runs Bazel, so for a remote executor the image in
         # the platform's properties does that (bazel/remote/README.md).
         inputs = depset(
-            scripts + [ctx.file._locales, ctx.file._host_libc] + files,
+            scripts + [ctx.file._locales, ctx.file._host_libc] + files + ctx.files.builder_inputs,
             transitive = [ctx.attr._distribution.files, ctx.attr._locale.files, tar.default.files],
         ),
         tools = [ctx.attr.builder[DefaultInfo].files_to_run],
@@ -48,6 +48,8 @@ postgres_snapshot = rule(
     implementation = _postgres_snapshot_impl,
     attrs = {
         "builder": attr.label(cfg = "target", executable = True, mandatory = True),
+        "builder_args": attr.string_list(),
+        "builder_inputs": attr.label_list(allow_files = True),
         "check": attr.bool(
             default = False,
             doc = "Whether the action also runs pg_snapshot_check.sh: the builder answers `compare`, " +

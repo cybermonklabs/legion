@@ -23,7 +23,7 @@ func TestAnApprovalRequestLeavesItsAskToTheWindowArm(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "APPRW", "Window the request's ask", "A spec")
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor(), "summary": "Caps retries at three attempts."})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())

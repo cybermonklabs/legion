@@ -44,7 +44,7 @@ func TestIssueSessionsParentMigrationMatchesCanonicalSources(t *testing.T) {
 			var rendered string
 			var err error
 			if direction == "up" {
-				rendered, err = RowSecurityIssueSessionsSQL(RowSecurityClasses)
+				rendered, err = RowSecurityIssueSessionsSQL(beforeOnePlan(RowSecurityClasses))
 			} else {
 				rendered, err = RowSecurityIssueSessionsDownSQL()
 			}
