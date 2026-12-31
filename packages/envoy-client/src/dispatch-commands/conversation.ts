@@ -316,7 +316,6 @@ export async function editCommentCommand(context: CommandContext): Promise<Dispa
   const reference = stringArg(args, "comment");
   const { id, document } = await resolveCommentArgument(input.tool, reference, client);
   const comment = await throughPostCorrections(
-    input.tool,
     configUrl,
     client.editComment(id, { body: stringArg(args, "body"), actor }),
     { kind: "comment", id }
@@ -342,7 +341,7 @@ async function throughDelete<T>(
   post: { readonly kind: "comment" | "message"; readonly id: string }
 ): Promise<T> {
   try {
-    return await throughPostCorrections(context.input.tool, context.configUrl, call, post);
+    return await throughPostCorrections(context.configUrl, call, post);
   } catch (error) {
     if (dispatchAnswered(error, 409) && error.code === "DELETE_CONTENDED") {
       throw refusalWithCode(
@@ -382,7 +381,6 @@ export async function editMessageCommand(context: CommandContext): Promise<Dispa
     hostSession
   );
   const message = await throughPostCorrections(
-    input.tool,
     configUrl,
     client.editMessage(id, { body: stringArg(args, "body"), actor }),
     { kind: "message", id }

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When Dispatch refuses a `dispatch edit-comment` for the scope of its credential, the command prints
+  that refusal. It said that the server predates post corrections, which was never the reason.
+time: 2026-12-31T05:30:00Z
+custom:
+  Issue: INFRA-10465

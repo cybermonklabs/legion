@@ -157,10 +157,7 @@ export function dispatchAnswered(error: unknown, status: number): error is Dispa
   return error instanceof DispatchServiceError && error.fromDispatch && error.status === status;
 }
 
-const OLDER_COMMENT_EDIT_ACTOR = 'invalid JSON body: json: unknown field "actor"';
-
 export async function throughPostCorrections<T>(
-  tool: string,
   url: string,
   call: Promise<T>,
   post?: { readonly kind: "comment" | "message"; readonly id: string }
@@ -168,13 +165,7 @@ export async function throughPostCorrections<T>(
   try {
     return await call;
   } catch (error) {
-    const commentEditIsAge =
-      tool === "dispatch_edit_comment" &&
-      ((dispatchAnswered(error, 403) && error.code === "OAUTH_SCOPE_REQUIRED") ||
-        (dispatchAnswered(error, 400) &&
-          error.code === "INVALID_JSON" &&
-          error.message === OLDER_COMMENT_EDIT_ACTOR));
-    if (!(error instanceof DispatchNoRouteError) && !commentEditIsAge) {
+    if (!(error instanceof DispatchNoRouteError)) {
       throw post === undefined ? error : refuseMissingPost(error, post);
     }
     throw new Error(

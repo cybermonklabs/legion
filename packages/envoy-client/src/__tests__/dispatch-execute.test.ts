@@ -23278,19 +23278,17 @@ test("dispatch edit-comment against a Dispatch without the route says that serve
   ).rejects.toThrow(OLDER_DISPATCH);
 });
 
-test("dispatch edit-comment told its credential lacks the person scope reads the server's age instead", async () => {
-  const scopeRefused = async (): Promise<Response> =>
-    response(
-      {
-        code: "OAUTH_SCOPE_REQUIRED",
-        error:
-          "this request's credential does not hold the person scope, which this route requires",
-      },
-      403
-    );
-
-  await expect(
-    executeDispatchTool({
+for (const [code, status, refusal] of [
+  [
+    "OAUTH_SCOPE_REQUIRED",
+    403,
+    "this request's credential does not hold the person scope, which this route requires",
+  ],
+  ["INVALID_JSON", 400, 'invalid JSON body: json: unknown field "actors"'],
+] as const) {
+  test(`a comment edit refused ${code} keeps that refusal`, async () => {
+    const refused = async (): Promise<Response> => response({ code, error: refusal }, status);
+    const error: unknown = await executeDispatchTool({
       tool: "dispatch_edit_comment",
       args: { comment: correctedComment, body: "corrected text" },
       cwd: "/workspace",
@@ -23299,40 +23297,12 @@ test("dispatch edit-comment told its credential lacks the person scope reads the
       config,
       env: {},
       exec: repoExec("owner/repo"),
-      fetchImpl: scopeRefused as unknown as typeof fetch,
-    })
-  ).rejects.toThrow(OLDER_DISPATCH);
-});
-
-function commentEditRefusedInvalidJson(message: string): Promise<DispatchToolResult> {
-  const invalidJson = async (): Promise<Response> =>
-    response({ code: "INVALID_JSON", error: message }, 400);
-  return executeDispatchTool({
-    tool: "dispatch_edit_comment",
-    args: { comment: correctedComment, body: "corrected text" },
-    cwd: "/workspace",
-    host: "omp",
-    sessionId: "session-42",
-    config,
-    env: {},
-    exec: repoExec("owner/repo"),
-    fetchImpl: invalidJson as unknown as typeof fetch,
+      fetchImpl: refused as unknown as typeof fetch,
+    }).catch((thrown: unknown) => thrown);
+    expect((error as Error).message).toContain(refusal);
+    expect((error as Error).message).not.toContain("predates post corrections");
   });
 }
-
-test("dispatch edit-comment refused the unknown field actor reads the server's age instead", async () => {
-  await expect(
-    commentEditRefusedInvalidJson('invalid JSON body: json: unknown field "actor"')
-  ).rejects.toThrow(OLDER_DISPATCH);
-});
-
-test("a comment edit refused INVALID_JSON naming another field keeps that refusal", async () => {
-  const error: unknown = await commentEditRefusedInvalidJson(
-    'invalid JSON body: json: unknown field "actors"'
-  ).catch((thrown: unknown) => thrown);
-  expect((error as Error).message).toContain('invalid JSON body: json: unknown field "actors"');
-  expect((error as Error).message).not.toContain("predates post corrections");
-});
 
 test("an edit an older build takes does not say Dispatch keeps the body it replaced", async () => {
   const { result } = await runCorrection(
