@@ -31,7 +31,7 @@ import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/f
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
-import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
@@ -95,6 +95,7 @@ import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
+import { useAskSubmitGuard } from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
@@ -314,7 +315,7 @@ export function useAskAnswerForm({
     [formRefusalKey, refusalSurface]
   );
   const initialChangeConsumed = useRef(false);
-  const submitGuard = useSubmitGuard();
+  const submitGuard = useAskSubmitGuard(ask.id);
   const threadQuery = useAskThreadRead({
     ask,
     enabled: readThread,
@@ -662,6 +663,7 @@ export function useAskAnswerForm({
     mutation.reset();
     setChanging(false);
     setCancelled(true);
+    submitGuard.cancelled();
   };
   useEffect(() => {
     if (!initiallyChanging || initialChangeConsumed.current) return;
@@ -797,6 +799,7 @@ export function useAskAnswerForm({
   };
 
   const clearChoice = () => {
+    submitGuard.cancelled();
     setQuestionChoice(false);
     setSelected([]);
     setOtherSelected(false);
@@ -924,16 +927,19 @@ export function useAskAnswerForm({
           ...mutation,
           kept: {
             ...keptAnswer,
-            retry: () => {
-              keptRetryPress.current =
-                pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
-                  id: keptAnswer.id,
-                  queryClient,
-                }).handOff ?? null;
-              keptAnswer.retry();
-            },
+            retry: () =>
+              submitGuard.press(() => {
+                keptRetryPress.current =
+                  pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
+                    id: keptAnswer.id,
+                    queryClient,
+                  }).handOff ?? null;
+                keptAnswer.retry();
+              }),
           },
         };
+
+  const keptQuestionBack = clarification.kept;
 
   return {
     answerFailure:
@@ -953,7 +959,16 @@ export function useAskAnswerForm({
     cancelChanging,
     changing,
     choiceShown: shown.choice,
-    clarification,
+    clarification:
+      keptQuestionBack === undefined
+        ? clarification
+        : {
+            ...clarification,
+            kept: {
+              ...keptQuestionBack,
+              retry: () => submitGuard.press(keptQuestionBack.retry),
+            },
+          },
     clarificationRefusal: shown.clarificationRefusal,
     closedByReader,
     completed,

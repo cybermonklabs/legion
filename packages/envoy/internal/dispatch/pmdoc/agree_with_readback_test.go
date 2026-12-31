@@ -109,7 +109,7 @@ func generateReplacement(t *testing.T, seed uint64) (replacement generatedReplac
 	if err != nil {
 		t.Fatalf("seed %d: %v", seed, err)
 	}
-	fragment, err := ParseFragment(write(blocksOfAReplacement, 1+random.IntN(3)), false, NewWriteBudget())
+	fragment, err := ParseFragment(write(blocksOfAReplacement, 1+random.IntN(3)), NewWriteBudget())
 	if err != nil {
 		t.Fatalf("seed %d: %v", seed, err)
 	}

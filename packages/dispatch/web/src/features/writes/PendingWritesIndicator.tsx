@@ -25,6 +25,7 @@ import {
 import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
+import { useItemPress, useNotedPresses } from "../inbox/second-press";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords, isConflict } from "./conflicts";
 import { discardWrite } from "./discard-write";
@@ -45,6 +46,7 @@ import {
   useWriteSelection,
   useWrites,
   type Write,
+  type Writes,
   writeDraft,
 } from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
@@ -220,7 +222,90 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
   return panel;
 }
 
+function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode {
+  const press = useItemPress(`write ${row.id}`);
+  const uploaded = uploadedPercent(row);
+  const checking = checkingEdit(row);
+  const notHeld =
+    checking !== undefined &&
+    row.status === "refused" &&
+    row.refusal instanceof KeptEditNotHeldError;
+  const draft = checking?.draft.draft.body ?? writeDraft(row);
+  return (
+    <li
+      className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
+      data-pending-write={row.id}
+    >
+      {row.status === "refused" ? (
+        <>
+          <span className={`min-w-0 flex-1 ${dangerText}`}>
+            {checking !== undefined
+              ? notHeld
+                ? KEPT_EDIT_WORDS.notHeldInPending
+                : checkFailure(row.refusal)
+              : refusedLine(row, row.refusal)}
+          </span>
+          {draft === undefined ? null : <DraftToCopy text={draft} />}
+          {!isConflict(row.refusal) && !notHeld ? (
+            <Button
+              onClick={() => press.press(() => writes.retry(row.id))}
+              variant="secondary-compact"
+            >
+              {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
+            </Button>
+          ) : null}
+          <Button
+            onClick={() => press.cancel(() => discardWrite(writes, row))}
+            variant="secondary-compact"
+          >
+            {DISCARD_LABEL}
+          </Button>
+        </>
+      ) : checking !== undefined ? (
+        <OutLine
+          onStop={() => press.cancel(() => writes.stop(row.id))}
+          row={row}
+          text={row.status === "late" ? KEPT_EDIT_WORDS.checking : KEPT_EDIT_WORDS.checkingNow}
+        />
+      ) : heldForSignOut(row) ? (
+        <>
+          <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
+            {row.label} — Waiting for a sign-out in another tab
+          </span>
+          {waitingToSend(row) ? (
+            <Button
+              onClick={() => press.cancel(() => discardWrite(writes, row))}
+              variant="secondary-compact"
+            >
+              {DISCARD_LABEL}
+            </Button>
+          ) : null}
+        </>
+      ) : waitingToSend(row) ? (
+        <>
+          <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
+            {row.label} — Waiting to send
+          </span>
+          <Button
+            onClick={() => press.cancel(() => discardWrite(writes, row))}
+            variant="secondary-compact"
+          >
+            {DISCARD_LABEL}
+          </Button>
+        </>
+      ) : (
+        <OutLine
+          onStop={() => press.cancel(() => writes.stop(row.id))}
+          row={row}
+          text={uploaded === undefined ? row.label : `${row.label} — Uploading… ${uploaded}%`}
+        />
+      )}
+    </li>
+  );
+}
+
 export function PendingWritesIndicator(): ReactNode {
+  useNotedPresses();
   const writes = useWrites();
   const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
   const panel = usePanelFocusReturn();
@@ -265,86 +350,9 @@ export function PendingWritesIndicator(): ReactNode {
           className={`-m-1 max-h-50 overflow-y-auto p-1 xl:any-pointer-coarse:py-2 ${out.length === 0 ? "" : "mt-1"}`}
         >
           <ul className={`space-y-1 ${pressClearanceStack}`}>
-            {named.map((row) => {
-              const uploaded = uploadedPercent(row);
-              const checking = checkingEdit(row);
-              const notHeld =
-                checking !== undefined &&
-                row.status === "refused" &&
-                row.refusal instanceof KeptEditNotHeldError;
-              const draft = checking?.draft.draft.body ?? writeDraft(row);
-              return (
-                <li
-                  className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
-                  data-pending-write={row.id}
-                  key={row.id}
-                >
-                  {row.status === "refused" ? (
-                    <>
-                      <span className={`min-w-0 flex-1 ${dangerText}`}>
-                        {checking !== undefined
-                          ? notHeld
-                            ? KEPT_EDIT_WORDS.notHeldInPending
-                            : checkFailure(row.refusal)
-                          : refusedLine(row, row.refusal)}
-                      </span>
-                      {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {!isConflict(row.refusal) && !notHeld ? (
-                        <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
-                          {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
-                        </Button>
-                      ) : null}
-                      <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
-                        {DISCARD_LABEL}
-                      </Button>
-                    </>
-                  ) : checking !== undefined ? (
-                    <OutLine
-                      onStop={() => writes.stop(row.id)}
-                      row={row}
-                      text={
-                        row.status === "late"
-                          ? KEPT_EDIT_WORDS.checking
-                          : KEPT_EDIT_WORDS.checkingNow
-                      }
-                    />
-                  ) : heldForSignOut(row) ? (
-                    <>
-                      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                        {row.label} — Waiting for a sign-out in another tab
-                      </span>
-                      {waitingToSend(row) ? (
-                        <Button
-                          onClick={() => discardWrite(writes, row)}
-                          variant="secondary-compact"
-                        >
-                          {DISCARD_LABEL}
-                        </Button>
-                      ) : null}
-                    </>
-                  ) : waitingToSend(row) ? (
-                    <>
-                      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                        {row.label} — Waiting to send
-                      </span>
-                      <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
-                        {DISCARD_LABEL}
-                      </Button>
-                    </>
-                  ) : (
-                    <OutLine
-                      onStop={() => writes.stop(row.id)}
-                      row={row}
-                      text={
-                        uploaded === undefined
-                          ? row.label
-                          : `${row.label} — Uploading… ${uploaded}%`
-                      }
-                    />
-                  )}
-                </li>
-              );
-            })}
+            {named.map((row) => (
+              <PendingRow key={row.id} row={row} writes={writes} />
+            ))}
           </ul>
         </section>
       )}
