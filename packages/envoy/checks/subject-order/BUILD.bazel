@@ -70,23 +70,22 @@ all_files()
         [],
     ),
     (
-        "subject_order_testhooks_test",
-        [],
-        [
-            "--build-tags=testhooks",
-            "--disable=revive",
-            "./...",
-        ],
-        [],
-    ),
-    (
         "subject_order_test_files_test",
-        [],
+        # golangci-lint counts at -v what each exclusion skipped: one that skipped nothing names an import that is gone.
         [
+            "bash",
+            "-o",
+            "pipefail",
+            "-c",
+            """'"$$@" 2>&1 | awk "{print} /Skipped 0 issues by rules/ {gone = 1} END {exit gone}"'""",
+            "golangci-lint",
+        ],
+        [
+            "--verbose",
             "--tests",
             "--disable=revive",
-            "--build-tags=basebuild,e2e,failover,farm,memory,multiprocess,natslive,testhooks,twobuild",
-            "./internal/dispatch/asks/...",
+            "--build-tags=basebuild,capped20000,corpus,drawn40,e2e,failover,farm,memory,multiprocess,natslive,odatrace,testhooks,twobuild",
+            "./...",
         ],
         ["//packages/envoy:go_import_tree"],
     ),
