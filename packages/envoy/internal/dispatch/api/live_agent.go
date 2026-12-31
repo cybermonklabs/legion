@@ -49,11 +49,6 @@ func (s *server) startAgentView(ctx context.Context, stream core.LiveStreamer, s
 		refusal := core.LiveRefusal(sub, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return nil, &refusal
 	}
-	ctx, _, err := s.socketViewContext(ctx, stream)
-	if err != nil {
-		refusal := core.LiveRefusal(sub, apicode.InternalError, "the subscription could not read the projects its caller sees")
-		return nil, &refusal
-	}
 	return s.startAgentSubscription(ctx, stream, sub, sessionID), nil
 }
 
@@ -191,7 +186,24 @@ func (s *server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		}
 		return stream.SendWait(ctx, frame) == nil
 	}
-	replay := s.replayAgentStream(ctx, source, sessionID)
+	type replayReply struct {
+		replay agentStreamReplay
+		err    error
+	}
+	askReplay := func(ctx context.Context) replayReply {
+		readerCtx, _, err := s.socketViewContext(ctx, stream)
+		if err != nil {
+			return replayReply{err: err}
+		}
+		return replayReply{replay: s.replayAgentStream(readerCtx, source, sessionID)}
+	}
+	const readReader = "read the socket's reader before a replay"
+	first := askReplay(ctx)
+	if first.err != nil {
+		stopRelay()
+		return s.agentViewFailed(ctx, readReader, first.err)
+	}
+	replay := first.replay
 	state := replay.state
 	if !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
 		return ""
@@ -228,26 +240,22 @@ func (s *server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		state = reply.state
 		return "", len(reply.frame) == 0 || send(agentEventReplay, reply.frame)
 	}
-	type retryReply struct {
-		replay agentStreamReplay
-		err    error
-	}
 	var retryCtx context.Context
 	var retryWork duty.Work
 	defer retryWork.Wait()
-	var replies chan retryReply
+	var replies chan replayReply
 	if state != replayAnswered {
 		var cancelRetry context.CancelFunc
 		retryCtx, cancelRetry = context.WithCancel(ctx)
 		defer cancelRetry()
-		replies = make(chan retryReply, 1)
+		replies = make(chan replayReply, 1)
 	}
 	rearm := clock.NewTicker(clk, agentStreamWatchInterval, false)
 	defer rearm.Stop()
 	for {
 		var frames []agentstream.Frame
 		var size int
-		var reply retryReply
+		var reply replayReply
 		var gotReply bool
 		wake := queue.wake
 		if state == replayUnanswered {
@@ -276,14 +284,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 				rearm.Next()
 			} else {
 				out := replies
-				retryWork.Go(func() {
-					readerCtx, _, err := s.socketViewContext(retryCtx, stream)
-					if err != nil {
-						out <- retryReply{err: err}
-						return
-					}
-					out <- retryReply{replay: s.replayAgentStream(readerCtx, source, sessionID)}
-				})
+				retryWork.Go(func() { out <- askReplay(retryCtx) })
 			}
 			continue
 		}
@@ -293,7 +294,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		if gotReply {
 			if reply.err != nil {
 				stopRelay()
-				return s.agentViewFailed(ctx, "renew the socket's reader before replay", reply.err)
+				return s.agentViewFailed(ctx, readReader, reply.err)
 			}
 			if reason, goesOn := answer(reply.replay); !goesOn {
 				return reason
