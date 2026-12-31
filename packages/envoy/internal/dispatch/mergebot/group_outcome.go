@@ -2,13 +2,16 @@ package mergebot
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 )
 
 // GroupResult is what one ended run of a staging showed. NoResult marks a run that gave no
 // result, which runs again at the same commit; OutsideCancel marks such a run as stopped outside
-// the bot (PushOutsideCancel). Cause is read only for a failed run.
+// the bot (PushOutsideCancel). Stalled says why a run gave no verdict in its time, which ends the
+// group. Cause is read only for a failed run. NotReady holds each member not ready at the run's
+// end.
 // PriorUnknown counts the earlier ends of the same unit, at the same heads, whose cause no run
 // proved; a one-unit group with one such end has already run once more alone on main.
 // RunAgainNamed is each other pull request that the RunAgain works may name (StagingLeft.Named).
@@ -19,6 +22,7 @@ type GroupResult struct {
 	Passed        bool
 	NoResult      bool
 	OutsideCancel bool
+	Stalled       string
 	Cause         Cause
 	NotReady      []StagingLeft
 	RunAgain      []string
@@ -29,8 +33,8 @@ type GroupResult struct {
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
 // layers above it; Halves are in board order; Unknown says why a one-unit group runs once more
 // alone on main, and UnknownNamesOnlyMembers is Cause.UnknownNamesOnlyMembers of it; RunAgain
-// names the works of a new run at the same commit, and RunAgainNamed and OutsideCancel are those
-// of GroupResult.
+// names the works of a new run at the same commit, and RunAgainNamed, OutsideCancel and Stalled
+// are those of GroupResult.
 type GroupOutcome struct {
 	Verdict                 StagingVerdict
 	Left                    []StagingLeft
@@ -41,35 +45,60 @@ type GroupOutcome struct {
 	Unknown                 string
 	UnknownNamesOnlyMembers bool
 	Record                  RunCause
+	Stalled                 string
 }
 
-// DecideGroupOutcome decides what follows one ended run of s. A member not ready at the run's end
-// leaves with the layers above it. A run with no result runs again. A passed run, or a failure
-// that no member can have caused, merges the group. Each member that a failed test proves as its
-// only possible cause leaves, and the others run again together. With no proven cause the group
-// splits in two, in board order. A group of one unit cannot split: with no cause evidence it
-// leaves, and with an unknown cause it runs once more alone on main and leaves when that run fails
-// too.
+// DecideGroupOutcome decides what follows one ended run of s. A stalled run ends the group. A
+// member not ready at the run's end leaves with the layers above it, and the others take the
+// run's outcome; after a run with no result, or when no member is left, they go to the next group.
+// A run with no result runs again, and the third such end of a work that s.Cancels counts ends the
+// group. A passed run, or a failure that no member can have caused, merges the group. Each member
+// that a failed test proves as its only possible cause leaves, and the others run again together.
+// With no proven cause the group splits in two, in board order. A group of one unit cannot split:
+// with no cause evidence it leaves, and with an unknown cause it runs once more alone on main and
+// leaves when that run fails too.
 func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	run := r.Push.Run
-	if len(r.NotReady) > 0 {
-		return GroupOutcome{Verdict: StagingNotReady, Left: withLayersAbove(s, r.NotReady, run)}
+	if r.Stalled != "" {
+		return GroupOutcome{Verdict: StagingStalled, Stalled: r.Stalled}
+	}
+	notReady := withLayersAbove(s, r.NotReady, run)
+	rest := slices.DeleteFunc(slices.Clone(s.Members), func(m Member) bool {
+		return slices.ContainsFunc(notReady, func(l StagingLeft) bool { return l.Number == m.Number })
+	})
+	if len(notReady) > 0 && (r.NoResult || len(rest) == 0) {
+		return GroupOutcome{Verdict: StagingNotReady, Left: notReady}
+	}
+	runAgain := func(o GroupOutcome) GroupOutcome {
+		works := slices.Compact(slices.Sorted(slices.Values(r.RunAgain)))
+		for _, count := range s.Cancels {
+			if count >= CancelLimit {
+				o.Verdict = StagingCancelledThrice
+				o.Left = stagingLefts(s, memberNumbers(s.Members), LeftCancelledThrice, run, strings.Join(works, ", "), r.RunAgainNamed)
+				return o
+			}
+		}
+		o.RunAgain, o.RunAgainNamed, o.OutsideCancel = works, r.RunAgainNamed, r.OutsideCancel
+		return o
 	}
 	if r.NoResult {
-		return GroupOutcome{RunAgain: r.RunAgain, RunAgainNamed: r.RunAgainNamed, OutsideCancel: r.OutsideCancel}
+		return runAgain(GroupOutcome{})
 	}
 	if r.Passed {
-		return GroupOutcome{Verdict: StagingPassed}
+		return GroupOutcome{Verdict: StagingPassed, Left: notReady}
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: run, Attempt: max(r.Attempt, 1), GroupSHA: s.SHA, At: r.At}, r.Cause)
 	o := GroupOutcome{Record: record}
 	switch verdict {
 	case CauseLands:
-		o.Verdict = StagingLands
+		o.Verdict, o.Left = StagingLands, notReady
 		return o
 	case CauseRunsAgain:
-		o.RunAgain, o.RunAgainNamed = r.RunAgain, r.RunAgainNamed
-		return o
+		if len(notReady) > 0 {
+			o.Verdict, o.Left = StagingNotReady, notReady
+			return o
+		}
+		return runAgain(o)
 	case CauseLeaves:
 		var left []StagingLeft
 		for _, number := range record.Named {
@@ -80,7 +109,19 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 				left = append(left, l)
 			}
 		}
+		for _, l := range r.NotReady {
+			if !slices.Contains(record.Named, l.Number) {
+				left = append(left, l)
+			}
+		}
 		o.Verdict, o.Left = StagingLeaves, withLayersAbove(s, left, run)
+		return o
+	}
+	if len(notReady) > 0 {
+		o.Verdict, o.Left = StagingNotReady, notReady
+		if halves := splitStaging(rest); len(halves) >= 2 {
+			o.Verdict, o.Halves = StagingSplits, halves
+		}
 		return o
 	}
 	if halves := splitStaging(s.Members); len(halves) >= 2 {
@@ -103,22 +144,50 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	return o
 }
 
-func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, push StagingPush, o GroupOutcome) (bool, error) {
+func memberNumbers(members []Member) []int {
+	numbers := make([]int, len(members))
+	for i, m := range members {
+		numbers[i] = m.Number
+	}
+	return numbers
+}
+
+func (b *Bot) endRun(ctx context.Context, s Staging, r GroupResult) (bool, error) {
+	return b.applyGroupOutcome(ctx, s, r, DecideGroupOutcome(s, r))
+}
+
+// applyGroupOutcome carries out o, the decision of r. A run that runs again first records its
+// cancels, and the decision is made again with s.Cancels as the store counts them then.
+func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o GroupOutcome) (bool, error) {
+	push := r.Push
+	if o.Verdict == "" {
+		counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, o.RunAgain)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return true, nil
+		}
+		s.Cancels = counts
+		o = DecideGroupOutcome(s, r)
+	}
 	switch o.Verdict {
 	case "":
 		reason := PushRunsAgain
 		if o.OutsideCancel {
 			reason = PushOutsideCancel
 		}
-		return b.cancelStaging(ctx, s, push, o.RunAgain, o.RunAgainNamed, reason)
+		return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
 	case StagingUnknown:
 		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, o.Unknown, o.UnknownNamesOnlyMembers, b.endMode(s), b.departureIssueChanges(s)))
+	case StagingStalled:
+		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), o.Stalled, b.endMode(s), b.departureIssueChanges(s)))
 	}
 	return b.endStaging(ctx, s, push.N, push.Run, o.Verdict, o.Left, o.Halves)
 }
 
 func (b *Bot) cancelledOutside(ctx context.Context, s Staging, push StagingPush, works []string, named []int) (bool, error) {
-	return b.applyGroupOutcome(ctx, s, push, DecideGroupOutcome(s, GroupResult{Push: push, NoResult: true, OutsideCancel: true, RunAgain: works, RunAgainNamed: named}))
+	return b.endRun(ctx, s, GroupResult{Push: push, NoResult: true, OutsideCancel: true, RunAgain: works, RunAgainNamed: named})
 }
 
 func (b *Bot) priorUnknown(ctx context.Context, s Staging) (int, error) {

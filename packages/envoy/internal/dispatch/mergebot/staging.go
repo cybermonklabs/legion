@@ -328,7 +328,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
-		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s)))
+		return b.endRun(ctx, s, GroupResult{At: dbNow, Stalled: reason})
 	}
 	return false, err
 }
@@ -338,29 +338,13 @@ func endsStagingEarly(reason LeftOutReason) bool {
 }
 
 func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
-	group, found, err := b.Store.LastGroup(ctx, s.Repo)
+	held, err := b.notReadyBeforeTheRun(ctx, s)
 	if err != nil {
 		return false, err
 	}
-	if found {
-		var held []StagingLeft
-		for _, left := range group.LeftOut {
-			if !endsStagingEarly(left.Reason) {
-				continue
-			}
-			if m, member := memberNumber(s.Members, left.Number); member {
-				departure := stagingLeft(s, m, LeftNotReady, 0, string(left.Reason), []int{})
-				departure.IssueKey = departureIssue(m, left.Head, left.Rank)
-				held = append(held, departure)
-			}
-		}
-		if len(held) > 0 {
-			n, run := stagingPushPosition(s.Pushes)
-			for i := range held {
-				held[i].Run = run
-			}
-			return b.endStaging(ctx, s, n, run, StagingNotReady, held, nil)
-		}
+	if len(held) > 0 {
+		n, run := stagingPushPosition(s.Pushes)
+		return b.endRun(ctx, s, GroupResult{Push: StagingPush{N: n, Run: run}, NoResult: true, NotReady: held})
 	}
 	if s.SHA == "" {
 		req, ok := b.stagingRequest(ctx, s)
@@ -404,6 +388,32 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
 	return b.testerOf(s).step(ctx, b, s, push, dbNow, cache)
+}
+
+// notReadyBeforeTheRun reads each member that the latest group records as held, a draft or from a
+// fork while no run tests s, that is before its newest push is sent. Once a run tests the group,
+// such a member leaves at the run's end, and the others take its outcome.
+func (b *Bot) notReadyBeforeTheRun(ctx context.Context, s Staging) ([]StagingLeft, error) {
+	if n := len(s.Pushes); n > 0 && !s.Pushes[n-1].SentAt.IsZero() {
+		return nil, nil
+	}
+	group, found, err := b.Store.LastGroup(ctx, s.Repo)
+	if err != nil || !found {
+		return nil, err
+	}
+	_, run := stagingPushPosition(s.Pushes)
+	var held []StagingLeft
+	for _, left := range group.LeftOut {
+		if !endsStagingEarly(left.Reason) {
+			continue
+		}
+		if m, member := memberNumber(s.Members, left.Number); member {
+			departure := stagingLeft(s, m, LeftNotReady, run, string(left.Reason), []int{})
+			departure.IssueKey = departureIssue(m, left.Head, left.Rank)
+			held = append(held, departure)
+		}
+	}
+	return held, nil
 }
 
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
@@ -479,20 +489,19 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	}) {
 		state = RunRed
 	}
+	var notReady []StagingLeft
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
+		var judged, pending bool
+		notReady, _, judged, pending = b.notReadyAtConclusion(ctx, s, push.Run)
 		if pending {
 			return false, errPeerReadPending
 		}
 		if !judged {
 			return false, nil
 		}
-		if !ready {
-			return b.applyGroupOutcome(ctx, s, push, DecideGroupOutcome(s, GroupResult{Push: push, NotReady: notReady}))
-		}
 	}
 	if pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
-		return b.cancelledOutside(ctx, s, push, []string{"workflow"}, []int{})
+		return b.endRun(ctx, s, GroupResult{Push: push, NoResult: true, OutsideCancel: true, RunAgain: []string{"workflow"}, RunAgainNamed: []int{}, NotReady: notReady})
 	}
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
@@ -515,7 +524,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			}
 		}
 	}
-	result := GroupResult{Push: push, Attempt: 1, At: dbNow, Passed: state == RunGreen, Cause: cause}
+	result := GroupResult{Push: push, Attempt: 1, At: dbNow, Passed: state == RunGreen, Cause: cause, NotReady: notReady}
 	for _, job := range jobs {
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
 			result.RunAgain = append(result.RunAgain, job.Name)
@@ -537,7 +546,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			return false, err
 		}
 	}
-	return b.applyGroupOutcome(ctx, s, push, o)
+	return b.applyGroupOutcome(ctx, s, result, o)
 }
 
 func stagingLeft(s Staging, m Member, reason string, run int64, test string, named []int) StagingLeft {
@@ -603,29 +612,6 @@ func (b *Bot) endMode(s Staging) string {
 }
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
 	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1), Reason: reason}))
-}
-func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
-	works = slices.Clone(works)
-	slices.Sort(works)
-	works = slices.Compact(works)
-	counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works)
-	if err != nil {
-		return false, err
-	}
-	if !ok {
-		return true, nil
-	}
-	for _, count := range counts {
-		if count < CancelLimit {
-			continue
-		}
-		numbers := make([]int, len(s.Members))
-		for i, m := range s.Members {
-			numbers[i] = m.Number
-		}
-		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
-	}
-	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)
