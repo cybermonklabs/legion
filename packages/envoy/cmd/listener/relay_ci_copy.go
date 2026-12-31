@@ -42,7 +42,13 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	})
 	eventline.APIError("sessionRelays.resolveCICopy", "STREAM.MSG.GET", err)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return msg, absent, nil
+		proof := m.cfg.client.ReadSequencePresence(call, cievidence.CopiesStream, bus.SequenceBinding{Epoch: reference.RawEpoch},
+			[]bus.SequenceTarget{{Sequence: reference.RawSequence}})[0]
+		if proof.Presence == bus.SequenceAbsent || errors.Is(proof.Err, bus.ErrNewerStreamLacksSequence) {
+			return msg, absent, nil
+		}
+		return msg, absent, fmt.Errorf("CI copy sequence %d remains unresolved after exact GET not-found: %w",
+			reference.RawSequence, errors.Join(err, proof.Err))
 	}
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		return msg, absent, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)
@@ -51,7 +57,6 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 		return msg, absent, err
 	}
 	envelope, err = roleframe.DecodeEnvelope(raw.Data)
-	// A sequence can be reused after the copy stream is recreated.
 	if err != nil || raw.Subject != subject || raw.Sequence != reference.RawSequence || raw.Time.After(msg.StoredAt) ||
 		envelope.Source != "github" || envelope.Topic != subject ||
 		envelope.SourceEventID != reference.DeliveryGUID || envelope.DedupeKey != contracts.GithubCICopyDedupeKey(reference.DeliveryGUID) {

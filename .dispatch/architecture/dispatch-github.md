@@ -23,7 +23,6 @@ paths:
   - packages/envoy/internal/dispatch/api/github
   - packages/envoy/internal/dispatch/api/apicode/github_codes.go
   - packages/envoy/internal/dispatch/api/apicode/github_conditions.go
-  - packages/envoy/dispatchwire/github
   - packages/envoy/dispatchwire/events/github.go
   - packages/envoy/cmd/dispatch/settings_github.go
   - packages/envoy/cmd/dispatch/settings_github_test.go
