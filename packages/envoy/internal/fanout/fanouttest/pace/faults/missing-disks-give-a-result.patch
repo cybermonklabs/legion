@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/pace/result.go b/packages/envoy/internal/fanout/fanouttest/pace/result.go
 --- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
 +++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
-@@ -390,7 +390,7 @@
+@@ -384,7 +384,7 @@
  			lacking = append(lacking, "the record lacks who led the streams "+at.when)
  		}
  	}
