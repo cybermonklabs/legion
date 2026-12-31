@@ -13,5 +13,5 @@
 -		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
 +		issued = received.Truncate(time.Second)
  	}
- 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+ 	if shortest := natscred.ShortestCalloutLife(left); draw != nil && shortest < left {
  		left = shortest + time.Duration(draw()*float64(left-shortest))

@@ -119,9 +119,9 @@ func (h Held) shown() native.HolderState {
 	return ""
 }
 
-func (f Facts) tell(h Held, by Caller) *native.RoleLeaseHolder {
+func (f Facts) tell(h Held, by Caller, public Public) *native.RoleLeaseHolder {
 	state := h.shown()
-	if state == "" || !by.seesSession(*h.Holder) {
+	if state == "" || by.seesSession(*h.Holder, public) != Yes {
 		return nil
 	}
 	return &native.RoleLeaseHolder{
