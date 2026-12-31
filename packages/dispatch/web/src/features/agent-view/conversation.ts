@@ -230,7 +230,7 @@ export function applyRenderableFrame(
     const key = `t:${frame.result.toolCallId}`;
     if ((state.applied[key] ?? 0) >= frame.seq) return state;
     const { toolCallId } = frame.result;
-    const held = Object.hasOwn(state.results, toolCallId) ? state.results[toolCallId] : undefined;
+    const held = state.results[toolCallId];
     const result = held === undefined ? frame.result : withNewerChildren(frame.result, held);
     return {
       ...state,
@@ -453,8 +453,10 @@ export function mergeReplay(
   const incomingResults = Object.entries(replay.results).flatMap<[string, AgentStreamToolResult]>(
     ([id, result]) => {
       const key = `t:${id}`;
-      if (accept(key)) return [[id, result]];
       const known = state.results[id];
+      if (accept(key)) {
+        return [[id, known === undefined ? result : withNewerChildren(result, known)]];
+      }
       const seq = replay.applied[key];
       if (known === undefined || seq === undefined || seq !== state.applied[key]) return [];
       const pictured = withNewImages(withNewerChildren(known, result), result);
