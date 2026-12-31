@@ -218,7 +218,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An answer to a form that the browser sends by itself redirects to no other site, which `form-action 'self'` would refuse: it is a page that goes on (`writeOnwardPage`).
 
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
-  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role takes part in room sync, over Postgres and over a NATS connection of its own for document rooms, and serves its health and metrics routes.
+  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role takes part in room sync over a NATS connection of its own for document rooms, and serves its health and metrics routes.
   `api` also works on the queued command-bar runs that change issues: each read and write that a run makes for the person who started it goes through the route table as that person, and only `api` has that table.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
@@ -281,7 +281,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Settlement can expose a repair before its commit, so a repair not stored still requires failure and reload even when COMMIT was unsent.
   The signals that tell every process's document rooms of the change leave from the documents' hook as soon as that commit has returned.
   A transaction that no document hook knows hands its signals to its writer, which publishes them once the commit has returned.
-  The Postgres notifications of the same changes are sent inside the transaction, because the build before hears only those.
+  A failed or rolled-back commit publishes no room signal.
 
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
   `docs.UnderWriteSchema` checks the schema after the step and repeats the whole step once if an install overtook it, discarding the first result and its staged effects.
@@ -372,7 +372,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It calls each subject and returns the events to publish; it names no table and imports no database driver.
   The web server gives it what only a request knows: what the caller may see, and the rules of subjects that have no package yet.
 
-- An issue's close or reopen, heard from Postgres or on the room bus, makes each document process read current state; the message carries no transition identity.
+- An issue's close or reopen, heard on the room bus or found by the stored-state reread, makes each document process read current state; the message carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
@@ -509,10 +509,10 @@ The four share one module, which pins their dependency versions, and one image; 
   A session-lock wait parses its reviewed lock statement only after executing the lift, in one unprepared extended-protocol batch whose implicit transaction restores the bound when it ends.
   The doc comment of `store.ExecSessionLockWait` names the three forms that a session's wait accepts; a batch recognizes the first two.
 
-- A document's room state, its history generation, its head and whether it was removed, is a row of `doc_room_state` that the transaction changing the document's stored history writes, in the statement that announces the change: a browser append, an API write's appends, a prune's checkpoint, a rebuild, a history delete and a removal.
+- A document's room state, its history generation, its head and whether it was removed, is a row of `doc_room_state` that the transaction changing the document's stored history writes: a browser append, an API write's appends, a prune's checkpoint, a rebuild, a history delete and a removal.
   A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
-  The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's must read the history, as `docs.ReadRoomHead` does in a build with the tag `testhooks`, and the rule from the bounds stays beside the generation.
+  Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
 - `docs.LoadBeforeLock` names what an edit loads before its transaction, and `store.Pool.BeginInTurnLoading` runs that load as a step of the edit's turn, with no connection held by the turn and no lock.
@@ -562,7 +562,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.
   A room applies offered rows only at its own history generation and where they follow the rows it holds, and otherwise reads the stored rows.
   Publishing only adds to a bounded queue, which drops what does not fit, so no save waits for the bus.
-  Each process rereads the stored state of all its rooms every 10 seconds, so a room follows a change whose every message was lost within 15 seconds while Postgres answers.
+  Each process rereads the stored state of all its loaded rooms and room records every 10 seconds, so a room follows a change whose every message was lost within 15 seconds while Postgres answers.
   At most eight rooms do that work at once, and a room that waits for a settlement gives its place to another; a room that needs the same document's lock still waits for it.
   Lock attempts use at most eight connections, and at most six of them retry, so retries never hold every place.
   Catch-up reads use the rooms pool, so a settlement holding a shared connection cannot form a cycle with a catch-up holding the room lock.
@@ -572,6 +572,17 @@ The four share one module, which pins their dependency versions, and one image; 
   The queue of that work holds at most 1,024 rooms and issues, or the room cap plus 24 when that is more: a change that finds it full makes the process reread all its rooms, and the rooms that a reread finds out of date go in as places come free.
   The room of a retired document closes as soon as it loads, unless a settlement loads it: the settlement needs that room to store what the document still owes.
   A settlement that finds its document retired or deleted closes the room when it ends with no retry to come.
+  Neither a message nor a reread writes the document's editor.
+
+- State changes and document queries use only the room bus, so room coordination reads no membership from `pg_stat_activity` and holds no dedicated PostgreSQL sender connection.
+  Stored-state rereads also discover a close or reopen written by SQL alone: the schema has neither the `issues_open_notify` trigger nor its function.
+
+- Cursors and presence use only the room bus while it is connected, except when answering another process's marked outage.
+  A disconnected process sends awareness only on Postgres with the outage mark, through the shared pool.
+  A connected process that hears the mark sends the states and awareness queries of every room on both paths, without the mark, for 25 seconds after the last marked message, so its replies do not extend the outage.
+  A disconnected process renews the mark for each open room every 15 seconds, asking available rooms before retrying rooms whose state is locked.
+  Each process sends its Postgres awareness one message at a time, so it takes at most one shared-pool connection for that work.
+  Browsers renew their states every 15 seconds, and Postgres awareness falls silent within 30 seconds after recovery.
 
 - A document has at most one owner, the process that may compact, prune or rebuild its stored history: the `doc_room_state` row names it beside a fence, which rises each time a process takes the document.
   Each of those writes checks the owner and the fence in its own transaction, so a process that has lost the document replaces nothing.
@@ -583,16 +594,21 @@ The four share one module, which pins their dependency versions, and one image; 
 - A process that cannot reach the room bus refuses to rebuild a document that it owns, because it can have missed a browser on another process.
   A server that runs without NATS has no other process, so it rebuilds a document that it owns.
   A document without an owner may be rebuilt.
+  The rebuild that a person starts is refused beside a process of another build, whoever owns the document, because that process can take no notice of the replaced history.
 
 - A question about what other processes hold of a document waits for the document's owner alone, and a process that is the owner asks nobody.
   The owner also reports a browser that it hears, through awareness, on another process, and a rebuild is refused while one is there.
   A rebuild also refuses a browser heard by the process making the request, even when that process does not own the document.
+  An outage mark counts as such a browser in the document that it names alone, so one process's outage does not hold off the rebuild of every document.
   A holds question carries the ownership fence its asker read, so a late question releases no later claim.
   The owner remembers each judged or refused holds question for two minutes; a repeated question or a full history releases nothing.
   A question lost before the process read it counts as late, not as repeated.
   A browser that announced no awareness is not heard, so the report can refuse a rebuild and cannot prove one safe.
   Each room keeps at most 8,000 remote awareness replay records; at that bound, a refused live client still counts as a possible remote browser until its awareness expires.
   For each sender whose message was refused, it retains the highest refused order for two minutes, so a replay cannot restore a client once record space is free.
+
+- Both builds in a roll must support the room bus, the room state row and its owner fence.
+  Deploy the compatible bridge to every serving process before the cutover removes the PostgreSQL state, query and issue channels, and permit rollback only to a release that holds that bridge.
 
 - A settlement keeps its room open from its first change of the room until that change is committed or given up, so the room cannot close and load again without the change.
 
@@ -961,7 +977,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The store creates the extension itself, since a recorded migration never runs again, and leaves the statement out of the landed files in memory, so the files keep their checksums.
   In the same way it lets a login that may not update the extension `vector` pass the one migration that updates it, since every query runs on the older version.
   A database that holds the extension on a server that lost its library is refused before any migration: every read and write of a table with a `bm25` index fails there.
-  A boot that finds the extension, or creates it, ranks with BM25 at once, and an answer is marked `indexes_building` while a search index is not built, other than `search_items_author`, whose lack leaves nothing out, and the `search_items_project_kind_*` ones, which only the count of a filtered meaning search reads, unless the question holds stop words alone or the answer's meaning half already marked it.
+  A boot that finds the extension, or creates it, ranks with BM25 at once, and an answer is marked `indexes_building` while a search index is not built, other than `search_items_author`, whose lack leaves nothing out, and the `search_items_project_kind_*` ones, which only the lists and the counts of a filtered meaning search read, unless the question holds stop words alone or the answer's meaning half already marked it.
   So a database moves from one ranking to the other with no state of its own: the mark says what an answer can miss, as in every other index build.
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
 
@@ -2670,6 +2686,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Each Dispatch process runs the filtered meaning work of one search at a time (`filtered` in the API's `meaningSlots`), because such a search spends up to 1 s on documents and 4 s on comments while it holds a meaning slot and its helpers' connections, so a few of them at once would hold every slot.
   A search tries once to take the place, without waiting, and one that is refused walks its slices within their share of its time left, marked `filter_budget`.
+  The lists of issues, asks and messages that a filter keeps take no place, because the walk and the full read that they stand before take none: a list within its bound replaces both, and one past its bound adds only the list, which reads no vector if its items pass the bound, and stops one vector past it if only their vectors do.
   It gives the place back only once every helper has given back its connection, so the place bounds the search's work in the process and not in the database, where a cancelled helper's backend can run its statement until PostgreSQL finds the closed socket.
 
 - Postgres ends a session of Dispatch that sits idle in a transaction for 15 seconds (`internal/dispatch/store/idle_transaction.go`), so a process that freezes or loses its link lets go of its locks.
