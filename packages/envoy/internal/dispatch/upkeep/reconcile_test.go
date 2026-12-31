@@ -243,8 +243,7 @@ func TestTheReconcileDoesTheRestOfAPageAndKeepsTheIssueAnotherWriterHolds(t *tes
 			must(t, store.LockOwners(ctx, owner, store.IssueOwner(held)))
 
 			w, _ := f.worker(t)
-			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
-				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, owner)))
+			treatAsAutovacuum(t, w, owner)
 			reachHeld := func(ctx context.Context) <-chan error {
 				t.Helper()
 				var waits atomic.Bool
@@ -301,8 +300,7 @@ func TestTheReconcileDoesNotWaitForAnIssueThatItsSecondPassHasDone(t *testing.T)
 	must(t, store.LockOwners(ctx, first, store.IssueOwner(key)))
 
 	w, _ := f.worker(t)
-	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
-		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, first)))
+	treatAsAutovacuum(t, w, first)
 	released := false
 	w.AfterPendingBatch(func(ctx context.Context, _ pgtype.Timestamptz, _, _ string) error {
 		if released {
@@ -338,6 +336,8 @@ func TestTheReconcileDoesNotWaitForAnIssueThatItsSecondPassHasDone(t *testing.T)
 	if waited {
 		t.Fatalf("the reconcile waited for %s, which its second pass had done", key)
 	}
+	must(t, testwait.Receive(t, "the next save to take the issue's owner", took))
+	must(t, next.Rollback(ctx))
 	requireQueue(t, f, key, currentText(t, f, key))
 }
 
@@ -386,8 +386,7 @@ func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
 				exec(t, write, `update issues set title = title || ', written' where key = $1`, key)
 			}
 			change(first)
-			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
-				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, write)))
+			treatAsAutovacuum(t, w, write)
 			var left atomic.Bool
 			w.BeforeHeldRetry(func() { left.Store(true) })
 			ran := async(func() error {

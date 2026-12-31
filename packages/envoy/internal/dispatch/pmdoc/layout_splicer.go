@@ -139,7 +139,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	r.otherListMarker = other
 	spans := r.spanBudget
 	r.breakLineHTML = htmlOnBreakLines(node, written)
-	r.rowLines, r.copied = nil, 0
+	r.rowLines = nil
 	if old >= 0 && s.was != nil && node.Type == "table" {
 		before, err := s.was(old)
 		if err != nil || before == nil {
@@ -149,7 +149,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	}
 	start := r.b.Len()
 	r.block(written, "")
-	countBlockWork(r.b.Len() - start - r.copied)
+	r.countRendered(r.b.Len() - start)
 	if r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 || r.wroteBlankEmptyCode || r.spansCutShort {
 		return false
 	}

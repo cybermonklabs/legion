@@ -9,10 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 )
 
-// Store holds the paths and their changes in the tables of Schema, which logindb makes.
+// Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
+// counts for 33 days after its last use. They are counted in hours, since a day of the database's time zone
+// can have 25, and in that hour a path that has lapsed would count again.
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
@@ -22,8 +25,8 @@ type Store struct {
 var ErrUnknownPath = errors.New("sessionpath: a path is stored that this release does not know")
 
 const (
-	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '33 days')`
-	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '33 days')`
+	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
+	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
 )
 
 const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
@@ -63,7 +66,10 @@ func (s Store) storedPath(ctx context.Context, q queryer, session, lock string) 
 	return p, true, nil
 }
 
-const changeColumns = `c.place, c.link, c.transfer, c.from_path, c.to_path, c.at, c.from_path_ends, clock_timestamp() >= c.from_path_ends`
+func (s Store) changeColumns() string {
+	return `c.place, c.link, c.transfer, c.from_path, c.to_path, c.at, c.from_path_ends, clock_timestamp() >= c.from_path_ends or ` +
+		ends.Store{Schema: s.Schema}.PathIsCut("c.session", "c.cut_number")
+}
 
 func scanChange(row pgx.Row, before ...any) (RecordedChange, error) {
 	var c RecordedChange
@@ -79,7 +85,7 @@ func scanChange(row pgx.Row, before ...any) (RecordedChange, error) {
 }
 
 func (s Store) selectNewestChange() string {
-	return `select ` + changeColumns + ` from ` + s.table("session_path_changes") + ` c
+	return `select ` + s.changeColumns() + ` from ` + s.table("session_path_changes") + ` c
 		where c.session = $1 order by c.place desc limit 1`
 }
 
