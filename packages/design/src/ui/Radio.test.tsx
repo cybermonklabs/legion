@@ -185,6 +185,65 @@ test("a radio group held read-only keeps its choice, and its radios can take the
   expect(changes).toEqual([]);
 });
 
+const HOLDS = {
+  "aria-disabled": { group: {}, own: { "aria-disabled": true } },
+  "its group's readOnly": { group: { readOnly: true }, own: {} },
+  "its own readOnly": { group: {}, own: { readOnly: true } },
+} as const;
+
+for (const [hold, { group, own }] of Object.entries(HOLDS)) {
+  for (const labelHidden of [false, true]) {
+    const radio = labelHidden ? "a radio with a hidden label" : "a radio";
+    const renderHeld = (calls: string[]) =>
+      render(
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            calls.push("submit");
+          }}
+        >
+          <RadioGroup
+            {...group}
+            defaultValue="low"
+            label="Urgency"
+            onValueChange={(value) => calls.push(`chose ${value}`)}
+          >
+            {["Low", "High"].map((name) => (
+              <Radio
+                {...own}
+                key={name}
+                label={name}
+                labelHidden={labelHidden}
+                onClick={() => calls.push(`pressed ${name}`)}
+                value={name.toLowerCase()}
+              />
+            ))}
+          </RadioGroup>
+          <button type="submit">Send</button>
+        </form>
+      );
+
+    test(`Enter on ${radio} held by ${hold} sends no form`, () => {
+      const calls: string[] = [];
+      renderHeld(calls);
+      for (const name of ["Low", "High"]) {
+        fireEvent.keyDown(screen.getByRole("radio", { name }), { key: "Enter" });
+      }
+      expect(calls).toEqual([]);
+    });
+
+    test(`a press on ${radio} held by ${hold} calls nothing and chooses nothing, on the chosen one too`, () => {
+      const calls: string[] = [];
+      renderHeld(calls);
+      for (const name of ["Low", "High"]) {
+        fireEvent.click(screen.getByRole("radio", { name }));
+      }
+      expect(calls).toEqual([]);
+      expect(screen.getByRole("radio", { name: "Low" }).getAttribute("aria-checked")).toBe("true");
+    });
+  }
+}
+
 test("an input method's Enter on a radio is left to the input method", () => {
   render(
     <RadioGroup label="Urgency" value="low">

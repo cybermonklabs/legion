@@ -2,6 +2,7 @@ import { Radio as BaseRadio } from "@base-ui/react/radio";
 import { RadioGroup as BaseRadioGroup } from "@base-ui/react/radio-group";
 import { createContext, type ReactNode, useContext, useId, useRef } from "react";
 import { CHOICE, CHOICE_ROW } from "./control-size";
+import { isHeld } from "./held";
 import { isInputMethodKey } from "./layers";
 import { usePaletteMark } from "./PaletteScope";
 import { passSendKey } from "./send-key";
@@ -9,6 +10,7 @@ import { passSendKey } from "./send-key";
 type RadioLayout = "row" | "list";
 
 const Layout = createContext<RadioLayout>("row");
+const GroupHeld = createContext(false);
 
 const GROUP: Readonly<Record<RadioLayout, string>> = {
   row: CHOICE_ROW,
@@ -42,6 +44,7 @@ export function RadioGroup<Value = string>({
   labelHidden = false,
   layout = "row",
   children,
+  readOnly = false,
   ...props
 }: RadioGroupProps<Value>) {
   const labelId = useId();
@@ -63,8 +66,11 @@ export function RadioGroup<Value = string>({
         aria-label={labelHidden ? label : undefined}
         aria-labelledby={labelHidden ? undefined : labelId}
         className={GROUP[layout]}
+        readOnly={readOnly}
       >
-        <Layout.Provider value={layout}>{children}</Layout.Provider>
+        <GroupHeld.Provider value={readOnly}>
+          <Layout.Provider value={layout}>{children}</Layout.Provider>
+        </GroupHeld.Provider>
       </BaseRadioGroup>
     </div>
   );
@@ -85,6 +91,7 @@ export function Radio<Value = string>({
   label,
   labelHidden = false,
   id,
+  onClick,
   onKeyDown,
   ...props
 }: RadioProps<Value>) {
@@ -93,6 +100,8 @@ export function Radio<Value = string>({
   const input = useRef<HTMLInputElement>(null);
   const palette = usePaletteMark();
   const layout = useContext(Layout);
+  const groupHeld = useContext(GroupHeld);
+  const held = groupHeld || isHeld(props);
   const circle = (
     <BaseRadio.Root<Value>
       {...props}
@@ -104,13 +113,15 @@ export function Radio<Value = string>({
       id={controlId}
       inputRef={input}
       nativeButton
+      onClick={held ? undefined : onClick}
       onKeyDown={passSendKey<Parameters<NonNullable<typeof onKeyDown>>[0]>((event) => {
         const composing = isInputMethodKey(event.nativeEvent);
         if (composing) event.preventBaseUIHandler();
         onKeyDown?.(event);
-        if (composing || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
+        if (held || composing || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
         if (!event.defaultPrevented && !event.repeat) submitForm(input.current?.form);
       })}
+      readOnly={held}
       render={<button type="button" />}
     >
       <BaseRadio.Indicator
@@ -121,11 +132,7 @@ export function Radio<Value = string>({
   );
   if (labelHidden) return circle;
   return (
-    <label
-      {...palette}
-      className={layout === "list" ? LIST_CHOICE : CHOICE}
-      htmlFor={controlId}
-    >
+    <label {...palette} className={layout === "list" ? LIST_CHOICE : CHOICE} htmlFor={controlId}>
       {circle}
       {label}
       {detail === undefined ? null : <> {detail}</>}
