@@ -246,6 +246,7 @@ _SETTLEMENT_ITEM_LIMIT = ["TestASettlementLeavesADocumentAtTheItemLimitLoadable"
 _RENDER_STORMS = [
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+    "TestGeneratedRowInsertsReadBackAsTheLiveDocument",
 ]
 
 # keep
