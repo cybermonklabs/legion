@@ -83,15 +83,13 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 //
 // It runs on demand, by scripts/e2e/pane-user-sudo.sh or legion_sudo (BUILD.bazel), where a real sudo
-// rule stands between it and a second user. legion_test leaves it out. Its reap checks run in CI with
-// a stand-in sudo (paneuser's TestHostReapsItsOwnSudoWhereTheEndOfAHelperFails).
+// rule stands between it and a second user. Ordinary runs skip it unless sudo is configured.
+// TestHostReapsItsOwnSudoWhereTheEndOfAHelperFails runs the reap checks in CI with a stand-in sudo.
 //
 //nolint:paralleltest // it gives the run and the end ops bounds of their own (paneusertest.Bound).
 func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 	if os.Getenv("LEGION_TEST_PANE_USER") == "" && os.Getenv("LEGION_TEST_SUDO") == "" && os.Getenv("LEGION_TEST_LEGION") == "" {
-		// Without sudo its stopper would run as this test's own user, and its pkill -u would stop
-		// every helper of that user, other tests' too.
-		t.Fatal("it reads the daemon's sudo between it and the pane user, so it needs LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION to name a real sudo rule (scripts/e2e/pane-user-sudo.sh)")
+		t.Skip("it reads the daemon's sudo between it and the pane user, so it runs only where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION name a real sudo rule (scripts/e2e/pane-user-sudo.sh)")
 	}
 	account, sudo, legion := paneUserForTheSwitch(t)
 	under := testtmp.Dir(t, "")

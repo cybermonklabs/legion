@@ -15,10 +15,14 @@ TLS_TESTS = [
     "TestTheLauncherCommandTrustsOnlyTheCABundleItIsGiven",
 ]
 
-# The real sudo row needs a sudo rule and a second user (worker_shim_host_end_test.go), so it runs on
-# demand alone: legion_test leaves it out, and legion_sudo runs it.
 # keep
-SUDO_TESTS = ["TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails"]
+CI_FILE_TESTS = [
+    "TestCIFileCommandReusesCompleteDownload",
+    "TestCIFileCommandStockGhRetainsAGitHubFailure",
+    "TestCIFileConcurrentAndFailedRequests",
+    "TestCIFileRecordsAbandonedClaimAndReadsLateCopy",
+    "TestCIFileRetainedFailureRedactsSplitAndTruncatedURLs",
+]
 
 # gazelle:build_tags codex_child_sandbox,codex_guard_routing
 
@@ -169,7 +173,7 @@ go_test(
     args = [
         "-test.parallel=4",
         "-test.skip",
-        anchored(TLS_TESTS + SUDO_TESTS),
+        anchored(TLS_TESTS + CI_FILE_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + glob(
@@ -337,6 +341,9 @@ go_test_part(
     ],
 )
 
+# keep
+SUDO_TESTS = ["TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails"]
+
 # On demand: TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails puts a real sudo between the daemon and
 # a second Unix user, and its stopper stops every end helper of that user, so it needs a machine with
 # that user and a sudo rule for it, and LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION
@@ -348,6 +355,29 @@ go_test_by_hand(
     name = "legion_sudo",
     of = "legion_test",
     tests = SUDO_TESTS,
+)
+
+# legion ci-file's tests run in a small part for the same reason.
+go_test_part(
+    name = "legion_ci_file_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(CI_FILE_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["x86_64"],
+    tools = [
+        "codex",
+        "gh",
+        "git",
+        "go",
+        "jj",
+        "tmux",
+    ],
 )
 
 go_tagged_test(
