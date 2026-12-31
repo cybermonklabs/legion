@@ -166,7 +166,11 @@ export class ClaudePlacement {
     if (position !== undefined) return this.#send(row, position)
     const waiting = this.#held.get(anchor)
     if (waiting !== undefined) {
-      waiting.rows.push(row)
+      const key = agentStreamKey(row[1])
+      const same =
+        key === null ? -1 : waiting.rows.findIndex((held) => agentStreamKey(held[1]) === key)
+      if (same === -1) waiting.rows.push(row)
+      else waiting.rows[same] = row
       return undefined
     }
     this.#held.set(anchor, { reportedAt: this.reported(anchor), rows: [row] })

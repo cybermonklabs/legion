@@ -20,7 +20,12 @@ import {
   legacyAgentSubject,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import { type AgentStreamEvent, AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import {
+  AGENT_STREAM_RING_BYTES,
+  type AgentStreamEvent,
+  AgentStreamPublisher,
+  type PositionedAgentStreamEvent,
+} from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
@@ -40,7 +45,12 @@ import {
   TRANSCRIPT_READ_FAILED,
   type TranscriptClock,
 } from "./claude-transcript"
-import { claudeTimelineRow, SLOTS_PER_MS, timelineStep } from "./claude-transcript-events"
+import {
+  claudeTimelineRow,
+  followClaudeTranscriptEvents,
+  SLOTS_PER_MS,
+  timelineStep,
+} from "./claude-transcript-events"
 import { ClaudeWork } from "./claude-work"
 import { paneCardText } from "./legion-inbox"
 import { modSession } from "./mod-session"
@@ -3188,3 +3198,48 @@ test.each([
     expect(paged).toEqual(new Map([...paged.keys()].map((id) => [id, live.get(id)])))
   },
 )
+
+test("the events a first read finds wait for its end within the live view's byte budget, newest kept", async () => {
+  const summary = "s".repeat(20_000)
+  const rows: object[] = [user("u0", null, "work for a long time")]
+  for (let index = 0; index < 300; index += 1) {
+    const parent = index === 0 ? "u0" : `summary-${index - 1}`
+    rows.push(
+      native(`boundary-${index}`, parent, {
+        content: "Conversation compacted",
+        subtype: "compact_boundary",
+        type: "system",
+      }),
+      native(`summary-${index}`, `boundary-${index}`, {
+        isCompactSummary: true,
+        message: { content: `${index} ${summary}`, role: "user" },
+        type: "user",
+      }),
+    )
+  }
+  const { configDir } = await writeRows(rows)
+  let place = 0
+  const caughtUp = Promise.withResolvers<readonly PositionedAgentStreamEvent[]>()
+  const follower = followClaudeTranscriptEvents({
+    backfill: (events) => caughtUp.resolve(events),
+    configDir,
+    failed: () => caughtUp.reject(new Error("the follower failed")),
+    place: () => {
+      place += 1
+      return { at: place }
+    },
+    ready: Promise.resolve(),
+    record: () => undefined,
+    sessionId: SESSION,
+    warn: (warning) => caughtUp.reject(new Error(warning)),
+  })
+  try {
+    const events = await caughtUp.promise
+    const bytes = events.reduce((sum, { event }) => sum + JSON.stringify(event).length, 0)
+    expect(events.at(-1)?.event.id).toBe("boundary-299")
+    expect(bytes).toBeLessThanOrEqual(AGENT_STREAM_RING_BYTES)
+    expect(events.length).toBeGreaterThan(50)
+  } finally {
+    follower?.stop()
+  }
+})

@@ -2,6 +2,7 @@ import { win32 } from "node:path"
 import { AGENT_STREAM_LIMITS, capAgentStreamText, PICTURE_PLACEHOLDER } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
+  AGENT_STREAM_RING_BYTES,
   type AgentStreamEvent,
   type AgentStreamPosition,
   conversationPlace,
@@ -748,8 +749,10 @@ export function followClaudeTranscriptEvents({
   const abort = new AbortController()
   let follower: TranscriptFollower | undefined
   let initial: Map<string, PositionedAgentStreamEvent> | undefined = new Map()
+  let initialBytes = 0
   let compaction: PositionedAgentStreamEvent | undefined
   let through = 0
+  const bytesOf = ({ event }: PositionedAgentStreamEvent): number => JSON.stringify(event).length
   const emit = (row: PositionedAgentStreamEvent): void => {
     if (initial === undefined) {
       record(row)
@@ -757,7 +760,16 @@ export function followClaudeTranscriptEvents({
     }
     const { id } = row.event
     if (initial.has(id)) return
-    rememberBoundedEntry(initial, id, row, AGENT_STREAM_LIMITS.historyMessages)
+    const held = initial
+    initialBytes += bytesOf(row)
+    rememberBoundedEntry(held, id, row, AGENT_STREAM_LIMITS.historyMessages, (_id, dropped) => {
+      initialBytes -= bytesOf(dropped)
+    })
+    for (const [oldest, dropped] of held) {
+      if (initialBytes <= AGENT_STREAM_RING_BYTES || oldest === id) break
+      held.delete(oldest)
+      initialBytes -= bytesOf(dropped)
+    }
   }
   const finishCompaction = (text?: string): void => {
     if (compaction === undefined) return

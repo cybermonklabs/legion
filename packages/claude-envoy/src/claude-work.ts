@@ -11,13 +11,13 @@ import {
   type WorkDeps,
 } from "./agent-work"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
-import { ClaudePlan, claudePromptTurn, type PlanView, toolResults } from "./claude-plan"
+import { ClaudePlan, claudePromptTurn, type PlanView, toolResults, workText } from "./claude-plan"
 import { type ClaudeToolRecord, claudeToolRecord } from "./claude-tool-kinds"
 import { claudeResponseRow } from "./claude-transcript-events"
 
 interface Call {
   readonly name: string
-  readonly input: Fields | undefined
+  readonly stops?: string
 }
 
 const WATCHED_TOOLS = new Set(["Agent", "SendMessage", "Task", "TaskStop"])
@@ -229,10 +229,18 @@ export class ClaudeWork {
       const name = text(use["name"])
       if (id === undefined || name === undefined || !WATCHED_TOOLS.has(name)) continue
       const input = fields(use["input"])
-      rememberBoundedEntry(this.#calls, id, { input, name }, WORK_ROWS_MAX)
+      const stops =
+        name === "TaskStop" ? (text(input?.["task_id"]) ?? text(input?.["shell_id"])) : undefined
+      rememberBoundedEntry(
+        this.#calls,
+        id,
+        stops === undefined ? { name } : { name, stops },
+        WORK_ROWS_MAX,
+      )
       if (name !== "Agent" && (name !== "Task" || typeof input?.["prompt"] !== "string")) continue
-      const agent = text(input?.["subagent_type"])
-      const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
+      const named = text(input?.["subagent_type"])
+      const agent = named === undefined ? undefined : workText(named)
+      const title = workText(text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id)
       rememberBoundedEntry(this.#launches, id, { agent, title }, WORK_ROWS_MAX)
       this.#mark(this.#subagents.start(id, { agent, at, title }, { at }))
       for (const [agentId, useId] of this.#waiting) {
@@ -287,7 +295,7 @@ export class ClaudeWork {
     if (failed) return
     switch (call.name) {
       case "TaskStop":
-        this.#stopped(call.input, outcome, at)
+        this.#stopped(call.stops, outcome, at)
         break
       case "SendMessage":
         this.#resumed(id, outcome, at)
@@ -352,9 +360,8 @@ export class ClaudeWork {
     }
   }
 
-  #stopped(input: Fields | undefined, outcome: Fields | undefined, at: number | undefined): void {
-    const taskId =
-      text(outcome?.["task_id"]) ?? text(input?.["task_id"]) ?? text(input?.["shell_id"])
+  #stopped(stops: string | undefined, outcome: Fields | undefined, at: number | undefined): void {
+    const taskId = text(outcome?.["task_id"]) ?? stops
     const id = taskId === undefined ? undefined : this.#agents.get(taskId)
     if (id === undefined) return
     rememberBounded(this.#halted, id, WORK_ROWS_MAX)

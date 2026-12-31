@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import type { AgentStreamPlanEntry, AgentStreamSubagent } from "@legion/contracts"
+import { setImmediate } from "node:timers/promises"
+import {
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  AGENT_STREAM_WORK_LIMITS,
+  type AgentStreamPlanEntry,
+  type AgentStreamSubagent,
+} from "@legion/contracts"
 import { ClaudeWork } from "../src/claude-work"
 
 type Row = Record<string, unknown>
@@ -894,4 +900,101 @@ test("a local command such as /context or /model runs no turn, so an ended subag
   older.work.row(untagged)
   expect(older.last().plan).toEqual([])
   expect(older.last().subagents).toEqual([])
+})
+
+const WORK_TEXT_MAX = AGENT_STREAM_WORK_LIMITS.textChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
+
+function callRow(uuid: string, uses: readonly Row[]): Row {
+  return {
+    isSidechain: false,
+    message: { content: uses, id: `msg-${uuid}`, model: "standin-model", role: "assistant" },
+    timestamp: "2026-12-28T21:30:00.000Z",
+    type: "assistant",
+    uuid,
+  }
+}
+
+function answerRow(uuid: string, toolUseId: string, outcome: Row): Row {
+  return {
+    isSidechain: false,
+    message: {
+      content: [{ content: "done", tool_use_id: toolUseId, type: "tool_result" }],
+      role: "user",
+    },
+    timestamp: "2026-12-28T21:30:01.000Z",
+    toolUseResult: outcome,
+    type: "user",
+    uuid,
+  }
+}
+
+async function collected(references: readonly WeakRef<object>[]): Promise<boolean[]> {
+  for (let turn = 0; turn < 3; turn += 1) {
+    await setImmediate()
+    Bun.gc(true)
+  }
+  return references.map((reference) => reference.deref() === undefined)
+}
+
+test("a call the work waits on keeps none of its input that it reads no more", async () => {
+  const { work } = watching(BEFORE_ROWS)
+  const references = ((): WeakRef<object>[] => {
+    const long = "x".repeat(250_000)
+    const inputs = {
+      agent: { description: "Look around", prompt: long, subagent_type: "Explore" },
+      stop: { note: long, task_id: "shell-1" },
+      update: { description: long, status: "completed", taskId: "1" },
+    }
+    work.row(
+      callRow("calls", [
+        { id: "toolu_agent", input: inputs.agent, name: "Agent", type: "tool_use" },
+        { id: "toolu_stop", input: inputs.stop, name: "TaskStop", type: "tool_use" },
+        { id: "toolu_update", input: inputs.update, name: "TaskUpdate", type: "tool_use" },
+      ]),
+    )
+    return [inputs.agent, inputs.stop, inputs.update].map((input) => new WeakRef(input))
+  })()
+  const freed = await collected(references)
+  work.publish()
+  expect(freed).toEqual([true, true, true])
+})
+
+test("a task, a to-do and a subagent keep their words cut to the work text limit", () => {
+  const view = watching(BEFORE_ROWS)
+  const long = (word: string) => `${word} ${"x".repeat(250_000)}`
+  view.feed([
+    callRow("create", [{ id: "toolu_create", input: {}, name: "TaskCreate", type: "tool_use" }]),
+    answerRow("created", "toolu_create", { task: { id: "1", subject: long("create") } }),
+    callRow("update", [
+      {
+        id: "toolu_update",
+        input: { subject: long("update"), taskId: "1" },
+        name: "TaskUpdate",
+        type: "tool_use",
+      },
+    ]),
+    answerRow("updated", "toolu_update", { success: true, taskId: "1" }),
+  ])
+  const tasks = view.last().plan
+  view.feed([
+    callRow("todo", [{ id: "toolu_todo", input: {}, name: "TodoWrite", type: "tool_use" }]),
+    answerRow("wrote", "toolu_todo", { newTodos: [{ content: long("todo"), status: "pending" }] }),
+    callRow("agent", [
+      {
+        id: "toolu_agent",
+        input: { description: long("agent"), prompt: "Look", subagent_type: long("type") },
+        name: "Agent",
+        type: "tool_use",
+      },
+    ]),
+  ])
+  const { plan, subagents } = view.last()
+  const lengths = [
+    ...tasks.map(({ content }) => content.length),
+    ...plan.map(({ content }) => content.length),
+    ...subagents.flatMap(({ agent, title }) => [title.length, agent?.length ?? 0]),
+  ]
+  expect(lengths).toHaveLength(4)
+  expect(lengths.every((length) => length <= WORK_TEXT_MAX)).toBe(true)
+  expect(tasks[0]?.content.startsWith("update ")).toBe(true)
 })

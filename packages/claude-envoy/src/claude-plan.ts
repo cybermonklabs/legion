@@ -1,4 +1,9 @@
-import type { AgentStreamPlanEntry, AgentStreamToolResultView } from "@legion/contracts"
+import {
+  AGENT_STREAM_WORK_LIMITS,
+  type AgentStreamPlanEntry,
+  type AgentStreamToolResultView,
+  capAgentStreamText,
+} from "@legion/contracts"
 import { agentStreamPlanUpdate } from "@legion/pi-shared/agent-stream-tools"
 import { type Fields, fields, planFinished, text, WORK_ROWS_MAX } from "./agent-work"
 import { rememberBoundedEntry } from "./bounded-set"
@@ -25,6 +30,10 @@ export const PLAN_TOOLS: ReadonlySet<string> = new Set([
 
 const INTERRUPTION = /^\[Request interrupted by user[^\]\n]*\]$/
 const COMMAND_OPEN = "<command-name>"
+
+export function workText(value: string): string {
+  return capAgentStreamText(value, AGENT_STREAM_WORK_LIMITS.textChars)
+}
 
 function taskStatus(value: unknown): TaskStatus | undefined {
   return TASK_STATUSES.find((status) => status === value)
@@ -110,9 +119,30 @@ export function taskPlan(tasks: ReadonlyMap<string, Task>): AgentStreamPlanEntry
   })
 }
 
+interface TaskEdit {
+  readonly taskId: string | undefined
+  readonly deleted: boolean
+  readonly status: TaskStatus | undefined
+  readonly subject: string | undefined
+  readonly addBlockedBy: readonly string[]
+  readonly addBlocks: readonly string[]
+}
+
 interface PlanCall {
   readonly name: string
-  readonly input: Fields | undefined
+  readonly edit?: TaskEdit
+}
+
+function taskEdit(input: Fields | undefined): TaskEdit {
+  const subject = text(input?.["subject"])
+  return {
+    addBlockedBy: ids(input?.["addBlockedBy"]),
+    addBlocks: ids(input?.["addBlocks"]),
+    deleted: input?.["status"] === "deleted",
+    status: taskStatus(input?.["status"]),
+    subject: subject === undefined ? undefined : workText(subject),
+    taskId: text(input?.["taskId"]),
+  }
 }
 
 export class ClaudePlan {
@@ -132,7 +162,9 @@ export class ClaudePlan {
         const id = text(use["id"])
         const name = text(use["name"])
         if (id === undefined || name === undefined || !PLAN_TOOLS.has(name)) continue
-        rememberBoundedEntry(this.#calls, id, { input: fields(use["input"]), name }, WORK_ROWS_MAX)
+        const call =
+          name === "TaskUpdate" ? { edit: taskEdit(fields(use["input"])), name } : { name }
+        rememberBoundedEntry(this.#calls, id, call, WORK_ROWS_MAX)
       }
       return false
     }
@@ -173,12 +205,12 @@ export class ClaudePlan {
     return true
   }
 
-  #result({ input, name }: PlanCall, outcome: Fields | undefined): boolean {
+  #result({ edit, name }: PlanCall, outcome: Fields | undefined): boolean {
     switch (name) {
       case "TaskCreate":
         return this.#created(outcome)
       case "TaskUpdate":
-        return this.#updated(input, outcome)
+        return this.#updated(edit, outcome)
       case "TaskList":
         return this.#listed(outcome)
       case "TodoWrite":
@@ -196,30 +228,30 @@ export class ClaudePlan {
     rememberBoundedEntry(
       this.#tasks,
       id,
-      { blockedBy: [], status: "pending", subject },
+      { blockedBy: [], status: "pending", subject: workText(subject) },
       WORK_ROWS_MAX,
     )
     this.#family = "tasks"
     return true
   }
 
-  #updated(input: Fields | undefined, outcome: Fields | undefined): boolean {
+  #updated(edit: TaskEdit | undefined, outcome: Fields | undefined): boolean {
     if (outcome?.["success"] !== true) return false
-    const id = text(input?.["taskId"]) ?? text(outcome["taskId"])
+    const id = edit?.taskId ?? text(outcome["taskId"])
     const task = id === undefined ? undefined : this.#tasks.get(id)
     if (id === undefined || task === undefined) return false
     this.#family = "tasks"
-    if (input?.["status"] === "deleted") {
+    if (edit?.deleted === true) {
       this.#tasks.delete(id)
       return true
     }
-    const blockedBy = new Set([...task.blockedBy, ...ids(input?.["addBlockedBy"])])
+    const blockedBy = new Set([...task.blockedBy, ...(edit?.addBlockedBy ?? [])])
     this.#tasks.set(id, {
       blockedBy: [...blockedBy],
-      status: taskStatus(input?.["status"]) ?? task.status,
-      subject: text(input?.["subject"]) ?? task.subject,
+      status: edit?.status ?? task.status,
+      subject: edit?.subject ?? task.subject,
     })
-    for (const blocked of ids(input?.["addBlocks"])) {
+    for (const blocked of edit?.addBlocks ?? []) {
       const other = this.#tasks.get(blocked)
       if (other === undefined || other.blockedBy.includes(id)) continue
       this.#tasks.set(blocked, { ...other, blockedBy: [...other.blockedBy, id] })
@@ -230,7 +262,9 @@ export class ClaudePlan {
   #listed(outcome: Fields | undefined): boolean {
     const listed = taskList(outcome?.["tasks"])
     if (listed === undefined) return false
-    this.#tasks = listed
+    this.#tasks = new Map(
+      Array.from(listed, ([id, task]) => [id, { ...task, subject: workText(task.subject) }]),
+    )
     this.#family = "tasks"
     return true
   }
@@ -238,7 +272,7 @@ export class ClaudePlan {
   #wrote(outcome: Fields | undefined): boolean {
     const todos = todoList(outcome?.["newTodos"])
     if (todos === undefined) return false
-    this.#todos = todos
+    this.#todos = todos.map((todo) => ({ ...todo, content: workText(todo.content) }))
     this.#family = "todos"
     return true
   }
