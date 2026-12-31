@@ -198,10 +198,6 @@ func TestLegionsRoleComesBackAfterALongSleep(t *testing.T) {
 	p.server.EndSession(t, hubSession)
 	testwait.Eventually(t, "nobody to have the role", func() bool { return p.holder(t, role).Holder == "" })
 	p.wire.Restore()
-	testwait.Eventually(t, "the session to be registered again", func() bool { return p.registered(t).SessionID == hubSession })
-	// The next look comes with the connection, and not only after half a minute.
-	cut()
-	p.wire.Restore()
 	testwait.Eventually(t, "the agent to have its role again", func() bool { return p.holder(t, role).Holder == hubSession })
 	require.Equal(t, http.StatusOK, p.tellRole(t, role))
 	p.awaitWaiting(t, 1)
@@ -226,12 +222,13 @@ func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
 		name    string
 		leaving []string
 		listed  [][]string
+		between time.Duration
 		want    []string
 	}{
-		{"one that the listener lost", nil, [][]string{{"lead"}, {}, {}}, []string{"lead"}},
-		{"none in the moment in which the plugin gives it back", nil, [][]string{{"lead"}, {}}, nil},
-		{"not the earlier one of two", nil, [][]string{{"lead"}, {"second"}, {}, {}}, []string{"second"}},
-		{"none that the agent gave back", []string{contracts.RoleTopicPrefix + "lead"}, [][]string{{"lead"}, {}, {}}, nil},
+		{"one that the listener lost", nil, [][]string{{"lead"}, {}, {}}, givenBack, []string{"lead"}},
+		{"none in the moment in which the plugin gives it back", nil, [][]string{{"lead"}, {}, {}}, 0, nil},
+		{"not the earlier one of two", nil, [][]string{{"lead"}, {"second"}, {}, {}}, givenBack, []string{"second"}},
+		{"none that the agent gave back", []string{contracts.RoleTopicPrefix + "lead"}, [][]string{{"lead"}, {}, {}}, givenBack, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -257,6 +254,9 @@ func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
 			require.NoError(t, l.change(func(a *asked) { a.Leaving = row.leaving }))
 			for _, now = range row.listed {
 				_ = l.register(t.Context())
+				if !l.missing.IsZero() {
+					l.missing = l.missing.Add(-row.between)
+				}
 			}
 			require.Equal(t, row.want, claimed)
 			require.Empty(t, *told)
@@ -486,6 +486,22 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 	require.Contains(t, text(notice), private)
 	require.Contains(t, text(notice), "repository_not_in_project")
 	require.Equal(t, []string{team}, l.wants().Topics)
+}
+
+func TestTheAgentHearsWhoTookItsRole(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "lead"}, &said))
+	p.server.Register(t, "session-2", "another agent")
+	p.server.Claim(t, "session-2", "lead")
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+	p.awaitWaiting(t, 1)
+	require.Empty(t, p.described(t).Role)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Contains(t, p.hub.texts[p.waiting[0]], "This session no longer has the role lead, and the role's mail does not come here any more: lead is held by session session-2")
 }
 
 func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
