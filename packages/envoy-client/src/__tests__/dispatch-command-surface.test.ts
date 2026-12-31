@@ -143,7 +143,7 @@ function answerFor(
       return response({ key: "CORE", name: "Core", created_at: AT }, 201);
     case "POST /api/v1/priorities":
       return response({ id: "priority", title: "A priority" }, 201);
-    case "GET /api/v1/priorities":
+    case "GET /api/v2/priorities":
       return response(prioritiesBody());
     case "GET /api/v1/search":
       return response(fakeSearchResponse([]));

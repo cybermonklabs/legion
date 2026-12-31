@@ -27,11 +27,11 @@ readonly merge="$MERGE_SHA"
 [[ -z "${FLEET_SINCE:-}" || -z "${WINDOW_START:-}" ]] ||
   cannot_measure "FLEET_SINCE and WINDOW_START both name the start of the three hours: set one"
 
-readonly route=/api/v1/priorities full='the full read'
+readonly route=/api/v2/priorities full='the full read'
 readonly summary_below=2048 reads_wanted=200 window_s=10800 max_time_s=60
 readonly forms=(summary)
 declare -rA title=([summary]='the summary')
-declare -rA probe_path=([summary]="$route?summary=true")
+declare -rA probe_path=([summary]="$route?limit=0")
 readonly agent_prefix=priorities-production probe_route="$route"
 
 work_dir

@@ -94,7 +94,6 @@ export type {
   CreatedAgentToken,
   CreatedProject,
   CreateIssueInput,
-  CreatePriorityInput,
   CreateProjectInput,
   CredentialPendingResponse,
   CredentialPendingRow,
@@ -250,18 +249,10 @@ export type {
   NewIssueSettings,
   OpenAskOwner,
   ParentStatusConflictIssue,
-  PatchPriorityInput,
   PersonNode,
   PersonNodes,
   PersonSignInResp,
   PersonSignInsResponse,
-  Priorities,
-  Priority,
-  PriorityAct,
-  PriorityIssue,
-  PriorityRow,
-  PriorityWork,
-  PriorityWorkParked,
   ProgressCount,
   Project,
   ProjectDefaultAssignee,
@@ -306,14 +297,24 @@ export type {
   UserState,
   Version,
   WithWriteRecipients,
-  WorkUnderNoPriority,
   WriteRecipient,
   WriteRecipientAttempt,
   WriteRecipients,
   WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
-export type { ArtifactV2, Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
+export type {
+  ArtifactV2,
+  CreatePriorityInput,
+  Member,
+  PatchPriorityInput,
+  PrioritiesV2,
+  Priority,
+  PriorityAct,
+  PriorityRow,
+  PriorityWork,
+  ProjectAccess,
+} from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 

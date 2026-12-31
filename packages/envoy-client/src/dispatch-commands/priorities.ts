@@ -1,5 +1,5 @@
-import type { Priorities, PriorityIssue, PriorityWork } from "@legion/contracts";
 import { actorLabel, ISSUE_STATUSES } from "@legion/contracts";
+import type { PrioritiesV2, PriorityIssue, PriorityWork } from "@legion/contracts/dispatch-api-v2";
 import { type CommandContext, type DispatchToolResult, optionalStringArray } from "./context";
 import { advanceText, claimText, holdsSession, type LiveAgents, liveAgents } from "./render-issue";
 
@@ -60,8 +60,8 @@ function priorityFaultLines(
   ];
 }
 
-function formatPriorities(response: Priorities, agents: LiveAgents | undefined): string {
-  const priorities = response.priorities ?? [];
+function formatPriorities(response: PrioritiesV2, agents: LiveAgents | undefined): string {
+  const priorities = response.items ?? [];
   const backlog = response.priority_work_parked;
   const unplaced = response.work_under_no_priority;
   if (response.empty !== undefined) return response.empty;
@@ -101,7 +101,7 @@ export async function prioritiesCommand(context: CommandContext): Promise<Dispat
   return {
     text: formatPriorities(response, agents),
     details: {
-      priorities: (response.priorities ?? []).map((priority) => priority.id),
+      priorities: (response.items ?? []).map((priority) => priority.id),
       work_under_no_priority: response.work_under_no_priority.count,
       priority_work_parked: response.priority_work_parked.count,
       ...(projects.length === 0 ? {} : { project: projects }),
