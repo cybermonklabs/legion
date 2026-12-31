@@ -61,8 +61,8 @@ function attemptAt(
 }
 
 async function takenAttempt(relay: Relay, messageId: string): Promise<number | undefined> {
-  const { message } = await relay.messageThread(messageId);
-  return (message.deliveries as Json[]).find((each) => each.accepted_at !== null)?.attempt;
+  const { deliveries } = await relay.messageThread(messageId);
+  return (deliveries as Json[]).find((each) => each.accepted_at !== null)?.attempt;
 }
 
 async function shownOnce(
@@ -172,9 +172,9 @@ export async function shownInEachMode(
 }
 
 async function toldOf(relay: Relay, id: string): Promise<readonly Json[]> {
-  const { message } = await relay.messageThread(id);
+  const { deliveries } = await relay.messageThread(id);
   return [
-    ...(message.deliveries as Json[])
+    ...(deliveries as Json[])
       .filter(({ error }) => typeof error === "string" && error !== "")
       .map(({ attempt, error }) => ({ attempt, words: error })),
     ...(await relay.repliesTo(id)).map((words) => ({ words })),

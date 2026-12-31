@@ -32,7 +32,7 @@ N3_ID = "00000000-0000-4000-8000-000000000006"
 N4_ID = "00000000-0000-4000-8000-000000000007"
 
 
-def _record(record_id, searched_at, *, caller_kind="user", source="/api/v1/search", client="dispatch-web/1.0",
+def _record(record_id, searched_at, *, caller_kind="user", source="/api/v2/search-results", client="dispatch-web/1.0",
             words="parcel label", words_cut=False, filters=None, keywords_only=False, opened_hits=None):
     return {
         "id": record_id,
@@ -64,7 +64,7 @@ class CandidatesTest(unittest.TestCase):
             _record(
                 P1_ID,
                 f"{DAY}T10:00:00Z",
-                source="/api/v1/search/results",
+                source="/api/v2/search-results",
                 keywords_only=True,
                 words="ACME-1",
                 filters={"number_project": "ACME"},
@@ -79,14 +79,14 @@ class CandidatesTest(unittest.TestCase):
             _record(
                 N1_ID,
                 f"{DAY}T10:30:00Z",
-                source="/api/v1/search",
+                source="/api/v2/search-results",
                 words="parcel route",
                 opened_hits=None,
             ),
             _record(
                 P2_ID,
                 f"{DAY}T11:00:00Z",
-                source="/api/v1/search",
+                source="/api/v2/search-results",
                 words="where is the parcel label",
                 filters={"projects": ["BETA"], "project_count": 1},
                 opened_hits=[{"rank": 3, "opened_at": f"{DAY}T11:00:01Z", "kind": "document", "id": DOC_UUID}],
@@ -119,7 +119,7 @@ class CandidatesTest(unittest.TestCase):
             _record(
                 N4_ID,
                 f"{DAY}T15:00:00Z",
-                source="/api/v1/search/results",
+                source="/api/v2/search-results",
                 keywords_only=True,
                 words="parcel hidden",
                 opened_hits=[{"rank": 5, "opened_at": f"{DAY}T15:00:01Z"}],

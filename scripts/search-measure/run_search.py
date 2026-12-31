@@ -240,17 +240,17 @@ def literal(values):
 
 
 def measure(dispatch, case, query, limit, mode, start_search):
-    """Measure one search on the command bar's results route.
+    """Measure one search on the route the command bar searches.
 
     Keyword mode sends keywords_only=true, as a keystroke does, and makes no embedding call.
     Full mode leaves the parameter out so the server can search by keyword and meaning.
-    A build that predates the results route refuses either mode rather than returning numbers
+    A build that predates that route refuses either mode rather than returning numbers
     from a different route.
     """
     parameters = {"q": query, "limit": limit}
     if mode == "keywords_only":
         parameters["keywords_only"] = "true"
-    path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
+    path = "/api/v2/search-results?" + urllib.parse.urlencode(parameters)
     started = start_search()
     try:
         answer = dispatch.get(path, tries=1)
@@ -258,7 +258,7 @@ def measure(dispatch, case, query, limit, mode, start_search):
         started = start_search()
         answer = dispatch.get(path, tries=1)
     wall = (time.monotonic() - started) * 1000
-    results = answer.get("results") or []
+    results = answer.get("items") or []
     row = {
         "case_id": case["case_id"],
         "kind": case["kind"],

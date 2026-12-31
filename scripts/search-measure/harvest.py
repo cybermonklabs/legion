@@ -29,6 +29,9 @@ from dispatch_read import DispatchRefused, ReadOnlyDispatch, pmap, require_under
 
 CHUNK = 400
 
+# The most rows one page of a v2 list answers.
+PAGE_ROWS = 200
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -131,15 +134,15 @@ def main():
 
     def issue_items(key):
         return (
-            dispatch.get(f"/api/v1/issues/{key}/comments"),
+            every_row(dispatch, f"/api/v2/issues/{key}/comments"),
             dispatch.get(f"/api/v1/issues/{key}/asks"),
-            dispatch.get(f"/api/v1/issues/{key}/messages"),
+            every_row(dispatch, f"/api/v2/issues/{key}/messages"),
         )
 
     def document_items(artifact_id):
         try:
             return (
-                dispatch.get(f"/api/v1/artifacts/{artifact_id}/comments"),
+                every_row(dispatch, f"/api/v2/artifacts/{artifact_id}/comments"),
                 dispatch.get(f"/api/v1/artifacts/{artifact_id}/asks"),
             )
         except DispatchRefused as refused:
@@ -168,9 +171,19 @@ def main():
     say(f"{comments.count} comments, {asks.count} asks, {messages.count} messages, {unread_items} issues unread")
 
     try:
-        write_json(out, "coverage.json", counts_only(dispatch.get("/api/v1/search/coverage")))
+        write_json(out, "coverage.json", counts_only(dispatch.get("/api/v2/search-coverage")))
     except Exception as error:  # noqa: BLE001 - a coverage read is a comparison, never the harvest
         say(f"coverage unread: {error!r}")
+
+
+def every_row(dispatch, path):
+    """Every row of a paged list, read a page at a time."""
+    rows = []
+    while True:
+        page = dispatch.get(f"{path}?limit={PAGE_ROWS}&offset={len(rows)}")
+        rows.extend(page["items"])
+        if not page["items"] or len(rows) >= page["total"]:
+            return rows
 
 
 def chunked(function, items, workers, chunk, label=None):
@@ -252,10 +265,8 @@ def ask_row(ask, issue_key, artifact_id):
 
 
 def flatten_threads(threads, issue_key, into):
-    """Every message of an issue's threads, the replies of each thread included. A root is a node
-    carrying its message under `message`; a reply is the message itself."""
-    for node in threads:
-        message = node.get("message", node)
+    """Every message of an issue's threads, the replies of each thread included."""
+    for message in threads:
         into.append(
             {
                 "id": message["id"],
@@ -266,7 +277,7 @@ def flatten_threads(threads, issue_key, into):
                 "target": message.get("target"),
             }
         )
-        flatten_threads(node.get("replies") or message.get("replies") or [], issue_key, into)
+        flatten_threads(message.get("replies") or [], issue_key, into)
 
 
 def counts_only(coverage):

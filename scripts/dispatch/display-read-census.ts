@@ -27,6 +27,7 @@ const GO_PACKAGE = "./internal/dispatch/pmdoc";
 const DEFAULT_RATE = 5;
 const IN_FLIGHT = 8;
 const ATTEMPTS = 5;
+const PAGE_ROWS = 200;
 const MIN_STORED_PARAGRAPH = 64;
 
 const GROUPS = [
@@ -147,9 +148,13 @@ interface ApiComment {
   readonly body?: string;
 }
 
-interface ApiMessageThread {
-  readonly message?: ApiComment;
-  readonly replies?: readonly ApiComment[];
+interface ApiPage<Row> {
+  readonly items: readonly Row[];
+  readonly total: number;
+}
+
+interface ApiMessageThread extends ApiComment {
+  readonly replies: readonly ApiComment[];
 }
 
 interface ApiAsk {
@@ -177,8 +182,8 @@ function commentTexts(comments: readonly ApiComment[]): StoredText[] {
 
 function messageTexts(threads: readonly ApiMessageThread[]): StoredText[] {
   return threads.flatMap((thread) =>
-    [thread.message, ...(thread.replies ?? [])].flatMap((message) =>
-      message === undefined ? [] : text(`message/${message.id}`, "message", message.body)
+    [thread, ...thread.replies].flatMap((message) =>
+      text(`message/${message.id}`, "message", message.body)
     )
   );
 }
@@ -292,6 +297,25 @@ async function get<T>(config: DispatchConfig, path: string, rate: Rate, spend: S
   throw new HttpError(0, `GET ${path}: ${ATTEMPTS} attempts failed: ${last}`);
 }
 
+async function getEveryRow<Row>(
+  config: DispatchConfig,
+  path: string,
+  rate: Rate,
+  spend: Spend
+): Promise<Row[]> {
+  const rows: Row[] = [];
+  for (;;) {
+    const page = await get<ApiPage<Row>>(
+      config,
+      `${path}?limit=${PAGE_ROWS}&offset=${rows.length}`,
+      rate,
+      spend
+    );
+    rows.push(...page.items);
+    if (page.items.length === 0 || rows.length >= page.total) return rows;
+  }
+}
+
 let requests = 0;
 
 interface Unit {
@@ -356,25 +380,25 @@ function issueUnits(key: string): Unit[] {
     {
       unit: `issue-comments/${key}`,
       async read(config, rate, spend) {
-        const comments = await get<ApiComment[] | null>(
+        const comments = await getEveryRow<ApiComment>(
           config,
-          `/api/v1/issues/${encoded}/comments`,
+          `/api/v2/issues/${encoded}/comments`,
           rate,
           spend
         );
-        return { texts: commentTexts(comments ?? []) };
+        return { texts: commentTexts(comments) };
       },
     },
     {
       unit: `issue-messages/${key}`,
       async read(config, rate, spend) {
-        const threads = await get<ApiMessageThread[] | null>(
+        const threads = await getEveryRow<ApiMessageThread>(
           config,
-          `/api/v1/issues/${encoded}/messages`,
+          `/api/v2/issues/${encoded}/messages`,
           rate,
           spend
         );
-        return { texts: messageTexts(threads ?? []) };
+        return { texts: messageTexts(threads) };
       },
     },
     {

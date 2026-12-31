@@ -85,6 +85,13 @@ def message(message_id, in_reply_to=None, **extra):
 MARKDOWN = '# A heading\n\nA café\'s "quoted", comma-laden line,\twith a tab.\n\nAnd a second paragraph.\n'
 
 
+def paged(path, rows, size=200):
+    """The answers of a paged list whose server gives at most `size` rows at a time."""
+    return {f"{path}?limit=200&offset={start}": {"items": rows[start:start + size], "limit": size,
+                                                 "offset": start, "total": len(rows)}
+            for start in range(0, max(len(rows), 1), size)}
+
+
 def harvest_routes():
     notes = artifact("notes", "ALPHA", "notes", issue_key="ALPHA-2", versions=1)
     issues = {
@@ -114,21 +121,22 @@ def harvest_routes():
         "/api/v1/issues/BETA-1/artifacts/review/text": {"version": 2, "markdown": "A review."},
         "/api/v1/issues/ALPHA-1/artifacts/spec/text": {"version": 2, "markdown": "The spec of ALPHA-1."},
         "/api/v1/issues/BETA-1/artifacts/spec/text": {"version": 1, "markdown": "The spec of BETA-1."},
-        "/api/v1/issues/ALPHA-1/comments": [comment("c-a1-1"), comment("c-a1-2", reply_to="c-a1-1", resolved=True)],
+        **paged("/api/v2/issues/ALPHA-1/comments",
+                [comment("c-a1-1"), comment("c-a1-2", reply_to="c-a1-1", resolved=True)], size=1),
         "/api/v1/issues/ALPHA-1/asks": [ask("ask-a1")],
-        "/api/v1/issues/ALPHA-1/messages": [
-            {"message": message("m-1"), "replies": [message("m-2", "m-1", replies=[message("m-3", "m-2")])]},
-            {"message": message("m-4", target="role:reviewer"), "replies": []},
-        ],
-        "/api/v1/issues/ALPHA-2/comments": [],
+        **paged("/api/v2/issues/ALPHA-1/messages", [
+            message("m-1", replies=[message("m-2", "m-1"), message("m-3", "m-2")]),
+            message("m-4", target="role:reviewer", replies=[]),
+        ], size=1),
+        **paged("/api/v2/issues/ALPHA-2/comments", []),
         "/api/v1/issues/ALPHA-2/asks": [],
-        "/api/v1/issues/ALPHA-2/messages": [],
-        "/api/v1/issues/BETA-1/comments": [comment("c-b1")],
+        **paged("/api/v2/issues/ALPHA-2/messages", []),
+        **paged("/api/v2/issues/BETA-1/comments", [comment("c-b1")]),
         "/api/v1/issues/BETA-1/asks": [ask("ask-b1", options=["yes", "no"], answer={"choice": "yes"}, state="answered")],
-        "/api/v1/issues/BETA-1/messages": [{"message": message("m-5", replies=[message("m-6", "m-5")])}],
-        "/api/v1/artifacts/plan/comments": [comment("c-plan")],
+        **paged("/api/v2/issues/BETA-1/messages", [message("m-5", replies=[message("m-6", "m-5")])]),
+        **paged("/api/v2/artifacts/plan/comments", [comment("c-plan")]),
         "/api/v1/artifacts/plan/asks": [ask("ask-plan")],
-        "/api/v1/search/coverage": {"identity": {"embedder": "model.example.invalid"}, "total": {"items": 19},
+        "/api/v2/search-coverage": {"identity": {"embedder": "model.example.invalid"}, "total": {"items": 19},
                                     "kinds": {"issue": {"items": 4, "with_search": 4},
                                               "document": {"items": 6, "with_search": 6}}},
     })

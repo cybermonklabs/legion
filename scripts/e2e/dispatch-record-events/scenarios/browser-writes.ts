@@ -34,7 +34,7 @@ export async function browserSeed(): Promise<void> {
   ];
   const message = await req(
     "POST",
-    `/api/v1/issues/${loud}/messages`,
+    `/api/v2/issues/${loud}/messages`,
     { cookie: sessions.bob },
     { body: "bob's message" }
   );
@@ -64,7 +64,7 @@ export async function browserLoud(): Promise<void> {
   const state = loadState();
   const message = await req(
     "POST",
-    `/api/v1/issues/${state.keys.quiet}/messages`,
+    `/api/v2/issues/${state.keys.quiet}/messages`,
     { cookie: sessions.bob },
     { body: "bob, while alice's board is open" }
   );

@@ -225,7 +225,7 @@ async function sendEnvoy(step: CodexStep, message: string): Promise<string> {
 export async function sendPerson(step: CodexStep, body: string): Promise<StoredSend> {
   const stored = await post(
     step.rig.url,
-    `/api/v1/agents/${encodeURIComponent(step.codex.id)}/messages`,
+    `/api/v2/agents/${encodeURIComponent(step.codex.id)}/messages`,
     { body, delivery: "steer" },
     step.signal,
     { "X-Dispatch-User": step.rig.person }

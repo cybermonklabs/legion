@@ -25,8 +25,7 @@ export interface StoredMessage {
     readonly withdrawn_at?: string | null;
   }[];
 }
-export interface StoredRead {
-  readonly message: StoredMessage;
+export interface StoredRead extends StoredMessage {
   readonly replies: readonly StoredMessage[];
 }
 
@@ -52,20 +51,25 @@ export class Services {
   }
 
   async thread(session: string, login = PERSON): Promise<StoredRead[]> {
-    const { body, status } = await this.#json(
-      `${this.#rig.dispatchUrl}/api/v1/agents/${encodeURIComponent(session)}/messages`,
-      { headers: { "X-Dispatch-User": login } }
-    );
-    expect(
-      status === 200,
-      `GET the stored thread of ${session} answered ${status}: ${JSON.stringify(body)}`
-    );
-    return body as StoredRead[];
+    const threads: StoredRead[] = [];
+    for (;;) {
+      const { body, status } = await this.#json(
+        `${this.#rig.dispatchUrl}/api/v2/agents/${encodeURIComponent(session)}/messages?limit=200&offset=${threads.length}`,
+        { headers: { "X-Dispatch-User": login } }
+      );
+      expect(
+        status === 200,
+        `GET the stored thread of ${session} answered ${status}: ${JSON.stringify(body)}`
+      );
+      const { items, total } = body as { items: StoredRead[]; total: number };
+      threads.push(...items);
+      if (items.length === 0 || threads.length >= total) return threads;
+    }
   }
 
   async send(session: string, body: string, login: string): Promise<StoredMessage> {
     const answer = await this.#json(
-      `${this.#rig.dispatchUrl}/api/v1/agents/${encodeURIComponent(session)}/messages`,
+      `${this.#rig.dispatchUrl}/api/v2/agents/${encodeURIComponent(session)}/messages`,
       {
         body: JSON.stringify({ body, delivery: "steer" }),
         headers: { "Content-Type": "application/json", "X-Dispatch-User": login },
@@ -79,25 +83,30 @@ export class Services {
     return answer.body as StoredMessage;
   }
 
-  async #asAgent(path: string, body: object): Promise<{ status: number; body: unknown }> {
+  async #asAgent(
+    method: "POST" | "PUT",
+    path: string,
+    body: object
+  ): Promise<{ status: number; body: unknown }> {
     const token = readFileSync(this.#rig.dispatchTokenFile, "utf8").trim();
     return this.#json(`${this.#rig.dispatchUrl}${path}`, {
       body: JSON.stringify(body),
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      method: "POST",
+      method,
     });
   }
 
   sendAsAgent(session: string, body: string): Promise<{ status: number; body: unknown }> {
-    return this.#asAgent(`/api/v1/agents/${encodeURIComponent(session)}/messages`, {
+    return this.#asAgent("POST", `/api/v2/agents/${encodeURIComponent(session)}/messages`, {
       body,
       delivery: "steer",
     });
   }
 
   accept(id: string, attempt: number, session: string): Promise<{ status: number; body: unknown }> {
-    return this.#asAgent(`/api/v1/messages/${id}/deliveries/${attempt}/accept`, {
+    return this.#asAgent("PUT", `/api/v2/messages/${id}/deliveries/${attempt}/state`, {
       actor: { id: session, kind: "session" },
+      state: "accepted",
     });
   }
 
@@ -244,13 +253,11 @@ export async function newMessage(
   before: ReadonlySet<string>
 ): Promise<StoredRead> {
   return until(`Dispatch to store "${body}" to ${session}`, 30_000, async () =>
-    (await services.thread(session)).find(
-      (read) => read.message.body === body && !before.has(read.message.id)
-    )
+    (await services.thread(session)).find((read) => read.body === body && !before.has(read.id))
   );
 }
 export async function storedIds(services: Services, session: string): Promise<Set<string>> {
-  return new Set((await services.thread(session)).map((read) => read.message.id));
+  return new Set((await services.thread(session)).map((read) => read.id));
 }
 export async function sessionReply(
   services: Services,
@@ -259,7 +266,7 @@ export async function sessionReply(
   limitMs: number
 ): Promise<string> {
   return until(`the session's reply to message ${id}`, limitMs, async () => {
-    const read = (await services.thread(session)).find((each) => each.message.id === id);
+    const read = (await services.thread(session)).find((each) => each.id === id);
     return read?.replies.find((reply) => reply.author.kind === "session")?.body;
   });
 }

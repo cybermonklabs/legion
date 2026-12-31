@@ -64,7 +64,7 @@ Each item below names a step and how it is driven, then what must hold for it to
 
   the read after the full read's cursor names that answer alone in `changed`, deep-equal to the item a full read then renders for it, at the person's words, and `removed` empty
 
-- `edit` — the person edits the older comment (`PATCH /api/v1/comments/{id}`)
+- `edit` — the person edits the older comment (`PATCH /api/v2/comments/{id}`)
 
   the read after the `answer` step's cursor names that comment alone in `changed`, at its new words, deep-equal to the full read's item, and `removed` empty
 

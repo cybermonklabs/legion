@@ -257,7 +257,7 @@ await seed("P answers an ask", () =>
 await seed("a session hands an ask's turn to itself", () =>
   call(
     "post",
-    "/api/v1/issues/{key}/comments",
+    "/api/v2/issues/{key}/comments",
     {
       params: { key: issues.publicOfP },
       body: { ask_id: asks.agentTurn, body: "Still working on it.", turn: "agent" },
@@ -333,7 +333,7 @@ async function unreadThread(person: Person, issue: string, body: string): Promis
   const root = await seed(`${person.letter} writes on ${issue}`, () =>
     call(
       "post",
-      "/api/v1/issues/{key}/comments",
+      "/api/v2/issues/{key}/comments",
       { params: { key: issue }, body: { body } },
       person
     )
@@ -341,7 +341,7 @@ async function unreadThread(person: Person, issue: string, body: string): Promis
   await seed(`a session replies to ${person.letter} on ${issue}`, () =>
     call(
       "post",
-      "/api/v1/issues/{key}/comments",
+      "/api/v2/issues/{key}/comments",
       { params: { key: issue }, body: { body: "Yes.", reply_to: root.id } },
       asSession(sessions.replier)
     )
@@ -349,15 +349,15 @@ async function unreadThread(person: Person, issue: string, body: string): Promis
   return root.id;
 }
 
-const threadKinds = INBOX_THREAD_KINDS.join(",");
+const threadKinds = [...INBOX_THREAD_KINDS];
 
 async function seedThreads(person: Person): Promise<{ dismissed: string; unread: string }> {
   const unread = await unreadThread(person, issues.unreadThreads, "Are the notes current?");
   const dismissed = await unreadThread(person, issues.dismissedThreads, "Are these still needed?");
   const before = await seed(`read ${person.letter}'s unread threads`, () =>
-    call("get", "/api/v1/me/replies", { params: {}, query: { kind: threadKinds } }, person)
+    call("get", "/api/v2/me/threads", { params: {}, query: { kind: threadKinds } }, person)
   );
-  const held = (before.rows ?? []).map((row) => row.thread_id);
+  const held = (before.items ?? []).map((row) => row.thread_id);
   if (!held.includes(unread) || !held.includes(dismissed)) {
     fail(
       "seed",
@@ -489,10 +489,10 @@ async function readsOf(person: Person) {
       routeUrl("/api/v1/projects/{key}/asks/waiting-count", { key })
     ),
     projectInbox: await perProject((key) => routeUrl("/api/v1/inbox", {}, { project: key })),
-    replies: await read(person, routeUrl("/api/v1/me/replies", {}, { kind: threadKinds })),
+    replies: await read(person, routeUrl("/api/v2/me/threads", {}, { kind: threadKinds })),
     unreadCount: await read(
       person,
-      routeUrl("/api/v1/me/replies", {}, { kind: threadKinds, limit: 1 })
+      routeUrl("/api/v2/me/threads", {}, { kind: threadKinds, limit: 1 })
     ),
     waitingCount: await read(person, routeUrl("/api/v1/me/asks/waiting-count", {})),
   };
@@ -537,7 +537,7 @@ function bodyOf<T>(answer: Read, step: string, what: string): T {
 type InboxAnswer = Result<"/api/v1/inbox", "get">;
 type CountAnswer = Result<"/api/v1/me/asks/waiting-count", "get">;
 type SessionsAnswer = Result<"/api/v1/me/asks/by-session", "get">;
-type RepliesAnswer = Result<"/api/v1/me/replies", "get">;
+type RepliesAnswer = Result<"/api/v2/me/threads", "get">;
 
 interface SessionEntry {
   readonly issue_keys: readonly string[];
@@ -631,7 +631,7 @@ for (const person of people) {
 
   const unread = bodyOf<RepliesAnswer>(mine.unreadCount, "1", `${person.letter}'s unread count`);
   const replies = bodyOf<RepliesAnswer>(mine.replies, "1", `${person.letter}'s unread threads`);
-  const listed = (replies.rows ?? []).length;
+  const listed = (replies.items ?? []).length;
   if (unread.total !== replies.total || listed !== replies.total) {
     fail(
       "1",
@@ -641,7 +641,7 @@ for (const person of people) {
   }
   pass(
     "1",
-    `${person.letter}'s unread count answers ${unread.total}, the total of ${person.letter}'s whole read of /api/v1/me/replies`
+    `${person.letter}'s unread count answers ${unread.total}, the total of ${person.letter}'s whole read of /api/v2/me/threads`
   );
 }
 
@@ -724,7 +724,7 @@ for (const person of people) {
   );
 
   const rows =
-    bodyOf<RepliesAnswer>(mine.replies, "2", `${person.letter}'s unread threads`).rows ?? [];
+    bodyOf<RepliesAnswer>(mine.replies, "2", `${person.letter}'s unread threads`).items ?? [];
   const held = rows.map((row) => row.thread_id);
   const dismissed = held.find((thread) => dismissedThreads.has(thread));
   if (dismissed !== undefined) {

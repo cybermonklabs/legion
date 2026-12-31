@@ -155,7 +155,7 @@ class EarlyRefusalTest(unittest.TestCase):
                             argv.append(str(value))
                 stdout, stderr = io.StringIO(), io.StringIO()
                 server.requests = []
-                server.answers = [(200, {"results": []})] * 2
+                server.answers = [(200, {"items": []})] * 2
                 upload = Mock()
                 with (redirect_stdout(stdout), redirect_stderr(stderr),
                       patch.dict(os.environ, env | variables),

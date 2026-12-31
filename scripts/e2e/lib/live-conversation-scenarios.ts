@@ -2129,7 +2129,7 @@ export async function scenarios(
     );
     const stored = await post(
       rig.url,
-      `/api/v1/issues/${encodeURIComponent(rig.issue)}/messages`,
+      `/api/v2/issues/${encodeURIComponent(rig.issue)}/messages`,
       { body: issueMessage },
       signal,
       { "X-Dispatch-User": rig.person }
@@ -2316,7 +2316,7 @@ export async function claudeCommandScenario(
       pickOperation = "Dispatch /model as the live view's model picker sends it";
       await post(
         rig.url,
-        `/api/v1/agents/${encodeURIComponent(runtime.id)}/messages`,
+        `/api/v2/agents/${encodeURIComponent(runtime.id)}/messages`,
         { body: "/model anthropic/haiku", connected_only: true, delivery: "steer" },
         signal,
         { "X-Dispatch-User": rig.person }

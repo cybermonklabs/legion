@@ -1246,7 +1246,7 @@ async function credentialRows(stack: Stack, manifest: Manifest): Promise<Credent
       { Authorization: `Bearer ${reader.token}`, "Content-Type": "application/json" },
       {
         body: JSON.stringify({ body: "A read-only token writes nothing." }),
-        path: issuePath(manifest.issue, "/comments"),
+        path: `/api/v2/issues/${encodeURIComponent(manifest.issue)}/comments`,
       }
     ),
     await ask("the person's sign-in cookie", { Cookie: cookie }),

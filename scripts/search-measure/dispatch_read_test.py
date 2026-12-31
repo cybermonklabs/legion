@@ -248,7 +248,7 @@ class TheLocalCommandRoute(unittest.TestCase):
             self.assertEqual(refused.exception.status, 404)
 
     def test_a_coverage_failure_is_tried_again_and_then_answers(self):
-        """harvest.py reads /api/v1/search/coverage, whose three waiting codes are 503s: a
+        """harvest.py reads /api/v2/search-coverage, whose three waiting codes are 503s: a
         read that meets one and then succeeds must come back with the answer, not a refusal."""
         for code in (b"SEARCH_COVERAGE_TIMEOUT", b"SEARCH_COVERAGE_NOT_FILLED",
                      b"SEARCH_COVERAGE_FOLD_BEHIND"):
@@ -694,7 +694,7 @@ class TheLocalCommandRoute(unittest.TestCase):
             client = ReadOnlyDispatch()
             with patch("dispatch_read.subprocess.run") as run, patch("dispatch_read.time.sleep") as slept:
                 with self.assertRaises(DispatchRefused) as refused:
-                    client.get("/api/v1/search?q=a+person%27s+words", tries=3)
+                    client.get("/api/v2/search-results?q=a+person%27s+words", tries=3)
             run.assert_not_called()
             slept.assert_not_called()
             self.assertNotIn("person", str(refused.exception))

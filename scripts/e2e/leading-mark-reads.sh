@@ -311,8 +311,9 @@ def snippet_of(results, artifact):
 def comment_blocks(comment_id):
     answer, status = {}, 0
     for _ in range(120):
-        status, answer = call("GET", f"/api/v1/comments/{comment_id}/blocks")
-        if status != 200 or (isinstance(answer, dict) and answer.get("indexed")):
+        status, read = call("GET", f"/api/v2/comments/{comment_id}?include=blocks")
+        answer = (read or {}).get("blocks") or {}
+        if status != 200 or answer.get("indexed"):
             break
         time.sleep(1)
     return status, answer
@@ -464,21 +465,21 @@ def main():
         check("version blocks read names the twin's blocks at the twin's ranges", shape(vblocks) == shape(vblocks_twin),
               f"{shape(vblocks)[:6]} vs {shape(vblocks_twin)[:6]}")
 
-    status, found = call("GET", "/api/v1/search?q=zephyrine", trees=True)
-    status_t, found_twin = call("GET", "/api/v1/search?q=zephyrinx", trees=True)
+    status, found = call("GET", "/api/v2/search-results?q=zephyrine", trees=True)
+    status_t, found_twin = call("GET", "/api/v2/search-results?q=zephyrinx", trees=True)
     check("search answers 200", status == 200 and status_t == 200, f"{status} {status_t}")
-    snip = snippet_of((found or {}).get("results") or [], doc)
-    snip_twin = snippet_of((found_twin or {}).get("results") or [], doc_twin)
+    snip = snippet_of((found or {}).get("items") or [], doc)
+    snip_twin = snippet_of((found_twin or {}).get("items") or [], doc_twin)
     observe("snippet of the seeded document", repr(snip))
     observe("snippet of the twin", repr(snip_twin))
     if check("search finds the seeded document and its twin", snip is not None and snip_twin is not None):
         check("the seeded snippet is a cut of the stored bytes", snip in seeded, repr(snip))
         check("the seeded snippet is the twin's, cut at the same bytes past the mark",
               snip.replace("zephyrine", "zephyrinx") in (snip_twin, MARK + snip_twin), f"{snip!r} vs {snip_twin!r}")
-    status, ffound = call("GET", "/api/v1/search?q=quillback", trees=True)
-    status_t, ffound_twin = call("GET", "/api/v1/search?q=quillbacx", trees=True)
-    fsnip = snippet_of((ffound or {}).get("results") or [], fdoc)
-    fsnip_twin = snippet_of((ffound_twin or {}).get("results") or [], fdoc_twin)
+    status, ffound = call("GET", "/api/v2/search-results?q=quillback", trees=True)
+    status_t, ffound_twin = call("GET", "/api/v2/search-results?q=quillbacx", trees=True)
+    fsnip = snippet_of((ffound or {}).get("items") or [], fdoc)
+    fsnip_twin = snippet_of((ffound_twin or {}).get("items") or [], fdoc_twin)
     observe("snippet of the fenced seeded document", repr(fsnip))
     observe("snippet of the fenced twin", repr(fsnip_twin))
     if check("search finds the fenced document and its twin", fsnip is not None and fsnip_twin is not None,
@@ -497,8 +498,8 @@ def main():
         source = " ".join(["Introduction words before the match."] * 20) + "\n\n" + piece + "\n\nTail."
         artifact = upload(key, f"snippet-{name}.md", source)["id"]
         time.sleep(1)
-        status, found = call("GET", "/api/v1/search?" + urllib.parse.urlencode({"q": needle}), trees=True)
-        hits = [hit for hit in (found or {}).get("results", []) if hit.get("id") == artifact]
+        status, found = call("GET", "/api/v2/search-results?" + urllib.parse.urlencode({"q": needle}), trees=True)
+        hits = [hit for hit in (found or {}).get("items", []) if hit.get("id") == artifact]
         check(f"content snippet {name}: search finds its document", status == 200 and len(hits) == 1,
               f"{status} {str(found)[:300]}")
         if not hits:
@@ -517,16 +518,15 @@ def main():
     def post_comment(body, extra=None):
         payload = {"body": body}
         payload.update(extra or {})
-        status, made = call("POST", f"/api/v1/issues/{key}/comments", payload)
-        made = made.get("comment", made) if isinstance(made, dict) else {}
-        return status, made
+        status, made = call("POST", f"/api/v2/issues/{key}/comments", payload)
+        return status, made if isinstance(made, dict) else {}
 
     def blocks_of(body):
         status, made = post_comment(body)
         if not check(f"comment {body[:14]!r} stored", status == 201, f"{status} {str(made)[:200]}"):
             return None, []
-        status, read = call("GET", f"/api/v1/comments/{made.get('id')}", trees=True)
-        shown = read.get("comment", read) if isinstance(read, dict) else {}
+        status, read = call("GET", f"/api/v2/comments/{made.get('id')}", trees=True)
+        shown = read if isinstance(read, dict) else {}
         status, answer = comment_blocks(made.get("id"))
         check(f"comment {body[:14]!r} blocks read answers 200, indexed",
               status == 200 and answer.get("indexed") is True, f"{status} {str(answer)[:200]}")
@@ -577,11 +577,11 @@ def main():
         comment_id = shown.get("id")
         for block_id, piece in (("b2", piece_heading), ("b3", piece_flank)):
             ref = f"dispatch://{key}/comment/{comment_id}#b-{block_id}"
-            status, answer, ttree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
+            status, answer, ttree = tree_read("/api/v2/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "items.0.text_tree")
             check(f"piece body: the reference target of {block_id} draws the body's paragraph, U+FEFF first",
                   status == 200 and one_paragraph(ttree, piece) and same_paragraph(ttree, body_blocks[block_id]),
                   f"{status} {json.dumps(ttree)[:300]}")
-            status, answer, ntree = tree_read("/api/v1/references?" + urllib.parse.urlencode({"to": ref}), "node.text_tree")
+            status, answer, ntree = tree_read("/api/v2/references?" + urllib.parse.urlencode({"to": ref}), "node.text_tree")
             check(f"piece body: the reference graph's text of {block_id} draws the body's paragraph, U+FEFF first",
                   status == 200 and one_paragraph(ntree, piece) and same_paragraph(ntree, body_blocks[block_id]),
                   f"{status} {json.dumps(ntree)[:300]}")
@@ -590,17 +590,17 @@ def main():
         check("piece body: a reply quoting the later block from its U+FEFF on is stored", status == 201,
               f"{status} {str(reply)[:300]}")
         if status == 201:
-            status, read = call("GET", f"/api/v1/comments/{reply.get('id')}", trees=True)
-            rtree = at_path(read, "comment.reply_block.text_tree")
+            status, read = call("GET", f"/api/v2/comments/{reply.get('id')}", trees=True)
+            rtree = at_path(read, "reply_block.text_tree")
             check("piece body: the reply's quoted block draws one paragraph of its piece",
                   status == 200 and one_paragraph(rtree, piece_heading), f"{status} {json.dumps(rtree)[:300]}")
 
-    status, message = call("POST", f"/api/v1/issues/{key}/messages", {"body": "Message intro.\n\n" + piece_heading + "\n"})
+    status, message = call("POST", f"/api/v2/issues/{key}/messages", {"body": "Message intro.\n\n" + piece_heading + "\n"})
     observe("message with a later block that starts with U+FEFF", f"{status} {str(message)[:200]}")
-    message = message.get("message", message) if isinstance(message, dict) else {}
+    message = message if isinstance(message, dict) else {}
     if check("piece message: stored", status == 201 and bool(message.get("id")), f"{status} {str(message)[:200]}"):
         ref = f"dispatch://{key}/message/{message['id']}#b-b2"
-        status, answer, mtree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
+        status, answer, mtree = tree_read("/api/v2/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "items.0.text_tree")
         check("piece message: the reference target of b2 draws one paragraph of its piece",
               status == 200 and one_paragraph(mtree, piece_heading), f"{status} {json.dumps(mtree)[:300]}")
 
@@ -625,7 +625,7 @@ def main():
              str(blocks_list)[:300]):
         for block_id, want_text in ((marked_paragraphs[0].get("id"), MARK + "# Not a heading in the doc"), ("c9", None)):
             ref = f"dispatch://{key}/artifact/{pdoc['slug']}#b-{block_id}"
-            status, answer, dtree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
+            status, answer, dtree = tree_read("/api/v2/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "items.0.text_tree")
             if want_text is None:
                 ok = status == 200 and any(n.get("type") == "paragraph" and text_of(n) == MARK + "Callout marked words."
                                            for n in walk(dtree or {}))
@@ -641,7 +641,7 @@ def main():
     ask = ask.get("ask", ask) if isinstance(ask, dict) else {}
     if check("whole ask question: the ask opens", status == 201 and bool(ask.get("id")), f"{status} {str(ask)[:200]}"):
         ref = f"dispatch://{key}/ask/{ask['id']}#b-b1"
-        status, answer, atree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
+        status, answer, atree = tree_read("/api/v2/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "items.0.text_tree")
         check("whole ask question: the reference target of its question drops the leading mark",
               status == 200 and one_paragraph(atree, "Which one ships?"), f"{status} {json.dumps(atree)[:300]}")
 
@@ -664,9 +664,9 @@ def main():
     if check("comment edit: the comment to edit is stored", status == 201 and bool(base_comment.get("id")),
              f"{status} {str(base_comment)[:200]}"):
         cid = base_comment["id"]
-        status0, plain = call("PATCH", f"/api/v1/comments/{cid}", {"body": ask_block})
-        status1, one = call("PATCH", f"/api/v1/comments/{cid}", {"body": MARK + ask_block})
-        status2, two = call("PATCH", f"/api/v1/comments/{cid}", {"body": MARK + MARK + ask_block})
+        status0, plain = call("PATCH", f"/api/v2/comments/{cid}", {"body": ask_block})
+        status1, one = call("PATCH", f"/api/v2/comments/{cid}", {"body": MARK + ask_block})
+        status2, two = call("PATCH", f"/api/v2/comments/{cid}", {"body": MARK + MARK + ask_block})
         check("comment edit: an ask block alone is refused", status0 == 400, f"{status0} {str(plain)[:200]}")
         check("comment edit: an ask block behind one mark is refused as it is without the mark",
               status1 == status0 and isinstance(one, dict) and isinstance(plain, dict) and one.get("code") == plain.get("code"),
@@ -730,8 +730,8 @@ for name, piece in (
     time.sleep(1)
     r.seed(artifact, source)
     query = "under | quokka" if name == "literal" else "quokka"
-    status, answer = r.call("GET", "/api/v1/search?" + urllib.parse.urlencode({"q": query}), trees=True)
-    hits = [hit for hit in (answer or {}).get("results", []) if hit.get("id") == artifact]
+    status, answer = r.call("GET", "/api/v2/search-results?" + urllib.parse.urlencode({"q": query}), trees=True)
+    hits = [hit for hit in (answer or {}).get("items", []) if hit.get("id") == artifact]
     if not r.check(f"{name}: search returns the document", status == 200 and len(hits) == 1, f"{status} {str(answer)[:300]}"):
         continue
     snippet = r.html.unescape(re.sub(r"</?mark>", "", hits[0].get("snippet") or ""))
@@ -758,7 +758,7 @@ cat >"$work/py/first_lines.py" <<'PY'
 A first line cut from a whole text is chosen after one leading U+FEFF is dropped. The line's
 string is a cut of the given text, so a line at the text's first byte keeps the mark in its string,
 and the line's tree, read as a whole text, drops that one mark and keeps a second as text. The
-Inbox (GET /api/v1/me/replies) shows both cuts of a thread: the root comment's first line as the
+Inbox (GET /api/v2/me/threads) shows both cuts of a thread: the root comment's first line as the
 row's subject, with its tree, and the reply's first line. alice posts a root comment, bob replies
 to it, and alice reads her Inbox. Usage: DATABASE_URL=<the stack's database> first_lines.py BASE_URL
 """
@@ -791,19 +791,19 @@ def main():
     threads = {}
     for name, root, reply, want, tree_text in CASES:
         r.COOKIE = alice
-        status, made = r.call("POST", f"/api/v1/issues/{key}/comments", {"body": root})
-        made = made.get("comment", made) if isinstance(made, dict) else {}
+        status, made = r.call("POST", f"/api/v2/issues/{key}/comments", {"body": root})
+        made = made if isinstance(made, dict) else {}
         r.check(f"{name}: root comment stored", status == 201 and made.get("body") == root, f"{status} {str(made)[:200]}")
         r.COOKIE = bob
-        status, answer = r.call("POST", f"/api/v1/issues/{key}/comments", {"body": reply, "reply_to": made.get("id")})
-        answer = answer.get("comment", answer) if isinstance(answer, dict) else {}
+        status, answer = r.call("POST", f"/api/v2/issues/{key}/comments", {"body": reply, "reply_to": made.get("id")})
+        answer = answer if isinstance(answer, dict) else {}
         r.check(f"{name}: bob's reply stored", status == 201 and answer.get("body") == reply, f"{status} {str(answer)[:200]}")
         threads[made.get("id")] = (name, want, tree_text)
     r.COOKIE = alice
     rows = []
     for _ in range(30):
-        status, inbox = r.call("GET", "/api/v1/me/replies", trees=True)
-        rows = [row for row in (inbox or {}).get("rows") or [] if (row.get("issue") or {}).get("key") == key]
+        status, inbox = r.call("GET", "/api/v2/me/threads", trees=True)
+        rows = [row for row in (inbox or {}).get("items") or [] if (row.get("issue") or {}).get("key") == key]
         if len(rows) >= len(CASES):
             break
         time.sleep(1)

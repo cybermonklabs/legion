@@ -108,7 +108,7 @@ const holdLine = "test hold: delivery write held before commit";
  *  it does after the server is admitted, before it sends anything (cmd/dispatch/startup_outbox.go). */
 const outboxHoldLine = "dispatch outbox: took the publisher hold";
 /** The route of a person's send to one session, as its access line names it. */
-const agentMessageRoute = "/api/v1/agents/{session_id}/messages";
+const agentMessageRoute = "/api/v2/agents/{session_id}/messages";
 /** The bounds --timing holds the server's own time of a message create to at this build. */
 const p95BoundMs = 500;
 const p99BoundMs = 2_000;
@@ -655,7 +655,7 @@ function markerFor(name: string): string {
 /** The person's comment on the run's issue mentioning `target` (`session:<id>` or `role:<name>`),
  *  marked `marker`. */
 function comment(key: string, target: string, marker: string): Promise<unknown> {
-  return asPerson("POST", `/api/v1/issues/${encodeURIComponent(key)}/comments`, {
+  return asPerson("POST", `/api/v2/issues/${encodeURIComponent(key)}/comments`, {
     body: `${marker} - the delivery intents proof mentions ${target}.`,
     mentions: [{ target }],
   });
@@ -664,7 +664,7 @@ function comment(key: string, target: string, marker: string): Promise<unknown> 
 /** The person's send to one session, answered with the attempt as the relay settled it, or
  *  pending. */
 function agentMessage(session: string, marker: string): Promise<unknown> {
-  return asPerson("POST", `/api/v1/agents/${encodeURIComponent(session)}/messages`, {
+  return asPerson("POST", `/api/v2/agents/${encodeURIComponent(session)}/messages`, {
     body: `${marker} - a direct message.`,
     delivery: "aside",
   });
@@ -689,11 +689,11 @@ function deliveryState(answer: unknown): string {
  *  answered, or, after an answer of pending, the one the message reads. */
 async function settledState(created: unknown): Promise<string> {
   let state = deliveryState(created);
-  const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;
+  const path = `/api/v2/messages/${encodeURIComponent(String((created as Json).id))}`;
   const deadline = Date.now() + copyWaitMs;
   while (state === "pending" && Date.now() < deadline) {
     await Bun.sleep(200);
-    state = deliveryState(((await asPerson("GET", path)) as Json).message);
+    state = deliveryState(await asPerson("GET", path));
   }
   return state;
 }
@@ -1228,7 +1228,7 @@ await runCase("rolled-back", async () => {
     `${countsLine(marker)}; delivery_intents holds ${after} rows, ${before} before the write; ` +
       `the rolled-back write left ${left.comments} comment(s) and ${left.attempts} delivery attempt(s)`
   );
-  if (!answered.startsWith(`POST /api/v1/issues/${issueKey}/comments: 500 `)) {
+  if (!answered.startsWith(`POST /api/v2/issues/${issueKey}/comments: 500 `)) {
     return `the rolled-back write was answered ${answered}, not the hook's 500`;
   }
   if (after !== before) return `the rolled-back write left ${after - before} delivery intent(s)`;

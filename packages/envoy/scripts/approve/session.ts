@@ -198,7 +198,7 @@ async function main(): Promise<void> {
       const { issue } = state();
       return say({
         step: "comments",
-        ...(await described(await box("GET", `/api/v1/issues/${issue}/comments`))),
+        ...(await described(await box("GET", `/api/v2/issues/${issue}/comments`))),
       });
     }
     case "agent-tokens":

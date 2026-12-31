@@ -381,9 +381,9 @@ await asPerson("POST", `/api/v1/asks/${secondAsk}/answer`, {
   text: secondAnswerText,
 }).catch((error: unknown) => setupFailed("the answer to the second ask", error));
 const olderComment = createdID(
-  await asPerson("POST", issuePath(issue, "/comments"), { body: olderCommentText }).catch(
-    (error: unknown) => setupFailed("the older comment", error)
-  ),
+  await asPerson("POST", `/api/v2/issues/${encodeURIComponent(issue)}/comments`, {
+    body: olderCommentText,
+  }).catch((error: unknown) => setupFailed("the older comment", error)),
   "the older comment"
 );
 const seeded: string[] = [];
@@ -393,9 +393,13 @@ const seeded: string[] = [];
     Array.from({ length: seedWriters }, async () => {
       while (next < seededComments) {
         const n = ++next;
-        const created = await asPerson("POST", issuePath(issue, "/comments"), {
-          body: `Seeded comment ${n} of ${seededComments}: the full read renders it, an after read does not.`,
-        }).catch((error: unknown) => setupFailed(`seeded comment ${n}`, error));
+        const created = await asPerson(
+          "POST",
+          `/api/v2/issues/${encodeURIComponent(issue)}/comments`,
+          {
+            body: `Seeded comment ${n} of ${seededComments}: the full read renders it, an after read does not.`,
+          }
+        ).catch((error: unknown) => setupFailed(`seeded comment ${n}`, error));
         seeded.push(createdID(created, `seeded comment ${n}`));
       }
     })
@@ -477,7 +481,7 @@ await step("answer", async () => {
 });
 
 await step("edit", async () => {
-  await asPerson("PATCH", `/api/v1/comments/${olderComment}`, { body: editedCommentText });
+  await asPerson("PATCH", `/api/v2/comments/${olderComment}`, { body: editedCommentText });
   note(`the person edited ${olderComment} to ${JSON.stringify(editedCommentText)}`);
   await awaitOutbox("the edit");
   const changes = await changesAfter(cursor, "after-edit", `the edit of ${olderComment}`);

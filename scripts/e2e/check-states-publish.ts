@@ -333,7 +333,7 @@ function stateText(event: Seen): string {
 }
 
 async function sentinel(what: string): Promise<Seen> {
-  const posted = (await asSession("POST", issuePath("/comments"), {
+  const posted = (await asSession("POST", `/api/v2/issues/${encodeURIComponent(issue)}/comments`, {
     body: `The check states proof's sentinel after ${what}.`,
   })) as Json;
   const id = String(posted.id);

@@ -497,7 +497,7 @@ class Proof {
   }
 
   async message(id: string): Promise<StoredRead> {
-    const response = await fetch(`${this.rig.dispatchUrl}/api/v1/messages/${id}`, {
+    const response = await fetch(`${this.rig.dispatchUrl}/api/v2/messages/${id}`, {
       headers: alice,
       signal: AbortSignal.timeout(15_000),
     });
@@ -921,9 +921,7 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
   await idle(host);
   const final = await queueEvidence(proof, host, from);
   await saveQueueEvidence(proof, host, label, "after-resend", final);
-  const copies = (await proof.services.thread(host.id)).filter(
-    (read) => read.message.body === body
-  );
+  const copies = (await proof.services.thread(host.id)).filter((read) => read.body === body);
   await Bun.write(
     `${proof.rig.evidence}/checks/${label}-stored-messages.json`,
     JSON.stringify(copies, null, 2)
@@ -935,8 +933,8 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
   expect(
     resent !== id &&
       copies.length === 2 &&
-      copies.some((read) => read.message.id === id) &&
-      copies.some((read) => read.message.id === resent) &&
+      copies.some((read) => read.id === id) &&
+      copies.some((read) => read.id === resent) &&
       users.length === 1 &&
       users[0]?.message?.tag === resent &&
       !userMessages(host.file).some((entry) => entry.message?.tag === id),
@@ -1248,7 +1246,7 @@ async function withdrawnRead(
   id: string,
   marked: boolean
 ): Promise<void> {
-  const { message } = await proof.message(id);
+  const message = await proof.message(id);
   const attempt = message.deliveries.find((row) => row.session_id === session);
   expect(
     attempt !== undefined && attempt.state === "sent",
@@ -1339,14 +1337,14 @@ async function withdrawalCheck(proof: Proof, runOldCli = true): Promise<void> {
   const resent = await newMessage(proof.services, first.id, PAIR[0], new Set([one.id]));
   const stored = await until("the resent body to reach NATS as a new message", UI_MS, async () => {
     const copies = (await first.stored()).filter((message) => message.body === PAIR[0]);
-    return copies.some((message) => message.id === resent.message.id) ? copies : undefined;
+    return copies.some((message) => message.id === resent.id) ? copies : undefined;
   });
   expect(
-    stored.length === 2 && stored[0]?.id === one.id && stored[1]?.id === resent.message.id,
+    stored.length === 2 && stored[0]?.id === one.id && stored[1]?.id === resent.id,
     `expected original and one new NATS copy, got ${JSON.stringify(stored)}`
   );
   note(
-    `alice after reload and bob saw both marks and Send again; ${one.id} → ${resent.message.id}, one new NATS copy`
+    `alice after reload and bob saw both marks and Send again; ${one.id} → ${resent.id}, one new NATS copy`
   );
   proof.withdrawalProved = true;
 }
@@ -1742,15 +1740,15 @@ async function claudeHost(
 }
 
 async function claudeSend(proof: Proof, host: ClaudeHost, literal: string): Promise<StoredMessage> {
-  const before = new Set((await proof.services.thread(host.id)).map(({ message }) => message.id));
+  const before = new Set((await proof.services.thread(host.id)).map(({ id }) => id));
   const response = messageResponse(proof.page, host.id);
   void response.catch(() => undefined);
   await send(proof.page, literal);
   const saved = await response;
   expect(saved.status() === 201, `The real Claude Send answered ${saved.status()}`);
   const read = await newMessage(proof.services, host.id, literal, before);
-  recordClaude(host, "send", { id: read.message.id, literal });
-  return read.message;
+  recordClaude(host, "send", { id: read.id, literal });
+  return read;
 }
 
 function recordClaude(host: ClaudeHost, kind: string, value: object): void {
@@ -1787,7 +1785,7 @@ async function claudeAck(proof: Proof, host: ClaudeHost, id: string): Promise<vo
   );
   const stored = await proof.message(id);
   expect(
-    stored.message.deliveries.some(
+    stored.deliveries.some(
       (row) => row.session_id === host.id && row.accepted_as === "user_turn" && row.state === "sent"
     ),
     "The literal Send has no matching accepted receipt"
@@ -2144,7 +2142,7 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
       `The recovered /context reply differs from its native context report: ${reply}`
     );
     const storedReply = (await proof.services.thread(host.id))
-      .find((thread) => thread.message.id === sent.id)
+      .find((thread) => thread.id === sent.id)
       ?.replies.find((message) => message.author.kind === "session" && message.body === reply);
     if (!storedReply) fail("The native context reply has no stored Dispatch message");
     const model = /^\*\*Model:\*\*\s+([^\n]+)/mu.exec(command.context)?.[1]?.trim();
@@ -2286,7 +2284,7 @@ async function claudeAdmissionHold(proof: Proof): Promise<void> {
         .filter((row) => row.session === host.id && row.data.includes(sent.id))
         .map((row) => row.at - press.clickedAt);
       const stored = await proof.message(sent.id);
-      const rows = stored.message.deliveries.filter((row) => row.session_id === host.id);
+      const rows = stored.deliveries.filter((row) => row.session_id === host.id);
       const receipts = rows.map((row) => ({ state: row.state, error: row.error }));
       const accepted = rows.map((row) => row.accepted_as);
       const ran = existsSync(marker) || claudeToolNamesMarker(host, turn.rows, marker);

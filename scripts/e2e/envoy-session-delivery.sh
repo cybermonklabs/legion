@@ -1897,7 +1897,7 @@ publish_dispatch() {
   for n in 1 2; do
     next_marker
     text=$(text_for "$d" issue "a comment on ${followed_issue}")
-    answer=$(dispatch_user POST "/api/v1/issues/${followed_issue}/comments" "$(jq -nc --arg b "$text" '{body: $b}')" 2>&1 || true)
+    answer=$(dispatch_user POST "/api/v2/issues/${followed_issue}/comments" "$(jq -nc --arg b "$text" '{body: $b}')" 2>&1 || true)
     expected=1
     answer_ok "$answer" || expected=0
     record "$d" issue "comment-$n" "pi cc" "$expected" "$answer"
@@ -1905,7 +1905,7 @@ publish_dispatch() {
   if [[ -n "$second_issue" ]]; then
     next_marker
     text=$(text_for "$d" issue "a comment on ${second_issue}")
-    answer=$(dispatch_user POST "/api/v1/issues/${second_issue}/comments" "$(jq -nc --arg b "$text" '{body: $b}')" 2>&1 || true)
+    answer=$(dispatch_user POST "/api/v2/issues/${second_issue}/comments" "$(jq -nc --arg b "$text" '{body: $b}')" 2>&1 || true)
     expected=1
     answer_ok "$answer" || expected=0
     record "$d" issue "second-comment" "pi cc" "$expected" "$answer"
@@ -1914,7 +1914,7 @@ publish_dispatch() {
     next_marker
     text=$(text_for "$d" agent "a Dispatch message")
     body=$(jq -nc --arg b "$text" --arg t "session:${sid[$label]}" '{body: $b, target: $t, delivery: "aside"}')
-    answer=$(dispatch_agent POST "/api/v1/issues/${message_issue}/messages" "$body" 2>&1 || true)
+    answer=$(dispatch_agent POST "/api/v2/issues/${message_issue}/messages" "$body" 2>&1 || true)
     expected=1
     if [[ "$d" == d ]] && { ! answer_ok "$answer" || answer_body "$answer" |
       jq -e '(.deliveries // []) | last | . != null and .state == "failed" and .envelope_id == null' >/dev/null 2>&1; }; then

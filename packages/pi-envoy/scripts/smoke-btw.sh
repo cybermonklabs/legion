@@ -103,7 +103,7 @@ wait_for_reply() {
   local message_id="$1" deadline=$((SECONDS + answer_timeout)) output status
   output="$(mktemp)"
   while (( SECONDS < deadline )); do
-    status="$(http_status "$output" -H "@${dispatch_header_file}" "${dispatch_url}/api/v1/issues/${dispatch_issue}/messages/${message_id}")"
+    status="$(http_status "$output" -H "@${dispatch_header_file}" "${dispatch_url}/api/v2/messages/${message_id}")"
     if [[ "$status" == "200" ]] && jq -e '.replies | length > 0' "$output" >/dev/null 2>&1; then
       rm -f "$output"
       return 0
@@ -180,7 +180,7 @@ trap 'rm -f "$request_file" "$response_file"; cleanup' EXIT INT TERM
 jq -nc --arg body "$message" --arg target "session:${target_session}" --arg delivery "$mode" --arg actor "$actor_session" \
   '{body: $body, target: $target, delivery: $delivery} + (if $actor == "" then {} else {actor: {kind: "session", id: $actor}} end)' >"$request_file"
 status="$(http_status "$response_file" -H "@${dispatch_header_file}" -X POST -H 'Content-Type: application/json' \
-  --data-binary "@${request_file}" "${dispatch_url}/api/v1/issues/${dispatch_issue}/messages")"
+  --data-binary "@${request_file}" "${dispatch_url}/api/v2/issues/${dispatch_issue}/messages")"
 if [[ "$status" == "404" ]]; then
   skip "Dispatch does not expose the targeted message route for ${dispatch_issue}; use a server that supports targeted messages before running the live smoke"
 fi

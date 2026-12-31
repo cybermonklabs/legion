@@ -258,13 +258,13 @@ export function paneHolds(log: string, peerEvent: string, attempt: Fields): Pane
 }
 
 async function storedMessage(rig: Rig, stored: StoredSend): Promise<Fields> {
-  const url = new URL(`/api/v1/messages/${encodeURIComponent(stored.id)}`, rig.url);
+  const url = new URL(`/api/v2/messages/${encodeURIComponent(stored.id)}`, rig.url);
   const answer = await fetch(url, {
     headers: { "X-Dispatch-User": rig.person },
     signal: AbortSignal.timeout(15000),
   });
   if (!answer.ok) throw new Error(`GET message ${stored.id}: HTTP ${answer.status}`);
-  return fields(fields(await answer.json()).message);
+  return fields(await answer.json());
 }
 
 async function attemptTo(rig: Rig, stored: StoredSend, session: string): Promise<Fields> {

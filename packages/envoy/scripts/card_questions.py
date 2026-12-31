@@ -132,7 +132,7 @@ def search_path(words, project, keywords_only):
     query = {"q": words, "limit": "20", "keywords_only": "true" if keywords_only else "false"}
     if project:
         query["project"] = project
-    return "/api/v1/search/results?" + urllib.parse.urlencode(query)
+    return "/api/v2/search-results?" + urllib.parse.urlencode(query)
 
 
 def where_items(where):
@@ -171,7 +171,7 @@ def read_corpus(args):
                                     % (number, question["words"], answer["degraded"], SEARCH_TRIES))
                     continue
                 reads.append({"read_at": read_at, "answer": answer})
-                wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("results", [])]
+                wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("items", [])]
             for item in where_items(question["where"]):
                 wanted.append(item[:2])
                 if item[2]:
@@ -225,7 +225,7 @@ def meaning_control(reader, args):
         answer, error = reader.get(search_path(args.meaning_query, args.meaning_project, keywords_only))
         if answer is None:
             return {"passed": False, "why": "its search failed: %s" % error}
-        found[keywords_only] = bare(args.meaning_hit) in [bare(hit.get("href")) for hit in answer.get("results", [])]
+        found[keywords_only] = bare(args.meaning_hit) in [bare(hit.get("href")) for hit in answer.get("items", [])]
     control = {"query": args.meaning_query, "project": args.meaning_project, "hit": args.meaning_hit,
                "read_at": now(), "found_with_meaning": found[False], "found_by_keywords": found[True]}
     control["passed"] = found[False] and not found[True]
@@ -250,8 +250,10 @@ def read_items(reader, wanted, slugs):
             read, error = reader.get("/api/v1/issues/" + quoted)
         elif kind == "document":
             read, error = reader.get("/api/v1/artifacts/" + quoted)
-        elif kind in ("comment", "ask", "message"):
-            read, error = reader.get("/api/v1/%ss/%s" % (kind, quoted))
+        elif kind in ("comment", "message"):
+            read, error = reader.get("/api/v2/%ss/%s" % (kind, quoted))
+        elif kind == "ask":
+            read, error = reader.get("/api/v1/asks/%s" % quoted)
         else:
             missing.append({"kind": kind, "id": ident, "why": NO_READER})
             continue
@@ -275,7 +277,7 @@ def read_items(reader, wanted, slugs):
             if read.get("issue_key"):
                 queue.append(("issue", read["issue_key"]))
         else:
-            body = read.get(kind) or {}
+            body = (read.get("ask") or {}) if kind == "ask" else read
             if body.get("issue_key"):
                 queue.append(("issue", body["issue_key"]))
             for field in ("artifact_id", "block_artifact_id"):
@@ -384,7 +386,7 @@ def load_plan(args):
         return lit(ident) if ident in loaded_documents else "null"
 
     for ident, item in sorted(by_kind.get("comment", {}).items()):
-        body = item["read"].get("comment") or {}
+        body = item["read"]
         on_issue = body.get("issue_key") in rows
         if not on_issue and not (body.get("issue_key") is None and body.get("artifact_id") in loaded_documents):
             continue
@@ -407,7 +409,7 @@ def load_plan(args):
                       lit(body.get("created_at")), "null" if on_issue else document_or_null(body.get("artifact_id")),
                       lit(body.get("block_id")), document_or_null(body.get("block_artifact_id"))))
     for ident, item in sorted(by_kind.get("message", {}).items()):
-        body = item["read"].get("message") or {}
+        body = item["read"]
         if body.get("issue_key") not in rows:
             continue
         out.append("insert into messages (id, issue_key, author, body, created_at, target, edited_at, deleted_at) "
@@ -518,10 +520,10 @@ def verify(args):
             if local.get("markdown") != item["text"].get("markdown"):
                 problems.append("document %s: its stored markdown differs from production's" % ident)
         elif kind in ("comment", "message"):
-            local = read_back("/api/v1/%ss/%s" % (kind, quoted))
+            local = read_back("/api/v2/%ss/%s" % (kind, quoted))
             if local is None:
                 continue
-            if (local.get(kind) or {}).get("body") != (read.get(kind) or {}).get("body"):
+            if local.get("body") != read.get("body"):
                 problems.append("%s %s: its body differs from production's" % (kind, ident))
         elif kind == "ask":
             unread += 1
@@ -664,7 +666,7 @@ def run_line(args, question, attempt):
         read = frozen["reads"][served - 1]
         line.update({"seed_read": served, "seed_read_at": read.get("read_at"), "seed_took_ms": read["answer"].get("took_ms"),
                      "seed_hits": [{key: hit.get(key) for key in ("kind", "id", "href")}
-                                   for hit in read["answer"].get("results", [])]})
+                                   for hit in read["answer"].get("items", [])]})
     observed = observations(record, steps)
     observed["build"] = observed["build"] or args.build or None
     seeding = re.match(r"\s*search (\d+)-(\d+)", observed.get("steps") or "")

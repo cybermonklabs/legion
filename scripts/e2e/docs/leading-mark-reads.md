@@ -57,7 +57,7 @@ Each part prints `PASS` or `FAIL` for every assertion, `OBSERVED` for what it re
 
   the snippet's text and its tree keep that U+FEFF, the tree is one paragraph, and `_under_` reads as literal text with no emphasis
 
-- `first-lines` — a root comment and its reply, read in the Inbox (`GET /api/v1/me/replies`)
+- `first-lines` — a root comment and its reply, read in the Inbox (`GET /api/v2/me/threads`)
 
   `\ufeff\nShip it` gives the subject `Ship it` and the reply's first line `Ship it now`;
   `\ufeff\ufeff\nShip it` gives a string that keeps both marks, since a line at its text's first byte is a cut of the given text, and a subject tree whose text is one U+FEFF;

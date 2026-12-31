@@ -130,7 +130,7 @@ async function pickAndAnswer(
   else await page.pickThinking(value);
   const body = kind === "model" ? `/model ${value}` : `/effort ${value}`;
   const stored = await newMessage(services, session, body, before);
-  const reply = await sessionReply(services, session, stored.message.id, 60_000);
+  const reply = await sessionReply(services, session, stored.id, 60_000);
   expect(
     reply === wantAnswer,
     `the session answered "${body}" with "${reply}", want "${wantAnswer}"`
@@ -157,9 +157,7 @@ async function promptFromPage(
     const all = entries(file);
     const at = all.findIndex(
       (entry) =>
-        entry.type === "message" &&
-        entry.message?.role === "user" &&
-        entry.message.tag === sent.message.id
+        entry.type === "message" && entry.message?.role === "user" && entry.message.tag === sent.id
     );
     return at < 0
       ? []
@@ -171,7 +169,7 @@ async function promptFromPage(
     turns().some((turn) => turn.message?.stopReason !== "toolUse") ? true : undefined
   );
   await idle(omp);
-  return { id: sent.message.id, turns: turns() };
+  return { id: sent.id, turns: turns() };
 }
 
 interface Launched {
@@ -344,12 +342,12 @@ async function messageSwitch({ B, main, page, S, services }: Context): Promise<v
   await page.send(`/model ${B}`);
   const { tookMs } = await page.headerUntil(B, SHOWN_WITHIN_MS, (h) => h.model === B);
   const stored = await newMessage(services, S, `/model ${B}`, before);
-  const reply = await sessionReply(services, S, stored.message.id, 60_000);
+  const reply = await sessionReply(services, S, stored.id, 60_000);
   const state = await main.state();
   expect(state.model === B, `get_state reports ${state.model}`);
   await page.shot("message-switch");
   note(
-    `the composer sent "/model ${B}" (message ${stored.message.id}); the header showed ${B} ${tookMs} ms after Send (${Date.now() - sentAt} ms to here); the session replied "${reply}"; get_state ${state.model}`
+    `the composer sent "/model ${B}" (message ${stored.id}); the header showed ${B} ${tookMs} ms after Send (${Date.now() - sentAt} ms to here); the session replied "${reply}"; get_state ${state.model}`
   );
 }
 
@@ -363,12 +361,12 @@ async function pickerModel(context: Context): Promise<void> {
     `Model set to ${A}.`
   );
   expect(
-    stored.message.author.kind === "user" && stored.message.author.id === PERSON,
-    `Dispatch stored "/model ${A}" as ${JSON.stringify(stored.message.author)}, want ${PERSON}`
+    stored.author.kind === "user" && stored.author.id === PERSON,
+    `Dispatch stored "/model ${A}" as ${JSON.stringify(stored.author)}, want ${PERSON}`
   );
   const reply =
     stored.replies.find((each) => each.author.kind === "session")?.body ??
-    (await sessionReply(services, S, stored.message.id, 30_000));
+    (await sessionReply(services, S, stored.id, 30_000));
   expect(reply === `Model set to ${A}.`, `the session replied "${reply}"`);
   const shown = await until("the thread to show the switch and its answer", 30_000, async () => {
     const thread = await page.thread();
@@ -385,7 +383,7 @@ async function pickerModel(context: Context): Promise<void> {
     (h) => h.model === A && h.thinking === effortLevel(effort)
   );
   note(
-    `picked ${A}: Dispatch stored "/model ${A}" by ${stored.message.author.kind} ${stored.message.author.id} (message ${stored.message.id}); the switch line read "${status}" ${tookMs} ms after the pick; the thread shows "/model ${A}" as ${PERSON}'s and the reply "${reply}"`
+    `picked ${A}: Dispatch stored "/model ${A}" by ${stored.author.kind} ${stored.author.id} (message ${stored.id}); the switch line read "${status}" ${tookMs} ms after the pick; the thread shows "/model ${A}" as ${PERSON}'s and the reply "${reply}"`
   );
   note(
     `get_state ${model}; /effort ${effortText(effort)}; header ${headerText(header)}; ${shown.mine.length} of ${PERSON}'s messages shown`
@@ -521,7 +519,7 @@ async function pickerDuringTurn(context: Context): Promise<void> {
   expect(during.isStreaming, "the turn had ended by the time the session answered the switch");
   const stored = await newMessage(services, S, `/model ${B}`, before);
   note(
-    `picked ${B} while the turn ran; the session answered "${want.slice("The session answered: ".length)}" ${answeredMs} ms later (message ${stored.message.id}), with the turn still running (get_state isStreaming ${during.isStreaming}, model ${during.model})`
+    `picked ${B} while the turn ran; the session answered "${want.slice("The session answered: ".length)}" ${answeredMs} ms later (message ${stored.id}), with the turn still running (get_state isStreaming ${during.isStreaming}, model ${during.model})`
   );
   await main.settled(prompt, 300_000);
   await idle(main);
@@ -720,7 +718,7 @@ async function agentTokenRefused({ A, B, main, page, S, services }: Context): Pr
   );
   await page.shot("agent-token-refused");
   note(
-    `POST /api/v1/agents/${S}/messages "/model ${target}" with the session's Dispatch bearer: ${answer.status} ${code ?? ""} ${JSON.stringify(answer.body)}`
+    `POST /api/v2/agents/${S}/messages "/model ${target}" with the session's Dispatch bearer: ${answer.status} ${code ?? ""} ${JSON.stringify(answer.body)}`
   );
   note(
     `Dispatch still stores ${stored} messages; get_state ${after.model}, /effort ${effortText(after.effort)}, as before`
@@ -758,28 +756,26 @@ async function lateDirectSend({ main, page, S, services }: Context): Promise<voi
       await page.send(body);
       sent = await newMessage(services, S, body, prior);
       if (delayed) {
-        const storedAt = Date.parse(sent.message.created_at);
+        const storedAt = Date.parse(sent.created_at);
         const hold = storedAt + 65_000 - Date.now();
         if (hold > 0) await sleep(hold);
         expect(
-          !userMessages(file).some((entry) => entry.message?.tag === sent.message.id),
+          !userMessages(file).some((entry) => entry.message?.tag === sent.id),
           "the session wrote the delayed Send before it resumed"
         );
-        note(
-          `held the session for ${Date.now() - storedAt} ms after Dispatch stored ${sent.message.id}`
-        );
+        note(`held the session for ${Date.now() - storedAt} ms after Dispatch stored ${sent.id}`);
       }
     } finally {
       if (delayed) main.signal("SIGCONT");
     }
-    const id = sent.message.id;
+    const id = sent.id;
     await until(`Send ${id} to reach the session as a user turn`, 120_000, () => {
       if (cards(entries(file), body).length > 0) fail(`Send ${id} arrived as a card`);
       return userMessages(file).find((entry) => entry.message?.tag === id);
     });
     await idle(main);
-    const delivered = (await services.thread(S)).find((read) => read.message.id === id);
-    const accepted = delivered?.message.deliveries.filter((row) => row.accepted_as === "user_turn");
+    const delivered = (await services.thread(S)).find((read) => read.id === id);
+    const accepted = delivered?.deliveries.filter((row) => row.accepted_as === "user_turn");
     const turns = userMessages(file).filter((entry) => entry.message?.tag === id);
     expect(
       accepted?.length === 1,
@@ -822,12 +818,9 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
   await page.pickModel(target);
   const stored = await newMessage(services, S, `/model ${target}`, storedBefore);
   const attempt = await until(
-    `Dispatch to record an attempt to deliver message ${stored.message.id}`,
+    `Dispatch to record an attempt to deliver message ${stored.id}`,
     30_000,
-    async () =>
-      (await services.thread(S))
-        .find((read) => read.message.id === stored.message.id)
-        ?.message.deliveries.at(-1)
+    async () => (await services.thread(S)).find((read) => read.id === stored.id)?.deliveries.at(-1)
   );
   expect(attempt.state !== "failed", `Dispatch's send failed: ${JSON.stringify(attempt)}`);
   const { header } = await page.headerUntil(
@@ -843,9 +836,9 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
   expect(!header.pickersDisabled, "the pickers are still disabled after the no-answer line");
   await page.shot("no-answer");
   note(
-    `picked ${target} (message ${stored.message.id}, attempt ${attempt.attempt} ${attempt.state}); ${waited} ms later the switch line read "${header.status}"; the header still shows ${header.model}, ${header.thinking}, pickers enabled`
+    `picked ${target} (message ${stored.id}, attempt ${attempt.attempt} ${attempt.state}); ${waited} ms later the switch line read "${header.status}"; the header still shows ${header.model}, ${header.thinking}, pickers enabled`
   );
-  const createdAt = Date.parse(stored.message.created_at);
+  const createdAt = Date.parse(stored.created_at);
   const wait = createdAt + 65_000 - Date.now();
   if (wait > 0) await sleep(wait);
   main.signal("SIGCONT");
@@ -853,8 +846,7 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
   const file = before.state.sessionFile;
   await until("the late frame to arrive as a card", 120_000, () => {
     const all = entries(file);
-    return handledAttempts(all).includes(stored.message.id) &&
-      cards(all, `/model ${target}`).length > 0
+    return handledAttempts(all).includes(stored.id) && cards(all, `/model ${target}`).length > 0
       ? true
       : undefined;
   });
@@ -867,11 +859,11 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
     );
     return lines.find(
       (line) =>
-        line.includes(stored.message.id) &&
+        line.includes(stored.id) &&
         line.includes(`attempt ${attempt.attempt} was requested more than a minute ago`)
     );
   });
-  const again = await services.accept(stored.message.id, attempt.attempt, S);
+  const again = await services.accept(stored.id, attempt.attempt, S);
   expect(
     again.status === 409 && JSON.stringify(again.body).includes('"ACCEPT_STALE"'),
     `the accept asked again answered ${again.status} ${JSON.stringify(again.body)}, want 409 ACCEPT_STALE`
@@ -879,12 +871,10 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
   await idle(main);
   const after = await oracle(main);
   expect(after.model === before.model, `get_state reports ${after.model}, was ${before.model}`);
-  const delivered = (await services.thread(S)).find(
-    (read) => read.message.id === stored.message.id
-  );
+  const delivered = (await services.thread(S)).find((read) => read.id === stored.id);
   expect(
-    delivered?.message.deliveries.every((each) => each.accepted_as === null) === true,
-    `Dispatch records the late switch accepted: ${JSON.stringify(delivered?.message.deliveries)}`
+    delivered?.deliveries.every((each) => each.accepted_as === null) === true,
+    `Dispatch records the late switch accepted: ${JSON.stringify(delivered?.deliveries)}`
   );
   note(`the session's log: ${stale.slice(0, 400)}`);
   note(`the same accept asked again: ${again.status} ${JSON.stringify(again.body)}`);
@@ -1153,10 +1143,10 @@ async function attribution({ A, B, main, page, S, services }: Context): Promise<
     reply === `Model set to ${target}.`,
     `the session replied "${reply}" to ${OTHER_PERSON}'s switch`
   );
-  const stored = (await services.thread(S)).find((read) => read.message.id === sent.id);
+  const stored = (await services.thread(S)).find((read) => read.id === sent.id);
   expect(
-    stored?.message.author.id === OTHER_PERSON && stored.message.author.kind === "user",
-    `Dispatch stored the switch as ${JSON.stringify(stored?.message.author)}`
+    stored?.author.id === OTHER_PERSON && stored.author.kind === "user",
+    `Dispatch stored the switch as ${JSON.stringify(stored?.author)}`
   );
   const shown = await until(`${PERSON}'s page to show ${OTHER_PERSON}'s switch`, 30_000, async () =>
     (await page.thread()).others.find(
@@ -1166,7 +1156,7 @@ async function attribution({ A, B, main, page, S, services }: Context): Promise<
   const { header } = await page.headerUntil(target, SHOWN_WITHIN_MS, (h) => h.model === target);
   await page.shot("attribution");
   note(
-    `${OTHER_PERSON} sent "/model ${target}" with X-Dispatch-User: ${OTHER_PERSON} (message ${sent.id}); Dispatch stored it as ${stored?.message.author.kind} ${stored?.message.author.id}; the session replied "${reply}"`
+    `${OTHER_PERSON} sent "/model ${target}" with X-Dispatch-User: ${OTHER_PERSON} (message ${sent.id}); Dispatch stored it as ${stored?.author.kind} ${stored?.author.id}; the session replied "${reply}"`
   );
   note(
     `${PERSON}'s page shows it under "${shown.author}": "${shown.text}"; header ${headerText(header)}`

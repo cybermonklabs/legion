@@ -489,6 +489,27 @@ describe("A3", () => {
     }
   });
 
+  test("the real read asks the coverage route of /api/v2", async () => {
+    const asked: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        asked.push(`${request.method} ${new URL(request.url).pathname}`);
+        return Response.json(report(counts(10, 10, 0, 0)));
+      },
+    });
+    try {
+      const reads = liveDispatch({
+        url: `http://127.0.0.1:${server.port}`,
+        credential: bearerCredential("t"),
+      });
+      expect(await reads.coverage()).toEqual(report(counts(10, 10, 0, 0)));
+      expect(asked).toEqual(["GET /api/v2/search-coverage"]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("a 404 on the first read is unavailable", async () => {
     const result = await coverage([new HttpStatusError(404)]);
     expect(result.out).toContain("A3 unavailable: not-found reads=1");
@@ -557,7 +578,7 @@ describe("output hygiene", () => {
   function gatewayError(status: number) {
     return new DispatchGatewayError(
       status,
-      `GET https://${HOST}/api/v1/search?q=${encodeURIComponent(QUERY)}&token=${TOKEN} answered ${status} with a body that is not Dispatch's error JSON ("${BODY}")`,
+      `GET https://${HOST}/api/v2/search-results?q=${encodeURIComponent(QUERY)}&token=${TOKEN} answered ${status} with a body that is not Dispatch's error JSON ("${BODY}")`,
       "asking again may help"
     );
   }

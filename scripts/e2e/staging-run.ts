@@ -344,6 +344,19 @@ async function readEvents(
   }
 }
 
+async function readMessages(
+  api: (path: string) => Promise<{ items: Wire[]; total: number }>,
+  session: string
+): Promise<Wire[]> {
+  const threads: Wire[] = [];
+  for (;;) {
+    const page = await api(`/api/v2/agents/${session}/messages?limit=200&offset=${threads.length}`);
+    threads.push(...page.items);
+    if (threads.length >= page.total) return threads;
+    if (page.items.length === 0) throw new Error("message pagination did not advance");
+  }
+}
+
 const routeNames = {
   steps: "steps",
   handoffs: "handoffs",
@@ -547,7 +560,9 @@ async function capture(
   await mkdir(join(out, "sessions"), { mode: 0o700 });
   for (const session of sessions) {
     if (!idPattern.test(session)) continue;
-    await get(`sessions/${session}-messages.json`, () => api(`/api/v1/agents/${session}/messages`));
+    await get(`sessions/${session}-messages.json`, () =>
+      readMessages((p) => dispatch(target, dir, p), session)
+    );
     const reader = env.STAGING_RUN_TRANSCRIPT_READER;
     if (reader?.startsWith("/")) {
       await get(`sessions/${session}.json`, () => nativeRecord([reader, "--session", session]));

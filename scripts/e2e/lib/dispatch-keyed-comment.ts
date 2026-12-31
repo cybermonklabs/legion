@@ -121,7 +121,7 @@ async function postTwice(options: Options, key: string, body: string): Promise<v
   const post = async (): Promise<Answer> =>
     answerOf(
       await fetch(
-        new URL(`/api/v1/issues/${encodeURIComponent(options.issue)}/comments`, options.url),
+        new URL(`/api/v2/issues/${encodeURIComponent(options.issue)}/comments`, options.url),
         {
           body: JSON.stringify({ actor: { id: options.session, kind: "session" }, body }),
           headers: {
@@ -153,7 +153,7 @@ async function postTwice(options: Options, key: string, body: string): Promise<v
 }
 
 async function postThroughCli(options: Options, body: string): Promise<void> {
-  const comments = `/api/v1/issues/${encodeURIComponent(options.issue)}/comments`;
+  const comments = new RegExp(`^/api/v\\d+/issues/${encodeURIComponent(options.issue)}/comments$`);
   const posts: { key: string | null; replayed: string | null; status: number }[] = [];
   const proxy = Bun.serve({
     async fetch(request) {
@@ -172,7 +172,7 @@ async function postThroughCli(options: Options, body: string): Promise<void> {
         redirect: "manual",
       });
       const line = { method: request.method, path: incoming.pathname, status: response.status };
-      if (request.method !== "POST" || incoming.pathname !== comments) {
+      if (request.method !== "POST" || !comments.test(incoming.pathname)) {
         write({ proxy: line });
         return response;
       }
@@ -242,23 +242,24 @@ async function postThroughCli(options: Options, body: string): Promise<void> {
 }
 
 async function countComments(options: Options, body: string): Promise<void> {
-  const response = await fetch(
-    new URL(`/api/v1/issues/${encodeURIComponent(options.issue)}/comments`, options.url),
-    { headers: { Authorization: `Bearer ${options.bearer}` } }
-  );
-  if (!response.ok) {
-    throw new CheckFailed(`listing ${options.issue}'s comments was answered ${response.status}`);
+  const listed: { readonly body: string }[] = [];
+  for (;;) {
+    const page = new URL(
+      `/api/v2/issues/${encodeURIComponent(options.issue)}/comments?limit=200&offset=${listed.length}`,
+      options.url
+    );
+    const response = await fetch(page, { headers: { Authorization: `Bearer ${options.bearer}` } });
+    if (!response.ok) {
+      throw new CheckFailed(`listing ${options.issue}'s comments was answered ${response.status}`);
+    }
+    const { items, total } = (await response.json()) as {
+      items: { body: string }[];
+      total: number;
+    };
+    listed.push(...items);
+    if (items.length === 0 || listed.length >= total) break;
   }
-  const listed: unknown = await response.json();
-  const count = Array.isArray(listed)
-    ? listed.filter(
-        (comment: unknown) =>
-          typeof comment === "object" &&
-          comment !== null &&
-          "body" in comment &&
-          comment.body === body
-      ).length
-    : 0;
+  const count = listed.filter((comment) => comment.body === body).length;
   write({ comments_with_body: count });
   if (count !== 1) {
     throw new CheckFailed(`${options.issue} holds ${count} comments with the check's body, not 1`);

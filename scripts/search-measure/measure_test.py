@@ -20,7 +20,7 @@ SCRIPTS = Path(__file__).resolve().parent
 ARTIFACT = "00000000-0000-0000-0000-000000000001"
 ASK = "00000000-0000-0000-0000-000000000002"
 DOCUMENT_PATH = f"/api/v1/artifacts/{ARTIFACT}/versions/1"
-SEARCH_PATH = "/api/v1/search/results"
+SEARCH_PATH = "/api/v2/search-results"
 MARKDOWN = "# Shipping\n\n- Check the `parcel` label.\n"
 DOCUMENT_QUERY = "Check the parcel label."
 
@@ -72,7 +72,7 @@ class MeasureTest(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.server = self.start_server({
             DOCUMENT_PATH: (200, {"markdown": MARKDOWN}),
-            SEARCH_PATH: (200, {"results": [{"kind": "issue", "id": "ACME-1"},
+            SEARCH_PATH: (200, {"items": [{"kind": "issue", "id": "ACME-1"},
                                             {"kind": "ask", "id": ASK}],
                                 "total": 2, "took_ms": 120}),
         })
@@ -127,7 +127,7 @@ class MeasureTest(unittest.TestCase):
     def test_a_full_search_row_says_when_the_server_kept_the_fused_order(self):
         for fallback in (None, "timed_out", "failed"):
             with self.subTest(fallback=fallback):
-                answer = {"results": [{"kind": "issue", "id": "ACME-1"}], "total": 1, "took_ms": 120}
+                answer = {"items": [{"kind": "issue", "id": "ACME-1"}], "total": 1, "took_ms": 120}
                 if fallback:
                     answer["rerank_fallback"] = fallback
                 self.server.routes[SEARCH_PATH] = (200, answer)

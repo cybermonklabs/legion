@@ -1006,7 +1006,7 @@ check_stored_deliveries_arrive_once() {
   marker=ess-stored-$RANDOM$RANDOM
   kill -STOP "$omp_pid" || refuse "could not stop Oh My Pi" || return 1
   wait_until 180 "the session to read unresponsive" state_is "$port_a" "$omp_session" unresponsive unresponsive || return 1
-  dispatch_api POST "/api/v1/issues/$issue/comments" \
+  dispatch_api POST "/api/v2/issues/$issue/comments" \
     "$(jq -cn --arg s "$omp_session" --arg m "$marker" \
       '{body:("mention " + $m),mentions:[{target:("session:" + $s)}],delivery:"steer",
         actor:{id:"ess-peer",kind:"session"}}')" ||
@@ -1107,7 +1107,7 @@ check_role_route_reaches_its_holder() {
   reached="(published_at is not null)::text || ' ' || (published_destinations && array['notifications.role.$role', 'notifications.role._.$role'])::text"
   marker=ess-roleroute-$RANDOM$RANDOM
   note "$issue is routed to role:$role, whose holder is the live $omp_session"
-  dispatch_person POST "/api/v1/issues/$issue/comments" \
+  dispatch_person POST "/api/v2/issues/$issue/comments" \
     "$(jq -cn --arg m "live $marker" '{body:$m}')" ||
     refuse "the person's comment on the routed issue answered $api_status: $(head -c 300 "$answer")" || return 1
   wait_until 180 "the role forward to reach the live holder" role_forwards_at_least "live $marker" 1 || return 1
@@ -1124,7 +1124,7 @@ check_role_route_reaches_its_holder() {
   kill -STOP "$omp_pid" || refuse "could not stop Oh My Pi" || return 1
   wait_until 180 "the holder to read unresponsive" \
     state_is "$port_a" "$omp_session" unresponsive unresponsive || return 1
-  dispatch_person POST "/api/v1/issues/$issue/comments" \
+  dispatch_person POST "/api/v2/issues/$issue/comments" \
     "$(jq -cn --arg m "stalled $marker" '{body:$m}')" ||
     refuse "the person's comment for the stalled holder answered $api_status: $(head -c 300 "$answer")" || return 1
   wait_until 180 "Dispatch to hold the event for the unresponsive holder" \

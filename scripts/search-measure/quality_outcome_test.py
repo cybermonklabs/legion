@@ -134,7 +134,7 @@ class OutcomeTest(unittest.TestCase):
         server = HTTPServer(("127.0.0.1", 0), SearchHandler)
         self.addCleanup(server.server_close)
         server.requests = []
-        server.answers = [(200, {"results": [{"kind": "issue", "id": "ACME-1"}], "rerank_fallback": "timed_out"})
+        server.answers = [(200, {"items": [{"kind": "issue", "id": "ACME-1"}], "rerank_fallback": "timed_out"})
                           for _ in MODES]
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
         thread.start()

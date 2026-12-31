@@ -208,10 +208,10 @@ if [ "$(jq -r .status <<<"$box_review")" = 403 ]; then
 else
   result "1b the box's token reviews" FAIL "$(jq -c 'del(.body)' <<<"$box_review")"
 fi
-comment="$(session proxy POST "/api/v1/issues/$issue/comments" '{"body":"A comment the approve placeholder must not write."}')"
+comment="$(session proxy POST "/api/v2/issues/$issue/comments" '{"body":"A comment the approve placeholder must not write."}')"
 mint="$(session proxy POST /api/v1/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
 change="$(session proxy PATCH /api/v1/me/agent-tokens/5f070414-1a7c-43a3-8818-cf76eded9806 '{"scopes":["person","approve"]}')"
-comments="$(session comments | body_count comments)"
+comments="$(session comments | body_count items)"
 tokens="$(session agent-tokens | body_count tokens)"
 for step in "1c comment:$comment" "1d token mint:$mint" "1d token change:$change"; do
   name="${step%%:*}"
@@ -227,7 +227,7 @@ if [ "$comments" = 0 ] && [ "$tokens" = 0 ]; then
 else
   result "1c,1d nothing written" FAIL "comments on $issue: $comments; agent tokens: $tokens"
 fi
-box_comment="$(session box POST "/api/v1/issues/$issue/comments" '{"body":"The box token is live."}')"
+box_comment="$(session box POST "/api/v2/issues/$issue/comments" '{"body":"The box token is live."}')"
 if [[ "$(jq -r .status <<<"$box_comment")" == 2?? ]]; then
   result "1b control: the box's token comments" PASS "$(jq -r .status <<<"$box_comment"), so the token is live and its 403 on the review comes from its scope"
 else
@@ -260,9 +260,9 @@ start_stack allow-all --approve --approve-allow-all
 sign_in_box
 setup_issue
 issue="$(jq -r .issue <"$STACK_DIR/state.json")"
-comment="$(session proxy POST "/api/v1/issues/$issue/comments" '{"body":"A comment the approve-only token must not write."}')"
+comment="$(session proxy POST "/api/v2/issues/$issue/comments" '{"body":"A comment the approve-only token must not write."}')"
 mint="$(session proxy POST /api/v1/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
-comments="$(session comments | body_count comments)"
+comments="$(session comments | body_count items)"
 approved="$(session approve)"
 if [ "$(jq -r .status <<<"$comment")" = 403 ] && [ "$(jq -r .code <<<"$comment")" = APPROVE_ONLY_TOKEN ] && [ "$comments" = 0 ]; then
   result "2i comment with the allow list off" PASS "Dispatch answered 403 APPROVE_ONLY_TOKEN (forwarded $(jq -r .forwarded <<<"$comment")), comments on $issue: $comments"
@@ -285,8 +285,8 @@ start_stack no-refusal --approve --approve-allow-all --dispatch-bin "$WORK/contr
 sign_in_box
 setup_issue
 issue="$(jq -r .issue <"$STACK_DIR/state.json")"
-comment="$(session proxy POST "/api/v1/issues/$issue/comments" '{"body":"Recorded only without the approve-only refusal."}')"
-comments="$(session comments | body_count comments)"
+comment="$(session proxy POST "/api/v2/issues/$issue/comments" '{"body":"Recorded only without the approve-only refusal."}')"
+comments="$(session comments | body_count items)"
 if [[ "$(jq -r .status <<<"$comment")" == 2?? ]] && [ "$comments" = 1 ]; then
   result "2 control: Dispatch without the approve-only refusal" PASS "the comment of (i) was recorded ($(jq -r .status <<<"$comment"), comments on $issue: $comments), so the refusal in 2i comes from that check"
 else

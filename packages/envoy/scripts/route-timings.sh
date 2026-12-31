@@ -207,9 +207,9 @@ document_token() {
 printf 'route timings: %s requests each against %s, issue %s, body %s bytes, documents %s and %s (%s bytes)\n' \
   "$requests" "$url" "$issue" "$body_bytes" "$artifact" "$large_artifact" "$large_bytes" >&2
 
-measure "POST /issues/{key}/comments" POST "/api/v1/issues/${issue}/comments" comment
+measure "POST /issues/{key}/comments" POST "/api/v2/issues/${issue}/comments" comment
 measure "POST /issues/{key}/asks" POST "/api/v1/issues/${issue}/asks" ask
-measure "POST /issues/{key}/messages" POST "/api/v1/issues/${issue}/messages" message
+measure "POST /issues/{key}/messages" POST "/api/v2/issues/${issue}/messages" message
 measure "POST /issues/{key}/artifacts" POST "/api/v1/issues/${issue}/artifacts" upload
 measure "POST /issues/{key}/artifacts, large document" POST "/api/v1/issues/${issue}/artifacts" large-upload
 measure "PATCH /issues/{key}" PATCH "/api/v1/issues/${issue}" title
