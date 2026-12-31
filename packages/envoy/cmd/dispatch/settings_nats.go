@@ -41,6 +41,10 @@ var natsSettings = declareSettingGroup(settingGroup{
 			Description: "SOCKS5 proxy, as `host:port`, that every NATS connection Dispatch makes goes through, each server's host name handed to the proxy unresolved; unset, Dispatch dials NATS directly. A set proxy needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy chooses the server. A deployment that reaches NATS through a tailnet sidecar's SOCKS5 server (tailscaled's `TS_SOCKS5_SERVER`) sets it." +
 				" At startup, Dispatch rejects a malformed proxy address or an address that contains an nkey seed. " +
 				"The error gives the setting name, not its value."},
+		{Name: "ENVOY_MESSAGE_ID_KEY_FILE", Required: "no",
+			Description: "Path to the optional shared message ID key file. It must contain exactly 64 lowercase ASCII hexadecimal bytes, representing 32 random bytes, with no whitespace or newline. An empty path, unreadable file or malformed key refuses startup even without a NATS credential or with DISPATCH_NATS_DISABLED=1." +
+				" Each NATS client reads the key once and retains it across retries and reconnects. Its startup INFO line reports availability and, when present, the first 12 lowercase hexadecimal digits of SHA-256 over the file's raw bytes, never the key or path." +
+				" Unset, Dispatch keeps the existing storage ID form. Mount the key only after every reader supports keyed storage IDs; removing it still requires reader-compatible releases."},
 		{Name: "ENVOY_NATS_REPLICAS", Default: "`1`", Required: "no",
 			Integer:     natsReplicasRule,
 			Description: "The replica count of the webhook redelivery bucket, a whole number from 1 to 5. Unless `ENVOY_STREAMS_OPERATOR_MADE=1`, a redelivery sweep creates its bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},

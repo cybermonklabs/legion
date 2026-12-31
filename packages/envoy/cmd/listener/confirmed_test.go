@@ -86,7 +86,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		roleDeadLetters:     metrics.New().NewCounter("test_role_dead_letters", "test"),
 		roleReceipts:        metrics.New().NewCounter("test_role_receipts", "test"),
 		roleKeptUndecodable: metrics.New().NewCounter("test_role_kept_undecodable", "test"),
-		publishDeadLetter:   d.client.PublishStoredAs,
+		publishDeadLetter:   d.client.PublishOwnNotice,
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
 		keepPublish:         d.client.PublishStoredAckKeptFor,
 		roleKeepDrains:      newRoleKeepGuards(),
@@ -165,7 +165,7 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 
 func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.SessionRegistry, sessionID, role string, capabilities []string) {
 	t.Helper()
-	if _, _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}, nil); err != nil {
+	if _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {

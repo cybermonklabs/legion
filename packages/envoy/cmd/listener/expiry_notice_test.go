@@ -4,12 +4,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -628,6 +633,67 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 	}
 }
 
+// The notice of a start's gap is chosen once, with the report that names it. Where the walk covers
+// that gap before the first frame, the frame tells none: not an earlier start's gap in its place,
+// which no report names and which waits for the next start. Control: a frame that chooses anew tells
+// that one.
+func TestAFrameTellsNoOtherGapWhereTheWalkCoversItsStarts(t *testing.T) {
+	t.Parallel()
+	rig := expiryRigOn(t, expiryRelay(t))
+	var last uint64
+	for range 3 {
+		last = rig.storeBeside(t)
+	}
+	rig.join(t, expirySession)
+	rig.comeBack(t, expiryReturn{confirms: true})
+	gone := rig.storeBeside(t)
+	for seq := uint64(1); seq <= gone; seq++ {
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, seq); err != nil {
+			t.Fatalf("remove the message at %d from the stream's front: %v", seq, err)
+		}
+	}
+	standIn := rig.attach(t, answerDone)
+	rig.awaitReport(t, 1)
+	chosen := session.ExpiryKey{StreamID: session.FrontKeyStream(rig.streamID(t)), Sequence: gone}
+	if record, _ := rig.deps.known.Get(rig.sessionID); len(record.Expiry.Reports) != 1 || record.Expiry.Reports[0].Key != chosen {
+		t.Fatalf("UNKNOWN: the record names the reports %+v, want its start's gap alone, %+v", record.Expiry.Reports, chosen)
+	}
+	earlier := relayStartGap{position: 0, first: 2}
+	held := func(change func(record *relayRecord)) (gaps []relayStartGap) {
+		rig.relays.framesMu.Lock()
+		defer rig.relays.framesMu.Unlock()
+		for record := range rig.relays.records {
+			if record.sessionID == rig.sessionID {
+				change(record)
+				gaps = slices.Clone(record.gaps)
+			}
+		}
+		return gaps
+	}
+	own := held(func(record *relayRecord) { record.gaps = append(record.gaps, earlier) })
+	if len(own) != 2 || own[0] != (relayStartGap{position: last, first: gone + 1}) {
+		t.Fatalf("UNKNOWN: the relay holds the gaps %+v, want its start's, from %d to %d, beside the planted one", own, last, gone+1)
+	}
+	rig.writePlace(t, func(walk *session.ExpiryWalk) {
+		*walk = session.ExpiryWalk{StreamID: rig.streamID(t), KnownFrom: own[0].position + 1, Through: gone}
+	})
+	testwait.Eventually(t, "the listener's copy of the walk's place to cover the start's gap", func() bool {
+		return !rig.relays.frontGap(rig.sessionID, rig.streamID(t), own[0].position, own[0].first, nil)
+	})
+	if !rig.relays.frontGap(rig.sessionID, rig.streamID(t), earlier.position, earlier.first, nil) {
+		t.Fatal("UNKNOWN: the walk covers the earlier gap too")
+	}
+	rig.store(t, rig.inbox())
+	frame := standIn.receive(t, 1)[0]
+	requireFrameWithoutGap(t, frame)
+	if key := frame.msg.Header.Get(bus.RelayHeaderGapStreamSeq); key != "" {
+		t.Errorf("the frame names the notice %q, want none: the only report names %d", key, chosen.Sequence)
+	}
+	if gaps := held(func(*relayRecord) {}); !slices.Contains(gaps, earlier) {
+		t.Errorf("after the frame without a gap the relay holds %+v, want the earlier gap still", gaps)
+	}
+}
+
 func TestAFrameTellsNoFrontGapItsSessionHasConfirmed(t *testing.T) {
 	t.Parallel()
 	rig := newExpiryRig(t)
@@ -703,6 +769,7 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 	t.Parallel()
 	const sessionID, streamID = "ses_expiry_no_room", "0123456789abcdef0123456789abcdef"
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	met := countOutcomes(rig)
 	reader := testnats.Connect(t, rig.url)
 	frames, err := reader.SubscribeSync(bus.DeliverSubject(sessionID))
 	if err != nil {
@@ -733,7 +800,12 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 			header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, true, kept)
 			msg.Data = bytes.Repeat([]byte("x"), int(rig.harness.client.Conn.MaxPayload())-bus.MessageBytes(&natsgo.Msg{Header: header}))
 			notice := &expiryNotice{key: session.ExpiryKey{StreamID: streamID, Sequence: 7}, confirms: true, front: row.front}
-			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice); err != nil {
+			told := seriesValue(t, met, gapSeries)
+			if row.want[0] == "true" {
+				told++
+			}
+			run := &relayRun{sessionID: sessionID, relay: &relayRecord{sessionID: sessionID, gapStream: streamID, gaps: []relayStartGap{{position: 3, first: 8}}}}
+			if err := rig.relays.publishFrame(ctx, run, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice); err != nil {
 				t.Fatalf("publish the frame: %v", err)
 			}
 			frame, err := frames.NextMsgWithContext(ctx)
@@ -746,12 +818,377 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 			if mark := []string{frame.Header.Get(bus.RelayHeaderGap), frame.Header.Get(bus.RelayHeaderGapReason)}; !slices.Equal(mark, row.want) {
 				t.Errorf("the frame carries the gap and the reason %q, want %q", mark, row.want)
 			}
+			requireCounts(t, met, outcomeCounts{gapSeries: told})
+			if held := run.relay.gaps; run.relay.gapStream != streamID || !slices.Equal(held, []relayStartGap{{position: 3, first: 8}}) {
+				t.Errorf("after a frame without the notice the relay holds the gaps %+v of %q, want its start's still, from 3 to 8", held, run.relay.gapStream)
+			}
 		})
 	}
 }
 
-// A notice of mail that expired unread writes one gap line, of the session it is told to, and none
-// when a later registration repeats it.
+type unsentAnswer struct {
+	*httptest.ResponseRecorder
+	write, flush error
+}
+
+func (a unsentAnswer) Write(body []byte) (int, error) {
+	if a.write != nil {
+		return 0, a.write
+	}
+	return a.ResponseRecorder.Write(body)
+}
+
+func (a unsentAnswer) FlushError() error { return a.flush }
+
+func lostMailRig(t *testing.T) (*expiryRig, *metrics.Registry) {
+	t.Helper()
+	relay := expiryRelay(t)
+	met := countOutcomes(relay)
+	rig := expiryRigOn(t, relay)
+	rig.join(t, expirySession)
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	return rig, met
+}
+
+func (r *expiryRig) requireTold(t *testing.T, back expiryReturn) lossKey {
+	t.Helper()
+	answer := r.comeBack(t, back)
+	if !answer.gap || answer.key == nil {
+		t.Fatalf("UNKNOWN: the registration of a session that lost a message tells no keyed gap: %s", answer.raw)
+	}
+	return *answer.key
+}
+
+func (r *expiryRig) tellOnFrame(t *testing.T) {
+	t.Helper()
+	msg := bus.SessionMessage{Subject: r.inbox(), StreamSeq: 99, Delivered: 1, StoredAt: time.Now(), Data: []byte("{}"), SessionAcker: &tokenRowAcker{}}
+	notice := &expiryNotice{key: session.ExpiryKey{StreamID: r.streamID(t), Sequence: 7}, confirms: true}
+	if err := r.relays.publishFrame(testwait.Context(t), &relayRun{sessionID: r.sessionID}, msg, frameSource{streamID: notice.key.StreamID}, true, bus.RelayGapRetention, "", notice); err != nil {
+		t.Errorf("publish the frame that tells the notice: %v", err)
+	}
+}
+
+// A notice of a loss counts one gap each time it goes out: in each answer that tells it, though the
+// key is the same, and at the next listener too. It counts none when it is recorded, none for an
+// answer whose write or flush fails, and none for a frame that is not published. Of a frame's copies
+// only the first that tells the notice counts, and a probe that tells it again leaves an answer's pair
+// to the next frame. Controls: a count at the record counts the unsent ones, one that remembers the
+// key misses the repeats, a probe that counts what it carries counts the repeats, and one that takes a
+// notice left out for told misses its first telling.
+func TestANoticeOfALossCountsEachTimeItGoesOut(t *testing.T) {
+	t.Parallel()
+	back := expiryReturn{confirms: true}
+	t.Run("each answer that tells it", func(t *testing.T) {
+		t.Parallel()
+		rig, met := lostMailRig(t)
+		first := rig.requireTold(t, back)
+		requireCounts(t, met, outcomeCounts{gapSeries: 1})
+		if again := rig.requireTold(t, back); again != first {
+			t.Fatalf("UNKNOWN: the second answer tells the key %v, want the first one's %v", again, first)
+		}
+		requireCounts(t, met, outcomeCounts{gapSeries: 2})
+		confirming := back
+		confirming.confirmed = &first
+		if answer := rig.comeBack(t, confirming); answer.gap {
+			t.Fatalf("UNKNOWN: the registration that confirms the notice tells one more: %s", answer.raw)
+		}
+		requireCounts(t, met, outcomeCounts{gapSeries: 2})
+	})
+	t.Run("the next listener's answer", func(t *testing.T) {
+		t.Parallel()
+		rig, met := lostMailRig(t)
+		first := rig.requireTold(t, back)
+		client := relayRigClient(t, rig.url, bus.WithKeepInterval(backgroundReadsHeld))
+		relay := newRelayRigUnownedOn(t, client, rig.url, relayPauseFirst, relayPauseMax)
+		nextMet := countOutcomes(relay)
+		next := unwalkedExpiryRigOn(t, relay)
+		next.sessionID, next.resume = rig.sessionID, rig.resume
+		if again := next.requireTold(t, back); again != first {
+			t.Fatalf("UNKNOWN: the next listener tells the key %v, want the first one's %v", again, first)
+		}
+		requireCounts(t, met, outcomeCounts{gapSeries: 1})
+		requireCounts(t, nextMet, outcomeCounts{gapSeries: 1})
+	})
+	t.Run("an answer that did not go out", func(t *testing.T) {
+		t.Parallel()
+		rig, met := lostMailRig(t)
+		gone := errors.New("the client has left")
+		for _, answer := range []unsentAnswer{{write: gone}, {flush: gone}} {
+			answer.ResponseRecorder = httptest.NewRecorder()
+			rig.mux.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(rig.registration(t, back))))
+			if record, _ := rig.deps.known.Get(rig.sessionID); record.Expiry == nil || len(record.Expiry.Reports) == 0 {
+				t.Fatal("UNKNOWN: the registration whose answer did not go out recorded no notice")
+			}
+			requireCounts(t, met, outcomeCounts{gapSeries: 0})
+		}
+		rig.requireTold(t, back)
+		requireCounts(t, met, outcomeCounts{gapSeries: 1})
+	})
+	t.Run("the relay's frames", func(t *testing.T) {
+		t.Parallel()
+		rig, met := lostMailRig(t)
+		var refused atomic.Bool
+		refused.Store(true)
+		unpublished := make(chan struct{}, 64)
+		rig.deps.consumers.relayPublish = func(ctx context.Context, msg *natsgo.Msg) error {
+			if refused.Load() && msg.Header.Get(bus.RelayHeaderGap) == "true" {
+				select {
+				case unpublished <- struct{}{}:
+				default:
+				}
+				return errors.New("the frame was not published")
+			}
+			return rig.deps.consumers.consumers.Publish(ctx, msg)
+		}
+		standIn := rig.attach(t, answerDone)
+		rig.awaitReport(t, 1)
+		rig.store(t, rig.inbox())
+		testwait.Receive(t, "a frame with the notice that is not published", unpublished)
+		requireCounts(t, met, outcomeCounts{gapSeries: 0})
+		refused.Store(false)
+		rig.awaitNoticeFrame(t, standIn)
+		awaitCounts(t, met, outcomeCounts{gapSeries: 1})
+	})
+	t.Run("a notice due only once its registration is under way", func(t *testing.T) {
+		t.Parallel()
+		relay := expiryRelay(t)
+		met := countOutcomes(relay)
+		rig := expiryRigOn(t, relay)
+		rig.join(t, expirySession)
+		began := false
+		rig.deps.consumers.beforeRegister = sync.OnceFunc(func() {
+			if record, _ := rig.deps.known.Get(rig.sessionID); expiryPending(record.Expiry) {
+				t.Errorf("UNKNOWN: a notice is due before the registration begins: %+v", record.Expiry)
+			}
+			lost := rig.store(t, rig.inbox())
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, lost)
+			rig.tellOnFrame(t)
+			began = true
+		})
+		rig.requireTold(t, expiryReturn{confirms: true, epoch: "epoch-2"})
+		if !began {
+			t.Fatal("UNKNOWN: the registration took the path that leaves the relay as it is")
+		}
+		requireCounts(t, met, outcomeCounts{gapSeries: 1})
+		rig.tellOnFrame(t)
+		requireCounts(t, met, outcomeCounts{gapSeries: 2})
+	})
+	t.Run("the probes of a frame", func(t *testing.T) {
+		t.Parallel()
+		rig, met := lostMailRig(t)
+		told := rig.requireTold(t, back)
+		const small = 2
+		var last natsgo.Header
+		var failed bool
+		rig.deps.consumers.relayPublish = func(_ context.Context, msg *natsgo.Msg) error {
+			if failed {
+				return errors.New("the copy was not published")
+			}
+			if len(msg.Data) > small && msg.Header.Get(bus.RelayHeaderGapStreamSeq) != "" {
+				return &bus.MessageTooLargeError{Size: small + 1, MaxPayload: small}
+			}
+			last = msg.Header
+			return nil
+		}
+		notice := &expiryNotice{key: session.ExpiryKey{StreamID: told.StreamID, Sequence: told.Sequence}, confirms: true}
+		message := func(data string) bus.SessionMessage {
+			return bus.SessionMessage{Subject: rig.inbox(), StreamSeq: 99, Delivered: 1, StoredAt: time.Now(), Data: []byte(data), SessionAcker: &tokenRowAcker{}}
+		}
+		require := func(when string, carries bool, want float64) {
+			t.Helper()
+			if key := last.Get(bus.RelayHeaderGapStreamSeq); (key == strconv.FormatUint(told.Sequence, 10)) != carries {
+				t.Fatalf("UNKNOWN: %s carries the key %q, want the notice's %d: %t", when, key, told.Sequence, carries)
+			}
+			requireCounts(t, met, outcomeCounts{gapSeries: want})
+		}
+		send := func(data, mark string) *relayFrame {
+			t.Helper()
+			run := &relayRun{sessionID: rig.sessionID}
+			if err := rig.relays.publishFrame(testwait.Context(t), run, message(data), frameSource{streamID: told.StreamID}, true, bus.RelayGapRetention, mark, notice); err != nil {
+				t.Fatalf("publish a frame: %v", err)
+			}
+			return run.unanswered[0]
+		}
+		probe := func(frame *relayFrame, data string) error {
+			ctx := testwait.Context(t)
+			_, err := rig.relays.sendProbe(ctx, ctx, frame.run, frame, message(data), framePasses())
+			return err
+		}
+		requireProbe := func(frame *relayFrame, data string) {
+			t.Helper()
+			if err := probe(frame, data); err != nil {
+				t.Fatalf("send a probe: %v", err)
+			}
+		}
+		carried := send("{}", "")
+		require("the frame after the answer", true, 1)
+		requireProbe(carried, "{}")
+		require("the probe of a frame that told the notice", true, 1)
+		rig.requireTold(t, back)
+		requireProbe(carried, "{}")
+		require("that frame's probe after one more answer", true, 2)
+		send("{}", "")
+		require("the next frame, which takes that answer's pair", true, 2)
+		stripped := send(`{"large":1}`, "")
+		require("a frame too large for its notice", false, 2)
+		requireProbe(stripped, `{"large":1}`)
+		require("its probe, as large", false, 2)
+		failed = true
+		if err := probe(stripped, "{}"); err == nil {
+			t.Fatal("UNKNOWN: the probe that was not published failed for no cause")
+		}
+		failed = false
+		requireCounts(t, met, outcomeCounts{gapSeries: 2})
+		requireProbe(stripped, "{}")
+		require("the first of its copies to tell the notice", true, 3)
+		requireProbe(stripped, "{}")
+		require("the copy after that", true, 3)
+		marked := send(`{"large":1}`, "mark-1")
+		require("a frame that tells only its repository mark", false, 4)
+		requireProbe(marked, "{}")
+		require("its first copy to tell the notice", true, 5)
+		requireProbe(marked, "{}")
+		require("its next copy", true, 5)
+	})
+	for _, end := range []struct {
+		name   string
+		answer unsentAnswer
+	}{
+		{"write", unsentAnswer{write: errors.New("the client has left")}},
+		{"flush", unsentAnswer{flush: errors.New("the client has left")}},
+	} {
+		for _, during := range []bool{false, true} {
+			t.Run(fmt.Sprintf("a second answer whose %s fails, the frame during it: %t", end.name, during), func(t *testing.T) {
+				t.Parallel()
+				rig, met := lostMailRig(t)
+				rig.requireTold(t, back)
+				if during {
+					rig.deps.consumers.beforeAnswer = func() { rig.tellOnFrame(t) }
+				}
+				answer := end.answer
+				answer.ResponseRecorder = httptest.NewRecorder()
+				rig.mux.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(rig.registration(t, back))))
+				if !during {
+					rig.tellOnFrame(t)
+				}
+				requireCounts(t, met, outcomeCounts{gapSeries: 1})
+				rig.tellOnFrame(t)
+				requireCounts(t, met, outcomeCounts{gapSeries: 2})
+			})
+		}
+	}
+	for _, row := range []struct {
+		name          string
+		frameBehind   bool
+		answers, want int
+		framesAfter   int
+	}{
+		{"an answer and the next frame", false, 1, 1, 1},
+		{"a frame and the answer behind it", true, 1, 1, 0},
+		{"two answers and the next frame", false, 2, 2, 1},
+		{"an answer, the next frame and one more", false, 1, 2, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, met := lostMailRig(t)
+			if row.frameBehind {
+				rig.deps.consumers.beforeAnswer = func() { rig.tellOnFrame(t) }
+			}
+			for range row.answers {
+				rig.requireTold(t, back)
+			}
+			for range row.framesAfter {
+				rig.tellOnFrame(t)
+			}
+			requireCounts(t, met, outcomeCounts{gapSeries: float64(row.want)})
+		})
+	}
+}
+
+// An answer that told a gap leaves its pair open for the session's next frame, whatever the
+// registrations after it do, and the frame takes the oldest open pair. A pass that rejects an entry
+// closes the pair of the answer that wrote it or an earlier one, and that answer opens none where it
+// is still under way. Each row ends with no pair open, so one more frame counts. Controls: a
+// registration that drops the earlier pair counts the frame again, and one whose entry was rejected
+// and that still opens a pair misses the frame.
+func TestAnAnswersPairWaitsForItsFrameBesideLaterRegistrations(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_pair_kept"
+	for _, row := range []struct {
+		steps string
+		want  float64
+	}{
+		{"answer, begins, tells none, frame", 1},
+		{"answer, begins, fails, frame", 1},
+		{"answer, begins, frame, fails", 1},
+		{"answer, begins, frame, tells none", 1},
+		{"answer, begins, tells, frame", 2},
+		{"answer, begins, frame, tells, frame", 2},
+		{"answer, begins, frame, frame, fails", 2},
+		{"answer, begins, frame, frame, tells", 2},
+		{"answer, begins, plain frame, fails, frame", 2},
+		{"answer, new binding, frame", 2},
+		{"answer, begins, new binding, frame, fails", 2},
+		{"answer, begins, new binding, fails, frame", 2},
+		{"answer, rejects the last entry, frame", 2},
+		{"answer, begins, rejects the last entry, writes, fails, frame", 2},
+		{"answer, begins, writes, rejects the entry before, fails, frame", 2},
+		{"answer, begins, writes, rejects the entry before, tells, frame", 2},
+		{"answer, begins, writes, rejects the last entry, tells, frame", 3},
+		{"begins, writes, rejects the last entry, tells, frame", 2},
+		{"begins, writes, rejects the last entry, frame, tells", 1},
+		{"begins, rejects the last entry, writes, tells, frame", 1},
+		{"begins, frame, tells", 1},
+		{"begins, frame, tells none", 1},
+		{"begins, frame, fails", 1},
+		{"begins, tells, frame", 1},
+		{"begins, tells none", 0},
+		{"begins, fails", 0},
+	} {
+		t.Run(row.steps, func(t *testing.T) {
+			t.Parallel()
+			met := metrics.New()
+			delivery := &sessionDelivery{outcomes: newDeliveryOutcomes(met)}
+			binding, entry := uint64(1), uint64(1)
+			gaps := &gapNotices{delivery: delivery, epoch: func() uint64 { return binding }}
+			delivery.gaps = gaps
+			var current *registrationGap
+			begin := func() { current = delivery.registrationGap(sessionID) }
+			write := func() {
+				entry++
+				current.recorded(nil, entry)
+			}
+			steps := map[string]func(){
+				"begins":                   begin,
+				"writes":                   write,
+				"tells":                    func() { current.answeredOK(true) },
+				"tells none":               func() { current.answeredOK(false) },
+				"fails":                    func() { current.refused(logging.New("test")) },
+				"answer":                   func() { begin(); write(); current.answeredOK(true) },
+				"frame":                    func() { gaps.frameSent(sessionID, true) },
+				"plain frame":              func() { gaps.frameSent(sessionID, false) },
+				"rejects the last entry":   func() { gaps.notWanted(sessionID, relayCancelSessionGone, entry) },
+				"rejects the entry before": func() { gaps.notWanted(sessionID, relayCancelNotOurs, entry-1) },
+				"new binding":              func() { binding++ },
+			}
+			for step := range strings.SplitSeq(row.steps, ", ") {
+				steps[step]()
+			}
+			requireCounts(t, met, outcomeCounts{gapSeries: row.want})
+			gaps.frameSent(sessionID, true)
+			requireCounts(t, met, outcomeCounts{gapSeries: row.want + 1})
+			if len(gaps.sessions) != 0 {
+				t.Errorf("with no pair and no registration open the listener still holds %+v", gaps.sessions)
+			}
+		})
+	}
+}
+
+// Each answer that tells a session a notice of mail that expired unread writes one gap line, of that
+// session, also where a later registration's answer repeats the notice.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestANoticeOfExpiredMailWritesOneGapLineOfItsSession(t *testing.T) {
@@ -760,16 +1197,19 @@ func TestANoticeOfExpiredMailWritesOneGapLineOfItsSession(t *testing.T) {
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
-	rig.requireLoss(t, "at the first registration after the loss", expiryReturn{}, lost)
-	rig.requireLoss(t, "at a registration that repeats the notice", expiryReturn{}, lost)
-	var told []any
-	for _, line := range lines.Entries(t) {
-		if line["event"] == "envoy.delivery" && line["outcome"] == "gap" {
-			told = append(told, line["recipient"], line["messages"])
+	var want []any
+	for _, when := range []string{"at the first registration after the loss", "at a registration that repeats the notice"} {
+		rig.requireLoss(t, when, expiryReturn{}, lost)
+		want = append(want, expirySession, float64(1))
+		var told []any
+		for _, line := range lines.Entries(t) {
+			if line["event"] == "envoy.delivery" && line["outcome"] == "gap" {
+				told = append(told, line["recipient"], line["messages"])
+			}
 		}
-	}
-	if want := []any{expirySession, float64(1)}; !slices.Equal(told, want) {
-		t.Fatalf("the notice's gap lines name the sessions and messages %v, want %v", told, want)
+		if !slices.Equal(told, want) {
+			t.Fatalf("%s the gap lines name the sessions and messages %v, want %v", when, told, want)
+		}
 	}
 }
 
@@ -1059,7 +1499,7 @@ func TestAClientHasTheWholeAnswerBeforeItsNoticeEnds(t *testing.T) {
 	answer := listenerwire.SubscribeResponse{Interest: listenerwire.Interest{SessionID: expirySession}}
 	read := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeToldAnswer(w, r, answer, func() {
+		writeToldAnswer(w, r, answer, func(bool) {}, func() {
 			select {
 			case <-read:
 			case <-r.Context().Done():

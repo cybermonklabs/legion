@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -42,13 +43,14 @@ type sizedRig struct {
 	writer  *bus.Client
 }
 
-func newSizedRig(t *testing.T) *sizedRig {
+func newSizedRig(t *testing.T, options ...bus.ConnectOption) *sizedRig {
 	t.Helper()
 	url := testnats.URL(t)
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, bus.WithMaxPayloadCap(sizedCap)))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, append(options, bus.WithMaxPayloadCap(sizedCap))...))
+	harness.config.outcomes = newDeliveryOutcomes(harness.metrics)
 	cfg := wireTestRoleForwarder(t, harness.config)
 	cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
-	return &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url)}
+	return &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url, options...)}
 }
 
 func (r *sizedRig) store(t *testing.T, subject string, item contracts.Envelope, msgID, origin string) bus.StoredMessage {
@@ -384,7 +386,7 @@ func TestAWalkPastAWithdrawnFrameReportsEachMessageThatLosesItsOriginOnce(t *tes
 				late.IssuedAt = time.Now().Add(-2 * lateFrameAge).UnixMilli()
 				stored := rig.store(t, holder, late, roleForward{item: kept, sessionID: sizedHolder}.msgID(holder), topic)
 				key := strings.TrimPrefix(late.DedupeKey, contracts.RoleForwardDedupePrefix)
-				rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), takenFrameMsgID(key, role, stored.Sequence), topic)
+				rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), bus.TakenFrameMsgID(key, role, stored.Sequence), topic)
 				rig.store(t, lane, kept, bus.KeptMsgID(kept.DedupeKey, role), topic)
 				if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
 					t.Fatalf("drain the role's lane: %v", err)
@@ -629,6 +631,7 @@ func TestTheRoleLaneRefusesAMessageWhoseSubjectAloneNamesItsProject(t *testing.T
 			if letters := sentTo(t, rig.harness.client, sizedSender); len(letters) != 0 {
 				t.Errorf("the sender's subject holds %+v, want no dead letter for a refused message", letters)
 			}
+			requireCounts(t, rig.harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): 0})
 		})
 	}
 	t.Run("control: a message whose topic names the same claim loses only its header", func(t *testing.T) {
@@ -887,16 +890,23 @@ func TestADeadLetterThatTheBusRefusesEndsItsMessageAndHoldsBackNoneBehindIt(t *t
 			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": "ERROR", "path": row.path, "event_id": large.EventID}); len(lines) != 1 || lines[0]["dead_letter_refused"] == nil {
 				t.Errorf("the pass logged %v, want one ERROR line that says the dead letter was refused", lines)
 			}
+			requireCounts(t, rig.harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): 0})
 		})
 	}
 }
 
 func TestTheRoleLaneEndsAndTellsOnAnAcceptedPublisherCopy(t *testing.T) {
 	t.Parallel()
-	const role, origin = "accepted-end-lane", "notifications.github.acme.private.push"
-	for _, row := range []struct{ name, holder, copies string }{
-		{"held_role", sizedHolder, contracts.LegacyAgentSubject(sizedHolder)},
-		{"role_nobody_holds", "", bus.KeptRoleSubject(role)},
+	const role, origin, text = "accepted-end-lane", "notifications.github.acme.private.push", "the private text"
+	for _, row := range []struct {
+		name, holder, copies, source, sender string
+		sequence                             uint64
+	}{
+		{"held_role", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), "agent", sizedSender, 40},
+		{"role_nobody_holds", "", bus.KeptRoleSubject(role), "agent", sizedSender, 40},
+		{"held_role_over_core_NATS", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), "agent", sizedSender, 0},
+		{"held_role_from_no_session", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), "agent", "", 40},
+		{"held_role_under_a_publisher's_source", sizedHolder, contracts.LegacyAgentSubject(sizedHolder), "dispatch", sizedSender, 40},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -905,25 +915,70 @@ func TestTheRoleLaneEndsAndTellsOnAnAcceptedPublisherCopy(t *testing.T) {
 				claimRoleFor(t, rig.harness.registry, rig.harness.sessions, row.holder, role, nil)
 			}
 			followStopped(t, rig.harness, "ses_sized_follower", origin)
-			deliver := func(length int) contracts.Envelope {
-				item := listenerCopy(role, sizedSender, "the message")
-				item.Payload = sizedPayload(length)
-				jetStreamDeliveryHandler(rig.cfg)(t.Context(), &natsgo.Msg{Subject: origin, Data: marshalListenerEnvelope(t, item)})
-				rig.cfg.roleForwards.settled(t)
+			sub := ackBoundSubscription(t, testnats.URL(t))
+			message := func(length int) contracts.Envelope {
+				item := listenerCopy(role, row.sender, text)
+				item.Source, item.Payload = row.source, sizedPayload(length)
 				return item
 			}
-			first := deliver(300)
+			deliver := func(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, after uint64) {
+				data := marshalListenerEnvelope(t, item)
+				if row.sequence == 0 {
+					coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: origin, Data: data})
+				} else {
+					msg := ackedDelivery(sub, bus.ListenerDurable(cfg.machineID), row.sequence+after, 1)
+					msg.Subject, msg.Data = origin, data
+					jetStreamDeliveryHandler(cfg)(t.Context(), msg)
+				}
+				cfg.roleForwards.settled(t)
+			}
+			first := message(300)
+			deliver(rig.cfg, first, 0)
 			raw := rawCopy(t, rig.harness.client, row.copies, first.EventID)
-			large := deliver(sizedCap - storedBytes(raw.Header, raw.Data) + 300 + sizedMargin)
-			if copies := copiesOf(storedEnvelopes(t, rig.harness.client, row.copies), large.EventID); copies != 0 {
-				t.Errorf("accepted end-and-tell input produced %d copies, want none", copies)
+			large := message(sizedCap - storedBytes(raw.Header, raw.Data) + 300 + sizedMargin)
+			deliver(rig.cfg, large, 1)
+			another := rig.cfg
+			another.dedupeCache, another.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
+			t.Cleanup(another.dedupeCache.Stop)
+			t.Cleanup(another.attemptCache.Stop)
+			deliver(wireTestRoleForwarder(t, another), large, 1)
+			next := message(300)
+			deliver(rig.cfg, next, 2)
+			var held []string
+			for _, stored := range storedEnvelopes(t, rig.harness.client, row.copies) {
+				held = append(held, stored.item.EventID)
 			}
-			requireOriginCopiesEnded(t, rig.harness, "WARN", originCopyLane, large.EventID, 1)
+			if !slices.Equal(held, []string{first.EventID, next.EventID}) {
+				t.Errorf("%s holds %v, want the first message %s and the one behind the large one, %s", row.copies, held, first.EventID, next.EventID)
+			}
+			level, told := "WARN", 1
+			if row.sender == "" || row.source != "agent" {
+				level, told = "ERROR", 0
+			}
+			requireOriginCopiesEnded(t, rig.harness, level, originCopyLane, large.EventID, 2)
+			var sequence float64
+			if row.sequence != 0 {
+				sequence = float64(row.sequence + 1)
+			}
+			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"event_id": large.EventID, "origin_subject": origin, "sequence": sequence}); len(lines) != 2 {
+				t.Errorf("the two listeners logged %v, want one line each naming the message's first subject and its stored sequence", lines)
+			}
+			if failed := linesIn(rig.harness.logs.String(), roleKeepFailedLine, map[string]any{"event_id": large.EventID}); len(failed) != 0 {
+				t.Errorf("the listeners also logged %v for the message they ended", failed)
+			}
+			requireCounts(t, rig.harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): float64(2 * told)})
 			letters := sentTo(t, rig.harness.client, sizedSender)
-			if len(letters) != 1 {
-				t.Fatalf("accepted end-and-tell input produced %d letters, want one: %s", len(letters), rig.harness.logs.String())
+			if len(letters) != told {
+				t.Fatalf("accepted end-and-tell input produced %d letters, want %d: %s", len(letters), told, rig.harness.logs.String())
 			}
-			requireLetterText(t, letters[0], letterText{role: true, shorter: true})
+			for _, letter := range letters {
+				said := letter.PayloadSummary + letter.Payload
+				if letter.Source != "envoy" || letter.SourceEventID != large.EventID || !strings.Contains(said, large.EventID) || !strings.Contains(said, "role "+role) ||
+					strings.Contains(said, text) || strings.Contains(said, sizedPayload(8)) {
+					t.Errorf("the dead letter is %+v, want one from envoy naming %s and role %s and none of the message's text", letter, large.EventID, role)
+				}
+				requireOriginLetter(t, letter, "role "+role, letterText{hides: []string{sizedHolder}, role: true})
+			}
 		})
 	}
 }

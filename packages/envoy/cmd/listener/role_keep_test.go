@@ -93,7 +93,7 @@ func assertNothingKept(t *testing.T, client *bus.Client, role string) {
 func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, role string, entry session.SessionEntry) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	if _, _, err := harness.sessions.PutWithin(ctx, sessionID, entry, nil); err != nil {
+	if _, err := harness.sessions.PutWithin(ctx, sessionID, entry, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	if _, _, err := harness.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
@@ -471,7 +471,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		}
 		done := make(chan keepResult, 1)
 		go func() {
-			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, keptRoleMsgID(role, item), publish, bus.Keep{})
+			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, keptRoleIdentity(role, item), publish, bus.Keep{})
 			done <- keepResult{kept: kept, err: err}
 		}()
 		for refusal := 1; refusal <= 2; refusal++ {
@@ -526,7 +526,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := storeKeptRoleCopy(ctx, cfg, role, item, keptRoleMsgID(role, item), publish, bus.Keep{})
+			_, err := storeKeptRoleCopy(ctx, cfg, role, item, keptRoleIdentity(role, item), publish, bus.Keep{})
 			done <- err
 		}()
 		for {
@@ -575,7 +575,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 			}
 			return ack, err
 		}
-		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, keptRoleMsgID(ownRole, item), publish, bus.Keep{})
+		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, keptRoleIdentity(ownRole, item), publish, bus.Keep{})
 		if err != nil {
 			t.Fatalf("a keep whose first send stored the copy unanswered: %v; want the copy", err)
 		}
@@ -1185,7 +1185,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, item, item.Topic, roleKeptUnclaimed, "") {
+	if !keepRoleLaneMessage(cfg, role, item, item.Topic, 0, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
 	forwarded := testwait.Receive(t, "the copy kept for "+holder+", which held the role already, to reach it", forwards)

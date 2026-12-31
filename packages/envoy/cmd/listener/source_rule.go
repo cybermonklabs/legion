@@ -165,12 +165,18 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject, origin string, data
 }
 
 func (cfg listenerDeliveryHandlerConfig) refusedPublication(msgID, streamID string, sequence uint64) string {
+	if bus.KeyedMessageID(msgID) {
+		msgID = ""
+	}
 	publication, _ := native.SourcePublicationID(msgID, streamID, sequence)
-	if publication.Kind != native.PublicationIDKindPosition || streamID != "" {
+	if publication.Kind != native.PublicationIDKindPosition {
 		return publication.Text
 	}
 	if sequence == 0 {
 		return ""
+	}
+	if streamID != "" {
+		return publication.Text
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), relayLaneReReadWait)
 	defer cancel()

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -295,14 +296,14 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					}
 				}},
 				{name: "a registration", ask: func(name string) {
-					_, refusal, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
+					_, refused, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
 						SessionID: prefix + "registered", SelfSubscribed: true,
 						Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
 					}, nil, false, nil)
 					unlock()
-					if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedNoGrant {
-						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refusal, refusedNoGrant)
-					} else if refusal.filtered {
+					if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
+						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refused, refusal.NoGrant)
+					} else if refused.filtered {
 						t.Errorf("%s left a filter for the registration's settle to judge; want none, as under a refusal", name)
 					}
 				}},

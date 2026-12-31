@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -232,6 +233,37 @@ func TestAnOversizedEventIsCutForItsRegistrationAndForItsSocketsToken(t *testing
 			answer(rig.client, frame)
 			requireFenceNext(t, rig.relay, rig.client, session, seq)
 		})
+	}
+}
+
+// A pause probe's notice names the projects that the registration holds at the probe, not those that
+// the frame's first copy was judged by. Control: a probe that leaves the frame's projects as they were.
+func TestAProbesNoticeNamesTheProjectsOfTheRegistrationAtTheProbe(t *testing.T) {
+	t.Parallel()
+	const limit = 4 << 10
+	const session = "ses_notice_probe_projects"
+	fake := clocktest.New(time.Unix(0, 0))
+	window := newNoticeAckWindow(t)
+	rig := newCrossedNoticeRig(t, testnats.URL(t), limit, session, []string{"ALT", "PUB"}, []string{"PUB"}, window.configure,
+		func(relays *sessionRelays) { relays.clock = fake })
+	rig.register(t)
+	window.require(t, rig.relay.consumers, session)
+	rig.store(t, crossedEvent(t, contracts.LegacyAgentSubject(session), strings.Repeat("t", limit)))
+	next := func(copied, projects string) *natsgo.Msg {
+		t.Helper()
+		relayed := nextRelayed(t, rig.relayed)
+		if named := relayed.Header[bus.RelayHeaderProjects]; !relayNoticeClaimed(relayed.Data) || !slices.Equal(named, []string{projects}) {
+			t.Fatalf("%s names %s %q in %.300s, want a notice that names %q", copied, bus.RelayHeaderProjects, named, relayed.Data, projects)
+		}
+		return relayed
+	}
+	first := next("the first copy", "ALT PUB")
+
+	expireReceiptWait(t, fake)
+	fake.AwaitArmedAt(t, "the paused relay's first probe", fake.Now().Add(relayPauseFirst))
+	requireStatus(t, rig.edge.subscribe(t, rig.edge.namedToken(session, "PUB"), session), http.StatusOK, "register the session again with a token of fewer projects")
+	if probe := next("the probe's copy", "PUB"); probe.Reply != first.Reply {
+		t.Fatalf("UNKNOWN: the second notice answers on %s and the first on %s, want one subject, since a probe sends its frame again", probe.Reply, first.Reply)
 	}
 }
 

@@ -888,7 +888,7 @@ func main() {
 	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route and a Legion daemon's copy kept for its keep time among them, dispatch_outbox, or dispatch_keep_for for a copy Dispatch asked a keep time for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
 	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit the server's max payload")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
-	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Outcomes for Legion project take receipts after the holder's session answers done. Covers eligible forwards of role messages sent under the proved daemon's own session and the first live forward of its kept anonymous role message with a reserved outbox key. Results are stored, refused, or not_stored at the frame's twentieth delivery.")
+	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Terminal outcomes of a Legion project's take receipts, for the forwards of a role message sent under the proved daemon's own session and for the first live forward of its kept anonymous role message with a reserved outbox key: stored after the stream acknowledges the publish, refused for good, or not_stored when storage is unconfirmed and the relay gives up: at the frame's twentieth delivery, for a claim with no frame, or for a message that is acknowledged, or that an ack floor or the stream's removal passed, at the result; retryable failures count nothing")
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit the server's max payload; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
 	handoversPending := newHandoversPending(met)
@@ -1284,7 +1284,7 @@ func main() {
 		roleKeptSweepWalked:   roleKeptSweepWalked,
 		roleKeptSweepPasses:   roleKeptSweepPasses,
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
-		publishDeadLetter:     client.PublishStoredAs,
+		publishDeadLetter:     client.PublishOwnNotice,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAckKeptFor,
 		laneRefused:           laneRefused,
@@ -1395,10 +1395,10 @@ func main() {
 		}()
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			"1 while the listener holds no list of private projects it may act on - no read has answered since its start or for longer than 30 s, its NATS grant refuses the reads, the bucket or its completion marker is missing after a synced listing or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or a read failed after a reading that found the bucket missing or unsynced before the first synced listing, a reading no failed read keeps - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one, as while envoy_private_projects_absent reads 1",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on",
+			"1 while the listener's last read, no more than 30 s ago, found the private projects' bucket missing or without its completion marker and the listener has never read a synced listing, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on: a failed read after such a reading leaves no list, and envoy_private_projects_unknown reads 1",
 			private.absent)
 	}
 	parts := listenerParts{
@@ -1506,6 +1506,8 @@ func main() {
 	kvLoopsDone = append(kvLoopsDone, startSweep(passesCtx, clock.Real(), interestRowRecheckInterval,
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
 		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
+	kvLoopsDone = append(kvLoopsDone, startEndedSessionPrune(passesCtx, clock.Real(), delivery, loops.sessionConsumerSweepInterval,
+		sweepPhase(sweepPhaseSeed("ended session prune"), loops.sessionConsumerSweepInterval)))
 	if mergeStateReady != nil {
 		go mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
 			return mergestate.Open(ctx, client, cfg.NATSReplicas)
@@ -1527,6 +1529,7 @@ func main() {
 	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
 
 	if deliveryLease != nil {
+		deliveryLease.heldBetween = bindings.heldBetween
 		deliveryLease.Start(context.Background(), receiver.receiveUp)
 	}
 	receiver.observeSessionConsumerEnds = loops.observeSessionConsumerEnds

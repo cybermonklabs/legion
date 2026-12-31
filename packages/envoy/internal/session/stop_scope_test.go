@@ -26,7 +26,7 @@ func newStopScopeRig(t *testing.T) stopScopeRig {
 func (s stopScopeRig) registers(t *testing.T, admission string, projects ...string) {
 	t.Helper()
 	entry := SessionEntry{MachineID: "edge-a", Projects: projects, BrokerToken: true, AdmissionToken: admission}
-	if _, _, err := s.r.PutWithin(testwait.Context(t), stopScopeSession, entry, nil); err != nil {
+	if _, err := s.r.PutWithin(testwait.Context(t), stopScopeSession, entry, nil); err != nil {
 		t.Fatalf("write the live entry of registration %s: %v", admission, err)
 	}
 	if err := register(t, s.known, scoped(stopScopeSession, stopScopePrincipal, projects)); err != nil {
@@ -203,7 +203,7 @@ func TestAStopOfALiveRegistrationWhoseRecordNamesAnotherDeletesIt(t *testing.T) 
 	claimA := s.claimsLive(t, "PUB")
 	s.claimsKnown(t, claimA, "PUB")
 	entryB := SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, BrokerToken: true, AdmissionToken: "admission-b"}
-	if _, _, err := s.r.PutWithin(ctx, stopScopeSession, entryB, nil); err != nil {
+	if _, err := s.r.PutWithin(ctx, stopScopeSession, entryB, nil); err != nil {
 		t.Fatalf("write registration B's live entry: %v", err)
 	}
 	copyScope := func(ctx context.Context, stopping Stopping) error {

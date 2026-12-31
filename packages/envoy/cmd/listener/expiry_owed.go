@@ -587,6 +587,15 @@ type answerWrite struct {
 	err     error
 }
 
+func (w *answerWrite) over() bool {
+	select {
+	case <-w.ended:
+		return true
+	default:
+		return false
+	}
+}
+
 // owedAnswer is the session's answer to the message under key. Where withheld names a delivery, it is the word that the
 // session was not shown that delivery. owed is whether the record held the message when that word came. The walk can
 // record it while the write is on its way, and another listener can have shown it before that, with no mark. Where shown

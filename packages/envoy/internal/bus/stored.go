@@ -984,6 +984,7 @@ func (message *storedAnswer) stored() StoredMessage {
 		}
 	}
 	stored.Keep = KeepOf(message.Subject, header)
+	recoverOmittedKeepKey(&stored, header)
 	return stored
 }
 
@@ -1043,7 +1044,7 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 	for {
 		watch, err := c.watchForSend(ctx)
 		if err != nil {
-			return nil, err
+			return nil, notSent{err}
 		}
 		reply, err := refusedByContext(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
 			return c.requestConfirmedOn(sends, watch, msg, gated, again)
@@ -1102,8 +1103,14 @@ func watchUnowned(conn *nats.Conn) connWatch {
 	return watch
 }
 
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (reply *nats.Msg, err error) {
 	conn, life := watch.conn, watch.life
+	published := false
+	defer func() {
+		if err != nil && !published {
+			err = notSent{err}
+		}
+	}()
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
 	}
@@ -1122,8 +1129,13 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
+	publish := func(msg *nats.Msg) error {
+		err := conn.PublishMsg(msg)
+		published = published || err == nil
+		return err
+	}
 	for wait := again; ; wait *= 2 {
-		err = c.publishConfirmedOn(ctx, requestCtx, watch, request)
+		err = c.publishConfirmedOn(ctx, requestCtx, watch, request, publish)
 		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
 				return reply, refused
@@ -1139,6 +1151,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			}
 		}
 		if waitErr != nil {
+			if errors.Is(waitErr, nats.ErrNoResponders) {
+				return nil, waitErr
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, cmp.Or(err, ctxErr)
 			}
@@ -1208,7 +1223,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header}, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			select {

@@ -396,6 +396,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 		return 0, filterWriteNotMade, err
 	}
 	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
+	m.looks.calls(sessionID)
 	if m.afterFilterUpdate != nil {
 		m.afterFilterUpdate()
 	}

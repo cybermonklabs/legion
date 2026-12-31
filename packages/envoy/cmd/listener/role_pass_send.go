@@ -201,7 +201,8 @@ func (s *roleSend) keepForNextHolder(retention bus.Keep) (keptRoleCopy, error) {
 	if err := keepsNothing(*s.d.delivery, s.role); err != nil {
 		return keptRoleCopy{}, err
 	}
-	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), retention)
+	identity := bus.KeptCopyIdentity{Key: s.item.DedupeKey, Role: s.role, Attempt: s.vouched.attempt}
+	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, identity, retention)
 }
 
 type olderKept struct {

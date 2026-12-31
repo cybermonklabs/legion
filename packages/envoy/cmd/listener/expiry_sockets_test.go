@@ -127,9 +127,10 @@ func TestTheHostsWordOutranksASocketsWithheldAnswer(t *testing.T) {
 func TestAMessageTheHostHasAfterAnUnsavedWithholdingComesAgain(t *testing.T) {
 	t.Parallel()
 	settings := answerSettings{repeatWait: answerRepeatWait}
-	rig := newAnswerRig(t, settings)
+	rig := answerRigOn(t, edgeExpiryRelay(t), settings, expiryRigOn)
+	rig.join(t, expirySession)
 	met := countOutcomes(rig.relayRig)
-	toldRigOn(t, rig, settings)
+	rig.told(t, settings)
 	rig.deps.consumers.outcomes.follow(rig.relays)
 	frame := answerPaths[0].handOver(t, rig)
 	rig.failWrites(1)

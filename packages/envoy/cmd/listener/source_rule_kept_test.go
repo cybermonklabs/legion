@@ -17,10 +17,14 @@ import (
 
 func TestSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T) {
 	t.Parallel()
+	withAndWithoutAMessageIDKey(t, testSourceRuleDrainEndsMissingHeadersBeforeForwarding)
+}
+
+func testSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T, options ...bus.ConnectOption) {
 	for _, on := range []bool{false, true} {
 		t.Run(fmt.Sprint(on), func(t *testing.T) {
 			t.Parallel()
-			rig := sourceRuleRig(t, on)
+			rig := sourceRuleRig(t, on, options...)
 			const role, holder = "source-kept", "ses_source_kept"
 			standIn := startSessionStandIn(t, rig.url, holder, answerDone)
 			rig.register(t, holder, nil)
@@ -31,7 +35,7 @@ func TestSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T) {
 			} {
 				item := listenerTestEnvelope("notifications.role."+role, "dispatch-"+id.New())
 				item.Source, item.SourceSession = row.source, ""
-				sourceRuleStore(t, rig.harness.client, bus.KeptRoleSubject(role), item, row.origin)
+				sourceRuleKeep(t, rig.harness.client, role, item, row.origin)
 				if row.origin != "" || !on {
 					if err := drainKeptRole(sourceRuleContext(t), rig.harness.config, role, time.Now); err != nil {
 						t.Fatal(err)
@@ -44,7 +48,7 @@ func TestSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T) {
 				}
 			}
 			ordinary := listenerTestEnvelope("notifications.role."+role, "ordinary-"+id.New())
-			sourceRuleStore(t, rig.harness.client, bus.KeptRoleSubject(role), ordinary, ordinary.Topic)
+			sourceRuleKeep(t, rig.harness.client, role, ordinary, ordinary.Topic)
 			if err := drainKeptRole(sourceRuleContext(t), rig.harness.config, role, time.Now); err != nil {
 				t.Fatal(err)
 			}
