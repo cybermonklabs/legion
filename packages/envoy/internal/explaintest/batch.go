@@ -180,12 +180,25 @@ func explainAfter(t testing.TB, ctx context.Context, db Beginner, before []State
 
 func ExplainBuffered(t testing.TB, ctx context.Context, db Beginner, statement Statement, mode, format string) []byte {
 	t.Helper()
+	return explainBuffered(t, ctx, db, statement, mode, "analyze, buffers", format)
+}
+
+// ExplainBufferedUntimed is ExplainBuffered with EXPLAIN's timing off: the same plan, loops, rows and
+// buffers, without the two clock reads that timing makes for each row of each node. A plan it
+// answers has no actual times.
+func ExplainBufferedUntimed(t testing.TB, ctx context.Context, db Beginner, statement Statement, mode, format string) []byte {
+	t.Helper()
+	return explainBuffered(t, ctx, db, statement, mode, "analyze, buffers, timing off", format)
+}
+
+func explainBuffered(t testing.TB, ctx context.Context, db Beginner, statement Statement, mode, options, format string) []byte {
+	t.Helper()
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction a plan is read in: %v", err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	answer, err := explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze, buffers", format)
+	answer, err := explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, options, format)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, statement.SQL)
 	}
