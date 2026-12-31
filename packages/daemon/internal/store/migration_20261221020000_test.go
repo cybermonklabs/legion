@@ -22,7 +22,6 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	ctx := context.Background()
 	st := emptyStore(t)
 	migrateThrough(t, st, lastVersionWithRetroBounds)
-	head := schemaShape(t, st)
 	for issue, cause := range map[string]string{"LEGION-1": "restart", "LEGION-2": "merge_moved", "LEGION-3": "return", "LEGION-4": "bound"} {
 		if _, err := st.pool.Exec(ctx, insertEndedRetro, issue, cause); err != nil {
 			t.Fatalf("insert a row of %s ended by %s: %v", issue, cause, err)
@@ -52,10 +51,7 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	if _, err := st.pool.Exec(ctx, insertEndedRetro, "LEGION-6", "restart"); err == nil {
 		t.Fatal("run_retros took a row ended by restart after the way back, which narrows the check to the release before's causes")
 	}
-	if got, want := slices.DeleteFunc(schemaShape(t, st), severalMergesRollbackResidue), releaseBeforeWithNoWayBack(t, retroEndCausesVersion-1, lastVersionWithRetroBounds, head); !reflect.DeepEqual(got, want) {
-		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
-	}
+	checkWaysBackLeaveTheReleaseBefore(t, retroEndCausesVersion-1)
 
 	migrateThrough(t, st, lastVersionWithRetroBounds)
 	records := record.NewStore()

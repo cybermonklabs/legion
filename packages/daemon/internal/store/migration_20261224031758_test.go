@@ -93,7 +93,7 @@ func TestTaskCutoverUpgradesAnUnstartedCheckOnlyPlan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := emptyStore(t)
-	migrateThrough(t, st, taskWorkflowImportsVersion(t)-1)
+	migrateThrough(t, st, taskPreparationRemovedVersion-2)
 	if _, err := st.Pool().Exec(ctx, `
 		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'Check published work', 'testing', 1, 'in_progress', 'A', 1);
