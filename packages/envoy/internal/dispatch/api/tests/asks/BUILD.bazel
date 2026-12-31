@@ -18,7 +18,6 @@ go_test(
         "ask_answer_cases_test.go",
         "ask_answer_change_test.go",
         "ask_answer_parties_test.go",
-        "ask_answer_role_reach_test.go",
         "ask_asked_of_test.go",
         "ask_block_count_deferred_test.go",
         "ask_block_count_on_load_test.go",

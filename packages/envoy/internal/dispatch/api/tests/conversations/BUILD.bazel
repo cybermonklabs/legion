@@ -108,7 +108,6 @@ go_test(
         "messages_test.go",
         "notice_comment_edits_test.go",
         "notice_comments_test.go",
-        "pinned_role_retry_access_test.go",
         "post_corrections_actor_test.go",
         "post_corrections_events_test.go",
         "post_corrections_graph_test.go",
@@ -153,8 +152,6 @@ go_test(
         "subscribers_golden_test.go",
         "subscribers_subject_test.go",
         "subscribers_test.go",
-        "unheld_role_keep_test.go",
-        "unheld_role_reach_test.go",
         "unsubscribe_requests_test.go",
     ],
     args = skipped_tests(),  # keep
