@@ -8,12 +8,13 @@
 
 use crate::message::Question;
 use crate::{Error, Result};
-use memchr::memmem;
+use memchr::memmem::Finder;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Display};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 /// The name of the first place.
 pub const ROOT: &str = "";
@@ -64,22 +65,34 @@ impl Display for Below {
 
 /// Where each place is.
 #[derive(Clone, Debug)]
-pub struct Places(BTreeMap<String, PathBuf>);
+pub struct Places {
+    at: BTreeMap<String, PathBuf>,
+    /// What each [`Places::search`] looks for. It is made once, since a plug-in can name dozens of places, and an answer for each unit
+    /// of a large project is looked through.
+    sought: OnceLock<Arc<[Sought]>>,
+}
+
+/// The location of a place, for a search.
+#[derive(Debug)]
+struct Sought {
+    name: String,
+    location: Finder<'static>,
+}
 
 impl Places {
     /// The root alone.
     pub fn new(root: PathBuf) -> Self {
-        Self(BTreeMap::from([(ROOT.to_owned(), root)]))
+        Self { at: BTreeMap::from([(ROOT.to_owned(), root)]), sought: OnceLock::new() }
     }
 
     /// The root.
     pub fn root(&self) -> &Path {
-        &self.0[ROOT]
+        &self.at[ROOT]
     }
 
     /// Whether no place is named beside the root.
     pub fn only_root(&self) -> bool {
-        self.0.len() == 1
+        self.at.len() == 1
     }
 
     /// Takes the places that a plug-in names, by their paths from the root.
@@ -92,29 +105,30 @@ impl Places {
                 return Err(Error::new(format!("the place {name} is at {path:?}, which is no path below the project")));
             }
             let at = lexical(&self.root().join(path));
-            self.0.insert(name, at);
+            self.at.insert(name, at);
         }
+        self.sought = OnceLock::new();
         Ok(())
     }
 
     /// Where the place of this name is, if somebody names it.
     pub fn of(&self, name: &str) -> Option<&Path> {
-        self.0.get(name).map(PathBuf::as_path)
+        self.at.get(name).map(PathBuf::as_path)
     }
 
     /// Where this is now, or `None` where nobody names its place.
     pub fn at(&self, below: &Below) -> Option<PathBuf> {
-        Some(self.0.get(&below.place)?.join(&below.path))
+        Some(self.at.get(&below.place)?.join(&below.path))
     }
 
     /// Whether this names something below its place, so that an output there can be replaced and nothing else goes with it.
     pub fn is_below(&self, below: &Below) -> bool {
-        self.0.get(&below.place).is_some_and(|place| is_below(place, &below.path))
+        self.at.get(&below.place).is_some_and(|place| is_below(place, &below.path))
     }
 
     /// The same with a path that holds wherever the place is.
     pub fn relative(&self, below: &Below) -> Below {
-        let path = self.0.get(&below.place).and_then(|place| Path::new(&below.path).strip_prefix(place).ok());
+        let path = self.at.get(&below.place).and_then(|place| Path::new(&below.path).strip_prefix(place).ok());
         let path = path.and_then(Path::to_str).unwrap_or(&below.path);
         Below { place: below.place.clone(), path: path.to_owned() }
     }
@@ -122,14 +136,14 @@ impl Places {
     /// Where a place is, as one who knows it would say it: the root by its whole path, and another one by its path from
     /// there, which is also the end of its whole path.
     pub fn location(&self, name: &str) -> Option<String> {
-        let place = self.0.get(name)?;
+        let place = self.at.get(name)?;
         let place = if name == ROOT { place } else { place.strip_prefix(self.root()).unwrap_or(place) };
         Some(place.to_string_lossy().into_owned())
     }
 
     /// The location of each place beside the root, by the name of the place.
     pub fn locations(&self) -> Vec<(String, String)> {
-        let others = self.0.keys().filter(|name| *name != ROOT);
+        let others = self.at.keys().filter(|name| *name != ROOT);
         others.filter_map(|name| Some((name.clone(), self.location(name)?))).collect()
     }
 
@@ -154,7 +168,7 @@ impl Places {
             let mut name = |path: &Path| {
                 let is_named =
                     |(name, place): &(&String, &PathBuf)| (is_whole || *name != ROOT) && path.starts_with(place);
-                named.extend(self.0.iter().filter(is_named).map(|(name, _)| name.clone()));
+                named.extend(self.at.iter().filter(is_named).map(|(name, _)| name.clone()));
             };
             name(&path);
             if let Some(parent) = path.parent().filter(|_| is_whole) {
@@ -171,16 +185,17 @@ impl Places {
     /// A search for the locations of all places. A short one is found in much that does not mean it, and its units then run
     /// again after a move, which is right and only takes longer.
     pub fn search(&self) -> Search {
-        let texts = self.0.keys().filter_map(|name| Some((name.clone(), self.location(name)?.into_bytes())));
-        let texts: Vec<_> = texts.collect();
-        let longest = texts.iter().map(|(_, text)| text.len()).max().unwrap_or_default();
-        Search { texts, found: BTreeSet::new(), longest, end: Vec::new() }
+        let finder = |name: &str| Some(Finder::new(&self.location(name)?).into_owned());
+        let sought = |name: &String| Some(Sought { name: name.clone(), location: finder(name)? });
+        let sought = self.sought.get_or_init(|| self.at.keys().filter_map(sought).collect()).clone();
+        let longest = sought.iter().map(|one| one.location.needle().len()).max().unwrap_or_default();
+        Search { sought, longest, ..Search::nothing() }
     }
 }
 
 /// Finds which places some bytes name. They can come in parts.
 pub struct Search {
-    texts: Vec<(String, Vec<u8>)>,
+    sought: Arc<[Sought]>,
     found: BTreeSet<String>,
     longest: usize,
     /// The end of the last part, which can hold the begin of a text.
@@ -190,7 +205,7 @@ pub struct Search {
 impl Search {
     /// A search for nothing.
     pub fn nothing() -> Self {
-        Self { texts: Vec::new(), found: BTreeSet::new(), longest: 0, end: Vec::new() }
+        Self { sought: Arc::default(), found: BTreeSet::new(), longest: 0, end: Vec::new() }
     }
 
     /// Begins with other bytes.
@@ -201,10 +216,12 @@ impl Search {
     /// Looks at the next part.
     pub fn part(&mut self, bytes: &[u8]) {
         let over = self.longest.saturating_sub(1);
+        // Where nothing was before these bytes, all of them say as much as their begin.
+        let is_first = self.end.is_empty();
         self.end.extend_from_slice(&bytes[..bytes.len().min(over)]);
-        for (name, text) in &self.texts {
-            if !self.found.contains(name) && [&self.end, bytes].iter().any(|bytes| memmem::find(bytes, text).is_some())
-            {
+        for Sought { name, location } in &*self.sought {
+            let is_there = |bytes: &[u8]| location.find(bytes).is_some();
+            if !self.found.contains(name) && (is_there(bytes) || !is_first && is_there(&self.end)) {
                 self.found.insert(name.clone());
             }
         }
@@ -284,6 +301,18 @@ mod tests {
         let mut search = places().search();
         bytes.iter().for_each(|byte| search.part(&[*byte]));
         assert_eq!(search.found().len(), 2);
+    }
+
+    #[test]
+    fn what_searches_look_for_is_made_once_until_a_place_is_named() {
+        let mut places = Places::new(PathBuf::from("/work/a"));
+        let first = places.search();
+        assert!(Arc::ptr_eq(&first.sought, &places.search().sought));
+        places.name(BTreeMap::from([("lib".to_owned(), "build/lib".to_owned())])).unwrap();
+        let mut search = places.search();
+        assert!(!Arc::ptr_eq(&first.sought, &search.sought));
+        search.whole(b"build/lib/x");
+        assert_eq!(search.found(), BTreeSet::from(["lib".to_owned()]));
     }
 
     #[test]
