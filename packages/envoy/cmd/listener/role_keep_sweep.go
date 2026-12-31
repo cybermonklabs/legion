@@ -13,7 +13,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -483,16 +482,6 @@ func keptCopyWakesItsRole(cfg listenerDeliveryHandlerConfig, role string, stored
 	if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
 		return false
 	}
-	checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
-	if refusal != "" {
-		refuseStoredFrame(cfg, stored.Subject, stored.Data, refusal)
-		return false
-	}
-	frame, err := checked.RoleFrame()
-	if err != nil {
-		return false
-	}
-	item := frame.Envelope()
-	return !bus.InvalidKeptIdentity(stored, item, role) &&
-		bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item, stored, role)
+	item, reaches := readKeptCopy(cfg, stored, role)
+	return reaches && bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item, stored, role)
 }

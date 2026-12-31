@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The `merge-window` pass now renews a GitHub token that is about to end before each check that it creates or updates. Before, about once an hour a repository's new checks were refused with a 401 and waited for the next pass.
+time: 2026-12-31T13:08:16Z
+custom:
+  Issue: INFRA-10216

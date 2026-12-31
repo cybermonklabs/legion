@@ -75,13 +75,14 @@ func (e *Engine) ChangeCarry(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	return e.pendingVersion(ctx, tx, issue)
 }
 
-// StartRequestedChange starts the next generation of a root that Dispatch reopened after a verified close.
+// StartRequestedChange starts the next generation of an issue that Dispatch reopened after its verified close: a root,
+// or a child that keeps its parent and tree.
 func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string, request Request, place ChangePlace) (*record.Issue, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	if !taskSynchronize || issue.ClosedOnChecksAt == nil || issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !taskSynchronize || issue.ClosedOnChecksAt == nil || (issue.Parent == nil) != claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil, nil
 	}
 	if record.OnNextChange(*issue) && issue.Phase != phase.Done {
