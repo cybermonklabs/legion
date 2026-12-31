@@ -43,8 +43,8 @@ function priorityFaultLines(
   heading: string,
   fault: {
     readonly count: number;
-    readonly issues?: readonly PriorityIssue[] | null;
-    readonly by?: Readonly<Record<string, number>> | null;
+    readonly issues: readonly PriorityIssue[] | null | undefined;
+    readonly by: Readonly<Record<string, number>> | null | undefined;
   },
   agents: LiveAgents | undefined
 ): string[] {

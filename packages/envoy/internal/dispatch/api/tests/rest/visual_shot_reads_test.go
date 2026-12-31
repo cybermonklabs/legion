@@ -232,7 +232,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
 		"/api/v2/me/push":                             "/api/v2/me/push",
 		"/api/v2/priorities":                          "/api/v2/priorities?limit=200&offset=0",
-		"/api/v2/priorities/{id}/acts":                "/api/v2/priorities/" + c.priority + "/acts?limit=200&offset=0",
+		"/api/v2/priorities/{id}/acts":                "/api/v2/priorities/" + c.priority + "/acts?limit=200&offset=0&sort=at",
 		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
 	}
 }
