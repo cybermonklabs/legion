@@ -181,12 +181,12 @@ async function asPerson(method: string, path: string, body?: Json): Promise<unkn
   return text === "" ? undefined : JSON.parse(text);
 }
 
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Architecture kinds" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Architecture kinds" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 
 async function treeComponents(): Promise<Json[]> {
-  const path = `/api/v1/projects/${project}/architecture`;
+  const path = `/api/v2/projects/${project}/architecture`;
   const components = member(await asPerson("GET", path), "components");
   if (!Array.isArray(components)) throw new Error(`GET ${path} answers no list components`);
   return components as Json[];
@@ -269,12 +269,18 @@ function lastErrorOf(row: unknown): string {
 }
 
 await runCase("the-source-takes-the-notes", async () => {
-  const source = `/api/v1/projects/${project}/architecture-sources/${repo}`;
+  const sources = `/api/v2/projects/${project}/architecture-sources`;
+  const source = `${sources}/${repo}`;
   await asPerson("PUT", source, { branch });
   note(`PUT ${source} {"branch":"${branch}"}: 200`);
-  const synced = await asPerson("POST", `${source}/sync`);
-  const rows = await asPerson("GET", `/api/v1/projects/${project}/architecture-sources`);
-  const listed = Array.isArray(rows) ? rows.find((row) => member(row, "repo") === repo) : undefined;
+  const rowOf = (page: unknown): unknown => {
+    const rows = member(page, "items");
+    return Array.isArray(rows) ? rows.find((row) => member(row, "repo") === repo) : undefined;
+  };
+  const synced = rowOf(
+    await asPerson("POST", `/api/v2/projects/${project}/architecture-syncs`, { repos: [repo] })
+  );
+  const listed = rowOf(await asPerson("GET", sources));
   facts.commit = String(member(listed ?? synced, "last_commit"));
   facts.lastError = lastErrorOf(listed ?? synced);
   keepFacts();

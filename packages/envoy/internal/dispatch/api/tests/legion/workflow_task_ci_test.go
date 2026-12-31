@@ -33,9 +33,9 @@ func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 		"repository": repo, "pull_request": number, "revision": apitest.TaskWorkflowHead,
 		"readiness_revision": rig.LaunchRevision(t, source),
 	}), http.StatusOK)
+	apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 	apitest.WantStatus(t, "record the joined revision", rig.Submit(t, source, binding, joining,
 		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: apitest.TaskWorkflowHead}), http.StatusOK)
-	apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 	review := rig.Take(t, "review", team)
 	reviewer := rig.Worker(t, "session-reviewer")
 	reviewBinding := rig.Confirm(t, review, team, reviewer)

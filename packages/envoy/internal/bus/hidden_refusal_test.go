@@ -189,9 +189,9 @@ func TestASubscriptionBesideOtherErrorsIsJudgedByItsOwnRefusal(t *testing.T) {
 				step(t, client.Conn)
 			}
 			registration := recoverableSubscription{transport: coreSubscription, subject: hiddenSubject, queue: hiddenSubQueue, handler: func(*nats.Msg) {}}
-			_, accepted, err := client.sendCore(registration, client.heard.watch(client.Conn), client.js, reconnectsOf(client.Conn))
-			if err != nil || accepted == row.refused {
-				t.Fatalf("the core subscription: accepted %t, %v, want refused %t", accepted, err, row.refused)
+			_, refusal, err := client.sendCore(registration, client.heard.watch(client.Conn), client.js, reconnectsOf(client.Conn))
+			if err != nil || (refusal != nil) != row.refused {
+				t.Fatalf("the core subscription: accepted %t, %v, want refused %t", refusal == nil, err, row.refused)
 			}
 		})
 	}

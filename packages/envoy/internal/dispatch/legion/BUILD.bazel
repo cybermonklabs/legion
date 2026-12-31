@@ -14,12 +14,14 @@ go_library(
         "fence.go",
         "intake.go",
         "issue.go",
+        "nohooks.go",
         "observations.go",
         "phase_work.go",
         "session_title.go",
         "state_message.go",
         "state_wire_generated.go",
         "store.go",
+        "testhooks.go",
         "tree.go",
         "waiting_line.go",
         "whole_read.go",
@@ -38,6 +40,7 @@ go_library(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/redact",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -66,6 +69,7 @@ go_test(
         "intake_test.go",
         "issue_test.go",
         "lock_waits_test.go",
+        "main_test.go",
         "observations_lock_test.go",
         "phase_work_test.go",
         "projection_test.go",
@@ -75,9 +79,11 @@ go_test(
         "setting_write_test.go",
         "sqlstate_sites_test.go",
         "state_message_in_turn_test.go",
+        "state_message_rank_hooks_test.go",
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
         "state_token_test.go",
+        "take_over_test.go",
         "tree_test.go",
         "waiting_line_test.go",
         "whole_read_hooks_test.go",
@@ -123,7 +129,9 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
@@ -166,6 +174,23 @@ go_test_part(
     ],
     deadline = 60,
     shared = True,
+)
+
+# legion_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go).
+# keep
+go_test_part(
+    name = "legion_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(["TestATakeOverReadsTheDaemonWithNoWakeAndNoMessage"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
 )
 
 # keep
