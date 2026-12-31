@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -21,9 +22,6 @@ import (
 
 const (
 	publisherHold = "dispatch-outbox"
-	// eventsChannel is the channel migration 0107's trigger notifies once per statement that
-	// inserts events, whichever process committed it.
-	eventsChannel = "dispatch_events"
 	// intentsChannel is the channel delivery_intents' insert trigger notifies once per statement
 	// that inserts delivery intents, waking the holder for intents committed with no new event
 	// (a Retry, an adoption).
@@ -247,7 +245,8 @@ func (o *Outbox) OneAtATime() bool {
 // again holdRetry later. The events the holder writes and publishes never wake a standby, so a
 // standby sends no statement per event. A holder scans on each of its own wakes (wake) until the
 // hold is lost, NATS is lost (natsLost) or ctx ends: every insert of events (a LISTEN on
-// eventsChannel, whose every new connection signals too, to catch up what it missed), this
+// events.EventsChannel, whose every new connection signals too, to catch up what it missed, and
+// Deps.Events, which needs no notification), this
 // process's own commits (the events broker, which still reaches the outbox while the LISTEN
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
@@ -283,6 +282,7 @@ func (o *Outbox) Run(ctx context.Context) {
 	}
 	wg.Go(func() { o.listen(ctx) })
 	wg.Go(func() { o.wakeOnCommits(ctx) })
+	wg.Go(func() { o.wakeOnLog(ctx) })
 	if o.deps.Publisher != nil {
 		changed := o.deps.Publisher.ConnectionChanged()
 		wg.Go(func() { o.wakeOnConnectionChange(ctx, changed) })
@@ -333,7 +333,7 @@ func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{eventsChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
+		Channels: []string{events.EventsChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
 			o.signalRankOrders()
@@ -343,7 +343,7 @@ func (o *Outbox) listen(ctx context.Context) {
 		},
 		OnNotify: func(channel, payload string) {
 			switch {
-			case channel == eventsChannel:
+			case channel == events.EventsChannel:
 				o.signal()
 			case channel == "dispatch_rank_orders":
 				o.signalRankOrders()
@@ -372,6 +372,17 @@ func (o *Outbox) wakeOnCommits(ctx context.Context) {
 				unsubscribe()
 				events, unsubscribe = o.deps.Broker.Subscribe()
 			}
+			o.signal()
+		}
+	}
+}
+
+func (o *Outbox) wakeOnLog(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-o.deps.Events:
 			o.signal()
 		}
 	}
