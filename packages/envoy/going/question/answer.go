@@ -142,6 +142,7 @@ type answer struct {
 	counted     string
 	none        bool
 	answering   []string
+	general     map[string]bool
 	claimTitles map[string]string
 	me          string
 	meName      string

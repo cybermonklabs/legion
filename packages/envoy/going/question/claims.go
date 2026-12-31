@@ -151,6 +151,9 @@ func (a *answer) claims(text string) []claim {
 	first, rest := a.sources(text)
 	years := a.years()
 	for _, written := range sentences(listMarker.ReplaceAllString(text, "")) {
+		if a.general[written] {
+			continue
+		}
 		says := markdownLink.ReplaceAllString(written, "$2")
 		numbers := map[int64]bool{}
 		for number := range going.AnswerNumbers(says) {

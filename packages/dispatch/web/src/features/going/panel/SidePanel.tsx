@@ -12,6 +12,7 @@ import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { useFitTextarea } from "../../../hooks/useFitTextarea";
 import { newSendKey } from "../../../lib/send-key";
 import { bgTransparent, focusWithinBorder, textPrimaryOnSurface } from "../../../theme/classes";
 import {
@@ -30,6 +31,7 @@ import { type KeptRun, keepRun } from "../plan-card/run-store";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
 import { errorWords } from "../plan-card/useRun";
+import { RunControls } from "../RunControls";
 import {
   askInPanel,
   closePanel,
@@ -173,12 +175,22 @@ function PanelBody({
   const title = headOf(taking, changeBar.head?.title);
   const box = changeBar.box;
   const starts = box === undefined && (taking === undefined || failed !== undefined);
+  const boxValue = box?.value ?? firstDraft;
+  useFitTextarea(inputRef, boxValue);
   const askFirst = () => {
     const words = firstDraft.trim();
     if (words === "") return;
     setFirstDraft("");
     askInPanel({ level: changeBar.controls?.level, line: "do", place: scope.place, words });
   };
+  const enterHint =
+    box?.hint.enter === false ? (
+      box.hint.words
+    ) : (
+      <>
+        <Kbd>Enter</Kbd> {box?.hint.words ?? "to send"}
+      </>
+    );
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (inputMethodKey(event)) return;
     if (changeBar.onKeyDown(event)) return;
@@ -270,7 +282,7 @@ function PanelBody({
               ref={inputRef}
               rows={1}
               spellCheck={false}
-              value={box?.value ?? firstDraft}
+              value={boxValue}
             />
             {changeBar.stop === undefined ? null : (
               <span className="flex min-h-[30px] shrink-0 items-center self-start">
@@ -284,15 +296,14 @@ function PanelBody({
               </span>
             )}
           </div>
-          <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`}>
-            {changeBar.box?.hint.enter === false ? (
-              changeBar.box.hint.words
-            ) : (
-              <>
-                <Kbd>Enter</Kbd> {changeBar.box?.hint.words ?? "to send"}
-              </>
-            )}
-          </p>
+          {changeBar.controls === undefined ? (
+            <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`}>{enterHint}</p>
+          ) : (
+            <RunControls
+              controls={changeBar.controls}
+              end={<span className={`text-xs ${textMutedOnSurface}`}>{enterHint}</span>}
+            />
+          )}
         </div>
       </div>
     </aside>
