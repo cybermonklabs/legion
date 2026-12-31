@@ -23,6 +23,14 @@ test("a removable chip keeps its mark out of its name and its whole text on its 
   expect(screen.getByTitle("Type: Question, Approval").textContent).toBe("Type: Question");
 });
 
+test("a value stands beside the label of a chip and is part of its name", () => {
+  render(
+    <Chip label="Failing" selected={false} size="page" value={<span data-count="">{0}</span>} />
+  );
+  const chip = screen.getByRole("button", { name: "Failing 0" });
+  expect(chip.querySelector("[data-count]")?.textContent).toBe("0");
+});
+
 test("a chip takes the palette and the tooltips of the page around it", () => {
   const chip = <Chip label="Mine" selected={false} size="page" title="Threads that you wrote in" />;
   const { rerender } = render(<PaletteScope name="page">{chip}</PaletteScope>);

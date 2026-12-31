@@ -2,16 +2,13 @@ import { Chip as DesignChip, Icon } from "@legion/design/ui";
 import { Children, type MouseEvent, type ReactNode, type Ref } from "react";
 import {
   askBlockPill,
-  forcedColorsPressedOutline,
   pageComposer,
   pageComposerControl,
   pageFailedText,
   pageHairBg,
   pageHairBorder,
   pageInkBorder,
-  pageMarkBg,
   pagePaperBg,
-  pageRowHoverBg,
   surfaceMutedStrongBg,
 } from "../theme/classes";
 import {
@@ -19,9 +16,7 @@ import {
   borderStrong,
   borderTransparent,
   dangerText,
-  focusVisibleRing,
   pageInkFill,
-  pageInkText,
   pageMutedText,
   secondaryButtonHoverBorder,
   surfaceMutedBg,
@@ -36,7 +31,7 @@ type ChipTone = "neutral" | keyof typeof askBlockPill;
 
 type ChipSize = ControlSize | "narrow-or-short";
 
-type ChipPageShape = "ghost" | "pill" | { readonly composerKind: keyof typeof pageComposer.chipOn };
+type ChipPageShape = { readonly composerKind: keyof typeof pageComposer.chipOn };
 
 type ChipLook = ChipTone | "resting" | "warning";
 
@@ -70,17 +65,7 @@ const pageChipColours: Record<ChipLook, string> = {
   med: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
 };
 
-const PAGE_PILL_TYPE = `px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
-
-const pagePillShape = `max-w-full rounded-full border ${PAGE_PILL_TYPE}`;
-
-const pageGhostShape = `max-w-full rounded-full ${PAGE_PILL_TYPE}`;
-
-function pageShapeClass(shape: ChipPageShape, colours: string, selected: boolean): string {
-  if (shape === "pill") return `${pagePillShape} ${colours}`;
-  if (shape === "ghost") {
-    return `${pageGhostShape} ${selected ? `${pageMarkBg} ${pageInkText}` : `${pageMutedText} ${pageRowHoverBg}`}`;
-  }
+function pageShapeClass(shape: ChipPageShape, selected: boolean): string {
   const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
   return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;
 }
@@ -158,7 +143,7 @@ export function Chip({
   const className =
     shape === undefined
       ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${colours}`
-      : pageShapeClass(shape, colours, selected === true);
+      : pageShapeClass(shape, selected === true);
   return (
     <button
       {...hooks}
@@ -177,7 +162,7 @@ export function Chip({
     >
       {shape === undefined && !wraps ? (
         <TruncatedText title={tooltips ? title : undefined}>{children}</TruncatedText>
-      ) : typeof shape === "object" ? (
+      ) : shape !== undefined ? (
         children
       ) : (
         <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
