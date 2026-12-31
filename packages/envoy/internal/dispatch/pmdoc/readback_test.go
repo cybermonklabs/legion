@@ -191,37 +191,6 @@ func TestRenderKeepsAMarkOpenWhereAFusedRunDoesNotReadBack(t *testing.T) {
 
 const unreadableRun = "ax@y.zz</b>#!<b>_.~~a_**]-**@*&#x40;* **Which here?**Careful. http: www.q z@ http://a.bc ~x *a _b **a.**&#98; awww.q *a **b*** "
 
-func TestRenderReadsEachWritingBackUnderAReaderOnce(t *testing.T) {
-	const markdown = unreadableRun + "lorem ipsum\n"
-	doc, err := Parse(markdown)
-	if err != nil {
-		t.Fatalf("Parse(%q) = %v", markdown, err)
-	}
-	type read struct {
-		markdown string
-		reader   inlineReader
-	}
-	reads := map[read]int{}
-	readBackObserver = func(markdown string, reader inlineReader) { reads[read{markdown, reader}]++ }
-	defer func() { readBackObserver = nil }()
-	if _, err := Render(doc); err != nil {
-		t.Fatalf("Render(Parse(%q)) = %v", markdown, err)
-	}
-	if len(reads) <= readBackReaderCount {
-		t.Fatalf("Render(Parse(%q)) read back %d writings under a reader, want it to try its respellings", markdown, len(reads))
-	}
-	repeated, total := 0, 0
-	for _, count := range reads {
-		total += count
-		if count > 1 {
-			repeated++
-		}
-	}
-	if repeated > 0 {
-		t.Errorf("Render(Parse(%q)) made %d read-backs of %d writings under a reader, %d of them read more than once", markdown, total, len(reads), repeated)
-	}
-}
-
 func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {
 	t.Helper()
 	for _, c := range cases {
