@@ -2878,6 +2878,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Every line of the log of Dispatch's server and its subcommands is one JSON object on standard error, in the form of `logging.NewCloudHandler`, so that Cloud Logging reads its severity and its message.
   That handler masks each credential whose form `internal/credentialform` lists, in every string of the line.
+  Where a text also gets another form (`logform.Text`), its credentials are masked first, since a placeholder in the middle of one would leave a rest that no mask knows.
   It cannot mask a secret that no form names, such as a password or a signing key, or a token that a cut left shorter than its form.
   So the fields that a caller writes are masked before they are cut (`accesslog.ClipShown`, and `clipCallerField` for the lines on a shared token).
   An id that tells callers apart is cut and never masked (`accesslog.ClipID`): the share that a request is charged to, whose line shows it masked, and the caller and the session of a search's record, which decide whose search it is.

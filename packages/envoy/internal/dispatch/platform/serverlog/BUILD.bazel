@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "serverlog",
@@ -8,5 +8,17 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/logging",
+    ],
+)
+
+go_test(
+    name = "serverlog_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["serverlog_test.go"],
+    embed = [":serverlog"],
+    deps = [
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/credentialform/credentialformtest",
     ],
 )
