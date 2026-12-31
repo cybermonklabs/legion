@@ -21,7 +21,10 @@ go_binary(
 go_test(
     name = "role-service_test",
     size = "small",
-    srcs = ["main_test.go"],
+    srcs = [
+        "failure_linux_test.go",
+        "main_test.go",
+    ],
     data = [":role-service"],  # keep
     embed = [":role-service_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
@@ -33,6 +36,7 @@ go_test(
     })},  # keep
     deps = [
         "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/testnats",

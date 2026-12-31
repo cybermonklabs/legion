@@ -132,7 +132,7 @@ func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.
 		}
 	})
 	go func() {
-		ended <- runOn(ctx, address, shifts, slog.New(slog.NewJSONHandler(s.logs, nil)))
+		ended <- runOn(ctx, address, shifts, func() {}, slog.New(slog.NewJSONHandler(s.logs, nil)))
 	}()
 	t.Cleanup(func() {
 		stop()

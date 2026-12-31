@@ -105,11 +105,11 @@ type Presence interface {
 // Process is one process of a session.
 type Process struct{ Session, ID string }
 
-// Projects says whether a project is public. It is Unknown while Dispatch does not say. Named lists each project
-// that was ever made private, so that one it does not list is public. It is an error while Dispatch does not say.
+// Projects says whether a project is public. It is Unknown while Dispatch does not say. Private lists the projects
+// that are private now. It is an error while nobody can say that of one of them.
 type Projects interface {
 	Public(ctx context.Context, project string) rolelease.Answer
-	Named(ctx context.Context) ([]string, error)
+	Private(ctx context.Context) ([]string, error)
 }
 
 // Notices sends what the service has to say on its own. Store keeps a message for its reader, and drops one
