@@ -13,8 +13,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -825,7 +825,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		start := lastMark(t, rig.Database)
 		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "")
 		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		recordKey := cistore.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", apitest.EachHeadH1)
+		recordKey := cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", apitest.EachHeadH1)
 		latest, err := rig.Listener.Bucket().Get(testnats.Context(t), recordKey)
 		if err != nil {
 			t.Fatalf("read the record of the head H1: %v", err)
@@ -1001,7 +1001,7 @@ func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committe
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	stream, err := js.Stream(ctx, "KV_"+bus.CIStateBucket)
+	stream, err := js.Stream(ctx, "KV_"+cievidence.BucketName)
 	if err != nil {
 		t.Fatalf("bind the stream of the CI bucket: %v", err)
 	}
@@ -1016,7 +1016,7 @@ func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committe
 		t.Fatalf("flush the subscription to the writes of %s: %v", key, err)
 	}
 	config := stream.CachedInfo().Config
-	config.RePublish = &jetstream.RePublish{Source: "$KV." + bus.CIStateBucket + "." + key, Destination: inbox}
+	config.RePublish = &jetstream.RePublish{Source: "$KV." + cievidence.BucketName + "." + key, Destination: inbox}
 	if _, err := js.UpdateStream(ctx, config); err != nil {
 		t.Fatalf("republish the writes of %s: %v", key, err)
 	}
@@ -1028,7 +1028,7 @@ func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committe
 func (w *committedWrites) revision(t *testing.T) uint64 {
 	t.Helper()
 	ctx := testnats.Context(t)
-	kv, err := w.js.KeyValue(ctx, bus.CIStateBucket)
+	kv, err := w.js.KeyValue(ctx, cievidence.BucketName)
 	if err != nil {
 		t.Fatalf("bind the CI bucket: %v", err)
 	}
@@ -1138,6 +1138,7 @@ func migratedOver(t *testing.T, before, through int, what string, seed []seedSta
 	if err := database.MigrateThrough(ctx, through); err != nil {
 		t.Fatalf("migrate through %s: %v", what, err)
 	}
+	storetest.DropOwableIndexes(t, database)
 	return database
 }
 

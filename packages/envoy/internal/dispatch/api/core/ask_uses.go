@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -55,6 +57,32 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 	return lock, err
 }
 
+func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
+	responds, err := readRespondsTo(ctx, tx, under.Reader, issue, under.RespondsTo, "the ask")
+	if err != nil {
+		return nil, err
+	}
+	address := under.Address
+	if responds != nil && under.Address == "" {
+		address = responds.parentAddress
+	} else if err := responds.refuseUnder(address); err != nil {
+		return nil, err
+	}
+	place, err := askUnderPlace(ctx, tx, under.Reader, issue, &address)
+	if err != nil || place == nil {
+		return nil, err
+	}
+	rank, err := treePlaceKey(ctx, tx, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
+	if err != nil {
+		return nil, err
+	}
+	placed := &asks.Under{Kind: place.kind, ID: place.id, Address: place.ref, Rank: rank}
+	if responds != nil {
+		placed.RespondsKind, placed.RespondsID = responds.kind, responds.id
+	}
+	return placed, nil
+}
+
 func (s askServer) RefuseDeleted(document *asks.Document) error {
 	switch {
 	case document == nil:
@@ -78,11 +106,19 @@ func (s askServer) Quote(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner asking.Owner, quote *model.AnchorInput, askID string, who model.Actor,
 ) (asking.Quoted, error) {
 	quoting := OwnerOf(owner.IssueKey, owner.ArtifactID)
-	anchor, name, written, err := s.resolveAnchor(ctx, tx, quoting, quote, docs.MarkAsk, askID, who)
+	before, name, err := s.resolveAnchor(ctx, tx, quoting, quote, docs.MarkAsk, askID, who)
+	if err != nil || before == nil {
+		return asking.Quoted{}, err
+	}
+	ledger.RegisterPendingAnchor(docs.PendingAnchor{
+		ID: askID, Kind: docs.MarkAsk, Anchor: *before, Open: true, Writes: docs.RefreshWritesNothing,
+	})
+	written, err := s.snapshotAnchor(ctx, before, who)
 	if err != nil {
 		return asking.Quoted{}, err
 	}
-	quoted := asking.Quoted{Anchor: anchor}
+	anchor := AnchorTheWriteLeft(ledger, askID, before)
+	quoted := asking.Quoted{Anchor: anchor, AnchorBefore: before}
 	if written != nil {
 		quoted.VersionEvent = func() (*model.Event, error) {
 			return s.CommitArtifactVersionEvent(ledger, quoting, who, anchor.ArtifactID, name, *written, nil)
@@ -125,7 +161,7 @@ func (s *Server) RequestedDocument(ctx context.Context, q Queryer, request asks.
 }
 
 func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, documents []model.AskApprovalDocument) (string, error) {
-	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, documents, specform.ActRestore)
+	form, err := s.Deps.SpecForm.SpecFormOf(ctx, tx, TermsUnheld(), documents, specform.ActRestore)
 	if err != nil {
 		return "", err
 	}

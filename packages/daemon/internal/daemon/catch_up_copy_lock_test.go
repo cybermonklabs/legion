@@ -35,11 +35,16 @@ func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() err
 		go func() { ended <- write() }()
 		testwait.Eventually(t, "the write to wait for the pass, or to end", func() bool {
 			var waiting int
-			err := pool.QueryRow(t.Context(), "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting)
+			err := pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waiting)
 			return len(ended) == 1 || err == nil && waiting+pool.FactGateWaiting() == 1
 		})
 		if len(ended) == 1 {
 			t.Error("the write ended during the pass")
+		}
+		var writers int
+		if err := pool.QueryRow(t.Context(), `select count(distinct pid) from pg_locks join pg_stat_activity using (pid)
+			where datname = current_database() and backend_type = 'client backend' and mode in ('RowShareLock', 'RowExclusiveLock')`).Scan(&writers); err != nil || writers != 0 {
+			t.Errorf("%d transactions had written or locked a row while the write waited for the pass (%v), want none", writers, err)
 		}
 		return nil
 	}); err != nil {
@@ -51,9 +56,12 @@ func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() err
 func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 	t.Parallel()
 	for name, write := range map[string]func(c *publishedCatchUp) func() error{
-		"the copy that the listener's report asks for": func(c *publishedCatchUp) func() error {
-			report := laneReport{"evt-late", "delivery_failed", c.sent.topic, c.sent.message, c.sent.payload, c.sent.key, "ses_infra_architect"}.envelope(c.t)
-			return func() error { return c.runner.rehold(c.t.Context(), report) }
+		"the copy that a receipt timeout asks for": func(c *publishedCatchUp) func() error {
+			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
+			return func() error {
+				return c.runner.noticeAnswered(c.t.Context(), row, notice, treeSnapshot{}, storedArchitect(c.t, "INFRA-12"), c.sent.key,
+					notify.Published{}, confirmedAnswer(notify.ReasonReceiptTimeout, "ses_infra_architect"))
+			}
 		},
 		"the answer that nobody read it": func(c *publishedCatchUp) func() error {
 			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)

@@ -5,6 +5,7 @@ package asking
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -52,6 +53,8 @@ type Server interface {
 
 	// RefuseDeletedScope refuses a write to an ask that belongs to a deleted document or quotes one.
 	RefuseDeletedScope(ctx context.Context, tx store.Tx, ask asks.Ask) error
+
+	PlaceUnder(ctx context.Context, tx store.Tx, issue string, under Under, askID string, at time.Time) (*asks.Under, error)
 
 	// Quote anchors a new ask on the text that it quotes.
 	Quote(ctx context.Context, tx store.Tx, ledger *docs.Ledger, owner Owner, quote *model.AnchorInput, askID string, who model.Actor) (Quoted, error)
@@ -121,6 +124,7 @@ type Written struct {
 	People []string
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
 	Advice *displaymodel.WriteAdvice
+	Under  string
 }
 
 func (a *Asks) withDocuments(

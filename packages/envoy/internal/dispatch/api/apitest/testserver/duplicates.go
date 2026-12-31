@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,4 +34,13 @@ func CreatedSuggestions(t *testing.T, response *httptest.ResponseRecorder) displ
 			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response).Advice.Suggestions
+}
+
+func RequireAnsweredCreate(t *testing.T, response *httptest.ResponseRecorder) model.Issue {
+	t.Helper()
+	issue := apitest.RequireCreatedIssue(t, response)
+	if check := CreatedSuggestions(t, response).NearCopyCheck; check != "" {
+		t.Fatalf("create %s went in unchecked: near_copy_check=%q", issue.Key, check)
+	}
+	return issue
 }

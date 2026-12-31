@@ -57,7 +57,7 @@ type IssueProgress struct {
 // above it. Every read answers entries rather than bare ids, because the two cannot be told
 // apart by an id alone and only an own relation is a write's to retract. A write carries the
 // other shape, a bare list of priority ids, which states the issue's own relations and nothing
-// else (internal/dispatch/api/issue_advances.go).
+// else (internal/dispatch/api/core/issue_advances.go).
 type IssueAdvance struct {
 	ID        string `json:"id"`
 	Inherited bool   `json:"inherited"`
@@ -109,7 +109,7 @@ type IssueClaimLiveness struct {
 type DuplicateCandidate struct {
 	Key         string `json:"key"`
 	Title       string `json:"title"`
-	Status      string `json:"status"`
+	Status      string `json:"status" closedset:"issue_status"`
 	Snippet     string `json:"snippet"`
 	SharedTerms int    `json:"shared_terms"`
 	Href        string `json:"href"`
@@ -193,7 +193,7 @@ type NearCopyChecksPage struct {
 type IssueChild struct {
 	Key           string          `json:"key"`
 	Title         string          `json:"title"`
-	Status        string          `json:"status"`
+	Status        string          `json:"status" closedset:"issue_status"`
 	SubtreeDone   int             `json:"subtree_done"`
 	SubtreeTotal  int             `json:"subtree_total"`
 	ActiveAt      time.Time       `json:"active_at"`
@@ -208,7 +208,7 @@ type IssueChild struct {
 type IssueBlocker struct {
 	Key    string `json:"key"`
 	Title  string `json:"title"`
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
 }
 
 // IssuePlanNeed is one qualified plan need from a waiting task to another issue or a task of it.

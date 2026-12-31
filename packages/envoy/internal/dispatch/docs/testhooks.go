@@ -44,6 +44,21 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 	})
 }
 
+// HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
+func (s *Service) HoldRoomReadForTest(ctx context.Context, room string) (release func(), err error) {
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		return nil, err
+	}
+	instance := s.liveInstance(room)
+	if instance == nil {
+		return nil, errDocUnloaded
+	}
+	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(func() { instance.catchUp.Release(1) }), nil
+}
+
 // UnknownElementForTest is the type name of the element InjectUnknownElementForTest writes. No
 // build's manifest names it.
 const UnknownElementForTest = "test_newer_block"
@@ -343,7 +358,7 @@ func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 }
 
 // AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
-// has ended, stored or refused, and before AcquireConditionalEdit returns to the
+// has ended, stored or refused, and before acquireEditTurn returns to the
 // request, whose own transaction begins after (afterConditionalEditAdmission). Tests in
 // api/tests/legion read the document's queue rows there, to see whether an admission a raise of
 // the Legion fence refused stored anything, which the request's later release would hide. It is
@@ -353,15 +368,15 @@ func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID stri
 }
 
 // QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
-// edits, which its doc_conditional_edit_queue row records (conditionalEditGate.queued), or 0 where
+// edits, which its doc_conditional_edit_queue row records (editGate.queued), or 0 where
 // no edit holds the document's gate. Tests in api/tests/legion read it beside that row, to see
 // that a refused edit's release sets both back.
 func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
-	value, held := s.conditionalGates.Load(artifactID)
+	value, held := s.editGates.Load(artifactID)
 	if !held {
 		return 0
 	}
-	gate := value.(*conditionalEditGate)
+	gate := value.(*editGate)
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 	return gate.queued
@@ -659,6 +674,73 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	return nil
 }
 
+// SeededUpdateForTest is the update the seed of a new document stores for markdown: SeedText's
+// rendering and encoding (seedRendering, encodeDocumentTree), which an upload of a new document
+// appends as the document's one stored row. A seed draws its document's client id and every
+// block's id at random, so no two seeds of one markdown are equal byte for byte. The
+// memory-process test stores copies of it to fill the cold-read cache without uploading every
+// copy, and checks it against an upload with SeededUpdateAsStoredForTest.
+func SeededUpdateForTest(markdown string) ([]byte, error) {
+	return seededUpdateForTest(markdown, crdt.New(), nil)
+}
+
+// SeededUpdateAsStoredForTest is SeededUpdateForTest drawn as the seed that stored stored was
+// drawn: with the client id stored names and, block by block, the ids its blocks hold. It errs
+// where stored names other than one client or holds another count of blocks than markdown's
+// seed. It equals stored, byte for byte, exactly where markdown's seed stores what stored holds
+// but for those draws.
+func SeededUpdateAsStoredForTest(markdown string, stored []byte) ([]byte, error) {
+	doc := crdt.New()
+	if err := crdt.ApplyUpdateV1(doc, stored, nil); err != nil {
+		return nil, fmt.Errorf("decode the stored update: %w", err)
+	}
+	clients := doc.StateVector()
+	if len(clients) != 1 {
+		return nil, fmt.Errorf("the stored update names %d clients, want the one a seed writes as", len(clients))
+	}
+	var client crdt.ClientID
+	for id := range clients {
+		client = id
+	}
+	tree, err := treeOf(doc)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored update's tree: %w", err)
+	}
+	var ids []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return seededUpdateForTest(markdown, crdt.New(crdt.WithClientID(client)), ids)
+}
+
+// seededUpdateForTest encodes markdown's seed into doc, its blocks taking ids in order where ids
+// is not nil.
+func seededUpdateForTest(markdown string, doc *crdt.Doc, ids []string) ([]byte, error) {
+	seeded, _, err := seedRendering(markdown, notInTransaction)
+	if err != nil {
+		return nil, err
+	}
+	if ids != nil {
+		var blocks []*pmdoc.Node
+		pmdoc.Walk(seeded.tree, func(node *pmdoc.Node) bool {
+			if node.ID() != "" {
+				blocks = append(blocks, node)
+			}
+			return true
+		})
+		if len(blocks) != len(ids) {
+			return nil, fmt.Errorf("the seed holds %d blocks with an id, the stored update %d", len(blocks), len(ids))
+		}
+		for index, block := range blocks {
+			block.SetID(ids[index])
+		}
+	}
+	return encodeDocumentTreeInto(doc, seeded.tree, nil, nil)
+}
+
 // DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
 // memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
 // without duplicating the cache's accounting.
@@ -671,7 +753,7 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	read, err := buildDocumentRead("", DocumentStamp{}, valid)
+	read, err := buildDocumentRead("", DocumentStamp{}, pmdoc.ServedSchema(), valid)
 	if err != nil {
 		return 0, err
 	}
@@ -815,6 +897,27 @@ func (s *Service) OnResidentBuildForTest(hook func(room string)) {
 	s.commitHooks.beforeResidentBuildPublish.Store(&hook)
 }
 
+// OnWriteSchemaCheckForTest sets the hook a joined write runs at each check of its block schema,
+// once it has read and rendered what it stores and before it appends, stores or carries it. nil
+// clears it.
+func (s *Service) OnWriteSchemaCheckForTest(hook func()) {
+	if hook == nil {
+		s.commitHooks.beforeWriteSchemaCheck.Store(nil)
+		return
+	}
+	s.commitHooks.beforeWriteSchemaCheck.Store(&hook)
+}
+
+// OnWriteStepForTest sets the hook a joined write runs as each schema-dependent step starts, before
+// the step reads or decides anything, with the write's ledger. nil clears it.
+func (s *Service) OnWriteStepForTest(hook func(ledger *Ledger)) {
+	if hook == nil {
+		s.commitHooks.beforeWriteStep.Store(nil)
+		return
+	}
+	s.commitHooks.beforeWriteStep.Store(&hook)
+}
+
 var documentRenders atomic.Pointer[renderRecord]
 
 type renderRecord struct {
@@ -865,7 +968,7 @@ var storedWork atomic.Pointer[func(StoredWork)]
 // and a test that calls it runs beside no other. It does not see the renders inside
 // pmdoc.RefuseMisreadWrite and pmdoc.AgreeWithReadBack: an edit that adds a row or a block, or puts
 // two blocks in the place of one, reaches them and renders and reads back the whole document there.
-// pmdoc.CountReadBacksForTest counts the parse of each.
+// pmdoc.CountReadBacksForTest counts the parses, and renders of one edit that are equal share one.
 func CountStoredWorkForTest(report func(StoredWork)) (stop func()) {
 	previous := storedWork.Swap(&report)
 	return func() { storedWork.Store(previous) }

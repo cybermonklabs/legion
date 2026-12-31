@@ -29,6 +29,7 @@ import {
   claudeChildTranscript,
   followClaudeChild,
   readClaudeChildCalls,
+  readClaudeChildRows,
 } from "./claude-child-transcripts"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
@@ -128,7 +129,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let restoredKeys: ReadonlyMap<string, string> | undefined
   let restoring: RestoreAttempt | undefined
   let observedSession = session
-  let turn: BridgeTurn | undefined
+  let turn: BridgeTurn | { readonly running: false; readonly reset: true } | undefined
   let lastTurnId: string | undefined
   let discardedTurnId: string | undefined
   const seenRows = new Set<string>()
@@ -171,10 +172,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const stateBeforeRows = (): void => {
     if (publisher.watched) stateChangedSources(framesSubject())
   }
-  const hold = new WorkHold((plan, subagents) => {
+  const hold = new WorkHold((plan, subagents, kept) => {
     stateBeforeRows()
-    publisher.setPlan(framesSubject(), plan)
-    publisher.setSubagents(framesSubject(), subagents)
+    publisher.setPlan(framesSubject(), plan, kept)
+    publisher.setSubagents(framesSubject(), subagents, kept)
   })
   const work = new ClaudeWork({
     publish: hold.publish,
@@ -330,13 +331,17 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let joiningChildren = false
   const childCalls = new Map<string, string>()
 
-  function joinChildren(): void {
+  function joinChildren(release: () => void = () => undefined): void {
     const record = childRecord
-    if (record === undefined || joiningChildren || control.stopped) return
+    if (record === undefined || joiningChildren || control.stopped) {
+      release()
+      return
+    }
     joiningChildren = true
+    const current = (): boolean => !control.stopped && childRecord === record
     void readClaudeChildCalls(record, (agentId) => childCalls.has(agentId), warn)
-      .then((calls) => {
-        if (control.stopped || childRecord !== record) return
+      .then(async (calls) => {
+        if (!current()) return
         for (const [agentId, toolUseId] of calls) {
           rememberBoundedEntry(childCalls, agentId, toolUseId, AGENT_STREAM_SEEN_ROWS_MAX)
         }
@@ -345,6 +350,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           joined = work.linkChild(agentId, toolUseId) || joined
         }
         if (joined) children?.follow(work.followed())
+        for (const [agentId] of calls) {
+          await readClaudeChildRows(record, agentId, (row) => {
+            if (current()) work.childTasks(row)
+          })
+        }
       })
       .catch((error: unknown) => {
         if (!control.stopped) {
@@ -353,6 +363,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       })
       .finally(() => {
         joiningChildren = false
+        release()
       })
   }
 
@@ -426,12 +437,14 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           })
         })
         childRecord = path
-        joinChildren()
+        joinChildren(hold.hold())
       },
       row: (row) => {
         if (!current()) return
         work.row(row)
-        const record = isSubagentRow(row) ? undefined : claudeToolRecord(row)
+        const record = isSubagentRow(row)
+          ? undefined
+          : claudeToolRecord(row, (id) => work.planUpdate(id))
         if (record !== undefined) toolRecords.keep(record)
         children?.follow(work.followed())
       },
@@ -439,7 +452,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       warn,
     })
     transcript = owner
-    if (owner !== undefined) firstRead = hold.hold()
+    if (owner !== undefined) firstRead = hold.holdFirstRead()
   }
 
   function stateChangedSources(subject: string): void {
@@ -489,7 +502,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const running =
       turn?.running === true
         ? { running: true as const, turnId: turn.turn }
-        : { running: false as const }
+        : {
+            running: false as const,
+            ...(turn === undefined || "reset" in turn ? {} : { idle: true as const }),
+          }
     publisher.setTurn(
       framesSubject(),
       reason === undefined
@@ -510,7 +526,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
 
   function resetTurn(): void {
     discardedTurnId = lastTurnId
-    if (turn?.running === true) turn = { running: false }
+    if (turn !== undefined) turn = { reset: true, running: false }
     publishTurn()
   }
 

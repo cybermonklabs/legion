@@ -24,8 +24,6 @@ import {
   type AskTodayDecision,
   type AskTodaySeed,
   awaitDecisions,
-  type MainHolds,
-  mainHolds,
   READER,
   seedAskToday,
   writeDecision,
@@ -69,15 +67,10 @@ const inventoryFile = process.env.ASK_INVENTORY_FILE;
 const recording = process.env.ASK_INVENTORY === "record";
 const inventoryMode = recording || inventoryFile !== undefined;
 
-let holds: MainHolds | undefined;
 test.use({ signedIn: READER });
-test.beforeAll(async () => {
-  holds = await mainHolds();
-});
 
 async function seed(): Promise<AskTodaySeed> {
-  if (holds === undefined) throw new Error("The server probe did not run");
-  return seedAskToday(holds);
+  return seedAskToday();
 }
 
 function button(scope: Locator, name: string): Locator {
@@ -743,7 +736,6 @@ test("in today's comments margin an agent's decision keeps each word of its head
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  if (holds === undefined) throw new Error("The server probe did not run");
   const heading = "Keep the internationalization troubleshooting section in the runbook";
   const why = "Chosen so a reader finds each fix where they look for it.";
   await createProject({ key: "WHOLE", name: "Whole words" });
@@ -756,11 +748,10 @@ test("in today's comments margin an agent's decision keeps each word of its head
   await writeDecision(
     issue.key,
     { spec: issue.primary_artifact_id ?? "" },
-    holds,
     { heading, id: "d-whole", shaped, words: `${why} Shapes ${shaped}.` },
     WHOLE_WORDS_AGENT
   );
-  await awaitDecisions(issue.key, holds, "the seeded decision with its tie", (decisions) =>
+  await awaitDecisions(issue.key, "the seeded decision with its tie", (decisions) =>
     decisions.some((decision) => decision.id === "d-whole")
   );
   await wide(page);
@@ -1215,8 +1206,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
             .slice(before)
             .filter(({ method, path }) => method === "GET" && !cold.has(path))
             .map(({ path }) => path),
-          "reaching the margin reads every ask once and nothing else new"
-        ).toEqual([allAsks]);
+          "opening Comments keeps the existing scoped reads"
+        ).toEqual([]);
       }
       const reads = getPaths(traffic);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
@@ -1246,6 +1237,17 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
         traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
         `${where}: sending Change sends no all-asks GETs`
       ).toHaveLength(0);
+      if (where === "spec") {
+        const pinned = scope.getByRole("tab", { exact: true, name: "Pinned" });
+        await pinned.click();
+        await expectNothingLater(page, traffic, () =>
+          expect(pinned).toHaveAttribute("aria-selected", "true")
+        );
+        expect(
+          traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
+          "opening Pinned reads the issue's asks once"
+        ).toHaveLength(1);
+      }
     } finally {
       await page.close();
     }
@@ -1399,7 +1401,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         citedByPersonAnswer(sent, path)
       );
     }
-    if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
+    if (issuePage.has(path)) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;

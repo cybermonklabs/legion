@@ -9,7 +9,7 @@ import (
 type IssueSummary struct {
 	Key              string                    `json:"key"`
 	Title            string                    `json:"title"`
-	Status           string                    `json:"status"`
+	Status           string                    `json:"status" closedset:"issue_status"`
 	Priority         *int                      `json:"priority"`
 	ResolvedPriority *int                      `json:"resolved_priority"`
 	PriorityFrom     *string                   `json:"priority_from"`

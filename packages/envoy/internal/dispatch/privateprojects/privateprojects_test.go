@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -40,7 +41,7 @@ type rig struct {
 }
 
 func dispatchAnswer() natsgrant.Permissions {
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
 	return grant
 }
@@ -74,7 +75,7 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 func (r *rig) connect(t *testing.T, name string) *envoybus.PrivateProjects {
 	t.Helper()
 	bucket, err := envoybus.ConnectPrivateProjects(name, []string{r.server}, func(string) (string, bool) { return "", false },
-		natscred.Credential{Seed: r.seed, SeedVariable: natscred.NkeySeedEnvVar, SeedSet: true})
+		natscred.Credential{Seed: r.seed, SeedVariable: natscred.NkeySeedEnvVar})
 	require.NoError(t, err)
 	t.Cleanup(bucket.Close)
 	testwait.Eventually(t, "the writer's connection to come up", bucket.Connected)
@@ -202,7 +203,7 @@ func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 
 // A writer whose NATS user holds only Dispatch's static grant logs the refusal once.
 func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
-	r := newRig(t, natsgrant.Dispatch("example-dispatch"))
+	r := newRig(t, natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords()))
 	writer := r.writer(time.Hour, nil)
 	compared := make(chan error, 1)
 	writer.Compared = compared

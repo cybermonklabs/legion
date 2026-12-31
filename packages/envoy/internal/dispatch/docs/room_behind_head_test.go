@@ -1240,7 +1240,7 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	}()
 	go func() {
 		reads[1].started <- goroutinetest.ID()
-		_, err := service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph.")
+		_, err := quoteBlock(context.Background(), service, artifactID, "Bravo paragraph.")
 		reads[1].answered <- err
 	}()
 	for _, read := range reads {
@@ -1587,14 +1587,16 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	closeDocumentRoom(t, service, artifactID)
 
-	entered, release := make(chan struct{}), make(chan struct{})
+	entered, hold := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
 	var once sync.Once
 	load := service.srv.OnLoadDocument
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 		if room == artifactID {
 			once.Do(func() {
 				close(entered)
-				<-release
+				<-hold
 			})
 		}
 		return load(ctx, room, doc)
@@ -1621,27 +1623,38 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
+	defer release()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
 	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
 		t.Fatalf("apply the write while the room loads: %v", err)
 	}
-	if write := joinedLiveWrite(joined, artifactID); write == nil || !write.cold {
+	write := joinedLiveWrite(joined, artifactID)
+	if write == nil || !write.cold {
 		t.Fatal("the write forked the loading room, so nothing here is tested")
 	}
 	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write while the room loads: %v", err)
 	}
+	if write.unsharedFork() {
+		t.Fatal("the commit installed no shadow for the room whose load was under way, so that room's updates are not measured against the write")
+	}
 	if head := storedHead(t, service.store, artifactID); head != read+1 {
 		t.Fatalf("the document's head is %d after the write, want %d: the load read %d", head, read+1, read)
 	}
 
-	close(release)
+	release()
 	if err := <-loaded; err != nil {
 		t.Fatalf("load the room while the write committed: %v", err)
 	}
 	if roomBehind(t, service, artifactID) {
 		t.Fatal("the room that loaded while this process's write committed stands behind the head")
+	}
+	state := service.lockState(artifactID)
+	window := state.shadowWindowLocked()
+	service.unlockState(artifactID, state)
+	if window.shadow != write.shadow || window.cursor != service.cursorOf(service.srv.GetDoc(artifactID)) {
+		t.Fatal("the write's shadow does not measure the room whose load it was installed for")
 	}
 	ledger.publish()
 	requireRoomStillWrites(t, service, artifactID, 1)

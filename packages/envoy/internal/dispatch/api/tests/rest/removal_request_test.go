@@ -25,16 +25,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -43,10 +45,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -499,14 +501,18 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	var made []int64
 	for range count {
 		made = append(made, testserver.SeedUnsubscribeEvent(t, issue.Database, core.IssueOwnerForTest(issue.Key), "subscription.remove_requested", person,
-			map[string]any{"session_id": program.Session, "by": person, "topics": []string{issue.Topic()}}, time.Time{}).ID)
+			model.SubscriptionRemovedEventPayload{SessionID: program.Session, By: person, Topics: []string{issue.Topic()}}, time.Time{}).ID)
 	}
 	first := program.AskPage(t, 0)
-	var page struct {
-		Items []apitest.OpenRequest `json:"items"`
+	if first.Status != http.StatusOK {
+		t.Fatalf("ask for the first page: status=%d body=%s", first.Status, first.Body)
 	}
-	if err := json.Unmarshal(first.Body, &page); err != nil || len(page.Items) == 0 || len(page.Items) >= count {
-		t.Fatalf("the first page holds %d of %d requests (%v), want fewer than all", len(page.Items), count, err)
+	answer := httptest.NewRecorder()
+	core.WriteJSON(answer, first.Status, json.RawMessage(first.Body))
+	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), answer)
+	page := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, answer)
+	if len(page.Items) == 0 || len(page.Items) >= count {
+		t.Fatalf("the first page holds %d of %d requests, want fewer than all", len(page.Items), count)
 	}
 
 	requests, answered := program.Ask(t)
@@ -640,7 +646,7 @@ func removalRow21(t *testing.T, rig *removalRig) {
 	tries := testserver.SettledCommentDeliveries(t, issue.Database, comment.ID)
 	if last := tries[len(tries)-1]; len(tries) != 2 || last.State != model.DeliveryStateQueued {
 		t.Fatalf("the last of the mention's %d tries is %s (%s), want a second one queued for the stopped session",
-			len(tries), last.State, api.ReceiptErrorForTest(last.Error))
+			len(tries), last.State, conversations.ReceiptErrorForTest(last.Error))
 	}
 	mentioned.Start(t)
 	if message := mentioned.Take(t); message.Subject != contracts.LegacyAgentSubject(mentioned.Session) ||
@@ -688,16 +694,16 @@ type removalRig struct {
 }
 
 type refusingPublisher struct {
-	*bus.Client
+	*envoybustest.Client
 	refused *sync.Map
 }
 
-func (p refusingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p refusingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return refusingSender{Sender: p.Client.WindowUntil(deadline), refused: p.refused}
 }
 
 type refusingSender struct {
-	bus.Sender
+	envoybustest.Sender
 	refused *sync.Map
 }
 
@@ -724,10 +730,10 @@ func newRemovalRig(t *testing.T) *removalRig {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 		t.Fatalf("provision the private-projects bucket: %v", err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision the CI evidence streams: %v", err)
 	}
 	rig := &removalRig{
@@ -765,8 +771,8 @@ func (rig *removalRig) Serve(t *testing.T, database *store.Store) (apitest.Unsub
 		Store: database, EnvoyURL: rig.front.URL, EnvoyTimeout: apitest.PastAnyRun, BrokerTokens: apitest.StubBrokerTokens(t, rig.broker),
 	})
 	web := httptest.NewServer(handler)
-	client := bustest.HeldClient(t, rig.natsURL)
-	holders := roles.NewBuckets(client, roles.Windows{})
+	client := envoybustest.HeldClient(t, rig.natsURL)
+	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -809,7 +815,21 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	process.WaitForOutput(t, `msg="dispatch: listening" addr=`+held.Addr)
+	testwait.UntilChanged(t, "Dispatch to log that it listens on "+held.Addr, func() (string, bool, <-chan struct{}) {
+		output, changed := process.Output.Snapshot()
+		if slices.ContainsFunc(dispatchlog.ServerLines(output), func(line dispatchlog.Line) bool {
+			addr, _ := line.Field("addr")
+			return line.Message == "dispatch: listening" && addr == held.Addr
+		}) {
+			return "", true, nil
+		}
+		select {
+		case <-process.Exited:
+			t.Fatalf("Dispatch exited before it logged that it listens on %s", held.Addr)
+		default:
+		}
+		return output, false, changed
+	})
 	server := apitest.UnsubscribeIssue{Dispatch: "http://" + held.Addr, Database: database, NATS: rig.conn, Login: "alice"}
 	testwait.Until(t, "Dispatch to serve", func() (string, bool) {
 		status := server.Health(t)

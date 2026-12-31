@@ -4,18 +4,20 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -29,6 +31,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/listenfd"
@@ -108,7 +111,34 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		EmbedderIdentity:   state.embedderIdentity(),
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
-	}, state.release.DashboardAssets, state.gate)
+	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
+}
+
+const slashRequeueLine = "dispatch: queued the search items named with a '/' again, for the worker to write as this build names them"
+
+func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error)) func(context.Context, pgx.Tx) (func(), error) {
+	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
+		queued, requeue := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
+		handed, err := cutover(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		var committed func()
+		if queued > 0 || handed != nil {
+			committed = func() {
+				if queued > 0 {
+					slog.Info(slashRequeueLine, "rows", queued)
+				}
+				if handed != nil {
+					handed()
+				}
+			}
+		}
+		if requeue != nil {
+			return committed, fmt.Errorf("%w: %w", startup.ErrAgreedUndone, requeue)
+		}
+		return committed, nil
+	}
 }
 
 func (state *startupState) embedderIdentity() string {
@@ -133,7 +163,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: api.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit),
+		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit)),
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
@@ -162,8 +192,7 @@ func (state *startupState) prepareServer() {
 				if err := textversions.Run(ctx, textversions.Config{
 					Leases:         leases.keywordFill,
 					Horizon:        background.EventHorizon(),
-					LoadSignal:     textversions.NewLoadSignal(leases.keywordFill),
-					PauseBackends:  boot.TextFillPauseBackends,
+					Pause:          state.fillPause(leases.keywordFill, keywordPauseLines),
 					Serving:        serving,
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,
@@ -328,7 +357,6 @@ func (state *startupState) serve() {
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
 	})
-	deferredIndexesDone := state.startDeferredIndexMigrations()
 	upkeepStopped := runner.startTrackedJob(jobSearchUpkeep, func() {
 		select {
 		case <-ctx.Done():
@@ -351,7 +379,6 @@ func (state *startupState) serve() {
 		waitForJob(upkeepStopped)
 		waitForJob(embeddingStopped)
 		state.waitPush()
-		waitForJob(deferredIndexesDone)
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
@@ -398,35 +425,15 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 
 func (state *startupState) listen() (net.Listener, error) {
 	listener, err := listenDispatch(state.boot)
-	if err == nil && state.serveFailure {
-		received := make(chan os.Signal, 1)
-		signal.Notify(received, syscall.SIGUSR2)
-		go func() {
-			<-received
-			_ = listener.Close()
-		}()
+	if err == nil {
+		state.holds.failServeOnSignal(listener)
 	}
 	return listener, err
 }
 
 const announcerStartLine = "dispatch: starting the build announcer"
 
-const deferredIndexBuildLine = "dispatch: applying the deferred index migrations"
-
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
-}
-
-func (state *startupState) startDeferredIndexMigrations() <-chan struct{} {
-	if state.boot.MigrateStep {
-		return nil
-	}
-	return state.runner.startTrackedJob(jobDeferredIndexMigrations, func() {
-		slog.Info(deferredIndexBuildLine)
-		if err := state.database.MigrateDeferredIndexes(state.ctx); err != nil && state.ctx.Err() == nil {
-			slog.Error("dispatch: apply deferred index migrations", "error", err)
-		}
-		logDeferredIndexBuildDone()
-	})
 }

@@ -69,6 +69,7 @@ type rig struct {
 	result   chan error
 	*roleConn
 	stderr *lockedBuffer
+	root   string
 }
 
 type roleConn struct {

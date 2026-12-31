@@ -25,11 +25,6 @@ export PWTEST_CACHE_DIR="$TEST_TMPDIR/playwright-transform-cache"
 
 arguments=()
 for argument in "$@"; do
-  if [[ $argument == @* ]]; then
-    read -r -d '' -a words < "$root/${argument#@}" || true
-    arguments+=("${words[@]}")
-    continue
-  fi
   expanded=
   while [[ $argument =~ ^(([^$]|\$[^{])*)\$\{([A-Za-z_][A-Za-z0-9_]*)\}(.*)$ ]]; do
     name=${BASH_REMATCH[3]}

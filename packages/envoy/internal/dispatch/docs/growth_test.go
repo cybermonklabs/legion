@@ -71,7 +71,9 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// TestAMarginMayNotGrowPastWhatADocumentMayHold holds the exact size of the text that a margin
+// counts. marginText leaves out the members kind, createdAt and status by their names, so these
+// counts fail when one of the three is renamed in MarkRecord alone.
 func TestAMarginMayNotGrowPastWhatADocumentMayHold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -237,7 +239,7 @@ func TestCountingADocumentsItemsBeforeAWriteEnds(t *testing.T) {
 				})
 			}}
 
-			err := service.transactWithinItemLimit(ctx, doc, func(transaction *crdt.Transaction) error {
+			err := service.transactWithinItemLimit(ctx, doc, func(transaction *crdt.Transaction, _ func() error) error {
 				transaction.GetMap("items").Set(transaction, "write", true)
 				return nil
 			}, nil)

@@ -77,6 +77,11 @@ func TestARelayThatShiftsTimesShiftsEachTimeOfAStreamAndNoneOfABucket(t *testing
 		t.Fatalf("acknowledge the message through its shifted delivery: %v", err)
 	}
 	require("the time of the consumer's answer", ask("$JS.API.CONSUMER.INFO.SHIFTED.reader", "").At, true)
+	relay.AnswerAhead(time.Hour)
+	told := ask("$JS.API.STREAM.INFO.SHIFTED", "")
+	require("the stream's first time behind a clock that went ahead", told.State.First, true)
+	require("the time of that answer", told.At.Add(-time.Hour), true)
+	relay.AnswerAhead(0)
 	if info, err := sub.ConsumerInfo(); err != nil || info.NumAckPending != 0 {
 		t.Fatalf("after the acknowledgement the consumer is %+v (%v), want no message pending", info, err)
 	}

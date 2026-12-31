@@ -1,8 +1,6 @@
 package app
 
 import (
-	"slices"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -18,6 +16,3 @@ var modules = []Module{
 	{Name: "api", Bindings: api.Bindings},
 	{Name: "v1legacy", Bindings: api.V1LegacyBindings},
 }
-
-// Modules is a copy of the module list, which a test composes with a module of its own added.
-func Modules() []Module { return slices.Clone(modules) }

@@ -23,7 +23,7 @@ useExtensionHarness();
 describe("consumer delivery", () => {
   // If this test fails because it is brittle, delete it.
   test(
-    "a late BTW is shown as a card that starts no turn, and runs no side turn",
+    "a late BTW is shown as a card that starts no turn and asks for no answer, and runs no side turn",
     inRow(async () => {
       let sideTurns = 0;
       const session = await bootConsumer("consumer-late-btw", {
@@ -40,7 +40,11 @@ describe("consumer delivery", () => {
         },
       });
 
-      const inbox = session.relay(9, targetedDispatchEnvelope("btw", "late-btw"), { delivered: 2 });
+      const question = JSON.stringify({
+        ...JSON.parse(targetedDispatchEnvelope("btw", "late-btw")),
+        expects_reply: "required",
+      });
+      const inbox = session.relay(9, question, { delivered: 2 });
       await until(
         "the late BTW's done",
         rowProbe(() => session.replies(inbox).includes("done"))
@@ -49,6 +53,7 @@ describe("consumer delivery", () => {
       const cards = session.cards("dispatch-late-btw");
       expect(cards).toHaveLength(1);
       expect(cards[0]?.content).toContain("runs no side turn");
+      expect(cards[0]?.content).not.toMatch(/^ *(?:expects_reply|reply_with):/m);
       expect(cards[0]?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
       expect(cards[0]?.details).toMatchObject({ handOver: "inert" });
       expect(session.events.indexOf("written dispatch-late-btw")).toBeLessThan(

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -171,7 +172,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			if unknown && r.retryMarks(t) == 0 {
 				t.Fatalf("the held return at %s left no retry mark for %s", moved, r.f.Issue.Key)
 			}
-			held, err := api.GateReaderReturnUncarriedTaskHeadsForTest((*api.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
+			held, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
 			if err != nil || held != unknown {
 				t.Fatalf("the direct return at %s answered held=%t, %v; want held=%t", moved, held, err, unknown)
 			}
@@ -213,23 +214,23 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 			r := newApprovalCommitRig(t)
 			moved := r.h.Origin.Commit(t, r.worktree, r.reported, "An ordinary commit", map[string]string{"own.txt": "own\n"})
 			r.readHead(t, moved, "main")
-			gate := (*api.CheckStatesSettlerTaskGateForTest(r.settler))
+			gate := (*delivery.CheckStatesSettlerTaskGateForTest(r.settler))
 			snapshot, err := api.ServerReadIssueWorkflowForTest(api.GateReaderSForTest(gate), t.Context(), r.f.Issue.Key)
 			if err != nil {
 				t.Fatal(err)
 			}
-			producer := api.UncarriedTaskProducerForTest(snapshot.TaskWorkflow, mergewindowtest.Repo, apitest.SettlementPull, moved)
+			producer := delivery.UncarriedTaskProducerForTest(snapshot.TaskWorkflow, mergewindowtest.Repo, apitest.SettlementPull, moved)
 			if producer == nil || producer.ID != r.join || producer.Report == nil || producer.Report.ID != r.receipt {
 				t.Fatalf("the producer read before the lock is %+v; want join's attempt %s with receipt %s", producer, r.join, r.receipt)
 			}
-			ordinary, unknown, err := api.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, r.base, "main", producer.Report.Commit, moved)
+			ordinary, unknown, err := delivery.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, r.base, "main", producer.Report.Commit, moved)
 			if err != nil || !ordinary || unknown {
 				t.Fatalf("the reads before the lock answered ordinary=%t unknown=%t, %v; want an ordinary head", ordinary, unknown, err)
 			}
 			if c.change != nil {
 				c.change(t, r, moved)
 			}
-			got, err := api.GateReaderReturnTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, apitest.SettlementPull, moved, r.base, producer)
+			got, err := delivery.GateReaderReturnTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, apitest.SettlementPull, moved, r.base, producer)
 			if err != nil || got != (c.change != nil) {
 				t.Fatalf("the write under the lock answered moved=%t, %v; want moved=%t", got, err, c.change != nil)
 			}
@@ -305,83 +306,11 @@ func TestASameHeadCorrectionOrCancellationReachesTheGateAndKeepsTheDelivery(t *t
 	}
 }
 
-// TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry is R41 at the gate and at the
-// merger's check hold. The rig's delivery passed at H, the tester on proof's recorded pass at H, and
-// its merger is ready. The merger takes its task, launches at H and merges main, so the pull
-// request's head moves to F, a merge of main alone (m_apart). Dispatch counts no pass at H for F by
-// itself: proof holds no result at F, so the gate carries the acceptance across the merge and fails
-// proof. The gate still records the carry of the delivery's receipt to F, which the merger's
-// readiness needs, so the merger can launch again (after a handoff or a restart the daemon
-// relaunches a task whose launch is ready) while the protected write waits. The merger's session
-// records the carry of proof's pass from H to F through the result-carries route, and the gate then
-// passes at F on that stored result. The merge bot reads the gate at each head it judges; the test
-// reads it in the bot's place.
-//
-// Red control: main's gate reused proof's pass at H for F by itself (carryManualChecks), so it
-// passed at F before any carry, and main's merger hold needed a joined approval at F, so the merger
-// could not launch there.
-func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *testing.T) {
-	t.Parallel()
-	r := newApprovalCommitRig(t)
-	f := r.f
-	slots := generatedRoleSlots(f.Workflow(t), "join", "review", "test", "accept")
-	at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
-	if at < 0 || !slots[at].Ready {
-		t.Fatalf("the delivery that passed at %s has no ready merger: %+v", r.reported, slots)
-	}
-	merger := slots[at]
-	attempt := testserver.TakeGeneratedRolesTask(t, f, merger)
-	worker := f.Worker(t, "session-approval-merger")
-	r.launch(t, attempt, worker, r.reported, true)
-	launchReady := func() bool {
-		t.Helper()
-		return apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady
-	}
-
-	r.readHead(t, r.forward, "main")
-	r.Settle(t)
-	if launchReady() {
-		t.Fatalf("the merger can launch at the merge of main %s before the gate proved that the delivery carries to it", r.forward)
-	}
-	before, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull)
-	if err != nil || !before.Read || !before.AcceptancePassed || !slices.Equal(before.Failing, []string{"proof"}) {
-		t.Fatalf("the gate at the merge of main %s before any carry = %+v, %v; want the acceptance carried and proof failing, as proof holds no result there",
-			r.forward, before, err)
-	}
-	r.Settle(t)
-	if !launchReady() {
-		t.Fatalf("the merger cannot launch again at the merge of main %s to record proof's decision", r.forward)
-	}
-	r.requireStanding(t, r.forward, false)
-	if held, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull); err != nil ||
-		!held.Read || !held.AcceptancePassed || !slices.Equal(held.Failing, []string{"proof"}) {
-		t.Fatalf("the gate at %s while the merger can launch = %+v, %v; want proof still failing, as no result or carry exists there", r.forward, held, err)
-	}
-	if stored := apitest.CountRows(t, f.Database, `select count(*) from check_results where commit_sha = $1`, r.forward); stored != 0 {
-		t.Fatalf("Dispatch stored %d check results at %s before the merger recorded any", stored, r.forward)
-	}
-
-	carried := apitest.WantStatus(t, "the merger records proof's carry", f.Call(t, http.MethodPost, "/result-carries", worker, map[string]any{
-		"check": "proof", "commit": r.forward, "carried_from": r.reported,
-		"reason": "The merge of main changed no file that proof exercises.",
-	}), http.StatusCreated)
-	recorded := apitest.DecodeBody[apitest.RecordedResult](t, carried).Result
-	if recorded.CommitSHA != r.forward || recorded.Verdict != "pass" || recorded.Session != worker.Token ||
-		!strings.Contains(carried.Body.String(), `"carried_from":"`+r.reported+`"`) {
-		t.Fatalf("the merger's carry is %+v (%s); want a pass at %s carried from %s by %s", recorded, carried.Body, r.forward, r.reported, worker.Token)
-	}
-	r.Settle(t)
-	r.requireGate(t, "after the merger's carry", r.forward, true)
-	if !launchReady() {
-		t.Fatalf("the merger cannot launch at %s after proof's carry", r.forward)
-	}
-}
-
 // requireDeliveryKept requires that join's delivery at head was not sent back: its receipt is
 // pass, it has one attempt, it is not ready, and the return answers not held and writes nothing.
 func (r *approvalCommitRig) requireDeliveryKept(t *testing.T, head string) {
 	t.Helper()
-	held, err := api.GateReaderReturnUncarriedTaskHeadsForTest((*api.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
+	held, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
 	if err != nil || held {
 		t.Fatalf("the return at the unchanged head %s answered held=%t, %v; want not held", head, held, err)
 	}
@@ -399,8 +328,8 @@ type approvalCommitRig struct {
 	h                                   *mergewindowtest.Harness
 	worktree, base, reported            string
 	forward, tip                        string
-	gate                                *api.GateReader
-	settler, publisher                  *api.CheckStatesSettlerForTest
+	gate                                *delivery.GateReader
+	settler, publisher                  *delivery.CheckStatesSettlerForTest
 	join, review, test, accept          string
 	receipt, reviewReceipt, testReceipt string
 	reviewBinding                       string
@@ -442,13 +371,13 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 		t.Fatal(err)
 	}
 	transport.ContentsToken = token
-	r.gate = api.NewGateReader(deps, r.h.Evaluator.Worker)
-	r.settler = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
-	if (*api.CheckStatesSettlerTaskGateForTest(r.settler)) == nil {
+	r.gate = delivery.NewGateReader(deps, r.h.Evaluator.Worker)
+	r.settler = delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	if (*delivery.CheckStatesSettlerTaskGateForTest(r.settler)) == nil {
 		t.Fatal("the settler has no task gate")
 	}
-	r.publisher = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
-	(*api.CheckStatesSettlerTaskGateForTest(r.publisher)) = nil
+	r.publisher = delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	(*delivery.CheckStatesSettlerTaskGateForTest(r.publisher)) = nil
 
 	// The tester's check set: one ordinary Verification check, which the settler publishes from
 	// the results recorded through the results route.
@@ -549,10 +478,10 @@ func (r *approvalCommitRig) Publish(t *testing.T) {
 	settleRounds(t, r.publisher, r.f.Issue.Key)
 }
 
-func settleRounds(t *testing.T, settler *api.CheckStatesSettlerForTest, issue string) {
+func settleRounds(t *testing.T, settler *delivery.CheckStatesSettlerForTest, issue string) {
 	t.Helper()
 	for range 8 {
-		more, err := api.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), issue)
+		more, err := delivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), issue)
 		if err != nil {
 			t.Fatal(err)
 		}

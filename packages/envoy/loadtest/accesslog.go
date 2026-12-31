@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 const (
@@ -81,28 +83,35 @@ func parseAborted(value string) (bool, error) { return strconv.ParseBool(value) 
 
 func isJSONLine(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "{") }
 
-func jsonFields(line string) (map[string]string, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(line), &members); err != nil {
-		return nil, fmt.Errorf("the line is no JSON object: %w", err)
+func cloudFields(line string) (map[string]string, error) {
+	read, err := dispatchlog.CloudLineOrPayload(strings.TrimSpace(line))
+	if whole := read.Raw != ""; !whole {
+		return nil, err
 	}
-	fields := make(map[string]string, len(members)+1)
-	for key, raw := range members {
-		var text string
-		if json.Unmarshal(raw, &text) != nil {
-			text = string(raw)
-		}
-		fields[key] = text
+	fields := make(map[string]string, len(read.Attrs)+1)
+	for name := range read.Attrs {
+		fields[name], _ = read.Field(name)
 	}
-	if message, ok := fields["message"]; ok {
-		fields["msg"] = message
+	if read.Message != "" {
+		fields["msg"] = read.Message
+	}
+	return fields, nil
+}
+
+func looseLineFields(line string) (map[string]string, error) {
+	if isJSONLine(line) {
+		return cloudFields(line)
+	}
+	fields := openDocsParseLogfmt(line)
+	if fields["msg"] != accesslog.Message && dispatchlog.HasRawMessage(line, accesslog.Message) {
+		return nil, errors.New("a request line that lost its front, or that lies behind another writer's text")
 	}
 	return fields, nil
 }
 
 func lineFields(line string) (map[string]string, error) {
 	if isJSONLine(line) {
-		return jsonFields(line)
+		return cloudFields(line)
 	}
 	fields := map[string]string{}
 	rest := strings.TrimSpace(line)
@@ -201,10 +210,63 @@ var accessLineNumbers = []struct {
 	{"first_byte_ms", func(l *accessLine) *int64 { return &l.FirstByteMs }},
 }
 
-func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
-	var lines []accessLine
+func logScanner(r io.Reader) *bufio.Scanner {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	return scanner
+}
+
+func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
+	f, err := os.Open(logPath)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	var newest time.Time
+	scanner := logScanner(f)
+	for n := 1; scanner.Scan(); n++ {
+		if !strings.Contains(scanner.Text(), `"`+accesslog.RolesMessage+`"`) {
+			continue
+		}
+		fields, err := lineFields(scanner.Text())
+		if err != nil {
+			return 0, fmt.Errorf("%s: line %d: %w", logPath, n, err)
+		}
+		if fields["msg"] != accesslog.RolesMessage {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, fields["time"])
+		if err != nil {
+			return 0, fmt.Errorf("%s: line %d: a process's start whose time %q does not read: %w", logPath, n, fields["time"], err)
+		}
+		started, err := roles.Parse(fields["roles"])
+		if err != nil {
+			return 0, fmt.Errorf("%s: line %d: a process's start whose roles do not read: %w", logPath, n, err)
+		}
+		if !started.Has(roles.API) || at.Before(newest) || (!to.IsZero() && at.After(to)) {
+			continue
+		}
+		newest = at
+		if connections, err = strconv.Atoi(fields["shared"]); err != nil {
+			return 0, fmt.Errorf("%s: line %d: a process's start whose shared pool %q does not read", logPath, n, fields["shared"])
+		}
+		if started.Has(roles.Worker) {
+			connections -= dispatchIndexBuildConnections
+		}
+	}
+	return connections, scanner.Err()
+}
+
+func sharedPoolText(connections int) string {
+	if connections == 0 {
+		return fmt.Sprintf("%d connections by default: the log names no size", dispatchSharedPool)
+	}
+	return fmt.Sprintf("%d connections", connections)
+}
+
+func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
+	var lines []accessLine
+	scanner := logScanner(r)
 	for n := 1; scanner.Scan(); n++ {
 		l, ok, err := parseAccessLine(scanner.Text())
 		if err != nil {
@@ -451,6 +513,9 @@ func runV1Forms(logPath string, mix *routeMix, summaryPath, countsPath, samplesP
 	if err != nil {
 		return err
 	}
+	if rep.sharedPool, err = sharedPoolOf(logPath, to); err != nil {
+		return err
+	}
 	rep.coresWhy = "no samples.json was given"
 	if samplesPath != "" {
 		samples, err := readSamples(samplesPath)
@@ -590,6 +655,9 @@ func runAccessLog(args []string) error {
 					}
 				}
 			}
+		}
+		if rep.SharedPool, err = sharedPoolOf(*logPath, to); err != nil {
+			return err
 		}
 		rep.coresFrom(samples, *samplesPath != "")
 		fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))

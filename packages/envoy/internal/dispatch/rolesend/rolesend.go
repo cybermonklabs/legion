@@ -5,11 +5,13 @@ package rolesend
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -46,10 +48,10 @@ type Request struct {
 // of one: a child, or the issue that recorded a result for a check of the owner. An event of a step or a
 // plan names its owner there.
 func SecondIssue(payload any) (key string, told bool) {
-	fields, _ := payload.(map[string]any)
+	fields := model.StoredPayloadMembers(payload)
 	for _, field := range []string{contracts.DispatchChildKeyField, "issue"} {
 		if value, has := fields[field]; has {
-			key, _ := value.(string)
+			_ = json.Unmarshal(value, &key)
 			return key, true
 		}
 	}

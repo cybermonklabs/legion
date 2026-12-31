@@ -1,6 +1,5 @@
 import {
   ComposerPrimitive,
-  type DataMessagePartComponent,
   MessagePrimitive,
   type MessageState,
   type ReasoningMessagePartComponent,
@@ -65,7 +64,6 @@ import {
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
@@ -86,8 +84,7 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
-import { ReferenceHostIs } from "../refs/reference-host";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
@@ -98,17 +95,19 @@ import {
   type PictureReadReports,
   type PictureSession,
 } from "./agent-images-part";
-import { BackgroundResult } from "./BackgroundResult";
-import { AGENT_EVENT_PART, AGENT_IMAGES_PART, type AgentEventData } from "./conversation";
+import { AGENT_EVENT_PART, AGENT_IMAGES_PART } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
+import { EventMessage } from "./event-rows";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { SHELL_OUTPUT_PART, ShellOutputPart } from "./shell-output-part";
 import { ToolPart } from "./tool-parts";
+import { ToolRunsProvider, useMessageRuns } from "./tool-run-store";
+import { ToolRunParts } from "./tool-runs";
 import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
-import { type LineHold, useLiveFollow } from "./use-live-follow";
+import { type LineHold, ScrollBeforeRows, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
@@ -184,98 +183,6 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
     <MessagePrimitive.Parts components={{ data: PERSON_PARTS, Text: MarkdownText }} />
   ) : (
     <DeletedBody deleted={deleted} />
-  );
-}
-
-const EVENT_PREVIEW_CHARS = 480;
-const EVENT_PREVIEW_LINES = 6;
-
-function eventPreviewEnd(body: string): number {
-  const end = Math.min(body.length, EVENT_PREVIEW_CHARS);
-  let lines = 1;
-  for (let offset = 0; offset < end; offset += 1) {
-    if (body[offset] !== "\n") continue;
-    lines += 1;
-    if (lines > EVENT_PREVIEW_LINES) return offset;
-  }
-  return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
-}
-
-const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) =>
-  data.backgroundJobs === undefined ? (
-    <GenericEventPart data={data} />
-  ) : (
-    <BackgroundResult
-      body={data.body}
-      jobsTruncated={data.backgroundJobsTruncated}
-      jobs={data.backgroundJobs}
-      source={data.source}
-    />
-  );
-
-function GenericEventPart({ data: { body, code, source } }: { data: AgentEventData }): ReactNode {
-  const [expanded, setExpanded] = useState(false);
-  const bodyId = useId();
-  const previewEnd = eventPreviewEnd(body);
-  const foldable = previewEnd < body.length;
-  const EventBodyTag = code ? "pre" : "div";
-  return (
-    <>
-      {}
-      <ReferenceHostIs host="diff">
-        <p
-          className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
-          data-testid="agent-event-source"
-        >
-          <MarkdownBody
-            markdown={source}
-            surface="agent-event-words"
-            taskComments={WHOLE_TEXT}
-            variant="inline"
-          />
-        </p>
-        {body === "" ? null : (
-          <EventBodyTag
-            className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${code ? "font-mono text-xs" : ""}`}
-            data-testid="agent-event-body"
-            id={bodyId}
-          >
-            <MarkdownBody
-              markdown={foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
-              surface="agent-event-words"
-              taskComments={foldable && !expanded ? EMPTY_CUT : WHOLE_TEXT}
-              variant="inline"
-            />
-          </EventBodyTag>
-        )}
-      </ReferenceHostIs>
-      {foldable ? (
-        <DisclosureToggle
-          controls={bodyId}
-          expanded={expanded}
-          label={expanded ? "Hide full event" : "Show full event"}
-          onToggle={() => setExpanded((open) => !open)}
-          testId="agent-event-toggle"
-          textClassName={textSecondaryOnSurface}
-        />
-      ) : null}
-    </>
-  );
-}
-
-const EVENT_PARTS = {
-  data: { by_name: { [AGENT_EVENT_PART]: EventPart, [AGENT_IMAGES_PART]: AgentImagesPart } },
-};
-
-function EventMessage({ turn }: { turn: string }): ReactNode {
-  return (
-    <div
-      className={`mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
-      data-message-id={turn}
-      data-testid="agent-message-event"
-    >
-      <MessagePrimitive.Parts components={EVENT_PARTS} />
-    </div>
   );
 }
 
@@ -397,6 +304,7 @@ function AssistantMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).dispatch === true
   );
   const model = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).model);
+  const { folded } = useMessageRuns();
   const running = useAuiState((state) => state.message.status?.type === "running");
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
@@ -418,6 +326,9 @@ function AssistantMessage(): ReactNode {
         <CorrectedParts deleted={deleted} />
       </div>
     );
+  }
+  if (folded) {
+    return <div data-message-id={turn} data-testid="agent-message-assistant" />;
   }
   return (
     <div
@@ -441,13 +352,8 @@ function AssistantMessage(): ReactNode {
         </p>
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
-        <MessagePrimitive.Parts
-          components={{
-            data: PICTURE_PARTS,
-            Reasoning,
-            Text: MarkdownText,
-            tools: { Fallback: ToolPart },
-          }}
+        <ToolRunParts
+          components={{ data: PICTURE_PARTS, Reasoning, Text: MarkdownText, Tool: ToolPart }}
         />
       </ReasoningTurn.Provider>
     </div>
@@ -936,6 +842,7 @@ export function AgentTranscript({
     <ErrorBoundary region="this conversation" resetKey={resetKey}>
       {}
       <div className="relative flex min-h-0 flex-1 flex-col">
+        <ScrollBeforeRows pages={historyPages ?? 0} replays={replayCount} see={follow.seeScroll} />
         {}
         {notice === undefined || threadEmpty ? null : (
           <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
@@ -983,7 +890,9 @@ export function AgentTranscript({
               </p>
             </ThreadPrimitive.Empty>
             <ReasoningThread.Provider value={reasoningThread}>
-              <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+              <ToolRunsProvider breaks={gapControls}>
+                <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+              </ToolRunsProvider>
             </ReasoningThread.Provider>
           </div>
           <div

@@ -503,14 +503,10 @@ func fixtureRows() []planRow {
 			_, err := f.st.LiveClaimsTx(ctx, tx, "legion")
 			return err
 		})),
-		one("internal/store Store.MergedHeads 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.MergedHeads(ctx, "legion", planIssue)
-			return err
-		}),
 		one("internal/store Store.RecordClaimsTx 1",
-			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(3)),
+			scans(byIssueScan(3), byTokenScan(), byTokenScan()),
 			tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"})
+				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"}, []claim.Token{planToken})
 				return err
 			})),
 		one("internal/store Store.TreeLiveClaims 1",

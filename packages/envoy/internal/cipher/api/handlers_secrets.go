@@ -51,11 +51,9 @@ type settingsResponse struct {
 	ApproverFields bool `json:"approver_fields"`
 	// Kinds is each kind the profiles file declares, in the file's order, with the variables it
 	// declares, [] for a kind that declares none: a client reads it to find a dotted name's kind,
-	// and where that name's placeholder goes, before it asks for the name. It lists neither the
-	// kind a file that declares no kind serves each transitional proxy block behind nor a dpop
-	// block's inline rule, since no dotted name may start with one, and so it is [] for such a
-	// file, as for a broker with no profiles file or no policy. Always written: a broker from
-	// before this field writes none.
+	// and where that name's placeholder goes, before it asks for the name. It is [] for a file that
+	// declares no kind, as for a broker with no profiles file or no policy. Always written: a broker
+	// from before this field writes none.
 	Kinds []settingsKind `json:"kinds"`
 	// PersonDomain is BROKER_PERSON_DOMAIN, the domain whose people store their own containers
 	// through PUT /v1/operator/containers/{name}: what `agent-secrets container set` reads to name

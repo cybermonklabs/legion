@@ -16,24 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) refuseOwnerlessComment(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.IDs == nil || route.IDs.Kind != "comment" {
-		return handler
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		r, _, _, err := s.RequestViewerOf(r)
-		if err != nil {
-			s.WriteAuthenticationError(w, r, err)
-			return
-		}
-		if refusal := s.OwnerlessRefusal(r.Context(), s.Database(), r.PathValue("id")); refusal != nil {
-			s.WriteHandlerError(w, r, refusal)
-			return
-		}
-		handler(w, r)
-	}
-}
-
 func (s *server) refuseOwnerlessCommentAfterDecoder(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if !writesAComment(route) {
 		return handler
@@ -61,17 +43,6 @@ func writesAComment(route core.ApiRoute) bool {
 	return route.IDs != nil && route.IDs.Kind == "comment" && route.Method != http.MethodGet
 }
 
-const laterPostDescription = "A session that takes or answers a direct post which a later server wrote gets 503 RECOVERY_UNREADABLE and the connection closes: send the request again."
-
-func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
-	caller, human, ok := core.AdmittedCallerOf(r)
-	if !ok || human {
-		return false
-	}
-	_, err := s.BearerSessionActor(r, caller, supplied)
-	return err == nil
-}
-
 func (s *server) answerMessageIDAsMissing(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if route.IDs == nil || route.IDs.Kind != "comment" {
 		return handler
@@ -96,7 +67,7 @@ func (s *server) answerMessageIDAsMissing(route core.ApiRoute, handler http.Hand
 		}
 		switch {
 		case ownerless != nil && *ownerless:
-			dropKeyedAnswer(r.Context())
+			core.DropKeyedAnswer(r.Context())
 			s.WriteHandlerError(w, r, core.OwnerlessCommentRefusal(id))
 		case ownerless == nil && message:
 			answerAsUnheldID(w, r, requested, handler)
@@ -110,7 +81,7 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	unheld := unheldIDLike(requested)
 	missing := r.Clone(r.Context())
 	missing.SetPathValue("id", unheld)
-	answer := &heldAnswer{header: w.Header().Clone()}
+	answer := &heldAnswer{outer: w, header: w.Header().Clone()}
 	handler(answer, missing)
 	header := w.Header()
 	clear(header)
@@ -127,6 +98,7 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	if answer.status == 0 {
 		answer.status = http.StatusOK
 	}
+	answer.NoteRefusal(w)
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(body)
 }
@@ -151,12 +123,16 @@ func unheldIDLike(requested string) string {
 }
 
 type heldAnswer struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
+	core.HeldRefusal `dispatch:"private"`
+	outer            http.ResponseWriter
+	header           http.Header
+	status           int
+	body             bytes.Buffer
 }
 
 func (a *heldAnswer) Header() http.Header { return a.header }
+
+func (a *heldAnswer) Unwrap() http.ResponseWriter { return a.outer }
 
 func (a *heldAnswer) WriteHeader(status int) {
 	if a.status == 0 {

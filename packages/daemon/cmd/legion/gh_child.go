@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, checkedFiles []*os.File, stderr io.Writer, call *ghCallRecord) int {
+func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, checkedFiles []*os.File, stdout, stderr, childStderr io.Writer, call *ghCallRecord) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
 	child.ExtraFiles = checkedFiles
@@ -44,7 +44,7 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 		ghroute.PrintRefusal(stderr, ghRunError(gh, cause))
 		return 1
 	}
-	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	child.Stdout, child.Stderr = stdout, childStderr
 	call.startReporting()
 	if err := child.Start(); err != nil {
 		ghroute.PrintRefusal(stderr, ghRunError(gh, err))

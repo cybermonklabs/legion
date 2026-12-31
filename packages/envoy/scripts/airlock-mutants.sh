@@ -32,6 +32,7 @@ NATS_MUTANT_PACKAGES=(
 	infra/gcp
 	infra/barrierread
 	infra/census
+	infra/hubfile
 )
 NATS_DIR="${TMPDIR:-/tmp}/airlock-mutants"
 ORIGINAL="$NATS_DIR/original"
@@ -67,10 +68,10 @@ copy. The script refuses any other value, more than one `# fails in:` line, or a
 line in a policy-*.patch or requests-*.patch. The PASS line says which runs caught the mutant.
 
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
-natslayout/verify, natscensus, internal/cipher/natscallout, internal/cipher/sessionlist,
+natslayout/verify, natscensus, natsproof, internal/cipher/natscallout, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
 internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, scripts/testdata/revocation-probe, infra/core,
-infra/gcp, infra/barrierread or infra/census.
+infra/gcp, infra/barrierread, infra/census or infra/hubfile.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
@@ -490,7 +491,8 @@ trap cleanup EXIT
 
 copy_envoy() {
 	local dest="$1" with_lake="$2" from="${3:-$ENVOY_DIR}"
-	mkdir -p "$dest/packages"
+	mkdir -p "$dest/packages" "$dest/bazel/go"
+	cp "$REPO_DIR/bazel/go/nats_server_stamp.bzl" "$dest/bazel/go/"
 	if [[ "$with_lake" == true ]]; then
 		tar -C "$from" -cf - . | tar -C "$dest/packages" -xf - --one-top-level=envoy
 	else
@@ -654,7 +656,7 @@ nats_build() {
 			fi
 		fi
 	fi
-	(cd "$module" && GOWORK=off go test "${tags[@]}" -c -o "$bin" "$target") >>"$log" 2>&1 </dev/null || return 2
+	(cd "$module" && GOWORK=off go test "${tags[@]}" -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$bin" "$target") >>"$log" 2>&1 </dev/null || return 2
 	if [[ ! -x "$bin" ]]; then
 		return 2
 	fi
