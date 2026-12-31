@@ -111,13 +111,13 @@ func seedCitedItems(t *testing.T, database *store.Store, handler http.Handler, p
 	}
 }
 
-func seedSearchDay(t *testing.T, database *store.Store, daysAgo, records int, caller string) {
+func seedSearchDay(t *testing.T, database *store.Store, daysAgo, records int, caller, filters string) {
 	t.Helper()
 	copyExec(t, database, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters,
 			keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids, steps, total_us, status, http_status, pipeline_version)
 		select gen_random_uuid(), (date_trunc('day', now() at time zone 'utc') - make_interval(days => $1) + n * interval '1 minute') at time zone 'utc',
-			'/api/v1/search', $3, 'alice', 'Mozilla/5.0', 'seeded words', false, '{}'::jsonb, false, 20, 0, 0, false, 'keyword', '{}', '{}', '[]'::jsonb, 1000, 'ok', 200, 'seeded'
-		from generate_series(1, $2::int) n`, daysAgo, records, caller)
+			'/api/v1/search', $3, 'alice', 'Mozilla/5.0', 'seeded words', false, $4::jsonb, false, 20, 0, 0, false, 'keyword', '{}', '{}', '[]'::jsonb, 1000, 'ok', 200, 'seeded'
+		from generate_series(1, $2::int) n`, daysAgo, records, caller, filters)
 }
 
 func answeredRead[T any](t *testing.T, answer *httptest.ResponseRecorder, req mixRequest) T {
@@ -153,12 +153,24 @@ func TestTheReplaysReadsNameItemsTheCopyHolds(t *testing.T) {
 	waitForRows(t, database, "the block links of the citing specs", 4, `block_refs r join artifacts a on a.id = r.artifact_id
 		where r.to_kind = 'block' and a.issue_key in ('PV-2', 'RD-2')`)
 	waitForRows(t, database, "the authors of the comments", 8, `graph_tuples where kind = 'authored_by' and from_kind = 'comment' and asserted`)
-	copyExec(t, database, `update projects set visibility = 'private' where key = 'PV'`)
 	copyExec(t, database, `insert into user_threads (login, thread_id, kind, project_key, read_through) values ('alice', gen_random_uuid(), 'comment', 'RD', now())`)
-	seedSearchDay(t, database, 9, 1, "user")
-	seedSearchDay(t, database, 2, 550, "user")
-	seedSearchDay(t, database, 1, 3, "token")
-	seedSearchDay(t, database, 0, 1, "session")
+	const shown, everyProject = `{"projects":["RD"],"project_count":1}`, `{}`
+	seedSearchDay(t, database, 9, 1, "user", shown)
+	seedSearchDay(t, database, 2, 550, "user", shown)
+	seedSearchDay(t, database, 2, 60, "user", everyProject)
+	seedSearchDay(t, database, 1, 3, "token", shown)
+	seedSearchDay(t, database, 0, 1, "session", everyProject)
+	seedSearchDay(t, database, 0, 2, "user", everyProject)
+	seedSearchDay(t, database, 0, 2, "user", `{"projects":["PV"],"project_count":1}`)
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if pages, err := loadMixSearchPages(ctx, conn.Conn(), 100, nil); err != nil || len(pages) != 9 {
+		t.Fatalf("with every project public the replay reads %d pages of search records (%v), want 9", len(pages), err)
+	}
+	copyExec(t, database, `update projects set visibility = 'private' where key = 'PV'`)
 
 	_, d := changedDrawer(t, isolatedTestDatabaseURL(t, ctx, database), mixDocument{Schema: mixSchema, Routes: []mixRoute{
 		itemReadRoute("GET /api/v1/block-links", accesslog.KindSession),

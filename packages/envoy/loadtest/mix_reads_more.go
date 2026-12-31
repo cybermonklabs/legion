@@ -223,17 +223,26 @@ func loadMixBlockLinks(ctx context.Context, conn *pgx.Conn, _ *mixSetup) ([]stri
 	return out, nil
 }
 
+func mixVisibleSearchRecord(alias string) string {
+	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
+	return `not ` + alias + `.filters ? 'number_project' and ` + alias + `.shape <> 'issue-key'
+		and coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `)
+		and (jsonb_array_length(` + kept + `) > 0 or not ` + access.ViewerFlag(mixSharedTokenViewer, "private") + `)
+		and not exists (select from jsonb_array_elements_text(` + kept + `) as named (key)
+			where not ` + access.ProjectClause("named.key", mixSharedTokenViewer) + `)`
+}
+
 func loadMixSearchPages(ctx context.Context, conn *pgx.Conn, size int, page url.Values) ([]string, error) {
 	rows, err := conn.Query(ctx, `with newest as materialized (
 		select r.searched_at, r.id from public.search_records r
-		where r.caller_kind in ('user', 'token') and not r.filters ?| array['projects', 'number_project', 'project_count']
+		where r.caller_kind in ('user', 'token') and `+mixVisibleSearchRecord("r")+`
 		order by r.searched_at desc, r.id desc limit 1
 	), held as (
 		select r.searched_at at time zone 'utc' as moment, r.id::text as id, date_trunc('day', r.searched_at at time zone 'utc') as day,
 			row_number() over (partition by date_trunc('day', r.searched_at at time zone 'utc') order by r.searched_at, r.id) as place
 		from public.search_records r cross join newest
 		where r.searched_at >= (date_trunc('day', newest.searched_at at time zone 'utc') - make_interval(days => $2 - 1)) at time zone 'utc'
-			and (r.searched_at, r.id) <= (newest.searched_at, newest.id)
+			and (r.searched_at, r.id) <= (newest.searched_at, newest.id) and `+mixVisibleSearchRecord("r")+`
 	), pages as (
 		select day, '' as after, 0::bigint as place from held where place = 1
 		union all
