@@ -108,6 +108,21 @@ func (r *issueReconcileRig) deliverOnStream(t *testing.T, event intake.DispatchI
 	}
 }
 
+func (r *issueReconcileRig) giveUpRecord(t *testing.T, id int64) record.IntakeFailure {
+	t.Helper()
+	rows, err := store.ReadOnly(t.Context(), r.w.pool, "read the recorded give-up", r.w.records.IntakeRecords)
+	if err != nil {
+		t.Fatalf("read give-up %d: %v", id, err)
+	}
+	for _, row := range rows {
+		if row.ID == id {
+			return row
+		}
+	}
+	t.Fatalf("give-up %d is absent", id)
+	return record.IntakeFailure{}
+}
+
 func TestALaterNativeDeliverySettlesAnOlderTodoGiveUp(t *testing.T) {
 	t.Parallel()
 	rig := newNativeIssueReconcileRig(t)
@@ -122,21 +137,7 @@ func TestALaterNativeDeliverySettlesAnOlderTodoGiveUp(t *testing.T) {
 		summary.Status = "todo"
 	})
 	given := rig.giveUp(t, todo, 11)
-	readGiveUp := func() record.IntakeFailure {
-		t.Helper()
-		rows, err := store.ReadOnly(t.Context(), rig.w.pool, "read the Todo give-up", rig.w.records.IntakeRecords)
-		if err != nil {
-			t.Fatalf("read the Todo give-up: %v", err)
-		}
-		for _, row := range rows {
-			if row.ID == given.ID {
-				return row
-			}
-		}
-		t.Fatalf("give-up %d is absent", given.ID)
-		return record.IntakeFailure{}
-	}
-	if before := readGiveUp(); before.EventID != deliveredID(todo) || !before.ClosedAt.IsZero() {
+	if before := rig.giveUpRecord(t, given.ID); before.EventID != deliveredID(todo) || !before.ClosedAt.IsZero() {
 		t.Fatalf("premise: the Todo give-up has event %s and outcome %q, want open for %s", before.EventID, before.ClosedHow, deliveredID(todo))
 	}
 
@@ -149,7 +150,7 @@ func TestALaterNativeDeliverySettlesAnOlderTodoGiveUp(t *testing.T) {
 		t.Fatalf("the live rename at %d left %+v, want generation %d resumed by its earlier Todo; log: %s",
 			renamed.Seq, got, stopped.Generation+1, rig.logs.String())
 	}
-	if after := readGiveUp(); after.ClosedHow != record.IntakeApplied {
+	if after := rig.giveUpRecord(t, given.ID); after.ClosedHow != record.IntakeApplied {
 		t.Fatalf("the live rename at %d left Todo give-up %d with outcome %q, want %q; log: %s",
 			renamed.Seq, given.ID, after.ClosedHow, record.IntakeApplied, rig.logs.String())
 	}
@@ -329,8 +330,15 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 			t.Fatalf("%s after the control's replay of the done = %+v, want it closed: the control cannot fail", reconcileRunning, got)
 		}
 	})
-	t.Run("a replay already reading the done when recovery installs the hold", func(t *testing.T) {
+	pausedReplay := func(t *testing.T, withEarlierGiveUp bool) {
 		rig := newNativeIssueReconcileRig(t)
+		var older record.IntakeFailure
+		if withEarlierGiveUp {
+			earlier := rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) {
+				summary.Title = "Earlier title that intake gave up on"
+			})
+			older = rig.giveUp(t, earlier, 10)
+		}
 		event := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus })
 		done := rig.giveUp(t, event, 11)
 		entered := make(chan struct{})
@@ -365,6 +373,20 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 			t.Fatalf("the replay that started before the hold answered %+v (%v), want the replay refused on the hold and still owed", got.answer, got.err)
 		}
 		working(t, "the refused concurrent replay", viewOf(t, rig.w.pool, reconcileRunning))
+		if withEarlierGiveUp {
+			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 1 || got.Title != reconcileRunning {
+				t.Errorf("the refused replay of Done applied earlier give-up %d: record %+v, want the original title and revision 1", older.ID, got)
+			}
+			if got := rig.giveUpRecord(t, older.ID); !got.ClosedAt.IsZero() {
+				t.Errorf("the refused replay of Done closed earlier give-up %d as %q, want it left open", older.ID, got.ClosedHow)
+			}
+		}
+	}
+	t.Run("a replay already reading the done when recovery installs the hold", func(t *testing.T) {
+		pausedReplay(t, false)
+	})
+	t.Run("a replay already reading the done also leaves an earlier give-up open during the hold", func(t *testing.T) {
+		pausedReplay(t, true)
 	})
 	t.Run("a todo commits before the release of its later held rename", func(t *testing.T) {
 		rig := newNativeIssueReconcileRig(t)
