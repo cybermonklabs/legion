@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
@@ -36,15 +37,42 @@ func (r *renderer) headingInline(nodes []*Node, prefix string) {
 // forceGeneralTableCells exists in the scratch paired timing comparison.
 var forceGeneralTableCells bool
 
+var plainTableCellsSeen, plainTableCellsCompared, plainTableCellsChanged atomic.Int64
+
+func PlainTableCellAuditCounts() (seen, compared, changed int64) {
+	return plainTableCellsSeen.Load(), plainTableCellsCompared.Load(), plainTableCellsChanged.Load()
+}
+
+func (r *renderer) tableCellAuditReference(nodes []*Node, prefix string) renderer {
+	original := *r
+	original.b = bytes.Buffer{}
+	original.b.Write(r.b.Bytes())
+	original.openers = nil
+	original.markRuns = nil
+	written, _ := codePipesOutOfCode(hardBreaksAsSpaces(nodes))
+	original.inlineWithEscapes(written, prefix, inlineContext{tableCell: true})
+	return original
+}
+
+func (r *renderer) auditTableCellWrite(original *renderer) {
+	if original.err != nil || r.err != nil || !bytes.Equal(original.b.Bytes(), r.b.Bytes()) {
+		plainTableCellsChanged.Add(1)
+	}
+	plainTableCellsCompared.Add(1)
+}
+
 func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
+	plainTableCellsSeen.Add(1)
 	if !forceGeneralTableCells && r.err == nil && r.heldLineStart == nil && r.htmlLineAt == 0 &&
 		r.segments == nil && r.addresses == nil && len(r.escapedOpeners) == 0 {
 		if value, plain := plainTableCellText(nodes); plain {
+			original := r.tableCellAuditReference(nodes, prefix)
 			r.textFrom = r.b.Len()
 			r.openers = r.openers[:0]
 			r.markRuns = r.markRuns[:0]
 			r.htmlLine = 0
 			r.writeText(value)
+			r.auditTableCellWrite(&original)
 			return
 		}
 	}

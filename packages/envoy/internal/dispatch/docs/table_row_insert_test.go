@@ -301,6 +301,8 @@ func (parses rowInsertParses) fresh(document string) (*pmdoc.Node, error) {
 
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	t.Parallel()
+	seenBefore, comparedBefore, changedBefore := pmdoc.PlainTableCellAuditCounts()
+	refusalsAudited := 0
 	const insertsPerHost, storedPerHost = 1200, 1000
 	seed := uint64(4345)
 	if given := os.Getenv("DOCS_ROW_INSERT_SEED"); given != "" {
@@ -345,13 +347,25 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 			}
 			document := host.write(rowInsertTable(delimiters, bodyRows))
 			tree, err := parses.fresh(document)
+			if _, _, changed := pmdoc.PlainTableCellAuditCounts(); changed != changedBefore {
+				t.Fatal("table-cell audit found different emitted bytes while preparing a fixture")
+			}
 			if err != nil {
 				t.Fatalf("seed %d: the document %q does not parse: %v", seed, document, err)
 			}
+			seenBeforeWrite, comparedBeforeWrite, _ := pmdoc.PlainTableCellAuditCounts()
 			out, err := applyAlone(tree, op)
+			seenAfterWrite, comparedAfterWrite, changed := pmdoc.PlainTableCellAuditCounts()
+			if changed != changedBefore {
+				t.Fatal("table-cell audit found different emitted bytes while applying an insert")
+			}
 			var invalid *ErrInvalidOp
 			switch {
 			case errors.As(err, &invalid) && invalid.Field == "markdown" && strings.Contains(invalid.Reason, pmdoc.ErrMisreadRendering.Error()):
+				if seenAfterWrite <= seenBeforeWrite || comparedAfterWrite <= comparedBeforeWrite {
+					t.Fatalf("a read-back refusal did not exercise both rendering arms for its plain cells")
+				}
+				refusalsAudited++
 				refused++
 				if refused <= 3 {
 					t.Logf("refused by the read-back in %s: %q: %v", host.name, op.Markdown, err)
@@ -388,6 +402,18 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	}
 	t.Logf("%d inserts into %d documents in %v: %d stored, %d of them reading back otherwise; %d refused by the read-back, %d by the rows' parse",
 		inserts, len(parses), time.Since(started).Round(time.Millisecond), storedAll, misread, refused, refusedOtherwise)
+	seen, compared, changed := pmdoc.PlainTableCellAuditCounts()
+	if changed != changedBefore {
+		t.Fatal("table-cell audit found different emitted bytes while independently reading an insert back")
+	}
+	if compared <= comparedBefore || seen-seenBefore <= compared-comparedBefore {
+		t.Fatalf("table-cell audit saw %d cells and compared %d, want both paths", seen-seenBefore, compared-comparedBefore)
+	}
+	if refused == 0 || refusalsAudited != refused {
+		t.Fatalf("audited %d of %d read-back refusals, want all of a nonempty population", refusalsAudited, refused)
+	}
+	t.Logf("table-cell audit saw %d cells, compared %d actual direct writes, and covered %d read-back refusals",
+		seen-seenBefore, compared-comparedBefore, refusalsAudited)
 	if misread > 0 {
 		t.Errorf("seed %d: %d of %d stored inserts read back otherwise, want none", seed, misread, storedAll)
 	}
