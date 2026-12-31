@@ -387,7 +387,7 @@ describe("HistoryView", () => {
       name: "What the records show",
     });
     expect(summary.querySelector("p.history-limits")?.textContent?.replace(/\s+/g, " ")).toBe(
-      "These records cannot tell whether an open question or pull request alone held the work up. A pull request's waits count from when the issue first named it."
+      "These records cannot tell whether an open question or pull request alone held the work up. A pull request's waits count from when the issue first named it. A CI wait runs from the suite's start to its end or the next push, so it can include time when no check ran, such as a re-run a day later."
     );
     expect(unread.container.querySelector(".history-hours")?.textContent).toStartWith(
       "Agent working hours: Not read: "
@@ -724,6 +724,26 @@ describe("HistoryView: red team fixes", () => {
     fireEvent.click(chart.querySelector('[aria-label^="Parser merged"]') as HTMLElement);
     expect(container.querySelector(".history-detail")?.textContent).toContain(
       `Parser merged: started ${timeLabel(iso(0))}, done ${timeLabel(iso(60))} (a merge or a release record).`
+    );
+  });
+
+  test("a CI wait over 2 hours in the longest waits says it is a suite span, and a shorter one or another wait does not", () => {
+    const history = fixture();
+    const [first] = history.waits;
+    if (!first) throw new Error("The fixture has no longest waits.");
+    const hour = 3_600_000;
+    const waits = [
+      { ...first, state: "ci" as const, ms: 2 * hour + 1, ref: ref("ci-long") },
+      { ...first, state: "ci" as const, ms: 2 * hour, ref: ref("ci-short") },
+      { ...first, state: "review" as const, ms: 9 * hour, ref: ref("review-long") },
+    ];
+    const { container } = render(<HistoryView history={{ ...history, waits }} />);
+    const items = lines(
+      within(container).getByRole("region", { name: "The longest waits" }).querySelectorAll("li")
+    );
+    expect(items.map((text) => text.includes("(suite span):"))).toEqual([true, false, false]);
+    expect(items[0]).toStartWith(
+      `${lengthWords(2 * hour + 1)} ${waitingWords("ci", first.who)} (suite span):`
     );
   });
 });

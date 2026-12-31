@@ -36,7 +36,9 @@ function Waits({ history }: { history: History }) {
       {history.waits.map((item) => (
         <li key={`${item.state}-${item.ref.href}`}>
           <span className={`history-swatch history-state-${item.state}`} />{" "}
-          <strong>{lengthWords(item.ms)}</strong> {waitingWords(item.state, item.who)}:{" "}
+          <strong>{lengthWords(item.ms)}</strong> {waitingWords(item.state, item.who)}
+          {/* A CI wait's time is its suite's span, not run time; past 2 hours, say so. */}
+          {item.state === "ci" && item.ms > 2 * 3_600_000 ? " (suite span)" : ""}:{" "}
           <span title={item.subject}>{shortened(item.subject)}</span>
           {item.subject.includes(item.key) ? "" : ` (${item.key})`}, {timeLabel(item.from)} to{" "}
           {item.open ? "now" : timeLabel(item.to)}.{" "}
@@ -111,7 +113,9 @@ export function HistoryView({ history }: { history: History }) {
         </p>
         <p className="history-limits">
           These records cannot tell whether an open question or pull request alone held the work up.
-          A pull request's waits count from when the issue first named it.
+          A pull request's waits count from when the issue first named it. A CI wait runs from the
+          suite's start to its end or the next push, so it can include time when no check ran, such
+          as a re-run a day later.
         </p>
       </section>
       <section className="history-waits-section" aria-label="The longest waits">
