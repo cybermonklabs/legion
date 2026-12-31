@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A draft pull request at the head of a ready pull request no longer changes that head's `merge-window` check from `failure` to `action_required`. Where the window knew that another pull request holds the ready one while a fact of the verdict was still missing, a draft at the same head stopped the window from posting the hold, and the check said `Not judged` instead of `Held by #<holder>`. A draft holds nobody and shows the verdict of its head's top pull requests, so the window now posts the hold beside it. A draft whose own GitHub facts are unread can be ready for review, so it still stops the window from posting such a hold.
+time: 2026-12-31T10:33:55Z
+custom:
+  Issue: INFRA-7964
