@@ -423,7 +423,8 @@ test.each([
     f.stream({ type: "horizon", seq: 5, through: new Date().toISOString() });
     expect(await f.run("--poll")).toMatchObject({ code: 0 });
     appendFileSync(f.output, '{"type":"event","event_id":"uncommitted"}\n{"type":');
-    expect(await f.run("--poll")).toMatchObject({ code: 0 });
+    const replayPoll = unseenWaitingPull ? f.run : f.runCLI;
+    expect(await replayPoll("--poll")).toMatchObject({ code: 0 });
     const evidence = f.read();
     const rows = evidence.filter((r) => r.type === "event");
     expect(rows.map((r) => [r.event_id, r.item, r.kind, r.action])).toEqual([
@@ -462,9 +463,10 @@ test.each([
         },
       ]);
     }
+    const takeSnapshot = unseenWaitingPull ? f.runCLI : f.run;
     const [occupiedSnapshot, freshSnapshot, staleFinish] = await Promise.all([
       f.run("--snapshot", "--label", "restart", "--out", occupied),
-      f.run("--snapshot", "--label", "restart", "--out", restart),
+      takeSnapshot("--snapshot", "--label", "restart", "--out", restart),
       f.run("--finish"),
     ]);
     expect(occupiedSnapshot).toMatchObject({
