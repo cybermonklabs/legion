@@ -1134,6 +1134,10 @@ if [ "${*: -1}" = ./internal/testnats/cmd/fixturebuckets ]; then
 # The fake fixturebuckets: as the real one, it leaves a server that holds the fixture's marker
 # stream (FAKE_DIR/fixture-marker, which the fake nats-box lists and removes) as it is, and on any
 # other makes the buckets and the marker.
+[[ " $* " == *' -private-projects '* ]] || {
+  echo "fake fixturebuckets: no -private-projects in: $*" >&2
+  exit 1
+}
 [ -f "$FAKE_DIR/fixture-marker" ] || : >"$FAKE_DIR/fixture-marker"
 FIXTUREBUCKETS
   chmod +x "$out"

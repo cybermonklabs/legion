@@ -90,7 +90,7 @@ start_nats() {
   mkdir -p "$work/bin" "$work/nats-store"
   go -C "$e2e_dir/../../envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd >"$work/natsd-build.log" 2>&1 ||
     fail setup "build packages/envoy's ./internal/testnats/cmd/natsd" "go build exited non-zero: $(tail -n 20 "$work/natsd-build.log")"
-  "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
+  "$work/bin/natsd" -envoy-stream -private-projects -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
   pid="$!"
   pids+=("$pid")
   await_line setup "start the NATS server" "$pid" "$work/nats.log" 'natsd: provisioned ENVOY_NOTIFICATIONS'

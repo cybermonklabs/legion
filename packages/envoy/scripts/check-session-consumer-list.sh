@@ -330,7 +330,7 @@ run_case() {
 }
 
 start_nats || exit 3
-if ! "$fixturebuckets" -url "$nats_url" >"${work_dir}/fixturebuckets.log" 2>&1; then
+if ! "$fixturebuckets" -url "$nats_url" -private-projects-synced >"${work_dir}/fixturebuckets.log" 2>&1; then
   say "ERR: fixturebuckets could not provision this run's NATS; see ${work_dir}/fixturebuckets.log"
   exit 3
 fi

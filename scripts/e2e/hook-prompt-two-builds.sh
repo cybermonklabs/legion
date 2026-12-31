@@ -95,7 +95,7 @@ diff --git a/packages/daemon/internal/daemon/idle_rig_listener_test.go b/package
  	t.Helper()
  	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
 +	provision := testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
-+	if output, err := exec.Command(provision, "-url", natsURL).CombinedOutput(); err != nil {
++	if output, err := exec.Command(provision, "-url", natsURL, "-private-projects-synced").CombinedOutput(); err != nil {
 +		t.Fatalf("fixturebuckets could not provision %s: %v\n%s", natsURL, err, output)
 +	}
  	// The listener's HOME is also where it runs, and the only path the test writes under it is
