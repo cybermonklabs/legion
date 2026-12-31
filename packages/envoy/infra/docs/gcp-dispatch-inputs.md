@@ -153,8 +153,8 @@ NetworkPolicy admits on port 8766.
 hub's NATS auth service. Unset, the app and the listener connect as the NATS user whose seed
 `natsSeedSecret` holds. Set, each pod presents a projected token of its own ServiceAccount for that
 audience instead, the app's `<hostname>` and the listener's `<hostname>-listener`, as user
-`service`, and nothing of the seed is registered: no SecretProviderClass `<hostname>-nats-seed`
-and no grant of the seed, by name or by uid (The pods).
+`service`, and nothing of the seed is registered: no SecretProviderClass `<hostname>-nats-seed` (`mountedSecrets`, `packages/envoy/infra/gcp/dispatch_kube.go`)
+and no grant of the seed, by name or by uid (`natsSeedGrantsByName`, `packages/envoy/infra/gcp/dispatch.go`).
 The broker that runs the hub's auth service lists both accounts in its `BROKER_NATS_SERVICES`, for one machine id, `<hostname>`, and each with `*`:
 
 ```text
@@ -258,27 +258,47 @@ Use plain strings for both paths and leave `existingCluster`, `existingDatabaseI
 `existingNetwork` and `regionalNetwork` unset.
 
 To transfer an existing network, use the stack that runs this component as the source and the stack that will own the network as the destination.
-Keep `adoptedNetwork` unset until step 3, since enabling it drops the source declarations and can delete live network resources.
+Keep `adoptedNetwork` unset until step 4, since enabling it drops the source declarations and can delete live network resources.
 
-1. Export the source stack to record the original physical IDs.
+1. Before you change either stack, show that the component can take the network back.
+   No live run has yet shown that the return procedure below works, so preview it and apply nothing.
+   In a disposable stack that runs this component version with `adoptedNetwork` unset, add the return procedure's `transforms` callback with `import` set to the physical IDs from a source export, and run `pulumi preview`.
+   Continue only if the preview lists every network child as an import of its recorded physical ID, with no create, replacement or deletion of a network child.
+   Otherwise stop: the component cannot take the network back, so the transfer could not be reversed.
+
+2. Export the source stack to record the original physical IDs.
    Use the component's `transforms` resource option to set `retainOnDelete` on every network resource it will stop registering.
-   Preview the change, apply only if the live network settings stay unchanged, and export the source stack again.
+   Run a preview and apply only if it shows no changes other than setting `retainOnDelete` on those registrations.
+   If it shows any other change, apply or remove that change separately and preview again.
+   Export the source stack again after applying.
    Verify that each affected registration has `retainOnDelete` set and keeps its original physical ID, even if the preview reports zero resource changes.
 
-2. Declare the imports in the destination stack and run a preview.
+3. Declare the imports in the destination stack.
+   Set `retainOnDelete: true` on each import declaration so reverting the declarations leaves the live resources in place.
+   Run a preview.
    Apply only if the preview shows exactly those imports, with zero creates, updates, replacements, or deletions.
    If it shows other operations, correct the destination settings to match the live resources and preview again.
    After applying, confirm that a second preview shows zero resource changes.
    Export the destination stack and verify that each physical ID matches the source checkpoint.
 
-3. After the retention and import checks pass, enable `adoptedNetwork` in the source stack and preview the release.
+4. After the retention and import checks pass, enable `adoptedNetwork` in the source stack and preview the release.
    Apply only if the network registrations leave with retention set, the cluster and Cloud SQL instance stay registered without changes, and the preview shows no other resource changes.
    Export both stacks after the apply.
    Check that the source no longer holds the transferred registrations and that the destination still holds every original physical ID.
+   Run `pulumi preview --refresh` on the destination stack and confirm it succeeds with zero resource changes.
 
 Keep `adoptedNetwork` set after the transfer and use a component version that supports it.
-Unsetting it or downgrading to a version without it makes the component declare a new network and plan a cluster replacement.
-To return ownership, retain the network in the destination and import the same physical IDs back into the source before disabling the input.
+Unsetting the input on its own or downgrading to a version without it makes the component declare a new network and plan a cluster replacement.
+
+To return ownership to the component, leave the destination declarations in place with `retainOnDelete` set and export the destination stack to record their physical IDs.
+In one source update, unset `adoptedNetwork` and add a `transforms` callback to the component.
+Use the original source export to match each returning network child by resource type and logical name.
+Set its `import` option to the recorded physical ID and preserve its other options.
+Apply only if the preview shows exactly those child imports and no other resource changes, including to the cluster and Cloud SQL instance.
+Export the source stack and verify that each child has its original physical ID under the component.
+Remove the temporary `import` options and confirm `pulumi preview --refresh` on the source succeeds with zero resource changes.
+Then remove the destination declarations.
+Apply the destination change only if its preview shows that the transferred registrations leave with retention set and shows no other resource changes.
 
 `rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
 RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
@@ -705,30 +725,74 @@ It grants each of the two with `SET TRUE, INHERIT FALSE` where the login cannot 
 Without `roles`, `replicas` sets the app's pod count (1 by default).
 `frontDoorReplicas` and `listenerReplicas` set those workloads' pod counts (2 and 1 by default).
 The component refuses each count below 1 before it registers a resource.
-Each Deployment takes its update strategy from its own count, except when `replaceUnderHold`
-applies to the app or listener (The pods). The front door
-runs two by default, since with one pod every node drain,
-upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
-Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
-`docs/site/src/content/docs/dispatch/server/processes.md` (below). Raise `listenerReplicas` above 1 only on an envoy
-image whose listener does all of this:
+Each Deployment takes its update strategy from its own count (`dispatchStrategyFor`, `packages/envoy/infra/gcp/dispatch.go`),
+except when `replaceUnderHold` applies to the app or listener (`heldReplacement`, which `newDispatchKubernetes` in `packages/envoy/infra/gcp/dispatch_kube.go` calls).
+The front door runs two by default, since with one pod every node drain, upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
+Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in `docs/site/src/content/docs/dispatch/server/processes.md` (below).
+Raise `listenerReplicas` above 1 only on an envoy image whose listener does all of this
+(dispatch://INFRA-6344/comment/93e9ef91-4bbd-4861-9068-1614cce244a4 lists items 4 to 7, as its points 1, 4, 2 and 3):
 
-- It holds a delivery lease. A standby pod is then ready and serves `/v1` and the webhooks while
-  only the lease holder delivers, a stopping holder hands the lease over in about a second, and a
-  killed holder's lease is taken over in about six.
-- Its session relays and its consumer deletes end with the pod's delivery term
-  (cybermonklabs/legion#6206).
-- Its relay restart keeps the session's consumer (cybermonklabs/legion#14818), and a restart that
-  still deletes the consumer stores the session's floor first.
-- After a take-over from a lost node, an idle session gets its next message in time and in order: the
-  lost pod's pull request takes none (`packages/envoy/cmd/listener/README.md`, "Hard stop"). No build
-  does this yet.
+1. It holds a delivery lease (cybermonklabs/legion#2404).
+   A standby pod is then ready and serves `/v1` and the webhooks while only the lease holder delivers, a stopping holder hands the lease over in about a second, and a killed holder's lease is taken over in about six.
 
-This repository's listener does the first alone, so keep one replica per machine id. A pod that
-stops while it restarts a relay can leave that session without messages until its next registration
+2. Its session relays and its consumer deletes end with the pod's delivery term (cybermonklabs/legion#17818, which supersedes #6206).
+
+3. Its relay restart keeps the session's consumer (cybermonklabs/legion#14818),
+   a restart that still deletes the consumer stores the session's floor first (cybermonklabs/legion#16509),
+   and the pod that takes over finishes a restart that a stop cut before its create (cybermonklabs/legion#17887).
+
+4. After a take-over from a lost node, an idle session gets its next message in time and in order:
+   the lost pod's pull requests deliver to the new holder (cybermonklabs/legion#17842, which adds "A lost pod's relay pull requests" to `packages/envoy/cmd/listener/README.md`).
+
+5. A take-over that loses one answer of NATS still delivers within 15 seconds (cybermonklabs/legion#17757).
+
+6. Every pod agrees on which projects are private after the private-projects bucket is lost:
+   a listener holds back private frames over a missing bucket from its first read (cybermonklabs/legion#17741).
+   Until then, of this component's inputs, only `streamsOperatorMade` (below), an input for a hub behind the NATS auth service, has the listener do so
+   (`privateProjectsFor`, `packages/envoy/cmd/listener/private_projects.go`).
+   Without it, a pod that starts after the loss reads no project as private, and a take-over by that pod relays the frames that the old pod held back.
+
+7. The guard that keeps a role with its live holder sees every pod's failed renewals (cybermonklabs/legion#17896):
+   `roleOwnSessionVerdict` (`packages/envoy/cmd/listener/role_holder.go`) reads the pod's own record and then the key `renewal.<durable>.<digest>` in `envoy_listener` that every pod of the machine writes
+   (`RenewalFailedFor`, `packages/envoy/internal/store/role_renewal_shared.go`; `packages/envoy/cmd/listener/README.md`, "State the pods share").
+
+This repository's listener meets 1, 5, 7 and the first two parts of 3 (#2404, #14818, #16509, #17757 and #17896).
+The rest waits for open pull requests: item 2 for #17818, the last part of 3 for #17887, 4 for #17842 and 6 for #17741.
+Until a released envoy image meets all seven, keep one replica per machine id in production.
+For item 6 alone, a deployment behind the NATS auth service may set `streamsOperatorMade` in the meantime, once the hub holds every store that the listener and Dispatch need;
+the input also has Dispatch's own container open its webhook redelivery bucket without creating or raising it ([NATS routing, replicas and consumers](#nats-routing-replicas-and-consumers)).
+A pod that stops while it restarts a relay can leave that session without messages until its next registration
 (`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
 
-`preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (The pods).
+A staging deployment may run two pods on an image with the delivery lease, to measure the hand-over and the take-over
+(dispatch://INFRA-4808/comment/9e1be2f5-6e82-4558-8b4e-9a49f6042943).
+Such a deployment is open to the faults of the items it does not meet.
+An image without the delivery lease runs a second pod that waits 135 seconds to bind the durable, exits, and restarts again and again
+(`packages/envoy/infra/docs/nats-hub.md`, "The session listener").
+
+With two or more pods, one is active and the others are Ready standbys when:
+
+- The Deployment rolls with `maxSurge` 1 and `maxUnavailable` 0, so a new pod is Ready before an old one stops.
+  The component gives the listener that strategy above one replica (`dispatchStrategyFor`, `packages/envoy/infra/gcp/dispatch.go`),
+  unless `replaceUnderHold` applies, which recreates every pod at once (`heldReplacement`, `packages/envoy/infra/gcp/writer_hold.go`).
+
+- `listenerPdbMinAvailable` is `listenerReplicas` less 1, so a node drain evicts one pod at a time.
+  At `listenerReplicas` the budget refuses every eviction.
+
+- The pods run on different nodes and spread over two zones or more:
+  every Dispatch pod carries pod anti-affinity on `kubernetes.io/hostname` and a spread on `topology.kubernetes.io/zone` with `maxSkew` 1, `minDomains` 2 and `DoNotSchedule`
+  (`dispatchSpread`, `packages/envoy/infra/gcp/dispatch_kube.go`).
+
+- The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
+  the lease, the hand-back marks, the delivery ledger and the renewal records, and from #17818 the standby marks (`natsgrant.ListenerState`).
+  It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`), which no listener in this repository opens yet (`bus.LastSeenBucket`).
+  The hub's renderer gives these grants to a static user, and the NATS auth service gives them to a pod behind it under a `dispatch` entry (`natsgrant.Dispatch`), since both read `natsgrant`;
+  the envoy image does not (`packages/envoy/infra/docs/nats-hub.md`, "Updating a hub").
+  Under a `dispatch-listener` entry the auth service's grant (`natsgrant.DispatchListener`) holds the keys in `envoy_listener` and leaves out `envoy_last_seen`.
+  The listener of #17818 opens `envoy_last_seen`: under that entry it logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying`, and each pod keeps its sessions' last-seen times in its own memory.
+  A pod that starts before its user holds the grant logs `listener lease unavailable` once and delivers without a lease until it restarts.
+
+`preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (`newDispatchDrain`, `packages/envoy/infra/gcp/dispatch.go`).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
 The kubelet spends the wait and then the 30 seconds of `envoy-dispatch`'s shutdown inside the one grace period.
 So the component refuses a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30, set or defaulted, naming `terminationGracePeriodSeconds`.
@@ -757,7 +821,9 @@ Its fields:
   An apply that moves an entry from an autoscaler to fixed replicas deletes the autoscaler only after the roll, and the component does not see it.
   To lower such an entry, first lower its autoscaler to the new count in an apply of its own.
 
-`DISPATCH_CONNECTION_PROCESSES` is the most processes of that Deployment that hold connections at one time: its pods under its update rule (The pods) and, with `migrateStep`, in the Deployment of the entry that runs `api` or the single app Deployment, the two migrate Jobs below.
+`DISPATCH_CONNECTION_PROCESSES` is the most processes of that Deployment that hold connections at one time:
+its pods under its update rule (`dispatchRolePods`, `packages/envoy/infra/gcp/dispatch_roles.go`, which takes `heldReplacementStrategy` under `replaceUnderHold` and `dispatchStrategyFor` otherwise)
+and, with `migrateStep`, in the Deployment of the entry that runs `api` or the single app Deployment, the two migrate Jobs below.
 Rolled, the pods are the new replicas, the `maxSurge` pods, and the old pods still in their grace period, as many as the larger of the replicas and the Deployment's `previousReplicas`.
 The new replicas of an autoscaled Deployment count at the larger of the two as well, because its autoscaler changes only after the roll.
 Recreated, including under `replaceUnderHold`, the pods are one set, as many as the larger of the two counts.
@@ -1238,7 +1304,7 @@ The front door and listener budgets do not change.
 
 Each budget sets `minAvailable` and selects only its own Deployment's `app` label.
 A Deployment with a budget loses the
-`safe-to-evict` annotation (The pods): the budget bounds every voluntary eviction,
+`safe-to-evict` annotation (`dispatchPodAnnotations`, `packages/envoy/infra/gcp/dispatch_kube.go`): the budget bounds every voluntary eviction,
 the cluster autoscaler's scale-down among them, and lets the autoscaler move those pods as far as
 the budget allows. It also makes a drain wait, a manual upgrade, a node repair or an auto-upgrade
 among them, and at its Deployment's replica count it refuses every voluntary eviction. So at one
