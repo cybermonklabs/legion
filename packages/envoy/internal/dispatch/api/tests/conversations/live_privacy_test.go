@@ -627,7 +627,7 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 					aboutAnswer++
 				case strings.Contains(statement.Sql, "r.role from check_results r"):
 					aboutResults++
-				case strings.Contains(statement.Sql, "from asks a where a.id = any"):
+				case strings.Contains(statement.Sql, "select d.id::text from artifacts d where d.id = any"):
 					aboutCited++
 				}
 			}

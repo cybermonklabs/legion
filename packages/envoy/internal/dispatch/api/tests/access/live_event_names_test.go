@@ -131,7 +131,7 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 		"about agents":            {access.RosterSessionsSQL, []string{follower}},
 		"about check results":     {"select r.id::text, r.role from check_results r", []string{result}},
 		"about answered messages": {"select m.id::text from messages m where m.id = any", []string{words}},
-		"about cited items":       {"select a.id::text from asks a where a.id = any", []string{question}},
+		"about cited items":       {"select d.id::text from artifacts d where d.id = any", []string{question}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -785,15 +785,22 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 // TestAnEventKeepsTheVisibleItemsThatTellNoProject plants on a visible issue an event that cites items by their ids alone, each once of
 // the hidden and once of the visible side: a question on a project's document, the file of an agent and a passage of that file. An
 // outsider, a limited member and an agent on another project get the visible ones alone, from the lists of that issue and from an open
-// socket. Controls: the member on the hidden project's list gets them all, and so does an agent of theirs on it.
+// socket. Controls: the member on the hidden project's list gets them all, and so does an agent of theirs on it. The file of an agent of
+// whom nothing tells the project or the person stays out for each reader, since nobody may read it.
 func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
 	const agent = "session-in-seen-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, f.Seen.Key)
-	file := uuid.NewString()
-	apitest.SeedExec(t, f.Rig.Database, "store the visible agent's file", `insert into artifacts (id, session_id, slug, name, kind, created_by)
-		values ($1::uuid, $2, 'seen-png', 'SEEN.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`, file, agent)
+	for session, person := range map[string]string{agent: apitest.SightRestricted, f.HiddenSession: apitest.SightControl} {
+		apitest.SeedExec(t, f.Rig.Database, "tie "+session+" to its owner", `insert into session_owners (session_id, login) values ($1, $2)`, session, person)
+	}
+	fileOf := func(session string) string {
+		id := uuid.NewString()
+		apitest.SeedExec(t, f.Rig.Database, "store the file of "+session, `insert into artifacts (id, session_id, slug, name, kind, created_by)
+			values ($1::uuid, $2, 'a-file', 'A file', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`, id, session)
+		return id
+	}
 	cites := func(document, session, file string) []map[string]any {
 		address := "dispatch://agent/" + session + "/artifact/a-file"
 		return []map[string]any{
@@ -802,7 +809,9 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 			{"kind": "block", "id": file + "#b-part", "ref": address + "#b-part", "artifact_id": file},
 		}
 	}
-	hidden, visible := cites(f.Hidden.Document, f.HiddenSession, f.HiddenFile), cites(f.Seen.Document, agent, file)
+	hidden, visible := cites(f.Hidden.Document, f.HiddenSession, f.HiddenFile), cites(f.Seen.Document, agent, fileOf(agent))
+	const unknown = "session-of-nobody-0001"
+	unread := []map[string]any{{"kind": "artifact", "id": fileOf(unknown), "ref": "dispatch://agent/" + unknown + "/artifact/a-file"}}
 	var seenIDs, everyID []string
 	for _, entry := range hidden {
 		everyID = append(everyID, entry["id"].(string))
@@ -812,7 +821,7 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	}
 	everyID = append(everyID, seenIDs...)
 	planted := []plantedEvent{{name: "an event that cites them", issue: f.Seen.Issue, kind: "references.published",
-		payload: map[string]any{"references_changed": slices.Concat(hidden, visible)}}}
+		payload: map[string]any{"references_changed": slices.Concat(hidden, unread, visible)}}}
 	after := apitest.EventHead(t, f.Rig.Database)
 	plantEvents(t, f, planted)
 	apitest.SeedExec(t, f.Rig.Database, "count the planted event", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)

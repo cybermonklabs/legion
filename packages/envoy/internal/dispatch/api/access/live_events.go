@@ -240,7 +240,11 @@ type pageNames struct {
 }
 
 func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64) (pageNames, error) {
-	viewer, err := d.currentViewer(page, hidden)
+	page = slices.DeleteFunc(slices.Clone(page), func(event events.RelayedEvent) bool {
+		_, skip := slices.BinarySearch(hidden, event.Event.ID)
+		return skip
+	})
+	viewer, err := d.currentViewer(page)
 	if err != nil {
 		return pageNames{}, err
 	}
@@ -251,9 +255,6 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 	var placed []contracts.DispatchWorkflowActor
 	shown := make([]model.Event, 0, len(page))
 	for _, event := range page {
-		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
-			continue
-		}
 		agents, err := contracts.FindDispatchAgents(event.Encoded)
 		if err != nil {
 			return pageNames{}, fmt.Errorf("event %d: %w", event.Event.ID, err)
@@ -276,11 +277,10 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 	return names, nil
 }
 
-func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent, hidden []int64) (model.Viewer, error) {
+func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.Viewer, error) {
 	caller, _ := model.SocketReader(d.ctx)
 	related := func(event events.RelayedEvent) bool {
-		_, skip := slices.BinarySearch(hidden, event.Event.ID)
-		return !skip && contracts.ProjectableDispatchRelationships(event.Event.Type).Needed()
+		return contracts.ProjectableDispatchRelationships(event.Event.Type).Needed()
 	}
 	if caller.Credential == nil || d.viewer.All || !slices.ContainsFunc(page, related) {
 		return d.viewer, nil

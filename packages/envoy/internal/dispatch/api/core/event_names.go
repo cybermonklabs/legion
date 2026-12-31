@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -124,8 +125,8 @@ func sessionsBesideAuthors(cuts []eventCut) ([]string, error) {
 func (cut eventCut) apply(sees func(project string) bool, seesEveryProject func() bool, names EventNames) error {
 	kind := cut.event.Type
 	seesCited := func(reference contracts.DispatchReference) bool {
-		ask, document := citedItem(reference)
-		return names.Cited[ask+document] || seesEveryProject()
+		id, _ := citedItem(reference)
+		return names.Cited[id]
 	}
 	shown, err := contracts.ProjectableDispatchEvent(kind).Apply(cut.stored, cut.payload, sees, seesEveryProject, seesEveryProject, seesCited)
 	if err != nil {
@@ -223,20 +224,20 @@ func (s *Server) readableAnsweredMessages(ctx context.Context, viewer model.View
 	return readable, nil
 }
 
-func citedItem(reference contracts.DispatchReference) (ask, document string) {
+func citedItem(reference contracts.DispatchReference) (id, table string) {
 	switch {
 	case reference.Kind == "ask":
-		return reference.ID, ""
+		return reference.ID, "asks"
 	case reference.Kind == "artifact":
-		return "", reference.ID
+		return reference.ID, "artifacts"
 	case reference.Kind == "block" && reference.ArtifactID != nil:
-		return "", *reference.ArtifactID
+		return *reference.ArtifactID, "artifacts"
 	}
 	return "", ""
 }
 
 func (s *Server) readableCitedItems(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]bool, error) {
-	var asks, documents []string
+	cited := map[string][]string{}
 	for _, cut := range cuts {
 		raw := cut.payload["references_changed"]
 		if raw == nil {
@@ -250,22 +251,18 @@ func (s *Server) readableCitedItems(ctx context.Context, viewer model.Viewer, cu
 			if !slices.Contains(reference.NamedProjects(), "") {
 				continue
 			}
-			ask, document := citedItem(reference)
-			if apiform.CanonicalUUID(ask) {
-				asks = append(asks, ask)
-			}
-			if apiform.CanonicalUUID(document) {
-				documents = append(documents, document)
+			if id, table := citedItem(reference); apiform.CanonicalUUID(id) {
+				cited[table] = append(cited[table], id)
 			}
 		}
 	}
-	if len(asks)+len(documents) == 0 {
+	if len(cited) == 0 {
 		return nil, nil
 	}
-	readable, err := s.readableIDs(ctx, `select a.id::text from asks a where a.id = any($1::uuid[]) and `+access.ItemClause("a", "$3")+`
+	readable, err := s.readableIDs(ctx, `select a.id::text from `+askrows.Seen("$3", askrows.ID)+` a where a.id = any($1::uuid[])
 		union all
 		select d.id::text from artifacts d where d.id = any($2::uuid[]) and `+access.DocumentClause("d", "$3"),
-		asks, documents, access.VisibilityArgument(viewer))
+		cited["asks"], cited["artifacts"], access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the items that the events cite: %w", err)
 	}
