@@ -379,18 +379,6 @@ func (s *server) writeBroadcast(
 	return sent, events, nil
 }
 
-func (s *server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.ActingPerson(w, r); !ok {
-		return
-	}
-	summaries, err := s.broadcastSummaries(r.Context(), texttrees.Wanted(r), 50, 0)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, summaries)
-}
-
 func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offset int) ([]broadcastSummary, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select b.id::text, b.author, b.body, b.delivery, b.created_at,

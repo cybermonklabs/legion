@@ -67,6 +67,8 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"a write to such a path", http.MethodPost, "/api/v1/no-such-route"},
 		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/schema/blocks"},
 		{"a path below a route", http.MethodGet, "/api/v1/schema/blocks/x"},
+		{"the ended list of broadcasts, whose path still takes a send", http.MethodGet, "/api/v1/broadcasts"},
+		{"the ended read of one broadcast", http.MethodGet, "/api/v1/broadcasts/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
 		{"a method no build awaits on an awaited path", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
 	} {
 		response := serveAt(handler, request.method, request.path)

@@ -590,8 +590,6 @@ func scopedReadInventory() []scopedRead {
 			target: fixed("/api/v1/agents/" + scopedReadSession + "/messages"), texts: scopedMessageRows, expect: agentConversations},
 		{route: "/api/v2/agents/{session_id}/messages", kinds: message,
 			target: fixed("/api/v2/agents/" + scopedReadSession + "/messages?limit=200"), texts: scopedMessageItems, expect: agentConversations},
-		{route: "/api/v1/broadcasts/{id}", kinds: message,
-			target: func(f *scopedReadFixture) string { return "/api/v1/broadcasts/" + f.broadcast }, texts: scopedRecipients, expect: broadcastCopies},
 		{route: "/api/v2/broadcasts/{id}", kinds: message,
 			target: func(f *scopedReadFixture) string { return "/api/v2/broadcasts/" + f.broadcast }, texts: scopedRecipients, expect: broadcastCopies},
 

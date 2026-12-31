@@ -672,7 +672,7 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		}
 	}
 	issueComments, issueMessages := "/api/v1/issues/"+f.issue+"/comments", "/api/v1/issues/"+f.issue+"/messages"
-	agentMessages, broadcast := "/api/v1/agents/"+quoteSession+"/messages", "/api/v1/broadcasts/"+f.broadcast
+	agentMessages, broadcast := "/api/v1/agents/"+quoteSession+"/messages", "/api/v2/broadcasts/"+f.broadcast
 	getPage := func(path string) func(*testing.T) []byte {
 		return func(t *testing.T) []byte {
 			t.Helper()
@@ -704,7 +704,7 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		{"GET /api/v1/messages/{id}", "direct", get("/api/v1/messages/" + reply("direct"))},
 		{"GET /api/v1/agents/{session_id}/messages", "direct", get(agentMessages)},
 		{"the repeat of POST /api/v1/agents/{session_id}/messages", "direct", repeat("direct")},
-		{"GET /api/v1/broadcasts/{id}", "copy", get(broadcast)},
+		{"GET /api/v2/broadcasts/{id}", "copy", get(broadcast)},
 		{"GET /api/v1/agents/{session_id}/messages", "copy", get(agentMessages)},
 		{"GET /api/v1/messages/{id}", "copy", get("/api/v1/messages/" + reply("copy"))},
 		{"the comment thread page", "comment", getPage(issueComments)},
