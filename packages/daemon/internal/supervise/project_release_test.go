@@ -486,6 +486,9 @@ func TestAReleaseRestartKeepsItsMarkUntilTheProcessCheck(t *testing.T) {
 		len(stored.BootTokenHash) != 0 || stored.Start != (StartWork{}) {
 		t.Fatalf("the process check did not retire its tentative release restart: %+v", stored)
 	}
+	if stored := h.store.load(h.token); stored.LastStartRow != released.LastStartRow {
+		t.Fatalf("the refused release restart kept its start row %d, want the row before it, %d", stored.LastStartRow, released.LastStartRow)
+	}
 }
 
 func TestAnUnfinishedReleaseRestartKeepsTheClaimQueuedForItsTaskImport(t *testing.T) {
