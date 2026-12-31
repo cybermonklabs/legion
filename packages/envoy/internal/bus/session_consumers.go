@@ -1112,6 +1112,13 @@ func (s *SessionConsumers) StreamIDAndFirstSequence(ctx context.Context) (string
 	return id, first, err
 }
 
+// StreamIDAndLastSequence is StreamIDAndSequences without the first sequence. The listener reads it to
+// learn up to which message its copy of the session entries is new enough (cmd/listener storedEntries).
+func (s *SessionConsumers) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
+	id, _, last, err := s.StreamIDAndSequences(ctx)
+	return id, last, err
+}
+
 // StreamPresence is what a reader of which stored messages the stream still holds reads of it
 // (SessionConsumers.StreamPresence): its identity, the first sequence it still holds, and how many
 // messages between that and its last sequence it no longer holds (num_deleted). Under limits
