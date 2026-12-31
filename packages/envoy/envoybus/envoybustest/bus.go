@@ -57,6 +57,7 @@ const (
 	DispatchLegionStateDurable    = bus.DispatchLegionStateDurable
 	DispatchMergeBotRunnerDurable = bus.DispatchMergeBotRunnerDurable
 	DispatchTopicPrefix           = bus.DispatchTopicPrefix
+	InterestBucket                = bus.InterestBucket
 	MergeStateBucket              = bus.MergeStateBucket
 	PrivateProjectsSyncedKey      = bus.PrivateProjectsSyncedKey
 	RoleClaimBucket               = bus.RoleClaimBucket
@@ -214,6 +215,10 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 
 func DispatchCIDurableConfig() nats.ConsumerConfig {
 	return bus.DispatchCIDurableConfig()
+}
+
+func ListenerDurable(machineID string) string {
+	return bus.ListenerDurable(machineID)
 }
 
 func RetentionDurableConfig() nats.ConsumerConfig {

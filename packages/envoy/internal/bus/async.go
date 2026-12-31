@@ -214,6 +214,7 @@ type window struct {
 	requestSubscribed     atomic.Pointer[func()]
 	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
 	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
+	sizeCheckAnswered     atomic.Pointer[func()]
 	beforeRefusal         atomic.Pointer[func()]
 	beforeRefusalEnqueue  atomic.Pointer[func()]
 	payloadMu             sync.Mutex

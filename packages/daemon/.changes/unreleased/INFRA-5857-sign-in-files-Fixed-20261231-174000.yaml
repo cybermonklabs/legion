@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A task that works in a repository other than its issue's no longer writes that repository's GitHub
+  token to the issue's disk. Before, the role's start kept the token in a private directory below
+  `$TMPDIR` while it cloned the repository, and `$TMPDIR` lies on the disk that the issue keeps. The
+  directory is now in the role's own `/dev/shm`, which is memory, and it is removed as before.
+time: 2026-12-31T17:40:00Z
+custom:
+  Issue: INFRA-5857

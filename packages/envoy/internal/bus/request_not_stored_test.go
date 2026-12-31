@@ -63,16 +63,18 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 
 	holder := contracts.LegacyAgentSubject("ses_forward_stored")
 	item := forward("stored")
-	opts := RequestOptions{MsgID: ForwardMsgID(item.DedupeKey, holder), Timeout: ownWait(t)}
-	refused(1, holder, item, opts)
-	if err := answer(client.WindowUntil(nil).Request(holder, item, opts)); err != nil {
+	opts := func() RequestOptions {
+		return RequestOptions{MsgID: ForwardMsgID(item.DedupeKey, holder), Timeout: ownWait(t)}
+	}
+	refused(1, holder, item, opts())
+	if err := answer(client.WindowUntil(nil).Request(holder, item, opts())); err != nil {
 		t.Fatalf("the forward retried once the stream had room = %v, want nil", err)
 	}
 	if n := held(holder); n != 1 {
 		t.Fatalf("the retried forward answered nil and the stream holds %d copies on %s, want 1", n, holder)
 	}
 
-	if err := answer(client.WindowUntil(nil).Request(holder, item, opts)); err != nil {
+	if err := answer(client.WindowUntil(nil).Request(holder, item, opts())); err != nil {
 		t.Fatalf("the forward sent again once the stream held it = %v, want nil", err)
 	}
 	if n := held(holder); n != 1 {

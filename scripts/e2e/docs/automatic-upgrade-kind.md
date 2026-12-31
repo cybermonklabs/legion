@@ -43,9 +43,9 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |step|what it holds|
 |:---|:---|
 |`boot-on-the-image-the-run-starts-from`|the daemon loads the boot's file, seeds the task through its start path and serves|
-|`the-task-holds-unpushed-work-and-an-open-person-request`|the implementer committed work 1 and origin does not hold it. The daemon records the implementer's question as open and waiting on a person. The driver reads the task, attempt, session and pod.|
+|`the-task-holds-unpushed-work-and-an-open-person-request`|the implementer committed work 1 and origin does not hold it; the daemon records the implementer's question as open and waiting on a person; the driver reads the task, attempt, session and pod.|
 |`the-daemon-and-worker-image-upgrade-drains-the-pod`|the daemon stops and boots with the second image in its configuration while the implementer is in a turn, and the issue pod stays on the first image|
-|`the-task-resumes-in-its-session-with-its-unpushed-work`|the task attempt and session continue their turn in the original pod. The workspace still contains the commit, origin does not list it, and the implementer's question remains open.|
+|`the-task-resumes-in-its-session-with-its-unpushed-work`|the task attempt and session continue their turn in the original pod; the workspace still contains the commit, origin does not list it, and the implementer's question remains open.|
 |`the-task-stays-in-its-pod-on-the-first-image`|the same issue pod and session remain on the first image for three minutes after the turn ends|
 |`no-controller-took-a-turn`|the project's controller sent no model request and the cluster lists no controller pod|
 
@@ -62,4 +62,6 @@ It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `open
 The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, which `bun` bundles and the cluster serves over https under a CA `openssl` makes, and the `broker-registrations` check fails a run in which the daemon registered no role's session there.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
 The cluster, the containers, the image it built and the work directory are deleted on any exit, and each run first deletes what an earlier run left in the `legion` namespace.
-`AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript. Each run's directory holds the driver's `proof.log`, `report.json` with the steps and task snapshots, each boot's file and daemon log, the model requests, the Git and GitHub request logs, and the cluster state on failure.
+At exit, a listing must then show the image gone, as an exact-name listing must for each container ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)), and a removal that fails names what remains and fails a run that had passed.
+`AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript.
+Each run's directory holds the driver's `proof.log`, `report.json` with the steps and task snapshots, each boot's file and daemon log, the model requests, the Git and GitHub request logs, and the cluster state on failure.

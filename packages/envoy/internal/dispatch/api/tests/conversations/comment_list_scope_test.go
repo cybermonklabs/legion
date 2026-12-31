@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func readBuffers(t *testing.T, pool interface {
@@ -170,6 +171,7 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 func TestACommentListsWholeBuildReadsLittleMoreForEachComment(t *testing.T) {
 	t.Parallel()
 	list := newLongCommentList(t, "COSTB")
+	facts.LetRowsDiffer(t, list.database.Pool)
 	build := func(n int) int64 {
 		t.Helper()
 		list.grow(t, n)
