@@ -1463,11 +1463,12 @@ func CapturedClaimOf(c supervise.Claim) CapturedClaim {
 }
 
 // ReleaseEnd is what the project releases after a captured process's launch say of its end: Stop, the end the first
-// release that started after the launch and lists the claim on the captured session recorded for it, and At, when a
-// boot ended that release, or a later one, after it deleted the issue's Sandbox. A later release's deletion counts
-// where both releases recorded one cluster and namespace and the first read the issue's Sandbox there, since a Sandbox
-// is named for its issue. Where either recorded none, it counts only where no role of the issue started after the
-// first release, since such a start may have made a Sandbox of the issue on another cluster.
+// release that started after the launch and lists the claim on the captured session recorded for it, where a release
+// that recorded another end, which left the process running, gives way to the next release that lists the claim; and
+// At, when a boot ended that release, or a later one, after it deleted the issue's Sandbox. A later release's deletion
+// counts where both releases recorded one cluster and namespace and the first read the issue's Sandbox there, since a
+// Sandbox is named for its issue. Where either recorded none, it counts only where no role of the issue started after
+// the first release, since such a start may have made a Sandbox of the issue on another cluster.
 type ReleaseEnd struct {
 	Stop ReleaseStop
 	At   *time.Time

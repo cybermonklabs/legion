@@ -209,7 +209,7 @@ func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, gen
 			if err != nil {
 				return end, err
 			}
-			if end.Stop == store.ReleaseStopNone {
+			if end.Stop == store.ReleaseStopNone || end.Stop == store.ReleaseStopOther {
 				held := slices.IndexFunc(view.Result.Claims, func(held api.ReleasedClaim) bool {
 					return held.Token == c.Token && held.Issue == c.Issue && held.Role == c.Role && held.Session == c.Session
 				})
@@ -218,7 +218,7 @@ func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, gen
 				}
 				end.Stop, listing, listingView = releaseStopOf(view.Result.Claims[held].Ended), release, view
 				if end.Stop == store.ReleaseStopOther {
-					return end, nil
+					continue
 				}
 			}
 			if release.EndedBy != store.ProjectReleaseEndedByBoot || release.EndedAt.IsZero() ||
