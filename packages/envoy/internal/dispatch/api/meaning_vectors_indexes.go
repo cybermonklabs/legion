@@ -10,21 +10,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store) {
-	c := clock.Real()
+func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store, budget store.GraphBuildBudget) {
+	runMeaningVectorIndexBuildOn(ctx, clock.Real(), database, budget)
+}
+
+func runMeaningVectorIndexBuildOn(ctx context.Context, c clock.Clock, database *store.Store, budget store.GraphBuildBudget) {
 	for ctx.Err() == nil {
-		runMeaningVectorIndexPass(ctx, database)
+		runMeaningVectorIndexPass(ctx, database, budget)
 		if c.Sleep(ctx, time.Minute) != nil {
 			return
 		}
 	}
 }
 
-func runMeaningVectorIndexPass(ctx context.Context, database *store.Store) {
+func runMeaningVectorIndexPass(ctx context.Context, database *store.Store, budget store.GraphBuildBudget) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil && ctx.Err() == nil {
 		slog.Error("dispatch: meaning vector partition maintenance failed", "error", err)
 	}
-	built, err := database.BuildMeaningVectorIndexes(ctx)
+	budget.OwedFirst = IndexBuildOverdueAfter
+	built, err := database.BuildMeaningVectorIndexes(ctx, budget)
 	switch {
 	case err == nil, ctx.Err() != nil:
 	case errors.Is(err, store.ErrMeaningVectorIndexBuildHeld):

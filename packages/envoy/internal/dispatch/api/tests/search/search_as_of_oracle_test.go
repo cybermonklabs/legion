@@ -96,7 +96,7 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope core.MeaningProjectSc
                where present_ask.id = `+core.WindowItemUUIDForTest+`
                  and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, present_ask.answer)
                  and `+refs.VisibleKind("ask", "k.id::text", core.SearchParamForTest(seen))+
-			project("coalesce(i.project_key, p.key)")+core.SearchRowFiltersForTest("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", core.SearchSinceForTest), core.SearchWindowLimitForTest) + `
+			project("coalesce(i.project_key, p.key)")+core.SearchRowFiltersForTest("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", core.SearchSinceForTest), *core.SearchWindowLimitForTest()) + `
 ),
 ` + core.SearchMeaningAskProjectionForTest
 	messageThen := cutMainRowThen(false, "messages", "present_message", "m", "id", cutMainMessageUnchangedAfter("present_message", cut),
@@ -112,7 +112,7 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope core.MeaningProjectSc
                where present_message.id = `+core.WindowItemUUIDForTest+`
                  and present_message.deleted_at is null and v.body = present_message.body
                  and `+refs.VisibleKind("message", "m.id::text", core.SearchParamForTest(seen))+
-			project("i.project_key")+core.SearchRowFiltersForTest("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", core.SearchSinceForTest), core.SearchWindowLimitForTest) + `
+			project("i.project_key")+core.SearchRowFiltersForTest("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", core.SearchSinceForTest), *core.SearchWindowLimitForTest()) + `
 ),
 ` + core.SearchMeaningMessageProjectionForTest
 	arms := kinds | core.SearchMeaningUnindexedKindsForTest
@@ -201,7 +201,7 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
 	database, cut := built.database, built.cut
 	args := core.SearchMeaningQueryArgumentsForTest(asof.WithCut(t.Context(), cut), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: built.project, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), apitest.QueryVector(), (&apitest.FakeEmbedder{}).Identity())
@@ -353,10 +353,9 @@ func holdCrossingCut(t *testing.T, every int) {
 	t.Helper()
 	t.Run(cutScenarioName(true), func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 1)
-		database := storetest.Open(t)
 		counts := cutScenarioCounts().scaled(0.15)
 		counts.projects = cutReadsCounts.projects
-		buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{ties: true, compact: true})
+		database := newCutReadsCorpus(t, counts, cutReadsCorpusOptions{ties: true, compact: true}).database
 		written := fillCutScenario(t, database, true, every)
 		if every > 0 {
 			cutReadsChangeEvery(t, database, every, written.crossingMessage)
@@ -1150,7 +1149,7 @@ func cutWalkEligible(t *testing.T, database *store.Store, main explaintest.State
 func cutWalkUnlimited(t *testing.T, main explaintest.Statement, kind string) explaintest.Statement {
 	t.Helper()
 	walk := cutWalkTest(kind)
-	limit := core.SearchWindowLimitForTest
+	limit := *core.SearchWindowLimitForTest()
 	if kind == "issue" {
 		limit = "limit $7"
 	}

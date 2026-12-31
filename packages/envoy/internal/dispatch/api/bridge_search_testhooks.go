@@ -56,6 +56,8 @@ var ParseSearchKindsForTest = parseSearchKinds
 
 const RelatedExcludeLimitForTest = relatedExcludeLimit
 
+var RunMeaningVectorIndexBuildOnForTest = runMeaningVectorIndexBuildOn
+
 var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 
 var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn

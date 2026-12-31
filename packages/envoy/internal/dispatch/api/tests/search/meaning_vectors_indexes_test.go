@@ -34,7 +34,7 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `create or replace function public.meaning_vectors_partition_name(p_key text) returns text
 		language plpgsql strict as $$
 		begin
-		  if current_query() like '%select p.key, exists (%' then
+		  if current_query() like '%select p.key, exists (select from pg_class c%' then
 		    raise exception 'controlled partition list failure';
 		  end if;
 		  return 'meaning_vectors_p_' || pg_catalog.lower(p_key);
@@ -44,11 +44,14 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err == nil || !strings.Contains(err.Error(), "controlled partition list failure") {
 		t.Fatalf("control: partition maintenance error = %v", err)
 	}
-	api.RunMeaningVectorIndexPassForTest(ctx, database)
-	var valid bool
-	if err := database.Pool.QueryRow(ctx, `select coalesce((select indisvalid and indisready and indislive from pg_index
-		where indexrelid=to_regclass('public.meaning_vectors_p_vect_hnsw')), false)`).Scan(&valid); err != nil || !valid {
-		t.Fatalf("index after maintenance failure: valid=%t error=%v", valid, err)
+	api.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+	for _, kind := range store.MeaningGraphKinds {
+		name := store.MeaningGraphName("meaning_vectors_p_vect", kind.Key)
+		var valid bool
+		if err := database.Pool.QueryRow(ctx, `select coalesce((select indisvalid and indisready and indislive from pg_index
+			where indexrelid=to_regclass('public.' || $1)), false)`, name).Scan(&valid); err != nil || !valid {
+			t.Fatalf("%s after maintenance failure: valid=%t error=%v", name, valid, err)
+		}
 	}
 }
 
@@ -56,7 +59,7 @@ func meaningVectorGraph(t *testing.T, database *store.Store, key string) (found,
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `select to_regclass($1) is not null,
 		coalesce((select indisvalid and indisready and indislive from pg_index where indexrelid = to_regclass($1)), false)`,
-		"public.meaning_vectors_p_"+strings.ToLower(key)+"_hnsw").Scan(&found, &valid); err != nil {
+		"public.meaning_vectors_p_"+strings.ToLower(key)+"_issue_hnsw").Scan(&found, &valid); err != nil {
 		t.Fatalf("read %s's graph: %v", key, err)
 	}
 	return found, valid
@@ -82,7 +85,7 @@ func requireThePassWaitsBeside(t *testing.T, project, line string, hold func(*st
 	end := hold(database)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	api.RunMeaningVectorIndexPassForTest(ctx, database)
+	api.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
 	if found, _ := meaningVectorGraph(t, database, project); found {
 		t.Fatalf("%s's graph stands after the pass beside the other session; want no build started", project)
 	}
@@ -95,7 +98,7 @@ func requireThePassWaitsBeside(t *testing.T, project, line string, hold func(*st
 		}
 	}
 	end()
-	api.RunMeaningVectorIndexPassForTest(ctx, database)
+	api.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
 	if found, valid := meaningVectorGraph(t, database, project); !found || !valid {
 		t.Fatalf("%s's graph found %t, valid %t after the pass once the other session let go; want it valid", project, found, valid)
 	}

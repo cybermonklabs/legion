@@ -459,6 +459,7 @@ go_test(
         "decision_rollback_updates_test.go",
         "decision_step_cadence_test.go",
         "decision_step_catch_up_test.go",
+        "decision_step_hooks_test.go",
         "decision_step_lock_steps_test.go",
         "decision_step_test.go",
         "decision_unplaced_test.go",

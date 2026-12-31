@@ -338,9 +338,10 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 // record, as a person's agent reads that person's records, with the issue of SEEN and her comment,
 // and the issue of HIDDEN by its rank alone. Alice, who owns HIDDEN and wrote the private comment,
 // reads those three with all four, and the deleted comment by its rank alone, as everyone does: it
-// is gone. Bob, a full member who does not see HIDDEN, and carol, a restricted member whom SEEN's
-// access list names, do not read the record at all, since it names no project, and the page's
-// total does not count it.
+// is gone. The record's step that counts the graphs the search left out names, in its sample, only
+// the projects its reader sees, and its count stays whole. Bob, a full member who does not see
+// HIDDEN, and carol, a restricted member whom SEEN's access list names, do not read the record at
+// all, since it names no project, and the page's total does not count it.
 func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -427,6 +428,10 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		return apitest.DecodeBody[searchRecordsAnswer](t, response)
 	}
 
+	apitest.SeedExec(t, database, "the graphs that alice's search left out", `update search_records set steps = steps ||
+		'[{"name": "cold_dropped", "us": 0, "outcome": "timed_out", "dropped": {"count": 2, "sample": [["issue", "HIDDEN"], ["issue", "SEEN"]]}}]'
+		where id = $1::uuid`, search)
+
 	shown := []string{"id", "kind", "owner", "rank", "ref", "title"}
 	openedShown := append([]string{"opened_at"}, shown...)
 	slices.Sort(openedShown)
@@ -434,10 +439,11 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		name    string
 		request func(string) *http.Request
 		sees    []string
+		leftOut [][2]string
 	}{
-		{dan, as(dan), []string{seenHit, hiddenHit}},
-		{"alice's token that lists SEEN", asToken, []string{seenHit, privateHit}},
-		{"alice", as("alice"), []string{seenHit, hiddenHit, privateHit}},
+		{dan, as(dan), []string{seenHit, hiddenHit}, [][2]string{{"issue", "HIDDEN"}, {"issue", "SEEN"}}},
+		{"alice's token that lists SEEN", asToken, []string{seenHit, privateHit}, [][2]string{{"issue", "SEEN"}}},
+		{"alice", as("alice"), []string{seenHit, hiddenHit, privateHit}, [][2]string{{"issue", "HIDDEN"}, {"issue", "SEEN"}}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			var record *searchRecordAnswer
@@ -453,6 +459,9 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			if record.Words != "marrowquill" || record.CallerKind != "user" || record.CallerID != "alice" || record.Client != client {
 				t.Errorf("%s reads the search's words, caller and client as %q, %s %q, %q; want marrowquill, user alice, %q",
 					reader.name, record.Words, record.CallerKind, record.CallerID, record.Client, client)
+			}
+			if step := record.Steps[len(record.Steps)-1]; step.Dropped == nil || step.Dropped.Count != 2 || !slices.Equal(step.Dropped.Sample, reader.leftOut) {
+				t.Errorf("%s reads the graphs left out as %+v, want a count of 2 and the sample %v", reader.name, step.Dropped, reader.leftOut)
 			}
 			byRank := map[int]string{}
 			for hit, at := range rank {

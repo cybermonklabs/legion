@@ -19,24 +19,9 @@ var SearchRecordFallbackReasons = []string{
 	core.SearchFallbackNoEmbedder, core.SearchFallbackEmbedTimeout, core.SearchFallbackEmbedCancelled, core.SearchFallbackEmbedFailed, core.SearchFallbackMeaningTimeout,
 }
 
-const (
-	searchDegradedMeaningPartial = "meaning_partial"
-
-	searchCauseGraphMissing = "graph_missing"
-	searchCauseGraphCold    = "graph_cold"
-	searchCauseReachFailed  = "reach_failed"
-	searchCauseGraphHeld    = "graph_held"
-	searchCauseFilterBudget = "filter_budget"
-)
-
 var SearchRecordDegradedReasons = []string{
 	contracts.SearchDegradedEmbedderUnavailable, contracts.SearchDegradedMeaningTimeout,
-	contracts.SearchDegradedIndexesBuilding, searchDegradedMeaningPartial,
-}
-
-var SearchRecordDegradedCauses = []string{
-	searchCauseGraphMissing, searchCauseGraphCold, searchCauseReachFailed, searchCauseGraphHeld, searchCauseFilterBudget,
-	core.SearchCauseSlotsBusy, core.SearchFallbackEmbedTimeout, core.SearchFallbackEmbedCancelled, core.SearchFallbackEmbedFailed, core.SearchFallbackNoEmbedder,
+	contracts.SearchDegradedIndexesBuilding, contracts.SearchDegradedMeaningPartial,
 }
 
 const searchRecordFailuresMetric = "envoy_dispatch_search_record_failures_total"
@@ -64,6 +49,11 @@ func registerSearchDegraded(registry *metrics.Registry) *metrics.Counter {
 		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackNoEmbedder},
 		{contracts.SearchDegradedMeaningTimeout, ""},
 		{contracts.SearchDegradedIndexesBuilding, ""},
+		{contracts.SearchDegradedMeaningPartial, core.SearchCauseGraphMissing},
+		{contracts.SearchDegradedMeaningPartial, core.SearchCauseGraphCold},
+		{contracts.SearchDegradedMeaningPartial, core.SearchCauseReachFailed},
+		{contracts.SearchDegradedMeaningPartial, core.SearchCauseGraphHeld},
+		{contracts.SearchDegradedMeaningPartial, core.SearchCauseFilterBudget},
 	} {
 		counter.Declare(core.SearchDegradedLabels(mark[0], mark[1])...)
 	}

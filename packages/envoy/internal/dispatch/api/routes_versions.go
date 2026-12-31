@@ -31,6 +31,9 @@ func v1Route(s *server, declaration core.RouteDecl) core.ApiRoute {
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: core.ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
+	if declaration.Describe != nil {
+		row.Description = declaration.Describe(s.Server)
+	}
 	switch {
 	case declaration.HandlerKey != "":
 		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
