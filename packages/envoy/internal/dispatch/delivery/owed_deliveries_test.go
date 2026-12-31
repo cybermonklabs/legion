@@ -430,19 +430,26 @@ func TestAReplayGivesAMergeUpOnlyOnceTheCIOfItsHeadIsKept(t *testing.T) {
 
 func TestAReaderlessReplayLeavesARefusedMergesReaderWorkDue(t *testing.T) {
 	t.Parallel()
-	for _, failure := range []string{"retryable", "terminal"} {
-		t.Run(failure, func(t *testing.T) {
+	for _, row := range []struct {
+		name, initialState string
+		terminal           bool
+		keptCI             int
+	}{
+		{name: "retryable", initialState: "open", keptCI: 1},
+		{name: "terminal", initialState: "merged", terminal: true, keptCI: 1},
+		{name: "terminal with an open head", initialState: "open", terminal: true, keptCI: 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			const number = firstEventNumber
-			oweEventCase(t, pool, "pull request merged", number)
-			switch failure {
-			case "retryable":
-				if _, err := pool.Exec(ctx, fmt.Sprintf(`alter table pull_request_heads add constraint refuse_head check (number <> %d) not valid`, number)); err != nil {
-					t.Fatal(err)
-				}
-			case "terminal":
+			seedEventPullRequest(row.initialState)(t, pool, number)
+			envelope := eventCaseNamed(t, "pull request merged").envelope(t, eventGUID(number), number)
+			oweEnvelope(t, ctx, pool, envelope.SourceEventID, envelope.Topic, envelope.Payload, "the database was away")
+			if row.terminal {
 				refuseHeadValues(t, pool, number)
+			} else if _, err := pool.Exec(ctx, fmt.Sprintf(`alter table pull_request_heads add constraint refuse_head check (number <> %d) not valid`, number)); err != nil {
+				t.Fatal(err)
 			}
 			retry := func() (attempts int, next time.Time, lastError string) {
 				t.Helper()
@@ -459,7 +466,7 @@ func TestAReaderlessReplayLeavesARefusedMergesReaderWorkDue(t *testing.T) {
 				t.Errorf("the refused head changed the reader's retry: got (%d, %s, %q), want (%d, %s, %q)",
 					gotAttempts, gotNext, gotError, attempts, next, lastError)
 			}
-			if failure == "retryable" {
+			if !row.terminal {
 				if _, err := pool.Exec(ctx, `alter table pull_request_heads drop constraint refuse_head`); err != nil {
 					t.Fatal(err)
 				}
@@ -467,8 +474,9 @@ func TestAReaderlessReplayLeavesARefusedMergesReaderWorkDue(t *testing.T) {
 			reader := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).
 				ReadMergedHeadCI(recordsOfOneSuccess())
 			reader.leasedPass(ctx, leases, due)
-			if kept := keptCIRuns(t, pool, number); kept != 1 {
-				t.Errorf("the reader stored %d merged-head CI records, want one in the same reconcile period", kept)
+			if kept, owed := keptCIRuns(t, pool, number), owedCount(t, ctx, pool); kept != row.keptCI || owed != 0 {
+				t.Errorf("the reader stored %d merged-head CI records and left %d envelopes, want %d records and no envelopes in the same reconcile period",
+					kept, owed, row.keptCI)
 			}
 		})
 	}
