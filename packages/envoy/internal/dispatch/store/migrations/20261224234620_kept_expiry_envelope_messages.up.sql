@@ -7,8 +7,12 @@
 -- message_deliveries: GET /api/v1/agents/known reads the two in the other order in one statement.
 --
 -- The column is nullable with no default, so the statement writes the catalog alone and rewrites
--- no row. The release before names its columns in every write and reads no such column, so it
--- runs over this schema unchanged, and rolling back past it is an image rollback alone.
+-- no row. It takes message_deliveries ACCESS EXCLUSIVE, which it holds until the migration's
+-- transaction commits, and waits at most 3 s for that lock behind a holder (lock_timeout), as
+-- 20261224234619_kept_expiry_envelope_comments does for comment_deliveries. The release before
+-- names its columns in every write and reads no such column, so it runs over this schema
+-- unchanged, and rolling back past it is an image rollback alone.
+set local lock_timeout = '3s';
 alter table message_deliveries add column kept_expiry_envelope_id text;
 
 do $$
