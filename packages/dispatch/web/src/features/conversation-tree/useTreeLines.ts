@@ -27,6 +27,8 @@ import { TREE_WORDS } from "./tree-words";
 
 export const POST_PAUSE_MS = 10_000;
 
+export const NEW_POST_PAUSE_MS = 120_000;
+
 const RETRY_MS = [2_000, 5_000, 10_000, 30_000] as const;
 
 export interface LinePlace {
@@ -84,6 +86,8 @@ export function useTreeLines({
   });
   const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
   const linesNow = useRef(lines);
+  const liveNow = useRef(live);
+  liveNow.current = live;
   const flying = useRef(new Set<string>());
   const again = useRef(new Set<string>());
   const pauses = useRef(new Map<string, number>());
@@ -232,14 +236,14 @@ export function useTreeLines({
           if (held.stored !== undefined) {
             for (const child of linesNow.current) {
               const waits = child.parent === key || child.after === key;
-              if (waits && child.key !== live && child.stored === undefined) {
+              if (waits && child.key !== liveNow.current && child.stored === undefined) {
                 save(child.key);
               }
             }
           }
         });
     },
-    [flight, issueKey, lineOf, live, onCreated, parentRowOf, patch, readAgain, treeNow]
+    [flight, issueKey, lineOf, onCreated, parentRowOf, patch, readAgain, treeNow]
   );
 
   const saveNow = useRef(save);
@@ -284,13 +288,17 @@ export function useTreeLines({
     (key: string) => {
       window.clearTimeout(pauses.current.get(key));
       pauses.current.delete(key);
-      if (datePicker.current === key || lineOf(key)?.kind !== "post") return;
+      const line = lineOf(key);
+      if (datePicker.current === key || line?.kind !== "post") return;
       pauses.current.set(
         key,
-        window.setTimeout(() => {
-          pauses.current.delete(key);
-          saveNow.current(key);
-        }, POST_PAUSE_MS)
+        window.setTimeout(
+          () => {
+            pauses.current.delete(key);
+            saveNow.current(key);
+          },
+          line.stored === undefined ? NEW_POST_PAUSE_MS : POST_PAUSE_MS
+        )
       );
     },
     [lineOf]

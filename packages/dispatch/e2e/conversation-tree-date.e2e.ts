@@ -34,7 +34,7 @@ test("the Conversation Tree holds a draft while Date is open and saves dates fro
   const draftDialog = dateDialog(draft);
   const draftDay = draftDialog.getByLabel("Date", { exact: true });
   await expect(draftDay).toBeFocused();
-  await page.clock.fastForward(11_000);
+  await page.clock.fastForward(121_000);
   await expect(draftDay).toBeFocused();
   await expect(draft).toHaveValue("@date");
   expect(saves).toEqual([]);
