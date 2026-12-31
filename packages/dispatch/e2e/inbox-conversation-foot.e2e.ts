@@ -1196,13 +1196,22 @@ async function seedShares(): Promise<ShareItem[]> {
       name: "a question",
       row: question.id,
     },
-    { ask: asked.id, card: "article", name: "a question's thread", row: replyRowId(asked.id) },
+    {
+      ask: asked.id,
+      card: `article[data-ask-card="${asked.id}"]`,
+      name: "a question's thread",
+      row: replyRowId(asked.id),
+    },
     {
       card: `article[data-inbox-thread-card="${thread}"]`,
       name: "a comment thread",
       row: replyRowId(thread),
     },
-    { card: "article", name: "an answered question's thread", row: replyRowId(answered) },
+    {
+      card: `article[data-ask-card="${answered}"]`,
+      name: "an answered question's thread",
+      row: replyRowId(answered),
+    },
     {
       card: `article[data-inbox-thread-card="${dismissed}"]`,
       name: "a dismissed thread in Done",
