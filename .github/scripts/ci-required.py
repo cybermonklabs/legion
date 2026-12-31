@@ -450,7 +450,7 @@ def gazelle_changed(base, head):
         return True
     fields = iter(git('diff', '--name-status', *diff).split('\0')[:-1])
     changes = list(zip(fields, fields, strict=True))
-    for commit, statuses in ((head, 'AMT'), (base, 'D')):
+    for commit, statuses in ((head, 'AMT'), (base, 'DT')):
         changed = [(status, path) for status, path in changes
                    if status in statuses and (path.endswith('.go') or status in 'AD')]
         if not changed:

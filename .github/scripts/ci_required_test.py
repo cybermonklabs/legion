@@ -895,6 +895,20 @@ sh_test rule //pkg/nested:unit
         self.git('checkout', '-q', '--detach', with_go)
         self.assertEqual('//:gazelle_test\n', self.select(with_go, build).stdout)
 
+    def test_replacing_a_go_file_with_a_submodule_selects_gazelle(self):
+        changed = runpy.run_path(str(SCRIPT))['gazelle_changed']
+        path = 'pkg/x.go'
+        self.write(path, 'package pkg\n')
+        with_go = self.commit()
+        (self.root / path).unlink()
+        self.git('update-index', '--cacheinfo', f'160000,{self.base},{path}')
+        self.git('commit', '-qm', 'replace Go file with submodule')
+        with_gitlink = self.git('rev-parse', 'HEAD')
+        self.assertEqual(f'T\t{path}', self.git('diff', '--name-status', with_go, with_gitlink))
+        with contextlib.chdir(self.root):
+            self.assertFalse(changed(self.base, with_gitlink))
+            self.assertTrue(changed(with_go, with_gitlink))
+
     def test_a_change_of_source_both_plugins_bundle_selects_their_schema_checks(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         checks = {f'//packages/{plugin}:bun_test_schemas_at_import' for plugin in ('pi-envoy', 'pi-legion')}
