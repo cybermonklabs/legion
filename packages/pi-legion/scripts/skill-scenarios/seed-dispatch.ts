@@ -1,16 +1,15 @@
 import type { Handoff } from "@legion/contracts";
+import type { ApprovalRequestV2, ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   answerAsk,
   baseUrl,
   createIssue,
   e2eAgentToken,
-  getArtifact,
-  requestApproval,
-  withOpenedAsk,
+  userHeaders,
 } from "@legion/dispatch-e2e/api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { until } from "@legion/test-fixtures/wait";
-import { ProductionDispatch, REQUEST_TIMEOUT_MS } from "./production-dispatch";
+import { fetchWithAsks, ProductionDispatch, REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
 export const PERSON = "alice";
 export const APPROVE = "Approve";
@@ -21,15 +20,20 @@ type SeedSession = { kind: "session"; id: string };
 export async function approveSpec(artifact: string, actor: SeedSession): Promise<number> {
   await until(
     `a settled version of the spec ${artifact}, which an approval request needs`,
-    async () => ((await getArtifact(artifact, { as: "agent" })).versions ?? []).length > 0
+    async () => (await agentDispatch().artifact(artifact)).version_count > 0
   );
-  const requested = withOpenedAsk(await requestApproval(artifact, {}, { as: "agent", actor }));
+  const { ask, version } = await agentPost<ApprovalRequestV2>(
+    `/api/v2/artifacts/${encodeURIComponent(artifact)}/approval-requests`,
+    { actor }
+  );
+  if (ask === null)
+    throw new Error(`the approval request on ${artifact} version ${version} opened no ask`);
   await answerAsk(
-    requested.ask.id,
-    { selected: [APPROVE], expected_edited_at: requested.ask.edited_at },
+    ask.id,
+    { selected: [APPROVE], expected_edited_at: ask.edited_at },
     { login: PERSON }
   );
-  return requested.version;
+  return version;
 }
 
 export async function fileWorldIssue<Part extends string>(
@@ -55,27 +59,51 @@ export async function fileWorldIssue<Part extends string>(
   };
 }
 
-export function agentGet<T>(route: string): Promise<T> {
-  const dispatch = new ProductionDispatch(
+export function agentDispatch(send: typeof fetchWithAsks = fetch): ProductionDispatch {
+  return new ProductionDispatch(
     { url: baseUrl, credential: bearerCredential(e2eAgentToken) },
-    fetch,
+    send,
     Bun.sleep
   );
-  return dispatch.get(route);
 }
 
-export async function agentPost(route: string, input: unknown): Promise<void> {
+export function agentGet<T>(route: string): Promise<T> {
+  return agentDispatch().get(route);
+}
+
+export function liveMarkdown(document: string): Promise<string> {
+  return agentDispatch(fetchWithAsks).artifactMarkdown(document);
+}
+
+async function post<T>(
+  route: string,
+  headers: Readonly<Record<string, string>>,
+  input: object
+): Promise<T> {
   const response = await fetch(new URL(route, baseUrl), {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${e2eAgentToken}`,
-      "Content-Type": "application/json",
-    },
+    headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify(input),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok)
     throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
+  return (await response.json()) as T;
+}
+
+export function agentPost<T>(route: string, input: object): Promise<T> {
+  return post(route, { Authorization: `Bearer ${e2eAgentToken}` }, input);
+}
+
+export async function createIssueDocument(
+  issue: string,
+  input: { readonly name: string; readonly content: string },
+  by: SeedSession | { readonly login: string }
+): Promise<ArtifactUploadV2> {
+  const route = `/api/v2/issues/${encodeURIComponent(issue)}/artifacts`;
+  return "login" in by
+    ? post(route, await userHeaders(by.login), input)
+    : agentPost(route, { ...input, actor: by });
 }
 
 export async function handoffsOf(issue: string): Promise<Handoff[]> {

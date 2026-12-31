@@ -1,5 +1,6 @@
 import { issueProject } from "@legion/contracts";
 import { LEGION_PHASES, type LegionClaimState } from "@legion/contracts/legion-api";
+import { everyRow } from "@legion/contracts/whole-list";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import { z } from "zod";
 import { CatchUpRefusal } from "./catch-up-refusal";
@@ -9,7 +10,7 @@ import { unchangedDocuments } from "./gated-documents";
 import { memberOf, parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { capturedBody, cliRoute } from "./planning-capture";
-import { parseInstant } from "./production-dispatch";
+import { documentAt, parseInstant } from "./production-dispatch";
 import {
   type CaseAct,
   type CatchUpRecord,
@@ -73,22 +74,41 @@ const VersionWritten = z.looseObject({ created_at: z.string() }).transform((vers
   return z.NEVER;
 });
 
+const DocumentsPage = z.looseObject({
+  items: z.array(z.looseObject({ id: z.string(), slug: z.string() })).nullable(),
+  total: z.number().int().nonnegative(),
+});
+
+async function documentOf(act: CaseAct, present: PresentRead): Promise<string> {
+  const list = ["api", "v2", "issues", act.issue, "artifacts"];
+  const query = { include_deleted: true, slug: act.document };
+  const rows = await everyRow(
+    (page) =>
+      presentBody(
+        present,
+        cliRoute(list, { ...query, ...page }),
+        DocumentsPage,
+        "answered no page of documents"
+      ),
+    ({ id }) => id,
+    `Dispatch GET ${cliRoute(list, query)} answered another list on each reading`
+  );
+  const row = documentAt(rows, act.document);
+  if (row !== undefined) return row.id;
+  throw new PresentReadFailure(
+    cliRoute(list, query),
+    `answered ${rows.length} documents, none of them the act's ${act.document}`
+  );
+}
+
 export async function caseMoment(
   acts: readonly CaseAct[],
   present: PresentRead
 ): Promise<{ moment: string; act: ActWrite }> {
   let earliest: { act: ActWrite; instant: bigint } | undefined;
   for (const act of acts) {
-    const route = cliRoute([
-      "api",
-      "v1",
-      "issues",
-      act.issue,
-      "artifacts",
-      act.document,
-      "versions",
-      String(act.version),
-    ]);
+    const document = await documentOf(act, present);
+    const route = cliRoute(["api", "v2", "artifacts", document, "versions", String(act.version)]);
     const { created_at: writtenAt, instant } = await presentBody(
       present,
       route,

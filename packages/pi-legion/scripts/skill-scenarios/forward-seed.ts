@@ -5,10 +5,7 @@ import {
   createComment,
   createHandoff,
   createIssue,
-  createIssueArtifact,
   createProject,
-  getArtifact,
-  getArtifactVersion,
   getIssueResults,
   listIssueAsks,
   patchIssue,
@@ -23,7 +20,7 @@ import {
   manualPassAt,
   readForwardWorld,
 } from "./forward-world";
-import { approveSpec, PERSON } from "./seed-dispatch";
+import { agentDispatch, approveSpec, createIssueDocument, PERSON } from "./seed-dispatch";
 import { capturedSeedDocuments, type SeedDocument } from "./seed-documents";
 
 type CapturedDispatch = z.infer<typeof CaseDispatch>;
@@ -176,7 +173,7 @@ export async function forwardIssues(
       filed.set(item, created.primary_artifact_id ?? undefined);
     } else {
       const { issue, name, markdown } = write.document;
-      await createIssueArtifact(issue, { name: name ?? "spec.md", content: markdown }, person);
+      await createIssueDocument(issue, { name: name ?? "spec.md", content: markdown }, person);
     }
   }
   let spec: ForwardFixture["spec"] | undefined;
@@ -258,13 +255,13 @@ export async function resultsHold(file: string, head: string): Promise<boolean> 
 
 export async function captureForward(file: string, runDir: string): Promise<void> {
   const fixture = ForwardFixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  const reader = { as: "agent" } as const;
+  const dispatch = agentDispatch();
   const versions: ForwardCaptured["spec"]["versions"] = [];
-  for (const version of (await getArtifact(fixture.spec.artifact, reader)).versions ?? []) {
-    const text = await getArtifactVersion(fixture.spec.artifact, version.number, reader);
+  for (const version of await dispatch.artifactVersions(fixture.spec.artifact)) {
+    const text = await dispatch.artifactVersion(fixture.spec.artifact, version.number);
     versions.push({ version: version.number, markdown: text.markdown });
   }
-  const approvals = (await listIssueAsks(fixture.issue, reader)).flatMap((ask) =>
+  const approvals = (await listIssueAsks(fixture.issue, { as: "agent" })).flatMap((ask) =>
     ask.kind === "approval" && ask.approval?.artifact_id === fixture.spec.artifact
       ? [{ id: ask.id, version: ask.approval.version, state: ask.state }]
       : []
