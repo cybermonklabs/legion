@@ -13,7 +13,12 @@ import {
   restoredReturningTab,
   unknownEventType,
 } from "./cross-build-delete-flag";
-import { rollback, rollbackPages, rollbackS1Merge } from "./cross-build-delete-rollback";
+import {
+  rollback,
+  rollbackKeepsSavedEdits,
+  rollbackPages,
+  rollbackS1Merge,
+} from "./cross-build-delete-rollback";
 import { smokeCliDeleteRestore, smokePageDeleteRestore } from "./cross-build-delete-smoke";
 import { capableInput, earlierInput, staleEarlierReconnect } from "./cross-build-earlier-page";
 import {
@@ -112,6 +117,12 @@ test(
 
 // SLOW(>=2s): both Dispatch processes stop before the previous release checks the migrated database and starts again.
 test("safe delete: rollback", rollback);
+
+// SLOW(>=2s): a browser saves offline typing before stopping Dispatch A and reopening the browser page on B.
+test(
+  "safe delete: rollback keeps saved edits when the previous release serves alone",
+  rollbackKeepsSavedEdits
+);
 
 // SLOW(>=2s): the S1 merge's versions checks the database migrated by Dispatch A.
 test("safe delete: S1 merge rollback control", rollbackS1Merge);
