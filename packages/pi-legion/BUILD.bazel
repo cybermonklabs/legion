@@ -505,6 +505,7 @@ bun_test(
         "requires-userns",
         "x86_64",
     ],
+    tools = ["git"],
 )
 
 bun_test(

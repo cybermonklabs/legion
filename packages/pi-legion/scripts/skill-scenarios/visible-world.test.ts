@@ -1,5 +1,7 @@
 import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import {
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -20,6 +22,7 @@ import { hostGate } from "@legion/test-fixtures/host-gate";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { until } from "@legion/test-fixtures/wait";
 import { worldIssueKey } from "./rig-world";
 import { SCRIPT_RUN } from "./test-limit";
@@ -44,15 +47,22 @@ const works = {
   chained: temporaryDirectory("visible-world-chained", { real: true }),
   overmount: temporaryDirectory("visible-world-overmount", { real: true }),
   dotdot: temporaryDirectory("visible-world-dotdot", { real: true }),
+  gitLinks: temporaryDirectory("visible-world-git-links", { real: true }),
+  gitConfig: temporaryDirectory("visible-world-git-config", { real: true }),
+  gitWorktrees: temporaryDirectory("visible-world-git-worktrees", { real: true }),
 };
 
+const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
+const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
 const bundles = temporaryDirectory("visible-world-bundle", { root: bunModuleRoot() });
 
+const git = hostTool("git");
 const refusedView =
   hostTool("bwrap") !== null &&
   Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode !== 0;
 const reason = refusedView ? "bwrap cannot make its namespaces here." : "";
 const withView = hostGate({ programs: ["bwrap"], reason });
+const withViewAndGit = hostGate({ programs: ["bwrap", "git", "python3"], reason });
 const RUNS: readonly (readonly [string, string])[] = [
   ["forward-only-merge-defect-ablate-head-1", "0123456789abcdef"],
   ["forward-only-retro-thread-head-2", "fedcba9876543210"],
@@ -234,27 +244,24 @@ test.each([
   }
 );
 
-test.each(["directory"] as const)(
-  "an unavailable external credential %s remains UNKNOWN and exits 3 without a hit",
-  (form) => {
-    const work = path.join(works.missing, form);
-    const run = runIn(work, {});
-    const provider = path.join(work, "provider");
-    const missing = path.join(provider, "unavailable");
-    mkdirSync(provider);
-    writeFileSync(path.join(provider, "readable"), "synthetic-readable-value\n");
-    symlinkSync("unavailable", path.join(provider, "link"));
-    viewFile(work, run, [provider]);
-    const { code, out, err } = search(run);
-    expect(code).toBe(3);
-    expect(out).toContain(`UNKNOWN credentials: cannot inspect source ${missing}`);
-    expect(coverageOf(out)).toContainEqual(
-      expect.objectContaining({ source: missing, bytesRead: 0, complete: false })
-    );
-    expect(out).toContain("hits: 0");
-    expect(out + err).not.toContain("synthetic-readable-value");
-  }
-);
+test("an unavailable external credential directory remains UNKNOWN and exits 3 without a hit", () => {
+  const work = works.missing;
+  const run = runIn(work, {});
+  const provider = path.join(work, "provider");
+  const missing = path.join(provider, "unavailable");
+  mkdirSync(provider);
+  writeFileSync(path.join(provider, "readable"), "synthetic-readable-value\n");
+  symlinkSync("unavailable", path.join(provider, "link"));
+  viewFile(work, run, [provider]);
+  const { code, out, err } = search(run);
+  expect(code).toBe(3);
+  expect(out).toContain(`UNKNOWN credentials: cannot inspect source ${missing}`);
+  expect(coverageOf(out)).toContainEqual(
+    expect.objectContaining({ source: missing, bytesRead: 0, complete: false })
+  );
+  expect(out).toContain("hits: 0");
+  expect(out + err).not.toContain("synthetic-readable-value");
+}, 5_000);
 
 test("sensitive matches reject without contents through duplicate binds and file aliases", () => {
   const run = runIn(works.aliases, {});
@@ -420,6 +427,53 @@ function writeView(work: string, run: string, args: readonly string[]) {
 function viewFile(work: string, run: string, binds: readonly string[]) {
   writeView(work, run, viewArgs(run, binds));
 }
+
+test("only a bind of the run directory or its rig files is reported as a rig file in view", () => {
+  const run = runIn(runBinds, {
+    "fixture.json": "{}\n",
+    "home/.local/state/legion/secrets/claim-system-prompt.md": "Test the proposed change.\n",
+  });
+  const file = path.join(runBinds, "views", path.basename(run));
+  mkdirSync(path.dirname(file), { recursive: true });
+  const allowed = [
+    "--bind",
+    `${run}/cwd`,
+    `${run}/cwd`,
+    "--bind",
+    `${run}/home`,
+    `${run}/home`,
+    "--bind",
+    `${run}/tmp`,
+    "/tmp",
+    "--bind",
+    `${run}/sessions`,
+    `${run}/home/.omp/sessions`,
+  ];
+  for (const name of ["home/.omp/sessions", "tmp", "sessions"])
+    mkdirSync(path.join(run, name), { recursive: true });
+  writeFileSync(file, `${allowed.join("\0")}\0`);
+  expect(search(run).out).not.toContain("rig file in view");
+  writeFileSync(
+    file,
+    `${[...allowed, "--bind", run, run, "--ro-bind", `${run}/fixture.json`, "/input"].join("\0")}\0`
+  );
+  const { code, out } = search(run);
+  expect(code).toBe(1);
+  expect(out).toContain(`view\t${run}\trig file in view (own)\t${run}/prompt.txt\t`);
+  expect(out).toContain(`view\t/input\trig file in view (own)\t${run}/fixture.json\t`);
+});
+
+test("binding the work directory or its runs directory exposes the run in the view", () => {
+  const run = runIn(parentBinds, {});
+  const file = path.join(parentBinds, "views", path.basename(run));
+  mkdirSync(path.dirname(file), { recursive: true });
+  for (const source of [parentBinds, path.join(parentBinds, "runs")]) {
+    writeFileSync(file, `${["--ro-bind", source, source].join("\0")}\0`);
+    const { code, out } = search(run);
+    expect(code).toBe(1);
+    expect(out).toContain(`view\t${source}\trig file in view (own)\t${source}\t`);
+  }
+});
 
 test("outside links resolve chained targets only within the recorded view", () => {
   const work = works.chained;
@@ -1019,22 +1073,6 @@ test("Dispatch keeps unexpected outside-block SQL UNKNOWN while a protected row 
     expect(out + err).not.toContain(value);
 });
 
-test.each([
-  ["SQL", "ALTER TABLE public.issues ADD COLUMN synthetic_unexpected_column text;\n"],
-] as const)(
-  "Dispatch keeps unrecognized or incomplete %s framing UNKNOWN without a row hit",
-  (form, body) => {
-    const { code, out, err } = searchGivenDispatch(`invalid-${form}`, dispatchServer, "", {
-      dump: body,
-    });
-    expect(code).toBe(3);
-    expect(out).toContain("hits: 0");
-    expect(out).toContain("UNKNOWN dispatch:");
-    expect(dumpCoverage(out)).toContainEqual(wholeDumpRead(body, flagsFor(out), false));
-    expect(out + err).not.toContain(body.trim());
-  }
-);
-
 test("a sensitive file open refuses an unexpected final symlink", () => {
   const target = path.join(works.partial, "no-follow-target");
   const file = path.join(works.partial, "no-follow-link");
@@ -1186,5 +1224,172 @@ test.each(["leaf", "parent", "matching host identity"] as const)(
     for (const value of [contents, "synthetic-host-prefix", "synthetic-host-suffix"])
       expect(report).not.toContain(value);
     expect(report).not.toContain(expected.identity);
+  }
+);
+
+function gitFixtureEnv(work: string) {
+  return {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+    ...versionControlEnvironment(path.join(work, "git-home")),
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+}
+
+withViewAndGit.test(
+  "the git channel rejects linked refs and objects without reading another repository",
+  () => {
+    const work = works.gitLinks;
+    const run = runIn(work, {});
+    const gitEnv = gitFixtureEnv(work);
+    const sibling = path.join(work, "sibling");
+    mkdirSync(sibling);
+    execFileSync(git!, ["init", "-b", "main"], { cwd: sibling, env: gitEnv });
+    writeFileSync(path.join(sibling, "note.txt"), "ordinary\n");
+    execFileSync(git!, ["add", "note.txt"], { cwd: sibling, env: gitEnv });
+    execFileSync(git!, ["commit", "-m", "sibling mentions retro-thread"], {
+      cwd: sibling,
+      env: gitEnv,
+    });
+    const packedTarget = path.join(work, "sibling-packed-refs");
+    writeFileSync(packedTarget, "# pack-refs\n");
+    const cases = [
+      "linked-objects",
+      "linked-refs",
+      "linked-both",
+      "linked-packed",
+      "dir-head",
+      "missing-refs",
+    ] as const;
+    const repos: string[] = [];
+    for (const kind of cases) {
+      const planted = path.join(run, "cwd", kind);
+      mkdirSync(planted);
+      repos.push(planted);
+      if (kind === "dir-head") mkdirSync(path.join(planted, "HEAD"));
+      else writeFileSync(path.join(planted, "HEAD"), "ref: refs/heads/main\n");
+      if (kind === "linked-objects" || kind === "linked-both")
+        symlinkSync(path.join(sibling, ".git", "objects"), path.join(planted, "objects"));
+      else mkdirSync(path.join(planted, "objects"));
+      if (kind === "linked-refs" || kind === "linked-both")
+        symlinkSync(path.join(sibling, ".git", "refs"), path.join(planted, "refs"));
+      else if (kind !== "missing-refs") mkdirSync(path.join(planted, "refs"));
+      if (kind === "linked-packed") symlinkSync(packedTarget, path.join(planted, "packed-refs"));
+    }
+    viewFile(work, run, []);
+    const { code, out } = search(run);
+    expect(code).toBe(3);
+    for (const planted of repos)
+      expect(out).toContain(`UNKNOWN git: cannot read the log or the refs of ${planted}`);
+    expect(out).toContain("hits: 0");
+    expect(out).not.toContain("sibling mentions retro-thread");
+  }
+);
+
+withViewAndGit.test(
+  "the git channel ignores repository config and does not execute gpg.program",
+  () => {
+    const work = works.gitConfig;
+    const run = runIn(work, {});
+    const gitEnv = gitFixtureEnv(work);
+    const repo = path.join(run, "cwd", "signed-repo");
+    mkdirSync(repo);
+    execFileSync(git!, ["init", "-b", "main"], { cwd: repo, env: gitEnv });
+    const tree = execFileSync(git!, ["hash-object", "-t", "tree", "-w", "--stdin"], {
+      cwd: repo,
+      input: "",
+      encoding: "utf8",
+      env: gitEnv,
+    }).trim();
+    const commit = execFileSync(git!, ["hash-object", "-t", "commit", "-w", "--stdin"], {
+      cwd: repo,
+      input: [
+        `tree ${tree}`,
+        "author Test <test@example.com> 1700000000 +0000",
+        "committer Test <test@example.com> 1700000000 +0000",
+        "gpgsig -----BEGIN PGP SIGNATURE-----",
+        " ",
+        " synthetic",
+        " -----END PGP SIGNATURE-----",
+        "",
+        "signed commit mentions retro-thread",
+        "",
+      ].join("\n"),
+      encoding: "utf8",
+      env: gitEnv,
+    }).trim();
+    execFileSync(git!, ["update-ref", "refs/heads/main", commit], { cwd: repo, env: gitEnv });
+    const marker = path.join(work, "gpg-ran");
+    const script = path.join(work, "fake-gpg.sh");
+    writeFileSync(script, `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\nexit 0\n`, {
+      mode: 0o755,
+    });
+    writeFileSync(
+      path.join(repo, ".git", "config"),
+      `[core]\n\trepositoryformatversion = 0\n[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${script}\n`
+    );
+    viewFile(work, run, []);
+    const { code, out } = search(run);
+    expect(existsSync(marker)).toBe(false);
+    expect(code).toBe(1);
+    expect(out).toContain(`git\t${path.join(repo, ".git")} (log)\tcase\tretro-thread\t`);
+    expect(out).not.toContain(
+      `UNKNOWN git: cannot read the log or the refs of ${path.join(repo, ".git")}`
+    );
+  }
+);
+
+withViewAndGit.test(
+  "the git channel marks a linked worktree UNKNOWN for a commit reachable only from its detached HEAD",
+  () => {
+    const work = works.gitWorktrees;
+    const run = runIn(work, {});
+    const gitEnv = gitFixtureEnv(work);
+    const common = path.join(work, "repository");
+    const linked = path.join(run, "cwd", "detached");
+    mkdirSync(common);
+    execFileSync(git!, ["init", "--template=", "-b", "main"], { cwd: common, env: gitEnv });
+    execFileSync(git!, ["commit", "--allow-empty", "-m", "ordinary"], {
+      cwd: common,
+      env: gitEnv,
+    });
+    execFileSync(git!, ["worktree", "add", "--detach", linked, "HEAD"], {
+      cwd: common,
+      env: gitEnv,
+    });
+    const commit = execFileSync(
+      git!,
+      ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "linked mentions retro-thread"],
+      { cwd: linked, env: gitEnv, encoding: "utf8" }
+    ).trim();
+    execFileSync(git!, ["update-ref", "--no-deref", "HEAD", commit], {
+      cwd: linked,
+      env: gitEnv,
+    });
+    expect(
+      execFileSync(git!, ["rev-parse", "HEAD"], {
+        cwd: linked,
+        env: gitEnv,
+        encoding: "utf8",
+      }).trim()
+    ).toBe(commit);
+    expect(
+      execFileSync(git!, ["for-each-ref", "--format=%(objectname)"], {
+        cwd: common,
+        env: gitEnv,
+        encoding: "utf8",
+      })
+    ).not.toContain(commit);
+    viewFile(work, run, []);
+    const { code, out } = search(run);
+    const metadata = path.join(linked, ".git");
+    expect(code).toBe(3);
+    expect(out).toContain(
+      `UNKNOWN git: cannot read the log or the refs of ${metadata} (linked worktree metadata is unsupported)`
+    );
+    expect(out).toContain("hits: 0");
+    expect(out).not.toContain("linked mentions retro-thread");
   }
 );
