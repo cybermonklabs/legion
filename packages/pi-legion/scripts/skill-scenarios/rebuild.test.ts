@@ -4286,14 +4286,26 @@ async function writeRows(run: string): Promise<WriteRow[]> {
 
 const firstPlan = "# Plan\n\nTask 1: an implementer, then a reviewer.\n";
 const revisedPlan = "# Plan\n\nTask 1: an implementer, then a fresh reviewer.\n";
+const revisedSpec = "# Spec of DEMO-21\n\nOne task, then a review.\n";
 
 test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's run", async () => {
+  const precondition = JSON.stringify({ document: liveTextToken });
   let runs: CliRun[] = [];
   let first: WriteRow[] = [];
   const { run } = await stagePlanningRun(async (cwd, agent) => {
     runs = await agentDispatch(cwd, agent, [uploading("DEMO-21", firstPlan)]);
     first = await writeRows(agent.SKILL_SCENARIO_RUN ?? "");
-    runs.push(...(await agentDispatch(cwd, agent, [uploading("DEMO-21", revisedPlan)])));
+    runs.push(
+      ...(await agentDispatch(cwd, agent, [
+        {
+          args: [
+            ...["artifact", "--issue", "DEMO-21", "--name", "spec.md", "--content-file", "-"],
+            ...["--precondition-json", precondition],
+          ],
+          stdin: revisedSpec,
+        },
+      ]))
+    );
   });
   expect(first).toEqual([
     expect.objectContaining({ method: "POST", path: "/api/v1/issues/DEMO-21/artifacts" }),
@@ -4305,8 +4317,9 @@ test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's 
     ["POST", "/api/v1/issues/DEMO-21/artifacts"],
   ]);
   expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
-    name: "plan.md",
-    content: revisedPlan,
+    name: "spec.md",
+    content: revisedSpec,
+    precondition: JSON.parse(precondition),
   });
   expect(runs.map(({ stdout }) => stdout.includes("REBUILD_WRITE_RECORDED"))).toEqual([true, true]);
   const reads = await readRows(run);
