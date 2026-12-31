@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDispatchInspector } from "../../../skills/owner-proxy/scripts/kinds/follow/dispatch.ts";
 import { createGitHubFollow } from "../../../skills/owner-proxy/scripts/kinds/follow/github.ts";
-import { type FollowRecord, followMarker } from "../../../skills/owner-proxy/scripts/kinds/follow/records.ts";
+import {
+  type FollowRecord,
+  followMarker,
+} from "../../../skills/owner-proxy/scripts/kinds/follow/records.ts";
 import type {
   FollowDecision,
   FollowDue,
@@ -12,8 +15,15 @@ import type {
   FollowWrite,
 } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
 import { prepareFollowWork } from "../../../skills/owner-proxy/scripts/kinds/follow/wake.ts";
-import { type FollowRuntime, followWorker } from "../../../skills/owner-proxy/scripts/kinds/follow/worker.ts";
-import { captureCommand, captureKeyedDispatchCreate, type CommandResult } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import {
+  type FollowRuntime,
+  followWorker,
+} from "../../../skills/owner-proxy/scripts/kinds/follow/worker.ts";
+import {
+  type CommandResult,
+  captureCommand,
+  captureKeyedDispatchCreate,
+} from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { field } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { WakeState } from "../../../skills/owner-proxy/scripts/lib/wake-state.ts";
@@ -51,8 +61,18 @@ const config: ProxyConfig = {
   sample: 0,
   shadow_minimum_answers: { approvals: 20, questions: 20, code_owner_reviews: 10, deployments: 10 },
   review_at: "03:00Z",
-  kinds: { approvals: "shadow", questions: "shadow", code_owner_reviews: "shadow", deployments: "shadow" },
-  due: { approval: 14_400_000, answer: 14_400_000, code_owner_review: 21_600_000, deployment: 7_200_000 },
+  kinds: {
+    approvals: "shadow",
+    questions: "shadow",
+    code_owner_reviews: "shadow",
+    deployments: "shadow",
+  },
+  due: {
+    approval: 14_400_000,
+    answer: 14_400_000,
+    code_owner_review: 21_600_000,
+    deployment: 7_200_000,
+  },
   graph: {
     mode: "off",
     declared: false,
@@ -68,16 +88,33 @@ const config: ProxyConfig = {
 };
 
 function due(decision: Omit<FollowDecision, "at" | "project">, step: FollowDue["step"]): FollowDue {
-  return { decision: { ...decision, at: decided, project: "FIXTURE" }, step, since: decided, due: dueAt, stalls: 0 };
+  return {
+    decision: { ...decision, at: decided, project: "FIXTURE" },
+    step,
+    since: decided,
+    due: dueAt,
+    stalls: 0,
+  };
 }
 
-const deployment = due({
-  kind: "deployments",
-  item: `${runUrl}#environment-8`,
-  revision: { run_id: 42, run_attempt: 1, environment_id: 8, environment: "production", head, job_id: 55, job_name: "Deploy" },
-  outcome: "approved",
-  receipt: `${runUrl}/attempts/1#environment-8`,
-}, "deployment_success");
+const deployment = due(
+  {
+    kind: "deployments",
+    item: `${runUrl}#environment-8`,
+    revision: {
+      run_id: 42,
+      run_attempt: 1,
+      environment_id: 8,
+      environment: "production",
+      head,
+      job_id: 55,
+      job_name: "Deploy",
+    },
+    outcome: "approved",
+    receipt: `${runUrl}/attempts/1#environment-8`,
+  },
+  "deployment_success"
+);
 
 type DispatchRoute = {
   name: string;
@@ -135,10 +172,16 @@ const routes: Route[] = [
   {
     name: "Dispatch approval-document comment",
     source: "dispatch",
-    pending: due({
-      kind: "approvals", item: `dispatch://FIXTURE/artifact/${artifact}/ask/${documentAsk}`,
-      revision: { documents: [{ artifact_id: artifact, version: 5 }] }, outcome: "approved", receipt: "72",
-    }, "approval_progress"),
+    pending: due(
+      {
+        kind: "approvals",
+        item: `dispatch://FIXTURE/artifact/${artifact}/ask/${documentAsk}`,
+        revision: { documents: [{ artifact_id: artifact, version: 5 }] },
+        outcome: "approved",
+        receipt: "72",
+      },
+      "approval_progress"
+    ),
     issue: null,
     ask: documentAsk,
     comment: documentComment,
@@ -150,7 +193,16 @@ const routes: Route[] = [
   {
     name: "Dispatch redelivery",
     source: "dispatch",
-    pending: due({ kind: "questions", item: `dispatch://FIXTURE-19/ask/${redeliveryAsk}`, revision: null, outcome: "answered", receipt: "73" }, "asker_action"),
+    pending: due(
+      {
+        kind: "questions",
+        item: `dispatch://FIXTURE-19/ask/${redeliveryAsk}`,
+        revision: null,
+        outcome: "answered",
+        receipt: "73",
+      },
+      "asker_action"
+    ),
     issue: "FIXTURE-19",
     ask: redeliveryAsk,
     comment: originalComment,
@@ -162,7 +214,16 @@ const routes: Route[] = [
   {
     name: "GitHub pull request comment",
     source: "github",
-    pending: due({ kind: "code_owner_reviews", item: pull, revision: head, outcome: "changes_requested", receipt: `${pull}#pullrequestreview-60` }, "review_changes"),
+    pending: due(
+      {
+        kind: "code_owner_reviews",
+        item: pull,
+        revision: head,
+        outcome: "changes_requested",
+        receipt: `${pull}#pullrequestreview-60`,
+      },
+      "review_changes"
+    ),
     postPath: "repos/example/deploy/issues/9/comments",
     witness: "/repos/example/deploy/issues/9/comments?per_page=100",
     receipt: `${pull}#issuecomment-81`,
@@ -197,7 +258,13 @@ type Scenario =
   | "last source read"
   | "shared gate"
   | "same-wake report";
-const scenarios: Scenario[] = ["accepted receipt", "wrong receipt", "last source read", "shared gate", "same-wake report"];
+const scenarios: Scenario[] = [
+  "accepted receipt",
+  "wrong receipt",
+  "last source read",
+  "shared gate",
+  "same-wake report",
+];
 
 interface Write {
   path: string;
@@ -247,11 +314,14 @@ function sourceAuthor(writer = session, personalToken?: string) {
 function dispatchFixture(route: DispatchRoute, fixture: SourceFixture) {
   const isRetry = route.mismatch === "comment";
   const keepDelivery = route.mismatch === "token" && fixture.scenario === "same-wake report";
-  const request = route.pending.step === "asker_action"
-    ? "Please post your next action on this answer."
-    : "Please start the next phase or update the approved document.";
+  const request =
+    route.pending.step === "asker_action"
+      ? "Please post your next action on this answer."
+      : "Please start the next phase or update the approved document.";
   const text = `${request}\n\n${route.pending.decision.item}\n\n[owner-proxy follow ${fixture.mark} for ${target}]`;
-  const commandBody = isRetry ? { target, delivery: "btw" } : { ask_id: route.ask, mentions: [{ target }], body: text };
+  const commandBody = isRetry
+    ? { target, delivery: "btw" }
+    : { ask_id: route.ask, mentions: [{ target }], body: text };
   const comment = {
     id: route.comment,
     ask_id: route.ask,
@@ -267,91 +337,123 @@ function dispatchFixture(route: DispatchRoute, fixture: SourceFixture) {
   };
   const stopped = {
     ...comment,
-    deliveries: [{ comment_id: originalComment, target, session_id: asker.id, attempt: 1, state: "failed", delivery: "btw", stopped_at: after }],
+    deliveries: [
+      {
+        comment_id: originalComment,
+        target,
+        session_id: asker.id,
+        attempt: 1,
+        state: "failed",
+        delivery: "btw",
+        stopped_at: after,
+      },
+    ],
   };
-  const unrelated = { ...comment, id: "672a6884-ab89-4c56-8b92-190040000024", body: "Earlier context" };
+  const unrelated = {
+    ...comment,
+    id: "672a6884-ab89-4c56-8b92-190040000024",
+    body: "Earlier context",
+  };
   const wrong = fixture.scenario === "wrong receipt" || fixture.scenario === "wrong session";
-  const inspect = createDispatchInspector(async (_, path) => {
-    const committed = fixture.writes.length === (wrong ? 1 : 2);
-    if (path === `/api/v1/asks/${route.ask}`) {
-      if (committed && !isRetry) fixture.receiptRead(path);
-      const replies = [unrelated];
-      if (isRetry) replies.push(stopped);
-      if (keepDelivery) {
-        replies.push({
-          ...comment,
-          deliveries: [{ comment_id: route.comment, session_id: asker.id, state: "sent", attempt: 1 }],
-        });
+  const inspect = createDispatchInspector(
+    async (_, path) => {
+      const committed = fixture.writes.length === (wrong ? 1 : 2);
+      if (path === `/api/v1/asks/${route.ask}`) {
+        if (committed && !isRetry) fixture.receiptRead(path);
+        const replies = [unrelated];
+        if (isRetry) replies.push(stopped);
+        if (keepDelivery) {
+          replies.push({
+            ...comment,
+            deliveries: [
+              { comment_id: route.comment, session_id: asker.id, state: "sent", attempt: 1 },
+            ],
+          });
+        }
+        if (committed && !isRetry) {
+          replies.push({
+            ...comment,
+            author: sourceAuthor(
+              fixture.scenario === "wrong session" ? "unrelated-agent" : session,
+              wrong && route.mismatch === "token" && fixture.scenario !== "wrong session"
+                ? "delegated-personal-token"
+                : undefined
+            ),
+            artifact_id:
+              wrong && route.mismatch === "document" ? originalComment : comment.artifact_id,
+          });
+        }
+        return {
+          ask: {
+            id: route.ask,
+            issue_key: route.issue,
+            artifact_id: route.issue ? null : artifact,
+            kind: route.pending.decision.kind === "questions" ? "question" : "approval",
+            author: asker,
+          },
+          replies,
+        };
       }
-      if (committed && !isRetry) {
-        replies.push({
-          ...comment,
-          author: sourceAuthor(
-            fixture.scenario === "wrong session" ? "unrelated-agent" : session,
-            wrong && route.mismatch === "token" && fixture.scenario !== "wrong session"
-              ? "delegated-personal-token"
-              : undefined
-          ),
-          artifact_id: wrong && route.mismatch === "document" ? originalComment : comment.artifact_id,
-        });
+      if (isRetry && committed && path === `/api/v1/comments/${originalComment}`) {
+        fixture.receiptRead(path);
+        return {
+          comment: {
+            ...comment,
+            deliveries: [
+              ...stopped.deliveries,
+              {
+                comment_id: wrong ? issueComment : originalComment,
+                target,
+                session_id: asker.id,
+                attempt: 2,
+                state: "pending",
+                delivery: "btw",
+                requested_by: sourceAuthor(),
+              },
+            ],
+          },
+        };
       }
-      return {
-        ask: {
-          id: route.ask,
-          issue_key: route.issue,
-          artifact_id: route.issue ? null : artifact,
-          kind: route.pending.decision.kind === "questions" ? "question" : "approval",
-          author: asker,
-        },
-        replies,
-      };
-    }
-    if (isRetry && committed && path === `/api/v1/comments/${originalComment}`) {
-      fixture.receiptRead(path);
-      return {
-        comment: {
-          ...comment,
-          deliveries: [
-            ...stopped.deliveries,
-            {
-              comment_id: wrong ? issueComment : originalComment,
-              target,
-              session_id: asker.id,
-              attempt: 2,
-              state: "pending",
-              delivery: "btw",
-              requested_by: sourceAuthor(),
-            },
-          ],
-        },
-      };
-    }
-    if (path.startsWith(`${route.scopePath}/events?`)) {
-      if (!keepDelivery) fixture.sourceRead("Dispatch timeline");
-      return [];
-    }
-    if (path === `/api/v2/issues/${route.issue}?exclude=artifacts&include=reach,plan_needs`)
-      return { key: route.issue, status: "in_progress", plan_needs: [], blocked_by: [], needs: [], reach: {} };
-    if (path === `/api/v2/issues/${route.issue}/steps?limit=200&offset=0`) {
-      if (keepDelivery) fixture.sourceRead("Dispatch approval workflow steps");
-      return { items: [], limit: 200, offset: 0 };
-    }
-    if (!route.issue && path === route.scopePath)
-      return { id: artifact, project: "FIXTURE", issue_key: null, created_by: asker };
-    throw new Error(`Unexpected Dispatch fixture read ${path}`);
-  }, {
-    session: () => fixture.session(),
-    checkIdentity: async (judge_session) => ({ judge_session, token_id: "" }),
-    async post(path, body, key) {
-      fixture.post({ path, body, key });
-      if (fixture.gate) {
-        const result = await captureKeyedDispatchCreate(path, key, body, { ...fixture.gate.options, keyedOutcome: true });
-        fixture.gate.results.push(result);
-        throw new Error("Dispatch fixture command reached the command gate");
+      if (path.startsWith(`${route.scopePath}/events?`)) {
+        if (!keepDelivery) fixture.sourceRead("Dispatch timeline");
+        return [];
       }
-      return { status: wrong || fixture.writes.length === 2 ? "committed_no_receipt" : "in_flight" };
+      if (path === `/api/v2/issues/${route.issue}?exclude=artifacts&include=reach,plan_needs`)
+        return {
+          key: route.issue,
+          status: "in_progress",
+          plan_needs: [],
+          blocked_by: [],
+          needs: [],
+          reach: {},
+        };
+      if (path === `/api/v2/issues/${route.issue}/steps?limit=200&offset=0`) {
+        if (keepDelivery) fixture.sourceRead("Dispatch approval workflow steps");
+        return { items: [], limit: 200, offset: 0 };
+      }
+      if (!route.issue && path === route.scopePath)
+        return { id: artifact, project: "FIXTURE", issue_key: null, created_by: asker };
+      throw new Error(`Unexpected Dispatch fixture read ${path}`);
     },
-  });
+    {
+      session: () => fixture.session(),
+      checkIdentity: async (judge_session) => ({ judge_session, token_id: "" }),
+      async post(path, body, key) {
+        fixture.post({ path, body, key });
+        if (fixture.gate) {
+          const result = await captureKeyedDispatchCreate(path, key, body, {
+            ...fixture.gate.options,
+            keyedOutcome: true,
+          });
+          fixture.gate.results.push(result);
+          throw new Error("Dispatch fixture command reached the command gate");
+        }
+        return {
+          status: wrong || fixture.writes.length === 2 ? "committed_no_receipt" : "in_flight",
+        };
+      },
+    }
+  );
   return { inspect, commandBody };
 }
 
@@ -360,52 +462,115 @@ function githubFixture(route: GitHubRoute, fixture: SourceFixture) {
   const commit = route.mismatch === "comment id";
   const wrong = fixture.scenario === "wrong receipt";
   const body = route.request && `${route.request}\n\n<!-- ${fixture.mark} -->`;
-  const github = createGitHubFollow(async (_, repo, path) => {
-    if (repo !== repository) throw new Error(`Unexpected GitHub fixture repository ${repo}`);
-    if (path === route.witness || (commit && fixture.scenario === "same-wake report" && path === jobsPath))
-      fixture.sourceRead(`GitHub ${path}`);
-    if (path === "/repos/example/deploy/pulls/9")
-      return Response.json({ number: 9, user: { login: "contributor" }, head: { sha: head }, closed_at: null, merged_at: null });
-    if (path === route.witness && !rerun) {
-      return Response.json([{ id: 80, user: { login: "observer" }, body: "Earlier context", created_at: after, ...(commit && { commit_id: head }) }]);
-    }
-    if (path === "/repos/example/deploy/pulls/9/comments?per_page=100" || path === "/repos/example/deploy/issues/9/events?per_page=100") return Response.json([]);
-    if (path === runPath) {
-      const restarted = rerun && fixture.writes.length > 0;
-      return Response.json({
-        id: restarted && wrong ? 43 : 42,
-        run_attempt: restarted ? 2 : 1,
-        head_sha: head,
-        status: restarted ? "queued" : rerun ? "completed" : "in_progress",
-        actor: { login: "deployer" },
-        triggering_actor: { login: restarted ? githubAgent : "deployer" },
-        pull_requests: [],
-      });
-    }
-    if (path === jobsPath) {
-      return Response.json({ total_count: 1, jobs: [{ id: 55, run_id: 42, run_attempt: 1, head_sha: head, name: "Deploy", status: rerun ? "completed" : "in_progress", conclusion: rerun ? "failure" : null, completed_at: rerun ? after : null }] });
-    }
-    throw new Error(`Unexpected GitHub fixture read ${path}`);
-  }, async (command) => {
-    if (command[2] === "graphql" && command.includes("owner=example") && command.includes("name=deploy")) {
-      return { code: 0, timedOut: false, stderr: "", stdout: JSON.stringify({
-        data: { viewer: { login: githubAgent }, repository: { nameWithOwner: repository, viewerPermission: "WRITE" } },
-      }) };
-    }
-    if (!command.includes("POST")) throw new Error(`Unexpected gh fixture command ${command.join(" ")}`);
-    fixture.post({ path: command[6] ?? "", body: command[8]?.slice("body=".length), command });
-    if (fixture.gate) {
-      const result = await captureCommand([join(fixture.gate.directory, "gh"), ...command.slice(1)], fixture.gate.options);
-      fixture.gate.results.push(result);
-      return result;
-    }
-    return { code: 0, timedOut: false, stderr: "", stdout: rerun ? "" : JSON.stringify({
-      id: commit ? (wrong ? 0 : 82) : 81,
-      user: { login: wrong && route.mismatch === "login" ? "other-agent" : githubAgent },
-      body,
-      ...(commit && { commit_id: head }),
-    }) };
-  }, undefined, async () => new Map([[repository, "FIXTURE"]]));
+  const github = createGitHubFollow(
+    async (_, repo, path) => {
+      if (repo !== repository) throw new Error(`Unexpected GitHub fixture repository ${repo}`);
+      if (
+        path === route.witness ||
+        (commit && fixture.scenario === "same-wake report" && path === jobsPath)
+      )
+        fixture.sourceRead(`GitHub ${path}`);
+      if (path === "/repos/example/deploy/pulls/9")
+        return Response.json({
+          number: 9,
+          user: { login: "contributor" },
+          head: { sha: head },
+          closed_at: null,
+          merged_at: null,
+        });
+      if (path === route.witness && !rerun) {
+        return Response.json([
+          {
+            id: 80,
+            user: { login: "observer" },
+            body: "Earlier context",
+            created_at: after,
+            ...(commit && { commit_id: head }),
+          },
+        ]);
+      }
+      if (
+        path === "/repos/example/deploy/pulls/9/comments?per_page=100" ||
+        path === "/repos/example/deploy/issues/9/events?per_page=100"
+      )
+        return Response.json([]);
+      if (path === runPath) {
+        const restarted = rerun && fixture.writes.length > 0;
+        return Response.json({
+          id: restarted && wrong ? 43 : 42,
+          run_attempt: restarted ? 2 : 1,
+          head_sha: head,
+          status: restarted ? "queued" : rerun ? "completed" : "in_progress",
+          actor: { login: "deployer" },
+          triggering_actor: { login: restarted ? githubAgent : "deployer" },
+          pull_requests: [],
+        });
+      }
+      if (path === jobsPath) {
+        return Response.json({
+          total_count: 1,
+          jobs: [
+            {
+              id: 55,
+              run_id: 42,
+              run_attempt: 1,
+              head_sha: head,
+              name: "Deploy",
+              status: rerun ? "completed" : "in_progress",
+              conclusion: rerun ? "failure" : null,
+              completed_at: rerun ? after : null,
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected GitHub fixture read ${path}`);
+    },
+    async (command) => {
+      if (
+        command[2] === "graphql" &&
+        command.includes("owner=example") &&
+        command.includes("name=deploy")
+      ) {
+        return {
+          code: 0,
+          timedOut: false,
+          stderr: "",
+          stdout: JSON.stringify({
+            data: {
+              viewer: { login: githubAgent },
+              repository: { nameWithOwner: repository, viewerPermission: "WRITE" },
+            },
+          }),
+        };
+      }
+      if (!command.includes("POST"))
+        throw new Error(`Unexpected gh fixture command ${command.join(" ")}`);
+      fixture.post({ path: command[6] ?? "", body: command[8]?.slice("body=".length), command });
+      if (fixture.gate) {
+        const result = await captureCommand(
+          [join(fixture.gate.directory, "gh"), ...command.slice(1)],
+          fixture.gate.options
+        );
+        fixture.gate.results.push(result);
+        return result;
+      }
+      return {
+        code: 0,
+        timedOut: false,
+        stderr: "",
+        stdout: rerun
+          ? ""
+          : JSON.stringify({
+              id: commit ? (wrong ? 0 : 82) : 81,
+              user: { login: wrong && route.mismatch === "login" ? "other-agent" : githubAgent },
+              body,
+              ...(commit && { commit_id: head }),
+            }),
+      };
+    },
+    undefined,
+    async () => new Map([[repository, "FIXTURE"]])
+  );
   return { inspect: github.inspectGitHub, commandBody: body };
 }
 
@@ -413,11 +578,27 @@ function writeFixture(route: Route, scenario: Scenario, gate?: Gate, reportFile?
   const { pending } = route;
   const { decision } = pending;
   const fields = { ...decision, mode: "shadow", follow: pending, at: firstWake };
-  const records: FollowRecord[] = [{ ...decision, at: firstWake, type: "decision_observed", id: "decision", decision }];
+  const records: FollowRecord[] = [
+    { ...decision, at: firstWake, type: "decision_observed", id: "decision", decision },
+  ];
   if (route.source === "dispatch" && route.mismatch === "comment") {
     records.push(
-      { ...fields, type: "follow_claim", id: "original-sending", state: "sending", session, action_target: target, action_type: "notify" },
-      { ...fields, type: "followed", id: "original-delivery", claim_id: "original-sending", action_receipt: { ref: originalRef, ...attribution } },
+      {
+        ...fields,
+        type: "follow_claim",
+        id: "original-sending",
+        state: "sending",
+        session,
+        action_target: target,
+        action_type: "notify",
+      },
+      {
+        ...fields,
+        type: "followed",
+        id: "original-delivery",
+        claim_id: "original-sending",
+        action_receipt: { ref: originalRef, ...attribution },
+      }
     );
   }
   records.push({ ...fields, type: "next_due", id: "due" });
@@ -433,11 +614,17 @@ function writeFixture(route: Route, scenario: Scenario, gate?: Gate, reportFile?
     return row;
   };
   const source: SourceFixture = {
-    scenario, gate, mark, writes,
+    scenario,
+    gate,
+    mark,
+    writes,
     session: () => writer,
     sourceRead(path: string) {
       trace.push(`read:${path}`);
-      if (scenario === "same-wake report" || (scenario === "last source read" && trace.includes("claim:sending"))) {
+      if (
+        scenario === "same-wake report" ||
+        (scenario === "last source read" && trace.includes("claim:sending"))
+      ) {
         throw new Error("fixture source unavailable");
       }
     },
@@ -450,16 +637,26 @@ function writeFixture(route: Route, scenario: Scenario, gate?: Gate, reportFile?
     },
   };
   return {
-    source, records, trace, writes, save,
+    source,
+    records,
+    trace,
+    writes,
+    save,
     resume() {
       now = "2026-03-03T00:00:00.000Z";
       writer = replacement;
     },
     runtime(inspect: InspectFixture): FollowRuntime {
       return {
-        read: async () => ({ records: [...records], now: new Date(now), due: config.due, mode: () => "shadow" }),
+        read: async () => ({
+          records: [...records],
+          now: new Date(now),
+          due: config.due,
+          mode: () => "shadow",
+        }),
         inspect: (entry, operation) => inspect(entry, operation, config),
-        append: async (entry, previous) => previous && previous !== records.at(-1)?.id ? undefined : save(entry),
+        append: async (entry, previous) =>
+          previous && previous !== records.at(-1)?.id ? undefined : save(entry),
         ...(reportFile && {
           async reportCommitted(report: FollowWrite) {
             appendFileSync(reportFile, `${JSON.stringify(report)}\n`);
@@ -472,11 +669,16 @@ function writeFixture(route: Route, scenario: Scenario, gate?: Gate, reportFile?
 
 function gateFixture(source: Route["source"], directory: string): Gate {
   const executable = join(directory, source === "dispatch" ? "dispatch" : "gh");
-  writeFileSync(executable, "#!/bin/sh\nprintf '%s\\n' 'fake executable reached'\n", { mode: 0o700 });
+  writeFileSync(executable, "#!/bin/sh\nprintf '%s\\n' 'fake executable reached'\n", {
+    mode: 0o700,
+  });
   return {
     directory,
     executable,
-    options: { timeoutMs: 2_000, env: { PATH: directory, DISPATCH_URL: "https://dispatch.example.invalid" } },
+    options: {
+      timeoutMs: 2_000,
+      env: { PATH: directory, DISPATCH_URL: "https://dispatch.example.invalid" },
+    },
     results: [],
   };
 }
@@ -492,18 +694,24 @@ const cases = routes.flatMap((route) => {
 test.each(cases)("T6 write sweep: $name / $scenario", async ({ route, scenario }) => {
   const recordReport =
     route.source === "dispatch" && (scenario === "wrong receipt" || scenario === "wrong session");
-  const scratch = scenario === "shared gate" || recordReport
-    ? mkdtempSync(join(tmpdir(), "follow-write-sweep-"))
-    : undefined;
-  const gate = scratch && scenario === "shared gate" ? gateFixture(route.source, scratch) : undefined;
+  const scratch =
+    scenario === "shared gate" || recordReport
+      ? mkdtempSync(join(tmpdir(), "follow-write-sweep-"))
+      : undefined;
+  const gate =
+    scratch && scenario === "shared gate" ? gateFixture(route.source, scratch) : undefined;
   const reportFile = scratch && recordReport ? join(scratch, "committed.jsonl") : undefined;
   try {
     const fixture = writeFixture(route, scenario, gate, reportFile);
-    const adapter = route.source === "dispatch" ? dispatchFixture(route, fixture.source) : githubFixture(route, fixture.source);
+    const adapter =
+      route.source === "dispatch"
+        ? dispatchFixture(route, fixture.source)
+        : githubFixture(route, fixture.source);
     const { trace, writes, records } = fixture;
     const { decision } = route.pending;
     const latestClaim = () => records.findLast((row) => row.state === "sending");
-    const latestResult = () => records.findLast((row) => row.type === "followed" && row.id !== "original-delivery");
+    const latestResult = () =>
+      records.findLast((row) => row.type === "followed" && row.id !== "original-delivery");
 
     if (gate) {
       const endpoint = route.source === "dispatch" ? ["--path", route.postPath] : [route.postPath];
@@ -516,16 +724,33 @@ test.each(cases)("T6 write sweep: $name / $scenario", async ({ route, scenario }
 
     if (scenario === "same-wake report") {
       const wake = new WakeState({
-        now: new Date(firstWake), records: [...records],
-        sources: [{ kind: decision.kind, mode: () => "shadow", waiting: async () => ({ ok: true, count: 0, items: [] }), full: async () => ({ ok: true, count: 0, items: [] }) }],
+        now: new Date(firstWake),
+        records: [...records],
+        sources: [
+          {
+            kind: decision.kind,
+            mode: () => "shadow",
+            waiting: async () => ({ ok: true, count: 0, items: [] }),
+            full: async () => ({ ok: true, count: 0, items: [] }),
+          },
+        ],
         append: async (fields) => fixture.save(fields),
-        report: async () => ({ ownerDelivered: false, locallyRecorded: true, pending: [], errors: [] }),
+        report: async () => ({
+          ownerDelivered: false,
+          locallyRecorded: true,
+          pending: [],
+          errors: [],
+        }),
         alwaysAsk: [],
       });
       const eligible = await prepareFollowWork(wake, config, {
         inspect: adapter.inspect,
-        async discoverGitHub() { throw new Error("Unexpected review discovery in a recorded decision"); },
-        async probeDeployment() { throw new Error("Unexpected deployment discovery in a recorded decision"); },
+        async discoverGitHub() {
+          throw new Error("Unexpected review discovery in a recorded decision");
+        },
+        async probeDeployment() {
+          throw new Error("Unexpected deployment discovery in a recorded decision");
+        },
       });
       expect(trace).toHaveLength(1);
       expect(wake.reports).toEqual([
@@ -567,18 +792,26 @@ test.each(cases)("T6 write sweep: $name / $scenario", async ({ route, scenario }
       return;
     }
 
-    expect(writes, "error" in result ? String(result.error) : JSON.stringify(result.output)).toHaveLength(1);
+    expect(
+      writes,
+      "error" in result ? String(result.error) : JSON.stringify(result.output)
+    ).toHaveLength(1);
     const write = writes[0];
     if (!write) throw new Error("The route did not reach the POST transport fixture");
     expect(write).toMatchObject({ path: route.postPath, body: adapter.commandBody });
-    expect(trace.slice(0, trace.indexOf("post")).some((entry) => entry.startsWith("read:"))).toBe(true);
+    expect(trace.slice(0, trace.indexOf("post")).some((entry) => entry.startsWith("read:"))).toBe(
+      true
+    );
     if (gate) {
       expect(gate.results).toEqual([
         expect.objectContaining({
           code: 77,
           stdout: "",
           dispatchRefusal: expect.objectContaining({
-            destination: route.source === "dispatch" ? route.postPath : `github://github.com/${route.postPath}`,
+            destination:
+              route.source === "dispatch"
+                ? route.postPath
+                : `github://github.com/${route.postPath}`,
           }),
         }),
       ]);
@@ -588,7 +821,13 @@ test.each(cases)("T6 write sweep: $name / $scenario", async ({ route, scenario }
 
     if (route.source === "github") {
       expect(write.command).toEqual([
-        "gh", "api", "--hostname", "github.com", "--method", "POST", route.postPath,
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "POST",
+        route.postPath,
         ...(route.request ? ["--raw-field", `body=${adapter.commandBody}`] : []),
       ]);
       expect(latestClaim()).toMatchObject({ type: "follow_claim", state: "sending" });
@@ -605,15 +844,25 @@ test.each(cases)("T6 write sweep: $name / $scenario", async ({ route, scenario }
 
     expect(write.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
     const claim = latestClaim();
-    expect(claim).toMatchObject({ action_key: write.key, action_writer: { judge_session: session } });
+    expect(claim).toMatchObject({
+      action_key: write.key,
+      action_writer: { judge_session: session },
+    });
     expect(ownNameTokenIds).toContain(field(claim?.action_writer, "token_id"));
     if (recordReport) {
       expect(result).toMatchObject({ output: { state: "committed_unattributed" } });
       expect(latestResult()?.action_receipt).toBeUndefined();
       if (!reportFile) throw new Error("No local report sink");
-      expect(trace.slice(trace.indexOf("post") + 1).some((entry) => entry.startsWith("receipt:"))).toBe(true);
+      expect(
+        trace.slice(trace.indexOf("post") + 1).some((entry) => entry.startsWith("receipt:"))
+      ).toBe(true);
       const report = readFileSync(reportFile, "utf8");
-      expect(report.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+      expect(
+        report
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      ).toEqual([
         {
           key: `follow-through:${write.key}`,
           item: route.mismatch === "comment" ? originalRef : decision.item,
@@ -638,7 +887,9 @@ test.each(cases)("T6 write sweep: $name / $scenario", async ({ route, scenario }
         judge_session: session,
       });
       expect(ownNameTokenIds).toContain(field(latestResult()?.action_receipt, "token_id"));
-      expect(trace.slice(trace.lastIndexOf("post") + 1).some((entry) => entry.startsWith("receipt:"))).toBe(true);
+      expect(
+        trace.slice(trace.lastIndexOf("post") + 1).some((entry) => entry.startsWith("receipt:"))
+      ).toBe(true);
     }
   } finally {
     if (scratch) rmSync(scratch, { recursive: true });
