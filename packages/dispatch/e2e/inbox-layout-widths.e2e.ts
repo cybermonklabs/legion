@@ -11,7 +11,7 @@ import { chromium } from "@playwright/test";
 import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";
 import { boxOf, HEIGHT, openInbox, seedQuestions } from "./inbox-layout-widths";
-import { inboxPane, paneScroller, readingView, selectRow } from "./inbox-pane";
+import { backToList, inboxPane, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
@@ -407,7 +407,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       const swipeTo = (way: "left" | "right", what: string, id: string) =>
         moveTo(() => swipeItem(page, way), what, id);
 
-      await page.goto(`/?item=${third}`);
+      await selectRow(page, third);
       await opened("the third item is open", third);
       await swipeTo("left", "a swipe to the left opens the next item", fourth);
       await swipeTo("left", "a second swipe to the left opens the item after it", fifth);
@@ -420,7 +420,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       await strip.getByRole("button", { exact: true, name: "Previous item" }).click();
       await opened("Previous opens the item a swipe to the right opens", third);
 
-      await page.goto("/");
+      await backToList(page);
       await expect(page.locator("[data-inbox-row]")).toHaveCount(7);
       const order = await drawnIds(page);
       const [firstReply, secondReply] = order.filter((id) => replyIds.includes(id));
@@ -449,7 +449,8 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
         await expect(view).toHaveCount(0);
       });
       await test.step(`${named}: right swipe returns to the first seeded reply`, async () => {
-        await openSecondAfterAgents();
+        await page.goForward();
+        await opened("the seeded reply is open", secondReply);
         await swipeTo("right", "one right swipe returns to the first seeded reply", firstReply);
         await expect(page).toHaveURL(firstAddress);
       });
@@ -465,7 +466,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
 
       // A thumb's scroll down - 320 px up the screen with the 60 px across its arc carries - moves
       // the item and opens nothing.
-      await page.goto(`/?item=${wide}`);
+      await selectRow(page, wide);
       await opened("the item that holds the wide blocks is open", wide);
       const box = await boxOf(paneScroller(page), "the opened item");
       const across = box.x + box.width / 2;
