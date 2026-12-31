@@ -163,8 +163,10 @@ func RequestDigestOf(t *testing.T, request *http.Request, pattern string) string
 	t.Helper()
 	digest := sha256.New()
 	limit := core.JsonBodyLimitForTest.Bytes
-	if declaration, declared := core.DeclaredRouteForTest(request.Method + " " + pattern); declared {
-		limit = core.RouteDeclBodyLimitForTest(declaration).Bytes
+	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		if route.Method == request.Method && route.Pattern == pattern {
+			limit = route.BodyLimit.Bytes
+		}
 	}
 	api.WriteRequestFieldsForTest(digest, request, request.Method, pattern, core.PatternWildcards(pattern))
 	body, err := api.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), limit)

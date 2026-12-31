@@ -1218,8 +1218,6 @@ func RosterCacheTimeoutForTest(v *RosterCache) *time.Duration { return &v.timeou
 
 func RosterCacheTtlForTest(v *RosterCache) *time.Duration { return &v.Ttl }
 
-var RouteDeclBodyLimitForTest = RouteDecl.BodyLimitForAPI
-
 type RouteDeclForTest = RouteDecl
 
 var RouteNameForTest = RouteName
