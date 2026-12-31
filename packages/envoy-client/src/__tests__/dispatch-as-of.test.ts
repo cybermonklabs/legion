@@ -47,13 +47,11 @@ afterAll(() => {
 });
 
 const PAST_ROUTES: Readonly<Record<string, string>> = {
-  "GET /api/v2/agents/{session_id}/answers": "GET /api/v1/agents/{session_id}/answers",
-  "GET /api/v2/issues/{key}/checks": "GET /api/v1/issues/{key}/results",
   "GET /api/v1/search": "GET /api/v1/search/results",
 };
 
 function pastRoutes(present: Run): string[] {
-  return [...routesCalled(present, "answers"), ...routesCalled(present, "present only")]
+  return routesCalled(present, "answers")
     .map((route) => PAST_ROUTES[route] ?? route)
     .sort();
 }

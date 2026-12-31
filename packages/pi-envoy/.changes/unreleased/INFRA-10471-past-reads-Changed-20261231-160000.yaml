@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch results --as-of` and `dispatch answers --as-of` call Dispatch's `/api/v2` routes, as the
+  same reads without `--as-of` do. For an issue that did not exist then, `dispatch results --as-of`
+  says `ISSUE_NOT_FOUND`. Before, it said `NOT_FOUND`.
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-10471

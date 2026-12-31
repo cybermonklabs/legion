@@ -497,14 +497,9 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["read: a block of a project document"],
   },
   {
-    routes: ["GET /api/v1/issues/{key}/results"],
-    kind: "answers",
-    calledAtACutBy: ["results: an issue named owner/repo#n"],
-  },
-  {
     routes: ["GET /api/v2/issues/{key}/checks"],
-    kind: "present only",
-    calledAtThePresentBy: ["results: an issue named owner/repo#n"],
+    kind: "answers",
+    calledBy: ["results: an issue named owner/repo#n"],
   },
   {
     routes: ["GET /api/v1/search", "GET /api/v1/search/results"],
@@ -518,14 +513,9 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["search: --kind"],
   },
   {
-    routes: ["GET /api/v1/agents/{session_id}/answers"],
-    kind: "answers",
-    calledAtACutBy: ["answers: this session's answers"],
-  },
-  {
     routes: ["GET /api/v2/agents/{session_id}/answers"],
-    kind: "present only",
-    calledAtThePresentBy: ["answers: this session's answers"],
+    kind: "answers",
+    calledBy: ["answers: this session's answers"],
   },
   {
     routes: ["GET /api/v1/asks/open"],

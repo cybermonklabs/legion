@@ -21,7 +21,10 @@ const PAGING_FIELDS = Object.keys(PAGING_FIELD_MARKERS) as (keyof SearchResultsP
 
 export function fakeSearchPage(...asked: Parameters<typeof fakeSearchResponse>) {
   const { results, ...answer } = fakeSearchResponse(...asked);
-  return { ...answer, items: results, filters: { project: [] } } satisfies SearchResultsV2;
+  return { ...answer, items: results, filters: { project: [] } } satisfies Omit<
+    SearchResultsV2,
+    "items"
+  > & { readonly items: SearchResponse["results"] };
 }
 
 export function fakeSearchResponse(

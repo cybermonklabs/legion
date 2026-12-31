@@ -2079,14 +2079,22 @@ export class DispatchClient {
   }
 
   async allSessionAnswers(
-    sessionID: string
-  ): Promise<Pick<SessionAnswersResponse, "since" | "total" | "items">> {
+    sessionID: string,
+    read: AsOfRead = {}
+  ): Promise<
+    Pick<SessionAnswersResponse, "session_id" | "since"> &
+      Partial<Pick<SessionAnswersResponse, "total" | "items">>
+  > {
     const { first, rows } = await this.#wholeList<SessionAnswer, SessionAnswersV2>(
       ["api", "v2", "agents", sessionID, "answers"],
       ({ kind, id }) => `${kind}/${id}`,
-      { command_outcomes: "true" }
+      { command_outcomes: "true" },
+      read
     );
-    return { since: first.from, total: first.total, items: rows };
+    const { session_id, from: since, total } = first;
+    return first.items === undefined
+      ? { session_id, since }
+      : { session_id, since, total, items: rows };
   }
 
   async agentStates(sessions: readonly string[]): Promise<AgentStateRow[]> {
@@ -2327,13 +2335,11 @@ export class DispatchClient {
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueChecks> {
     const key = await this.#resolveIssue(issue, read);
     const query: Readonly<Record<string, string>> = at === undefined ? {} : { at };
-    if (read.asOf !== undefined) {
-      return this.#read(["api", "v1", "issues", key, "results"], query, read);
-    }
     const { first, rows } = await this.#wholeList<CheckV2, IssueChecksV2>(
       ["api", "v2", "issues", key, "checks"],
       ({ block_id }) => block_id,
-      query
+      query,
+      read
     );
     const { issue: named, verification_artifact_id } = first;
     return { checks: rows, issue: named, verification_artifact_id };
@@ -3536,10 +3542,11 @@ export class DispatchClient {
   async #wholeList<T, P extends ListPage<T>>(
     path: readonly string[],
     keyOf: (row: T) => string,
-    query: Readonly<Record<string, string>>
+    query: Readonly<Record<string, string>>,
+    read: AsOfRead = {}
   ): Promise<WholeList<T, P>> {
     for (let reading = 1; reading <= LIST_READINGS; reading++) {
-      const list = await this.#readList<T, P>(path, keyOf, query);
+      const list = await this.#readList<T, P>(path, keyOf, query, read);
       if (list !== undefined) return list;
     }
     throw listMoved(path);
@@ -3565,22 +3572,29 @@ export class DispatchClient {
     throw listMoved(path);
   }
 
-  #listPage<P>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
-    return this.#json<P>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
+  #listPage<P>(
+    path: readonly string[],
+    query: Readonly<Record<string, string>>,
+    offset: number,
+    read: AsOfRead = {}
+  ) {
+    return this.#read<P>(path, { ...query, limit: LIST_PAGE, offset }, read);
   }
 
   async #readList<T, P extends ListPage<T>>(
     path: readonly string[],
     keyOf: (row: T) => string,
-    query: Readonly<Record<string, string>>
+    query: Readonly<Record<string, string>>,
+    read: AsOfRead
   ): Promise<WholeList<T, P> | undefined> {
     const rows: T[] = [];
     let first: P | undefined;
     for (;;) {
       const last = rows.at(-1);
       const offset = last === undefined ? 0 : rows.length - 1;
-      const answer = await this.#listPage<P>(path, query, offset);
+      const answer = await this.#listPage<P>(path, query, offset, read);
       first ??= answer;
+      if (read.asOf !== undefined && first.items === undefined) return { first, rows };
       const { total } = first;
       if (answer.total !== total) return undefined;
       const page = answer.items ?? [];

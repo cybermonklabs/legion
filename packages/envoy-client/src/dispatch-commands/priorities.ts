@@ -97,9 +97,7 @@ export async function prioritiesCommand(context: CommandContext): Promise<Dispat
   const claimed = faulted.flatMap((row) => sessionOf(row.claim?.actor));
   const agents = await liveAgents(
     client,
-    claimed.length === 0
-      ? []
-      : [...claimed, ...faulted.flatMap((row) => sessionOf(row.moved_by))]
+    claimed.length === 0 ? [] : [...claimed, ...faulted.flatMap((row) => sessionOf(row.moved_by))]
   );
   return {
     text: formatPriorities(response, agents),
