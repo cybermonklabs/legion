@@ -23087,12 +23087,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/specreport:specreport_test	go	["TestOnlyTheChecksOfTheJobArePlanned"]	300	-
 //packages/envoy/internal/dispatch/specreport:specreport_test	go	["TestPlanReportsExplainsAnUndecidedModelProperty"]	300	-
 //packages/envoy/internal/dispatch/specreport:specreport_test	go	["TestPlanReportsUsesModelPropertyOutcomes"]	300	-
-//packages/envoy/internal/dispatch/specresults:specresults_test	go	["TestAFirstReadOfARunIsRecordedAndASecondWritesNothing"]	300	-
-//packages/envoy/internal/dispatch/specresults:specresults_test	go	["TestARefusedReadKeepsItsCodeAndWords"]	300	-
-//packages/envoy/internal/dispatch/specresults:specresults_test	go	["TestAResultOfTheReadNamesTheReadAsItsRecorder"]	300	-
 //packages/envoy/internal/dispatch/specresults:specresults_test	go	["TestCutObservedCountsItsBoundAfterLineFeeds"]	300	-
 //packages/envoy/internal/dispatch/specresults:specresults_test	go	["TestTheSetBoundFitsTheChecksCache"]	300	-
-//packages/envoy/internal/dispatch/specresults:specresults_test	go	["TestTwoReadersOfOneRunAtOnceWriteItsResultsOnce"]	300	-
 //packages/envoy/internal/dispatch/startup:startup_test	go	["TestADeliveryRankCutoverWhoseEventAppendFailsChangesNothing"]	300	-
 //packages/envoy/internal/dispatch/startup:startup_test	go	["TestADeliveryRankRollbackHoldsAcrossRestartsUntilTheReleaseBeforeServes"]	300	-
 //packages/envoy/internal/dispatch/startup:startup_test	go	["TestALapsedProcessThatRejoinsWakesTheAnnouncer"]	300	-
