@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -53,7 +54,7 @@ func mergeBotRefusedKindSentence() string {
 	if len(kinds) > 1 {
 		named = strings.Join(kinds[:len(kinds)-1], ", ") + " or " + named
 	}
-	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none."
+	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none and where the viewer cannot see a layer's pull request."
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
@@ -71,18 +72,46 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	var numbers []int
+	var stagings []uuid.UUID
+	for _, a := range merges {
+		stagings = append(stagings, a.Staging)
+		for _, l := range a.Layers {
+			numbers = append(numbers, l.Number)
+		}
+	}
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	var ranked []mergebot.Member
+	if !access.SeesEveryRow(viewer) {
+		if ranked, err = s.Deps.MergeBot.StagingMembers(r.Context(), repo, stagings); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	sight, err := readMergeBotSight(r.Context(), s.Deps.Store.Pool, viewer, repo, ranked, numbers)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	answer := mergeBotJournalV2{Entries: make([]mergeBotJournalEntryV2, len(merges))}
 	for i, a := range merges {
 		staging := ""
 		if a.Staging != uuid.Nil {
 			staging = a.Staging.String()
 		}
-		layers := make([]mergeBotJournalLayerV2, len(a.Layers))
+		layers, refused := make([]mergeBotJournalLayerV2, len(a.Layers)), a.Refused
 		for j, l := range a.Layers {
+			if sight.hidden[l.Number] {
+				refused = ""
+			}
 			layers[j] = mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit, LandedAt: mergeBotTime(l.LandedAt)}
 		}
 		answer.Entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
-			RefusedKind: a.RefusedKind, RefusedReason: a.Refused, IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
+			RefusedKind: a.RefusedKind, RefusedReason: refused, IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
 			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt)}
 		if query.DrainIDs && a.Action == mergebot.MergeDrained {
 			answer.Entries[i].DrainID = a.DrainID
