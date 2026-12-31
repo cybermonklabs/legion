@@ -49,6 +49,13 @@ func oversizedHistory(t *testing.T) [][]byte {
 	return updates
 }
 
+func newBuslessService(t *testing.T, database *store.Store) *Service {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Rooms, deps.Settle = roombus.None(), time.Hour
+	return newSeamService(t, deps)
+}
+
 func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown *string) (RebuildReport, VersionResult, error) {
 	t.Helper()
 	ctx := context.Background()

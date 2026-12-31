@@ -6,7 +6,6 @@ import (
 	"maps"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -38,8 +37,7 @@ func TestARebuildIsRefusedBesideAProcessOfAnotherBuild(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "Saved.\n")
-			service := newTestServiceOn(t, database)
-			service.settle = time.Hour
+			service := newBuslessService(t, database)
 			seedServiceText(t, service, artifactID, "Saved.\n")
 			if err := service.Evict(context.Background(), artifactID); err != nil {
 				t.Fatalf("close the document's room: %v", err)

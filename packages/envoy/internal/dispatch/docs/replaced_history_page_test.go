@@ -157,7 +157,8 @@ func TestAPageOpenedAfterARebuildIsNeverClosedAsRebuilt(t *testing.T) {
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, test.text)
 			appendUpdates(t, NewPgVersioned(database), artifactID, newProofHistory(t, 7).write(test.text))
-			service, server := newTestServiceInstance(t, database)
+			service := newBuslessService(t, database)
+			server := newTestServer(t, service)
 			for range test.rebuilds {
 				breakStoredUpdate(t, database, artifactID, storedHead(t, database, artifactID))
 				if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
