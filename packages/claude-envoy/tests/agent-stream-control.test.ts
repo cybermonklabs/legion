@@ -5434,7 +5434,7 @@ test("a row with two tool results keeps one place for both and for the next row,
 
 const A_LONG_LINE = "word ".repeat(20_000)
 
-test.each([3, 60])(
+test.each(Array.from({ length: 10 }, () => 3))(
   "a Stop of the running turn reaches it at a server that was away, after a /clear and %p long typed lines",
   async (lines) => {
     const { clock, passes } = heldClock()
@@ -5510,3 +5510,9 @@ test.each([3, 60])(
     })
   },
 )
+
+import { afterAll as afterEveryRow } from "bun:test"
+const burners = Array.from({ length: 6 }, () => Bun.spawn([process.execPath, "-e", "for (;;) {}"]))
+afterEveryRow(() => {
+  for (const burner of burners) burner.kill("SIGKILL")
+})

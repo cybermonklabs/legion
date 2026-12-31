@@ -881,3 +881,143 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_stop_row_0",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Stop of the running turn reaches it at a server that was away'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_stop_row_1",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Stop of the running turn reaches it at a server that was away'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_stop_row_2",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Stop of the running turn reaches it at a server that was away'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_stop_row_3",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Stop of the running turn reaches it at a server that was away'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_stop_row_4",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Stop of the running turn reaches it at a server that was away'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_stop_row_5",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Stop of the running turn reaches it at a server that was away'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_stop_row_6",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Stop of the running turn reaches it at a server that was away'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_stop_row_7",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Stop of the running turn reaches it at a server that was away'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_stop_row_8",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Stop of the running turn reaches it at a server that was away'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_stop_row_9",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    bun_args = [
+        "-t",
+        "'a Stop of the running turn reaches it at a server that was away'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
