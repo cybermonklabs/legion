@@ -2452,7 +2452,8 @@ type askedTaskStart struct {
 // roster's pass starts a task worker's process (startTaskProcess), so a start row's start, or any other start
 // the machine would make, only asks the roster to pass over the claim's task again; the pass starts what it owes, and
 // leaves a worker whose stop still holds. The machine keeps a start it was asked for until the pass answers whether
-// a slot of it serves the claim (AnswerTaskStart). A claim whose process still runs asks for nothing.
+// the pass asked it to start the claim's task process (AnswerTaskStart). A claim whose process still runs asks for
+// nothing.
 //
 // A start asked of a failed claim (a start row's retry, say) queues the claim again first, as an operator's retry
 // of a failed task worker does (PrepareTaskRetry): the retry has cleared the failure, and the start, the claim's
@@ -2476,46 +2477,53 @@ func (m *Machine) askTaskStart(ctx context.Context, asked askedTaskStart) error 
 	return nil
 }
 
-// AnswerTaskStart takes the task roster's answer to the start this machine asked it for (askTaskStart): served
-// says that a slot the roster's pass launched serves the claim, so the pass starts it. The machine makes a start it
-// was asked for that no slot serves, as it did before the roster owned task process starts: a start row's start of a
-// worker whose attempt's report Dispatch holds, say. It also makes it for a claim that holds a task of its own (an
-// operator's, the workflow's or a start row's), whatever the answer: the roster's pass starts no worker that holds such
-// a task (runSelectedTask). It makes none for a claim whose start no longer stands (taskStartStands).
+// AnswerTaskStart takes the task roster's answer to the start this machine asked it for (askTaskStart): started
+// says that the roster's pass asked this machine to start the claim's task process (StartTaskProcess). The machine
+// makes a start it was asked for that the pass did not make, as it did before the roster owned task process starts: a
+// start row's start of a worker whose attempt's report Dispatch holds, say, or of a worker that holds a task of its
+// own (an operator's, the workflow's or a start row's), which the roster's pass does not start (runSelectedTask). It
+// makes none for a claim whose start no longer stands (taskStartStands).
 //
-// The machine keeps the ask until the start's launch is made or waits on the machine. A launch that fails first (its
-// launch check, say) and that nothing retries leaves the ask, and the error makes the pass keep it for the next pass
-// over the claim's issue (answerTaskStarts), as the outbox once retried such a start row. The ask lives in the
-// machine's memory, so a daemon restart or a rebuild of the machine drops it.
-func (m *Machine) AnswerTaskStart(ctx context.Context, served bool) error {
+// It returns whether the machine still asks for the start, so that the pass keeps the ask for its next pass over the
+// claim's issue (answerTaskStarts). The machine keeps the ask until the start's launch is made or waits on the
+// machine: a start the pass asked for that has not launched (the wake pacing holds it, say) waits for the pass that
+// makes it, and a launch of the machine's own that fails first (its launch check, say) and that nothing retries is
+// tried again at the next pass, as the outbox once retried such a start row. The ask lives in the machine's memory,
+// so a daemon restart or a rebuild of the machine drops it.
+func (m *Machine) AnswerTaskStart(ctx context.Context, started bool) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.rereadWait(); err != nil {
-		return err
+		return false, err
 	}
 	if err := m.withheld(); err != nil {
-		return err
+		return false, err
 	}
 	m.section = "AnswerTaskStart"
 	asked := m.taskStartAsked
 	if asked == nil {
-		return nil
+		return false, nil
 	}
 	c := m.claim
-	if served && c.Pending == nil || !taskStartStands(c) {
+	if !taskStartStands(c) {
 		m.taskStartAsked = nil
-		return nil
+		return false, nil
+	}
+	if started {
+		m.log.Info("supervise: the task roster's pass asked for this task claim's process start, which has not launched yet; the claim keeps its ask for the next pass",
+			"cause", asked.cause, "state", c.State, "pending", pendingID(c.Pending))
+		return true, nil
 	}
 	m.log.Info("supervise: the task roster's pass starts no process for the start this task claim was asked for; the machine starts it",
-		"cause", asked.cause, "served", served, "state", c.State, "pending", pendingID(c.Pending))
+		"cause", asked.cause, "state", c.State, "pending", pendingID(c.Pending))
 	err := m.launchPastTaskGate(ctx, asked.charged, asked.exempt, asked.requested, nil, asked.cause, asked.retryingEnded, true)
 	if err != nil && !m.launchMet() && taskStartStands(m.claim) {
 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: the start this task claim was asked for failed before its launch, and nothing retries it; "+
 			"the next pass of the task roster over its issue makes it", err, "cause", asked.cause)
-		return err
+		return true, err
 	}
 	m.taskStartAsked = nil
-	return err
+	return false, err
 }
 
 // taskStartStands reports whether a start the machine was asked for (askTaskStart) is still the machine's to make for

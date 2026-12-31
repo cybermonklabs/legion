@@ -665,6 +665,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			c.Pending.TaskLaunch != nil || launch.Launch <= 1 || launch.EndedAt != nil {
 			if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
 				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.Role) {
+				noteTaskProcessStart(ctx, c.Token)
 				return m.StartTaskProcess(ctx, "", nil)
 			}
 			if noDelivery {
@@ -993,6 +994,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		startBinding = launch.BindingID
 	}
 	starting := withTaskLaunch(ctx, launchSpec)
+	noteTaskProcessStart(ctx, c.Token)
 	if recoverNotice == nil {
 		err = m.StartTaskProcess(starting, startBinding, prepare)
 	} else {
@@ -1053,7 +1055,7 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 // taskStartDue reads the claim's task issue again, so that the roster's pass starts the task process the
 // machine owes the claim (supervise.Deps.TaskStartDue): the wake pacing held its task process start
 // (supervise.ErrTaskStartPaced) and its turn has come, or the machine was asked to start the claim, as a start
-// row asks. It records the ask, which the pass answers (answerTaskStarts): a start no slot of the pass serves is the
+// row asks. It records the ask, which the pass answers (answerTaskStarts): a start the pass does not make is the
 // machine's to make. The read is offered at once,
 // since the reconcile loop runs a deferred read only at its retry interval, which is longer than a turn of the
 // pacing. It runs on the claim's machine, so it offers the read on its own goroutine and does not wait for it.
