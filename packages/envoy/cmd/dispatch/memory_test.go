@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -242,7 +243,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}
 	memory := newMemoryHarness(t)
 	artifactIDs := storeColdReadCopies(t, memory, update, perFill*2)
-	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
+	memory.env = []string{"DISPATCH_PPROF_PORT=0", fmt.Sprintf("GOMEMLIMIT=%d", documentReadBudgetForTest*memorybudget.Divisor)}
 	reader := memory.start(t)
 	memory.env = nil
 	var address string
@@ -292,7 +293,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}{{"first", first}, {"second", second}} {
 		held := fill.cache
 		if held.Budget != documentReadBudgetForTest {
-			t.Fatalf("the server's cache budget is %d MiB, want docs.ColdReadBudgetDefault's %d MiB (documentReadBudgetForTest)", held.Budget>>20, documentReadBudgetForTest>>20)
+			t.Fatalf("the server's cache budget is %d MiB, want the %d MiB its Go memory limit of %d MiB gives (memorybudget.Divisor)", held.Budget>>20, documentReadBudgetForTest>>20, (documentReadBudgetForTest*memorybudget.Divisor)>>20)
 		}
 		// Production's put (read_cache.go) evicts the oldest entry only while the cache holds
 		// more than its budget, and every entry here is a copy of one document, so a full cache

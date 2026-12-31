@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 )
 
 func (w CommandWitness) ApproveClose(t *testing.T, issue string) string {
@@ -43,30 +44,30 @@ func (w CommandWitness) ApproveTokenClose(t *testing.T, issue string) string {
 	return path
 }
 
-func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*core.AgentListener, agentwire.ClaimedRun) {
+func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*goingagent.Agent, agentwire.ClaimedRun) {
 	t.Helper()
-	planner := core.ServerChangePlannerForTest(w.Server.Server, t.Context())
-	*core.AgentListenerRowTimeForTest(planner) = rowTime
-	claim, refusal := core.AgentListenerClaimForTest(planner, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
+	agent, listener := AgentOf(w.Server, t.Context())
+	agent.Instance, agent.RowTime = apitest.PlannerWitness, rowTime
+	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("the planner claims the approved run: %+v, %v", claim.Run, refusal)
 	}
-	return planner, *claim.Run
+	return agent, *claim.Run
 }
 
 func (w CommandWitness) PlannerCarriesOut(t *testing.T, rowTime time.Duration) {
 	t.Helper()
-	planner, run := w.PlannerClaims(t, rowTime)
-	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	agent, run := w.PlannerClaims(t, rowTime)
+	agent.Work(t.Context(), run)
 }
 
 func (w CommandWitness) PlannerCarriesOutAside(t *testing.T, rowTime time.Duration) <-chan struct{} {
 	t.Helper()
-	planner, run := w.PlannerClaims(t, rowTime)
+	agent, run := w.PlannerClaims(t, rowTime)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+		agent.Work(t.Context(), run)
 	}()
 	return done
 }
@@ -103,11 +104,11 @@ func (w CommandWitness) FileIssue(t *testing.T, title string) string {
 	return apitest.DecodeBody[struct{ Key string }](t, res).Key
 }
 
-func (w CommandWitness) AnswerFirstWrite(status int, body any) *atomic.Int32 {
+func (w CommandWitness) AnswerFirstWrites(count int32, status int, body any) *atomic.Int32 {
 	routes, writes := *api.ServerGoingWritesForTest(w.Server), new(atomic.Int32)
 	first := http.NewServeMux()
 	first.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
-		if writes.Add(1) == 1 {
+		if writes.Add(1) <= count {
 			core.WriteJSON(out, status, body)
 			return
 		}

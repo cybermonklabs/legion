@@ -17,6 +17,7 @@ import (
 const (
 	leaseTerm        = 30 * time.Second
 	workingPerPerson = 3
+	stopsToEnd       = 3
 	claimBatch       = 32
 	instanceLock     = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
 	historyFullTurns = 8
@@ -157,7 +158,7 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 		if err != nil {
 			return nil, fmt.Errorf("lease run %s: %w", c.id, err)
 		}
-		if kills >= 3 {
+		if kills >= stopsToEnd {
 			reason, err := withUnmadeChanges(ctx, tx, c.id, killedUnended)
 			if err != nil {
 				return nil, err
@@ -542,8 +543,6 @@ func HoldClaim(ctx context.Context, pool *store.Pool, id, token string, hold tim
 	return tx.Commit(ctx)
 }
 
-const unfinishedTries = 3
-
 // ReleaseUnfinished returns a run to the queue whose approved rows the server could not write now.
 // Each return counts against the run as a crash does, and the third ends the run instead.
 func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) error {
@@ -559,7 +558,7 @@ func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) 
 	if err := tx.QueryRow(ctx, `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`, id).Scan(&kills); err != nil {
 		return err
 	}
-	if kills >= unfinishedTries {
+	if kills >= stopsToEnd {
 		unmade, err := unmadeRows(ctx, tx, id)
 		if err != nil {
 			return err
@@ -610,7 +609,7 @@ func unmadeChanges(rows []int) string {
 // worker that lost it changes nothing either way.
 func ReleaseUnfinishedEnds(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	var ends bool
-	err := q.QueryRow(ctx, `select kills + 1 >= $2 from going_runs where id = $1::uuid`, id, unfinishedTries).Scan(&ends)
+	err := q.QueryRow(ctx, `select kills + 1 >= $2 from going_runs where id = $1::uuid`, id, stopsToEnd).Scan(&ends)
 	return ends, err
 }
 
@@ -637,7 +636,7 @@ func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, cra
 		if err := tx.QueryRow(ctx, `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`, runs[0]).Scan(&kills); err != nil {
 			return 0, alone, err
 		}
-		if kills >= 3 {
+		if kills >= stopsToEnd {
 			reason, err := withUnmadeChanges(ctx, tx, runs[0], killedAlone)
 			if err != nil {
 				return 0, alone, err

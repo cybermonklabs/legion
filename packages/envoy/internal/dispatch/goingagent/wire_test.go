@@ -1,0 +1,169 @@
+package goingagent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/agentwire"
+)
+
+type event struct {
+	call   *agentwire.CallRequest
+	step   *agentwire.StepRequest
+	frames *agentwire.FramesRequest
+	end    *agentwire.EndRequest
+}
+
+func (e event) String() string {
+	switch {
+	case e.call != nil && e.call.Read != "":
+		return "read " + e.call.Read
+	case e.call != nil && e.call.Row != nil:
+		return fmt.Sprintf("write row %d", e.call.Row.Row)
+	case e.call != nil:
+		return "call " + e.call.Kind
+	case e.step != nil:
+		return "step " + e.step.Kind + ": " + e.step.Note
+	case e.frames != nil:
+		names := make([]string, len(e.frames.Frames))
+		for i, frame := range e.frames.Frames {
+			names[i] = frame.Name
+		}
+		return "frames " + strings.Join(names, ",")
+	case e.end != nil:
+		return "end " + e.end.State + " " + e.end.Reason
+	}
+	return "nothing"
+}
+
+type fakeWire struct {
+	answer func(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error)
+	claim  func(ctx context.Context) (agentwire.ClaimAnswer, error)
+	renew  func(ctx context.Context, request agentwire.RenewRequest) (agentwire.RenewAnswer, error)
+	ended  chan agentwire.EndRequest
+
+	mu     sync.Mutex
+	events []event
+}
+
+func (f *fakeWire) record(e event) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, e)
+}
+
+func (f *fakeWire) seen() []event {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.events)
+}
+
+func (f *fakeWire) said() []string {
+	var said []string
+	for _, e := range f.seen() {
+		said = append(said, e.String())
+	}
+	return said
+}
+
+func (f *fakeWire) Hello(context.Context, agentwire.HelloRequest) (agentwire.HelloAnswer, error) {
+	return agentwire.HelloAnswer{}, nil
+}
+
+func (f *fakeWire) Claim(ctx context.Context, _ agentwire.ClaimRequest) (agentwire.ClaimAnswer, error) {
+	if f.claim != nil {
+		return f.claim(ctx)
+	}
+	return agentwire.ClaimAnswer{}, nil
+}
+
+func (f *fakeWire) Renew(ctx context.Context, request agentwire.RenewRequest) (agentwire.RenewAnswer, error) {
+	if f.renew != nil {
+		return f.renew(ctx, request)
+	}
+	return agentwire.RenewAnswer{}, nil
+}
+
+func (f *fakeWire) Step(_ context.Context, request agentwire.StepRequest) (agentwire.StepAnswer, error) {
+	f.record(event{step: &request})
+	return agentwire.StepAnswer{}, nil
+}
+
+func (f *fakeWire) Frames(_ context.Context, request agentwire.FramesRequest) (agentwire.FramesAnswer, error) {
+	f.record(event{frames: &request})
+	return agentwire.FramesAnswer{}, nil
+}
+
+func (f *fakeWire) Call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+	f.record(event{call: &request})
+	if f.answer != nil {
+		return f.answer(ctx, request)
+	}
+	return agentwire.CallAnswer{Status: 200}, nil
+}
+
+func (f *fakeWire) End(_ context.Context, request agentwire.EndRequest) error {
+	f.record(event{end: &request})
+	if f.ended != nil {
+		f.ended <- request
+	}
+	return nil
+}
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newClock() *fakeClock {
+	return &fakeClock{now: time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) advance(by time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(by)
+}
+
+func decided(yes map[string]bool, choices map[string]string, request *agentwire.DecisionRequest) *agentwire.DecisionAnswer {
+	answers := make(map[string]agentloop.Decision, len(request.Questions))
+	for id, question := range request.Questions {
+		decision := agentloop.Decision{Choice: choices[id], Confidence: 1}
+		var offered map[string]string
+		if question.Type == "choice" && decision.Choice == "" && json.Unmarshal(question.Criteria, &offered) == nil {
+			decision.Choice = slices.Sorted(maps.Keys(offered))[0]
+			for _, silent := range []string{"unchanged", "none", "nobody", "any", "open"} {
+				if _, held := offered[silent]; held {
+					decision.Choice = silent
+					break
+				}
+			}
+		}
+		if yes[id] {
+			decision.Noul = 1
+		}
+		answers[id] = decision
+	}
+	return &agentwire.DecisionAnswer{Answers: answers}
+}
+
+func body(t interface{ Fatal(...any) }, value any) []byte {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}

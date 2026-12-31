@@ -803,10 +803,6 @@ func NewPastAnswerForTest(f PastAnswerFieldsForTest) *PastAnswer {
 	return &PastAnswer{ResponseWriter: f.ResponseWriter, Absent: f.Absent, Cut: f.Cut, Misnamed: f.Misnamed, Route: f.Route}
 }
 
-func NewQuestionWorkForTest(f QuestionWorkFieldsForTest) *QuestionWork {
-	return &QuestionWork{changeWork: f.ChangeWork}
-}
-
 func NewReasoningCallerForTest(f ReasoningCallerFieldsForTest) *ReasoningCaller {
 	return &ReasoningCaller{Proving: f.Proving, Recorded: f.Recorded}
 }
@@ -1017,12 +1013,6 @@ const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
 
 type QueryerForTest = Queryer
-
-type QuestionWorkFieldsForTest struct {
-	ChangeWork *changeWork
-}
-
-type QuestionWorkForTest = QuestionWork
 
 type QueuedLiveEventForTest = QueuedLiveEvent
 

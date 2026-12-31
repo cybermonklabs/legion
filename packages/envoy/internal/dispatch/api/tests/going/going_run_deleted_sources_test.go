@@ -14,10 +14,16 @@ import (
 	"testing"
 	"time"
 
+<<<<<<< HEAD
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
+||||||| c6781a395e2
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
+=======
+>>>>>>> e87c25352ec
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -32,16 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func finishes(w core.QuestionWorkForTest, t *testing.T, reply string) {
-	t.Helper()
-	if err := w.Show(t.Context(), question.FrameReply, map[string]string{"text": reply}); err != nil {
-		t.Fatal(err)
-	}
-	if _, refusal := core.AgentListenerEndForTest(core.QuestionWorkAForTest(&w), t.Context(), agentwire.EndRequest{Run: core.QuestionWorkRunForTest(&w).ID, LeaseToken: core.QuestionWorkRunForTest(&w).LeaseToken, State: agentwire.StateDone}); refusal != nil {
-		t.Fatal(refusal)
-	}
-}
-
 func TestAPostReadBeforeItsDeletionStaysASourceThoughTheHistoryTellsOfTheDeletion(t *testing.T) {
 	t.Parallel()
 	for _, post := range []struct{ kind, list string }{{"comments", "/comments"}, {"messages", "/messages"}} {
@@ -55,16 +51,16 @@ func TestAPostReadBeforeItsDeletionStaysASourceThoughTheHistoryTellsOfTheDeletio
 				id := apitest.DecodeBody[struct{ ID string }](t, written).ID
 
 				run := w.Claimed(t, w.Bob, "what is the harbour code")
-				testserver.Reads(run, t, "/api/v2/issues/"+issue+first, apitest.HarbourCode)
+				run.Reads(t, "/api/v2/issues/"+issue+first, apitest.HarbourCode)
 				apitest.RequireCommandStatus(t, "delete the post", apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/"+post.kind+"/"+id, nil, ""), http.StatusOK)
-				testserver.Reads(run, t, "/api/v2/issues/"+issue+"/events", ".deleted")
-				finishes(run, t, "The harbour code is "+apitest.HarbourCode+".")
+				run.Reads(t, "/api/v2/issues/"+issue+"/events", ".deleted")
+				run.Finishes(t, "The harbour code is "+apitest.HarbourCode+".")
 
-				if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); strings.Contains(reply, apitest.HarbourCode) {
+				if reply := barRunReply(t, w.Bob, run.RunField.ID); strings.Contains(reply, apitest.HarbourCode) {
 					t.Errorf("the answer made from a post that is deleted reads %q", reply)
 				}
 				c := w.Converse(t, w.Bob)
-				c.Last = core.QuestionWorkRunForTest(&run).ID
+				c.Last = run.RunField.ID
 				if input := c.File(t, "file an issue for that in "+apitest.CommandWitnessProject); strings.Contains(input, apitest.HarbourCode) {
 					t.Error("the words of a deleted post reach the writer of a later change")
 				}
@@ -84,12 +80,12 @@ func TestAPostDeletedBeforeTheQuestionWithholdsNoAnswer(t *testing.T) {
 		apitest.RequireCommandStatus(t, "delete the post", apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/"+kind+"/"+id, nil, ""), http.StatusOK)
 	}
 	run := w.Claimed(t, w.Bob, "what happened on "+issue)
-	testserver.Reads(run, t, "/api/v2/issues/"+issue+"/comments", "deleted_at")
-	testserver.Reads(run, t, "/api/v2/issues/"+issue+"/messages", "deleted_at")
-	testserver.Reads(run, t, "/api/v2/issues/"+issue+"/events?limit=2", ".created")
-	testserver.Reads(run, t, "/api/v2/issues/"+issue+"/events", "message.deleted")
-	finishes(run, t, "Two posts were deleted.")
-	if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); reply != "Two posts were deleted." {
+	run.Reads(t, "/api/v2/issues/"+issue+"/comments", "deleted_at")
+	run.Reads(t, "/api/v2/issues/"+issue+"/messages", "deleted_at")
+	run.Reads(t, "/api/v2/issues/"+issue+"/events?limit=2", ".created")
+	run.Reads(t, "/api/v2/issues/"+issue+"/events", "message.deleted")
+	run.Finishes(t, "Two posts were deleted.")
+	if reply := barRunReply(t, w.Bob, run.RunField.ID); reply != "Two posts were deleted." {
 		t.Errorf("an answer that read no word of the deleted posts reads %q", reply)
 	}
 }
@@ -102,14 +98,14 @@ func TestAnAnswerMadeFromTheListOfPeopleIsWithheldFromARestrictedMember(t *testi
 	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
 	testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), carol, "restricted", "VAULT")
 	run := w.Claimed(t, w.Bob, "what is Carol's e-mail address")
-	testserver.Reads(run, t, "/api/v1/people", carol)
-	finishes(run, t, "It is "+carol+".")
-	if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); !strings.Contains(reply, carol) {
+	run.Reads(t, "/api/v1/people", carol)
+	run.Finishes(t, "It is "+carol+".")
+	if reply := barRunReply(t, w.Bob, run.RunField.ID); !strings.Contains(reply, carol) {
 		t.Fatalf("a member who may read the list of people is answered %q", reply)
 	}
 	testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
 	apitest.RequireCommandStatus(t, "the list of people as a restricted member", apitest.DispatchRequest(t, w.Bob, http.MethodGet, "/api/v1/people", nil, ""), http.StatusForbidden)
-	if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); strings.Contains(reply, carol) {
+	if reply := barRunReply(t, w.Bob, run.RunField.ID); strings.Contains(reply, carol) {
 		t.Errorf("a restricted member, who may not read the list of people, is answered %q", reply)
 	}
 }

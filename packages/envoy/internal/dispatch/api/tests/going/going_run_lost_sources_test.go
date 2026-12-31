@@ -149,9 +149,7 @@ func TestARunStartedAgainFinishesTheAnswerItShowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}}, "",
-		func(a *core.AgentListener) {
-			api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = &apitest.RecordedWriter{Answer: apitest.HarbourAnswer}
-		})
+		testserver.AgentWrites(&apitest.RecordedWriter{Answer: apitest.HarbourAnswer}))
 	testwait.Until(t, "the run to answer or to wait for its person", func() (string, bool) {
 		res := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)

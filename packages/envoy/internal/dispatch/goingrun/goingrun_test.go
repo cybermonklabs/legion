@@ -412,6 +412,28 @@ func TestARunWhoseChangesCannotBeWrittenIsTriedThreeTimes(t *testing.T) {
 	}
 }
 
+func TestAParkedPlanCountsWhatItsTurnSpent(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	run := createTestRun(t, pool, "parked")
+	claimed := claimTestRun(t, pool, "planner", run.ID)
+	execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values ($1, 1, 'waiting', 1, 's', 'v', '{}')`, run.ID)
+	if err := ParkPlan(ctx, pool, run.ID, claimed.LeaseToken, Used{Calls: 2, WorkingMS: 1500, Tokens: 340, ModelMS: 900}); err != nil {
+		t.Fatal(err)
+	}
+	var calls, tokens int
+	var working, modelMS int64
+	if err := pool.QueryRow(ctx, `select coalesce((budget_used->>'calls')::int, 0), coalesce((budget_used->>'working_ms')::bigint, 0),
+		coalesce((budget_used->>'tokens')::int, 0), coalesce((budget_used->>'model_ms')::bigint, 0) from going_runs where id = $1`, run.ID).
+		Scan(&calls, &working, &tokens, &modelMS); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || working != 1500 || tokens != 340 || modelMS != 900 {
+		t.Fatalf("after its plan was parked the run counts %d calls, %d ms working, %d tokens and %d model ms; want the turn's 2, 1500, 340 and 900",
+			calls, working, tokens, modelMS)
+	}
+}
+
 func TestARunThatEndsUnfinishedNamesEachApprovedChangeItDidNotMake(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -53,14 +53,12 @@ type AgentListener struct {
 	Slots        chan struct{} `json:"-" dispatch:"private"`
 	rows         rowsInOrder
 	leaseSlots   atomic.Int64
-	decisionTime time.Duration
-	rowTime      time.Duration
-	runTime      time.Duration
+	DecisionTime time.Duration `json:"-" dispatch:"private"`
 	callTime     time.Duration
-	triesRowOnce bool
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
-	stepsOnly    bool
+	Plans        bool `json:"-" dispatch:"private"`
+	leases       goingLeases
 }
 
 func (a *AgentListener) Path() string   { return a.Listener.Addr().String() }
@@ -283,7 +281,7 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 
 func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwire.ClaimedRun, error) {
 	take := goingrun.Claim
-	if a.stepsOnly {
+	if a.Plans {
 		take = goingrun.ClaimSteps
 	}
 	run, err := take(ctx, a.S.Deps.Store.Pool, instance, a.leaseSlots.Load())
@@ -295,7 +293,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	if refusal != nil {
 		return nil, a.finishRefusedClaim(ctx, run, refusal)
 	}
-	if len(run.History) != 0 && !a.stepsOnly {
+	if len(run.History) != 0 && !a.Plans {
 		checked := make(map[string]bool)
 		for i := range run.History {
 			step := &run.History[i]
@@ -382,6 +380,13 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	for _, step := range run.History {
 		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind, Body: step.Body, Note: step.Note})
 	}
+	if a.Plans && len(rows) == 0 {
+		lease, err := a.planningContext(ctx, run, caller, claimed)
+		if err != nil {
+			return nil, a.finishRefusedClaim(ctx, run, goingAgentFailed(agentwire.CallClaim, err))
+		}
+		a.holdLease(run.ID, lease)
+	}
 	return claimed, nil
 }
 
@@ -428,6 +433,15 @@ func (a *AgentListener) saveStep(ctx context.Context, req agentwire.StepRequest,
 	}
 	if req.Step < 1 || req.Kind == "" || !json.Valid(req.Body) || !goingFramesValid(req.Frames) {
 		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a step needs a positive number, a kind, a JSON body and valid frames")
+	}
+	if req.Kind == agentwire.StepModel && a.Plans {
+		if lease := a.leases.of(req.Run, req.LeaseToken); lease != nil {
+			body, err := lease.sources.take()
+			if err != nil {
+				return agentwire.StepAnswer{}, goingWorkerError(agentwire.CallStep, req.Run, err)
+			}
+			req.Body = body
+		}
 	}
 	if req.Kind == agentwire.StepPerson || req.Kind == agentwire.StepReview {
 		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "only the server records plan reviews")
@@ -503,6 +517,14 @@ func goingFramesValid(frames []agentwire.Frame) bool {
 	return true
 }
 
+const (
+	goingModelCallTime      = "MODEL_CALL_TIME"
+	goingModelRefused       = "MODEL_REFUSED"
+	goingModelContentFilter = "MODEL_CONTENT_FILTER"
+	goingModelFailed        = "MODEL_FAILED"
+	goingAgentKilled        = "AGENT_KILLED"
+)
+
 const GoingEndUnknown = "The agent ended this run for a reason that Dispatch does not know."
 
 var GoingEndWords = map[string]string{
@@ -526,7 +548,7 @@ func GoingEndReason(code string) (string, bool) {
 	switch {
 	case code == "":
 		return "", true
-	case slices.Contains(GoingGrantEndCodes, code):
+	case slices.Contains(GoingGrantEndCodes, code), code == goingGrantSourceLost:
 		return GoingGrantEnded{Reason: code}.Error(), true
 	}
 	words, known := GoingEndWords[code]
@@ -548,8 +570,14 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	if refusal := goingRunID(req.Run, req.LeaseToken); refusal != nil {
 		return agentwire.EndAnswer{}, refusal
 	}
+	defer a.leases.drop(req.Run, req.LeaseToken)
 	if req.State == agentwire.StateWaiting {
-		err := goingrun.ParkPlan(ctx, a.S.Deps.Store.Pool, req.Run, req.LeaseToken)
+		err := goingrun.ParkPlan(ctx, a.S.Deps.Store.Pool, req.Run, req.LeaseToken, goingrun.Used{Calls: req.Used.Calls,
+			WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens, ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS})
+		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
+	}
+	if req.State == agentwire.StateUnfinished {
+		err := goingrun.ReleaseUnfinished(a.storeContext(ctx), a.S.Deps.Store.Pool, req.Run, req.LeaseToken)
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 	}
 	if !goingrun.Ended(req.State) {

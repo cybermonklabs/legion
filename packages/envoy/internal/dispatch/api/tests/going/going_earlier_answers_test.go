@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -221,12 +222,12 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptThoughItNamesAProjectItsReaderNev
 	apitest.SeedExec(t, w.Db, "work in both projects", `update issues set status = 'in_progress'`)
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "which work is under no priority", Line: "ask"})
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "open-list-witness"})
+	agent, listener := testserver.AgentOf(w.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "open-list-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	read, err := (*core.NewQuestionWorkForTest(core.QuestionWorkFieldsForTest{ChangeWork: core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})})).Get(ctx, "Read the priorities", "/api/v2/priorities")
+	read, err := goingagent.NewWork(agent, *claim.Run).Question().Get(ctx, "Read the priorities", "/api/v2/priorities")
 	if err != nil {
 		t.Fatal(err)
 	}

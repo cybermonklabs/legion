@@ -216,6 +216,7 @@ go_library(
         "github_snippet_authority.go",
         "going.go",
         "going_agent.go",
+        "going_agent_wire.go",
         "going_approval_membership.go",
         "going_change_planner.go",
         "going_command_apply_undo.go",
