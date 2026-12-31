@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A message that starts a turn is no longer lost when the person presses Escape while Claude Code
+  first compacts the conversation, and then types `/clear`. Before, the plugin took the message as
+  read at the Escape, although no request had carried it. The same repair holds for a message whose
+  line Claude Code had not written yet at the Escape.
+time: 2026-12-30T23:30:00Z
+custom:
+  Issue: INFRA-8612
