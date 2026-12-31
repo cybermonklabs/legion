@@ -577,6 +577,8 @@ describe("limits on the reads", () => {
               causes: notes ? { issue: "DEMO-90", slug: "causes-{key}" } : null,
               milestones: null,
             },
+            // A lingering stand-in ignores SIGTERM until the test releases it; no SIGKILL comes first.
+            killGraceMs: 60_000,
           }),
           readDeadlineMs: deadlineMs,
         })

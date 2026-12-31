@@ -608,42 +608,108 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
   return { issues, pulls, unknowns };
 }
 
+/** How long a killed command's processes have to end after SIGTERM before they get SIGKILL. */
+export const killGraceMs = 5_000;
+/** How long the output of a killed command may stay open once its process group is empty. */
+const outputCloseMs = 2_000;
+
+/** The process groups of the commands that run now; each gets SIGKILL when this process exits. */
+const runningGroups = new Set<number>();
+process.on("exit", () => {
+  for (const group of runningGroups) signalGroup(group, "SIGKILL");
+});
+
+/** Sends `signal` to every process of `group`; false once the group has no process. */
+function signalGroup(group: number, signal: NodeJS.Signals | 0): boolean {
+  try {
+    process.kill(-group, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Waits up to `ms` for `group` to have no process; true once it has none. */
+async function groupEmptied(group: number, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (signalGroup(group, 0)) {
+    if (Date.now() >= end) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+/** How a command that the read kills is stopped. */
+export interface KillOptions {
+  /** How long its processes have to end after SIGTERM before they get SIGKILL. */
+  killGraceMs?: number;
+}
+
 /**
- * Runs one command to its end. When `signal` aborts, the command is killed, and the call throws the
- * signal's reason once the command has exited; its output is not read then.
+ * Runs one command to its end, in a process group of its own. When `signal` aborts, every process
+ * in that group gets SIGTERM, and SIGKILL `killGraceMs` later if one still runs. The call throws
+ * the signal's reason only once the group has no process and the command's output has closed (or
+ * `outputCloseMs` after that); its output is not read then. So a wrapper that starts the real
+ * command as its own child and does not pass the signal on (as this host's `gh` shim does) cannot
+ * leave the real command running after the read has given up its place.
  */
 async function run(
   argv: string[],
   signal: AbortSignal | undefined,
-  options: { stdin?: Uint8Array; env?: Record<string, string | undefined> } = {}
+  options: { stdin?: Uint8Array; env?: Record<string, string | undefined> } & KillOptions = {}
 ) {
   signal?.throwIfAborted();
-  const child = Bun.spawn(argv, { ...options, stdout: "pipe", stderr: "pipe" });
-  const kill = () => child.kill();
+  const { killGraceMs: grace = killGraceMs, ...spawnOptions } = options;
+  const child = Bun.spawn(argv, {
+    ...spawnOptions,
+    stdout: "pipe",
+    stderr: "pipe",
+    detached: true,
+  });
+  const group = child.pid;
+  runningGroups.add(group);
+  let stopped: Promise<void> | undefined;
+  const kill = () => {
+    stopped ??= (async () => {
+      signalGroup(group, "SIGTERM");
+      if (await groupEmptied(group, grace)) return;
+      signalGroup(group, "SIGKILL");
+      await groupEmptied(group, grace);
+    })();
+  };
   signal?.addEventListener("abort", kill, { once: true });
+  const output = Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  output.catch(() => undefined);
   try {
-    const output = Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    // A process the command started may hold its output open after it was killed.
-    output.catch(() => undefined);
     const code = await child.exited;
-    signal?.throwIfAborted();
+    if (signal?.aborted) {
+      kill();
+      await stopped;
+      await Promise.race([output.catch(() => undefined), sleep(outputCloseMs)]);
+      signal.throwIfAborted();
+    }
     const [out, err] = await output;
     return { out, err, code };
   } finally {
     signal?.removeEventListener("abort", kill);
+    runningGroups.delete(group);
   }
 }
 
 /**
  * A Dispatch reader that runs `dispatch api`, which carries this host's Dispatch credential. Once
- * `signal` aborts, it kills the command that runs and starts none.
+ * `signal` aborts, it kills every process of the command that runs and starts none.
  */
-export function dispatchCli(command = "dispatch", signal?: AbortSignal): DispatchGet {
+export function dispatchCli(
+  command = "dispatch",
+  signal?: AbortSignal,
+  kill: KillOptions = {}
+): DispatchGet {
   return async (path) => {
-    const { out, err, code } = await run([command, "api", "--path", path], signal);
+    const { out, err, code } = await run([command, "api", "--path", path], signal, kill);
     if (code !== 0)
       throw new Error(`Dispatch refused ${path.split("?")[0]}: ${err.trim().slice(0, 300)}`);
     const start = out.search(/[[{]/);
@@ -700,13 +766,18 @@ async function inGitHubTurn<T>(work: () => Promise<T>): Promise<T> {
 
 /**
  * A GitHub reader that runs `gh api graphql` for the owner's repositories. Once `signal` aborts,
- * it kills the command that runs and starts none.
+ * it kills every process of the command that runs and starts none.
  */
-export function githubCli(command = "gh", signal?: AbortSignal): GitHubGraphql {
+export function githubCli(
+  command = "gh",
+  signal?: AbortSignal,
+  kill: KillOptions = {}
+): GitHubGraphql {
   return (query, owner) =>
     inGitHubTurn(async () => {
       await waitForBudget(owner, signal);
       const { out, err } = await run([command, "api", "graphql", "--input", "-"], signal, {
+        ...kill,
         stdin: new TextEncoder().encode(JSON.stringify({ query })),
         env: { ...process.env, GH_REPO: `${owner}/.github` },
       });
@@ -718,13 +789,18 @@ export function githubCli(command = "gh", signal?: AbortSignal): GitHubGraphql {
 
 /**
  * A GitHub reader that runs `gh api <path>` for the owner's repositories. Once `signal` aborts, it
- * kills the command that runs and starts none.
+ * kills every process of the command that runs and starts none.
  */
-export function githubRestCli(command = "gh", signal?: AbortSignal): GitHubRest {
+export function githubRestCli(
+  command = "gh",
+  signal?: AbortSignal,
+  kill: KillOptions = {}
+): GitHubRest {
   return (path, owner) =>
     inGitHubTurn(async () => {
       await waitForBudget(owner, signal);
       const { out, err, code } = await run([command, "api", path], signal, {
+        ...kill,
         env: { ...process.env, GH_REPO: `${owner}/.github` },
       });
       const start = out.indexOf("{");

@@ -1920,5 +1920,70 @@ describe("a read whose signal aborts", () => {
         expect(await Bun.file(stand.pidFile).exists()).toBe(false);
       }
     );
+
+    /**
+     * A stand-in like this host's `gh` shim: it starts the real command as a child of its own,
+     * writes both process ids, and waits. The child ignores SIGTERM, so only SIGKILL ends it; the
+     * stand-in itself ends on SIGTERM and does not pass the signal on.
+     */
+    async function wrapper() {
+      const directory = directories();
+      const pidFile = join(directory, "pid");
+      const childFile = join(directory, "child");
+      const command = join(directory, "command");
+      await writeFile(
+        command,
+        [
+          "#!/bin/sh",
+          `sh -c 'trap "" TERM; echo $$ > "${childFile}"; i=0; while [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done' &`,
+          `echo $$ > '${pidFile}'`,
+          "wait",
+        ].join("\n"),
+        { mode: 0o755 }
+      );
+      const pidIn = (file: string) =>
+        until(`the process id in ${file}`, async () =>
+          Number((await readFile(file, "utf8").catch(() => "")).trim())
+        );
+      return { command, pid: () => pidIn(pidFile), child: () => pidIn(childFile) };
+    }
+
+    test.each([
+      [
+        "dispatch",
+        (command: string, signal: AbortSignal) =>
+          dispatchCli(command, signal, { killGraceMs: 200 })("/x"),
+      ],
+      [
+        "gh graphql",
+        (command: string, signal: AbortSignal) =>
+          githubCli(command, signal, { killGraceMs: 200 })("{ viewer { login } }", "example-owner"),
+      ],
+      [
+        "gh api",
+        (command: string, signal: AbortSignal) =>
+          githubRestCli(command, signal, { killGraceMs: 200 })(
+            "repos/example-owner/app/commits/a1/check-runs",
+            "example-owner"
+          ),
+      ],
+    ])(
+      "a %s command whose own child ignores SIGTERM: when the signal aborts, that child is killed too, and the read throws only once it has ended",
+      async (_name, read) => {
+        const stand = await wrapper();
+        const stop = new AbortController();
+        const reading = read(stand.command, stop.signal);
+        const [pid, child] = [await stand.pid(), await stand.child()];
+        expect([processRunning(pid), processRunning(child)]).toEqual([true, true]);
+        try {
+          stop.abort(new Error("the read passed its deadline"));
+          await expect(reading).rejects.toThrow("the read passed its deadline");
+          // The read gave up its place only after every process of the command ended.
+          expect([processRunning(pid), processRunning(child)]).toEqual([false, false]);
+        } finally {
+          for (const each of [pid, child]) if (processRunning(each)) process.kill(each, "SIGKILL");
+        }
+      }
+    );
   });
 });

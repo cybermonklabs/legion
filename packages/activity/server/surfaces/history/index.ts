@@ -10,10 +10,10 @@
  *
  * At most 2 trees are read at once. A tree that needs a read while 2 run starts none: it answers
  * 503 `busy`, or its older history if it has one. At `readDeadlineMs` after a read started, the
- * route fails it with an error that names the deadline and aborts its signal, which kills its
- * `dispatch` and `gh` commands; the read keeps its place among the 2 until it has ended, and its
- * late answer is dropped. The route keeps at most 50 trees, and drops the one asked for least
- * recently that has no read running.
+ * route fails it with an error that names the deadline and aborts its signal, which kills every
+ * process of its `dispatch` and `gh` commands; the read keeps its place among the 2 until it has
+ * ended, and its late answer is dropped. The route keeps at most 50 trees, and drops the one asked
+ * for least recently that has no read running.
  */
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -247,8 +247,9 @@ export function historyRoutes({
  * The reader the service uses: the `dispatch` and `gh` commands of this host. The milestone
  * history is read from the Dispatch files that `ACTIVITY_HISTORY_CAUSES` and
  * `ACTIVITY_HISTORY_MILESTONES` name, each `ISSUE-1:file-name-{key}`, and the agents' working
- * hours from the file `ACTIVITY_HISTORY_HOURS` names; unset, each is not read. A read ends only
- * once every command it started has exited.
+ * hours from the file `ACTIVITY_HISTORY_HOURS` names; unset, each is not read. Each command runs in
+ * a process group of its own, and a read ends only once every process of every command it started
+ * has exited: at the deadline each group gets SIGTERM, then SIGKILL after `killGraceMs`.
  */
 export function hostReader(
   dispatchOrigin?: string,
@@ -262,20 +263,24 @@ export function hostReader(
       milestones: noteSource(process.env.ACTIVITY_HISTORY_MILESTONES),
       hours: noteSource(process.env.ACTIVITY_HISTORY_HOURS),
     },
+    killGraceMs,
   }: {
     dispatch?: string;
     gh?: string;
     cacheDir?: string;
     sources?: Parameters<typeof readNotes>[2];
+    /** How long a killed command's processes have to end after SIGTERM before SIGKILL. */
+    killGraceMs?: number;
   } = {}
 ): HistoryRouteOptions["read"] {
   return async (root, onProgress, signal) => {
-    const dispatch = dispatchCli(dispatchCommand, signal);
+    const kill = { killGraceMs };
+    const dispatch = dispatchCli(dispatchCommand, signal, kill);
     const [tree, read] = await Promise.allSettled([
       readTree(root, {
         dispatch,
-        github: githubCli(gh, signal),
-        rest: githubRestCli(gh, signal),
+        github: githubCli(gh, signal, kill),
+        rest: githubRestCli(gh, signal, kill),
         cacheDir,
         origin: dispatchOrigin,
         onProgress,
