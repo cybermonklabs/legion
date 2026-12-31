@@ -294,7 +294,7 @@ Each concern goes through one module (paths under `web/src/`):
   From the draw of the move on, the same control has the focus when the card is drawn again; while the check before a move is out, the card itself gets it.
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
 
-- A button that starts a read is `useReadButton` (`components/read-button.ts`), directly or through `QueryError`, `DetailsErrorLine` or `FailedReadLine`: it is held, with its busy words, while one of its reads is out, also while a read waits for the network, when `isFetching` is false.
+- A button that starts a read is `useReadButton` (`components/read-button.ts`), directly or through `QueryError`, `DetailsErrorLine`, `FailedReadLine` or `ReadStepButton`, the step of a pager: it is held, with its busy words, while one of its reads is out, also while a read waits for the network, when `isFetching` is false.
   A press on it while a read holds it sends nothing, but counts as the reader's press, so the focus is handed on when that read's answer takes the button away.
   Its press has no limit of time while a read is out, since a landing that comes after `SEND_DEADLINE_MS` still takes the button away; where its own read got no answer, the press lasts `ACTION_BOUND_MS` more, once, for the read that the page starts by itself.
   The button hears of its read only after the click, so the press waits `FRAME_WAIT_MS` for the read to begin; behind another read of the list, such as its refresh, that wait starts once the other read has ended.
