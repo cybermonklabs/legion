@@ -1,0 +1,14 @@
+# nats-session-path-client-member-not-asked-for: a program that names its paths does not ask for the word member, so its token's rights have none.
+# package: ./internal/cipherclient/
+# must fail: TestAProgramThatNamesItsPathsAsksForTheWord
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -684,7 +684,7 @@
+ 	if c.noLauncherCredential {
+ 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+ 	}
+-	if c.paths != "" {
++	if false {
+ 		form.Set(oauthwire.FormMember, "true")
+ 	}
+ 	if c.actor != nil {

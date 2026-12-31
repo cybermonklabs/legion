@@ -6,6 +6,8 @@ import {
   isOnBehalfOf,
   ON_BEHALF_OF_RULE,
   TOKEN_ANSWER_ON_BEHALF_OF_MAX_BYTES,
+  TOKEN_MEMBERS,
+  type TokenMember,
 } from "./envoy-native-context";
 import { RecordReader } from "./envoy-native-record-reader";
 import { ENVOY_VISIBLE_ASCII_PATTERN } from "./envoy-native-records";
@@ -31,6 +33,10 @@ export const TOKEN_ANSWER_LIMITS = {
  * `consented:<person>:<sign-in>`, or `<kind>:<identity>` for a program that sends as itself. It is one
  * opaque text, which a reader only compares, and personal data, which no log line, metric or error
  * holds.
+ *
+ * `member` says whether the person behind the token sees every public project (`full`) or only the
+ * projects that name them (`limited`). It is absent where the token's request did not ask for it or
+ * where nobody can tell, and a reader then takes the person for limited.
  */
 export interface TokenAnswer {
   readonly scope: string;
@@ -40,6 +46,7 @@ export interface TokenAnswer {
   readonly owner?: string;
   readonly binding_generation: number;
   readonly on_behalf_of: string;
+  readonly member?: TokenMember;
 }
 
 export function readProjectKeys(r: RecordReader, max = Number.POSITIVE_INFINITY): string[] {
@@ -59,7 +66,7 @@ export function readProjectKeys(r: RecordReader, max = Number.POSITIVE_INFINITY)
 export function readTokenAnswer(r: RecordReader): TokenAnswer {
   r.keys(
     ["scope", "read_only", "approve_only", "projects", "binding_generation", "on_behalf_of"],
-    ["owner"]
+    ["owner", "member"]
   );
   return {
     scope: r.matching(
@@ -74,6 +81,7 @@ export function readTokenAnswer(r: RecordReader): TokenAnswer {
     ...(r.has("owner") ? { owner: r.matching("owner", isContextOwner, "a session's owner") } : {}),
     binding_generation: r.integer("binding_generation"),
     on_behalf_of: r.matching("on_behalf_of", isOnBehalfOf, ON_BEHALF_OF_RULE),
+    ...(r.has("member") ? { member: r.oneOf("member", TOKEN_MEMBERS) } : {}),
   };
 }
 
@@ -86,6 +94,7 @@ function writeTokenAnswer(answer: TokenAnswer): string {
     ...(answer.owner === undefined ? {} : { owner: answer.owner }),
     binding_generation: answer.binding_generation,
     on_behalf_of: answer.on_behalf_of,
+    ...(answer.member === undefined ? {} : { member: answer.member }),
   });
 }
 
@@ -138,6 +147,7 @@ export function tokenAnswerAuthority(answer: TokenAnswer): EnvoyContextAuthority
     owner: answer.owner ?? "",
     binding_generation: answer.binding_generation,
     on_behalf_of: answer.on_behalf_of,
+    member: answer.member ?? "",
   };
 }
 
