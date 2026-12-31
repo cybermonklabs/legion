@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -118,9 +120,11 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 }
 
 func keyedAskWrites() []apitest.AskWrite {
-	return slices.DeleteFunc(askWrites(), func(write apitest.AskWrite) bool {
-		return strings.HasPrefix(write.Route, "GET ") || !strings.Contains(write.Route, "{")
-	})
+	keyed := map[string]bool{}
+	for _, route := range apptest.Table(false) {
+		keyed[route.Method+" "+route.Pattern] = core.KeyedMethodForTest(route) && strings.Contains(route.Pattern, "{")
+	}
+	return slices.DeleteFunc(askWrites(), func(write apitest.AskWrite) bool { return !keyed[write.Route] })
 }
 
 // The body of a repeat that arrives while the first request still runs is not kept, so no handler can answer that repeat.
