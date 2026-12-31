@@ -1,0 +1,393 @@
+package delivery
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+)
+
+func TestTaskBoundMergedPullRetriesAfterAReadWithNoBase(t *testing.T) {
+	t.Parallel()
+	assertTaskBoundMergedPullBaseRetry(t, forkRepo, 8311, "")
+}
+
+func TestTaskBoundMergedParentPullRetriesAfterATransientRead(t *testing.T) {
+	t.Parallel()
+	assertTaskBoundMergedPullBaseRetry(t, parentRepo, 8313, forkRepo)
+}
+
+func assertTaskBoundMergedPullBaseRetry(t *testing.T, repo string, number int, readVia string) {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	updated := now.Add(-2 * time.Hour)
+	checked := now.Add(-time.Minute)
+	repositoryID := testRepositoryID(repo)
+	knownNumber := number + 1
+
+	issue := seedHeadIssue(t, ctx, pool, number)
+	knownIssue := seedHeadIssue(t, ctx, pool, knownNumber)
+	seed := func(n int, base, boundIssue string) {
+		t.Helper()
+		head := withReadInputs(PullRequestHead{
+			Repo: repo, Number: n, URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, n),
+			Title: "The work", HeadRef: "work", HeadSHA: fmt.Sprintf("%040x", n),
+			State: "merged", BaseRef: base, MergeCommitSHA: fmt.Sprintf("%040x", 10000+n),
+			EventAt: &updated, MergedAt: &updated, CheckedAt: &checked, ReadVia: readVia,
+			AttributionSource: string(sourceNone), AttributionComplete: true,
+			PullRepositoryID: repositoryID, PullRequestID: testPullRequestID(repo, n),
+			VerifiedHeadRepository: forkRepo, PullRequestAuthor: "octocat",
+		})
+		if readVia != "" {
+			head.HeldRepositoryID = testRepositoryID(readVia)
+		}
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("seed the checked merged pull %s#%d: %v", repo, n, err)
+		}
+		stored := readHead(t, ctx, pool, repo, n)
+		if stored.State != "merged" || stored.BaseRef != base || stored.IssueKey != nil || stored.CheckedAt == nil ||
+			!stored.CheckedAt.Equal(checked) || stored.attributionRule != AttributionRuleVersion {
+			t.Fatalf("fixture premise: %s#%d = %+v, want a checked current-rule unbound merge with base %q", repo, n, stored, base)
+		}
+		requirePullProviderIDs(t, ctx, pool, repo, n, repositoryID, head.PullRequestID)
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			t.Fatalf("start the binding of %s#%d: %v", repo, n, err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `
+			insert into workflow_task_pull_requests
+				(repo, number, issue_key, task_key, original_author, original_branch, original_repository_id, original_pull_request_id)
+			values ($1, $2, $3, 'produce', $4, $5, $6, $7)`,
+			repo, n, boundIssue, head.PullRequestAuthor, head.HeadRef, repositoryID, head.PullRequestID); err != nil {
+			t.Fatalf("insert the exact binding of %s#%d: %v", repo, n, err)
+		}
+		if err := RecordTaskPullAttribution(ctx, tx, nil, repo, n, boundIssue); err != nil {
+			t.Fatalf("record task attribution of %s#%d: %v", repo, n, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the binding of %s#%d: %v", repo, n, err)
+		}
+	}
+	seed(number, "", issue)
+	seed(knownNumber, "main", knownIssue)
+
+	assertStored := func(n int, base, boundIssue string) {
+		t.Helper()
+		head := readHead(t, ctx, pool, repo, n)
+		row, held := readParentRow(t, ctx, pool, repo, n)
+		if !held || head.BaseRef != base || row.state != "merged" || row.headSHA != fmt.Sprintf("%040x", n) ||
+			row.mergeCommit != fmt.Sprintf("%040x", 10000+n) || row.mergedAt == nil || !row.mergedAt.Equal(updated) ||
+			creditedTo(row.issueKey) != boundIssue || row.source != string(sourceTaskBinding) || !row.complete || row.readViaText() != readVia {
+			t.Fatalf("stored %s#%d: base %q, row %+v, held %t; want base %q on the same canonical merge bound to %s via %q", repo, n, head.BaseRef, row, held, base, boundIssue, readVia)
+		}
+		requirePullProviderIDs(t, ctx, pool, repo, n, repositoryID, testPullRequestID(repo, n))
+		var sameBinding bool
+		err := pool.QueryRow(ctx, `select issue_key = $3 and task_key = 'produce'
+			and original_repository_id = $4 and original_pull_request_id = $5
+			from workflow_task_pull_requests where repo = $1 and number = $2`,
+			repo, n, boundIssue, repositoryID, testPullRequestID(repo, n)).Scan(&sameBinding)
+		if err != nil || !sameBinding {
+			t.Fatalf("the standing binding of %s#%d to %s changed: match %t, error %v", repo, n, boundIssue, sameBinding, err)
+		}
+	}
+	assertStored(number, "", issue)
+	assertStored(knownNumber, "main", knownIssue)
+	knownKey := fmt.Sprintf("%s#%d", repo, knownNumber)
+	knownVersion := rowVersions(t, ctx, pool)[knownKey]
+
+	fake := newFakeGitHub(t)
+	if readVia != "" {
+		fake.answerInstallation(repo, http.StatusNotFound)
+	}
+	pullGET := fmt.Sprintf("GET /repos/%s/pulls/%d", repo, number)
+	var baseAvailable, mainServed, replayBlank atomic.Bool
+	var beforeReply atomic.Pointer[func()]
+	fake.handle(pullGET, func(w http.ResponseWriter, r *http.Request) {
+		if got := installationIDFromToken(r); got != fake.installID {
+			t.Errorf("exact pull read used installation %d, want %d", got, fake.installID)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		base := ""
+		if baseAvailable.Load() {
+			base = "main"
+		} else if readVia != "" && !replayBlank.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Temporary pull read failure"}`)
+			return
+		}
+		payload := parentPullJSON(number, "The work", "work", fmt.Sprintf("%040x", number), "closed")
+		payload["id"] = testPullRequestID(repo, number)
+		payload["html_url"] = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+		payload["merged"], payload["merge_commit_sha"] = true, fmt.Sprintf("%040x", 10000+number)
+		payload["updated_at"], payload["merged_at"] = updated, updated
+		payload["user"] = map[string]any{"login": "octocat"}
+		payload["base"] = map[string]any{"ref": base, "repo": repositoryJSON(repo, repositoryID)}
+		if advance := beforeReply.Swap(nil); advance != nil {
+			(*advance)()
+		}
+		mustEncode(t, w, payload)
+		if base == "main" {
+			mainServed.Store(true)
+		}
+	})
+	client, sent := recordedClient(t, fake)
+	reconcile := NewReconcile(pool, client, nil, NewAttributor())
+	run, retryAfter := reconcile.reconcilePullRequestHeads, ReconcileInterval
+	if readVia != "" {
+		run, retryAfter = reconcile.ReadParentPullRequests, ParentPullRequestReadEvery
+	}
+	exactReads := func() []string {
+		return slices.DeleteFunc(sent(), func(request string) bool {
+			path, get := strings.CutPrefix(request, "GET ")
+			return !get || !fakePullPath.MatchString(path)
+		})
+	}
+
+	first, firstAttempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
+	if err := run(first, now); err != nil {
+		t.Fatalf("fixture premise: first reconciliation returned %v", err)
+	}
+	if got := exactReads(); !slices.Equal(got, []string{pullGET}) {
+		t.Fatalf("fixture premise: first reconciliation made exact pull requests %v, want [%s]", got, pullGET)
+	}
+	if reached, failed, cause := firstAttempt.Outcome(); !reached || failed != (readVia != "") ||
+		(readVia != "" && !strings.Contains(cause, "Temporary pull read failure")) {
+		t.Fatalf("fixture premise: first exact read sent=%t, failed=%t, cause=%q; want the configured blank-base or transient response", reached, failed, cause)
+	}
+	assertStored(number, "", issue)
+	assertAcceptedRead := func() {
+		t.Helper()
+		if observed := readHead(t, ctx, pool, repo, number).CheckedAt; observed == nil || !observed.Equal(checked) {
+			t.Fatalf("the unsettled retry changed checked_at: %v, want the accepted observation at %s", observed, checked)
+		}
+	}
+	assertAcceptedRead()
+
+	baseAvailable.Store(true)
+	if err := run(ctx, now.Add(retryAfter-time.Microsecond)); err != nil {
+		t.Fatalf("reconcile before the retry is due: %v", err)
+	}
+	if got := exactReads(); !slices.Equal(got, []string{pullGET}) || mainServed.Load() {
+		t.Fatalf("the provider was read before the retry is due: requests %v, served main %t", got, mainServed.Load())
+	}
+	assertAcceptedRead()
+	assertStored(number, "", issue)
+	if err := run(ctx, now.Add(retryAfter+time.Second)); err != nil {
+		t.Fatalf("reconcile after the ordinary retry period: %v", err)
+	}
+	if got := exactReads(); !slices.Equal(got, []string{pullGET, pullGET}) || !mainServed.Load() {
+		t.Fatalf("second reconciliation did not fetch main from the exact pull: requests %v, served main %t, want two reads of %s", got, mainServed.Load(), pullGET)
+	}
+	assertStored(number, "main", issue)
+	settled := readHead(t, ctx, pool, repo, number)
+	if settled.CheckedAt == nil {
+		t.Fatal("the settled merge has no accepted checked_at")
+	}
+	overtakenAt := now.Add(retryAfter + 2*time.Second)
+	overtaken := PullRequestHead{
+		Repo: repo, Number: number, URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
+		Title: "The work", HeadRef: "work", HeadSHA: fmt.Sprintf("%040x", number), State: "merged",
+		MergeCommitSHA: fmt.Sprintf("%040x", 10000+number), EventAt: &updated, MergedAt: &updated, CheckedAt: &overtakenAt,
+		PullRepositoryID: repositoryID, PullRequestID: testPullRequestID(repo, number), ReadVia: readVia,
+		AttributionSource: string(sourceNone), AttributionComplete: false,
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, overtaken); err != nil {
+		t.Fatalf("store an overtaken blank observation of the already settled merge: %v", err)
+	}
+	afterOvertaken := readHead(t, ctx, pool, repo, number)
+	overtakenRow, rowHeld := readParentRow(t, ctx, pool, repo, number)
+	if !rowHeld || afterOvertaken.BaseRef != "main" || !overtakenRow.complete ||
+		afterOvertaken.CheckedAt == nil || !afterOvertaken.CheckedAt.Equal(*settled.CheckedAt) {
+		t.Errorf("the overtaken blank changed the accepted observation before its provider replay: %+v, row %+v", afterOvertaken, overtakenRow)
+	}
+	baseAvailable.Store(false)
+	replayBlank.Store(true)
+	if err := reconcile.attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, repo, number, now.Add(retryAfter+2*time.Second)); err != nil {
+		t.Fatalf("read a late blank response for the same merged pull: %v", err)
+	}
+	if got := exactReads(); !slices.Equal(got, []string{pullGET, pullGET, pullGET}) {
+		t.Fatalf("the equal-event blank refresh did not read the exact pull: requests %v", got)
+	}
+	assertStored(number, "main", issue)
+	if observed := readHead(t, ctx, pool, repo, number).CheckedAt; observed == nil || !observed.Equal(*settled.CheckedAt) {
+		t.Fatalf("equal-event blank observations changed the settled checked_at: %v, want %s", observed, settled.CheckedAt)
+	}
+	assertLegacyAcknowledgment := func(readAt time.Time, wantBefore int) {
+		t.Helper()
+		if err := run(ctx, readAt); err != nil {
+			t.Fatalf("reconcile the due legacy read: %v", err)
+		}
+		got := exactReads()
+		if len(got) != wantBefore+1 || got[wantBefore] != pullGET {
+			t.Fatalf("the due legacy pass did not make one exact blank pull request: %v", got)
+		}
+		assertStored(number, "main", issue)
+		ack := readHead(t, ctx, pool, repo, number)
+		if ack.CheckedAt == nil || !ack.CheckedAt.Equal(readAt) || ack.attributionRule != AttributionRuleVersion {
+			t.Fatalf("legacy blank did not settle the validated read: %+v, want current rule checked at %s", ack, readAt)
+		}
+		if err := run(ctx, readAt.Add(time.Second)); err != nil {
+			t.Fatalf("reconcile after the legacy acknowledgment: %v", err)
+		}
+		if next := exactReads(); !slices.Equal(next, got) {
+			t.Fatalf("the settled legacy read was offered again: before %v, after %v", got, next)
+		}
+	}
+	legacyAt := now.Add(retryAfter + 4*time.Second)
+	if err := reconcile.attributor.LeaveLinkedHeadsUnread(ctx, pool, []string{overtaken.URL}); err != nil {
+		t.Fatalf("leave the bound pull unread after the issue link changed: %v", err)
+	}
+	if unread := readHead(t, ctx, pool, repo, number); unread.CheckedAt != nil {
+		t.Fatalf("fixture premise: the linked pull is still checked at %s", unread.CheckedAt)
+	}
+	assertLegacyAcknowledgment(legacyAt, 3)
+	if readVia == "" {
+		if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $3 where repo = $1 and number = $2`,
+			repo, number, AttributionRuleVersion-1); err != nil {
+			t.Fatalf("prepare the former ordinary attribution rule: %v", err)
+		}
+		assertLegacyAcknowledgment(legacyAt.Add(2*time.Second), 4)
+	}
+	accepted := readHead(t, ctx, pool, repo, number)
+	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_complete = false where repo = $1 and number = $2`,
+		repo, number); err != nil {
+		t.Fatalf("prepare a current-rule row whose attribution is incomplete: %v", err)
+	}
+	incomplete, held := readParentRow(t, ctx, pool, repo, number)
+	if !held || incomplete.complete || accepted.CheckedAt == nil || incomplete.checkedAt == nil ||
+		!incomplete.checkedAt.Equal(*accepted.CheckedAt) {
+		t.Fatalf("fixture premise: current-rule incomplete row lost its accepted check time: %+v", incomplete)
+	}
+	readsBefore := len(exactReads())
+	if err := reconcile.attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, repo, number, legacyAt.Add(4*time.Second)); err != nil {
+		t.Fatalf("read the exact bound pull whose stored attribution is incomplete: %v", err)
+	}
+	if got := exactReads(); len(got) != readsBefore+1 || got[readsBefore] != pullGET {
+		t.Fatalf("completion recovery made the wrong pull requests: %v", got)
+	}
+	assertStored(number, "main", issue)
+	if fixed := readHead(t, ctx, pool, repo, number); fixed.CheckedAt == nil || !fixed.CheckedAt.Equal(*accepted.CheckedAt) {
+		t.Fatalf("completion recovery changed the settled check time: %+v, want %s", fixed, accepted.CheckedAt)
+	}
+	if readVia != "" {
+		var effectiveHolder int64
+		if err := pool.QueryRow(ctx, `select coalesce(held_repository_id, pull_repository_id)
+			from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&effectiveHolder); err != nil ||
+			effectiveHolder != testRepositoryID(readVia) || effectiveHolder == repositoryID {
+			t.Fatalf("fixture premise: the parent pull's held identity is %d, want fork identity %d: %v", effectiveHolder, testRepositoryID(readVia), err)
+		}
+		envelope := overtaken
+		envelope.FromEvent = true
+		envelope.ReadVia, envelope.CheckedAt = "", nil
+		if err := reconcile.attributor.LeaveLinkedHeadsUnread(ctx, pool, []string{envelope.URL}); err != nil {
+			t.Fatalf("make the known-base parent pull due before its direct webhook: %v", err)
+		}
+		readAt := legacyAt.Add(5 * time.Second)
+		type observation struct {
+			version string
+			err     error
+		}
+		directWrite := make(chan observation, 1)
+		advance := func() {
+			err := UpsertPullRequestHead(withReceivedAt(ctx, readAt.Add(time.Second)), pool, nil, envelope)
+			var version string
+			if err == nil {
+				err = pool.QueryRow(ctx, `select xmin::text from pull_request_heads
+					where repo = $1 and number = $2 and read_via is null and checked_at is null`, repo, number).Scan(&version)
+			}
+			directWrite <- observation{version: version, err: err}
+		}
+		beforeReply.Store(&advance)
+		readsBefore := len(exactReads())
+		if err := run(ctx, readAt); err != nil {
+			t.Fatalf("read the former parent route while the direct webhook applies: %v", err)
+		}
+		select {
+		case committed := <-directWrite:
+			if committed.err != nil {
+				t.Fatalf("premise: the direct webhook did not leave its own route unread: %v", committed.err)
+			}
+			key := fmt.Sprintf("%s#%d", repo, number)
+			if after := rowVersions(t, ctx, pool)[key]; after != committed.version {
+				t.Fatalf("the delayed parent read settled the newer direct observation: version %s became %s", committed.version, after)
+			}
+		default:
+			t.Fatal("premise: the former parent route did not call the provider")
+		}
+		if got := exactReads(); len(got) != readsBefore+1 || got[readsBefore] != pullGET {
+			t.Fatalf("the route race made the wrong pull requests: %v", got)
+		}
+		direct := readHead(t, ctx, pool, repo, number)
+		row, held := readParentRow(t, ctx, pool, repo, number)
+		if !held || row.readViaText() != "" || creditedTo(row.issueKey) != issue || !row.complete ||
+			direct.BaseRef != "main" || direct.CheckedAt != nil {
+			t.Fatalf("the direct parent envelope lost routing or accepted evidence: %+v, row %+v", direct, row)
+		}
+		var heldRepository *int64
+		if err := pool.QueryRow(ctx, `select held_repository_id, coalesce(held_repository_id, pull_repository_id)
+			from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&heldRepository, &effectiveHolder); err != nil ||
+			heldRepository != nil || effectiveHolder != repositoryID {
+			t.Fatalf("the direct parent envelope left a fork-held attribution: held ID %v, effective ID %d, want %d: %v", heldRepository, effectiveHolder, repositoryID, err)
+		}
+		requirePullProviderIDs(t, ctx, pool, repo, number, repositoryID, testPullRequestID(repo, number))
+	}
+	assertStored(knownNumber, "main", knownIssue)
+	if after := rowVersions(t, ctx, pool)[knownKey]; after != knownVersion {
+		t.Fatalf("the already-known-base pull %s was rewritten by the reconciliations: version %s became %s", knownKey, knownVersion, after)
+	}
+}
+
+func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	issue := seedHeadIssue(t, ctx, pool, 831)
+	const ordinary, missingBase, parent, firstRecovery = 801, 802, 803, 1001
+	if _, err := pool.Exec(ctx, `
+		with numbers as (
+			select n from generate_series($1::integer, $1 + $2::integer - 1) n
+			union all select unnest(array[801, 802, 803])
+		), heads as (
+			insert into pull_request_heads
+				(repo, number, head_sha, head_ref, base_ref, state, checked_at, event_at, issue_key,
+				 attribution_rule, attribution_source, attribution_complete, pull_repository_id,
+				 pull_request_id, merge_commit_sha, read_via, verified_head_repository,
+				 verified_repository_head_sha, verified_repository_event_at)
+			select $3, n, lpad(to_hex(n), 40, '0'), 'work', case when n = 802 then '' else 'main' end,
+			       'merged', $4, $4, $5, case when n in (801, 803) then 1 else $6 end, 'task_binding', true,
+			       $7, 100000 + n, repeat('b', 40), case when n = 803 then $8 end,
+			       $3, lpad(to_hex(n), 40, '0'), $4
+			from numbers returning repo, number, issue_key, pull_repository_id, pull_request_id
+		)
+		insert into workflow_task_pull_requests
+			(repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
+		select repo, number, issue_key, 'produce', pull_repository_id, pull_request_id from heads`,
+		firstRecovery, RejudgedHeadsPerPass, deliveryRepo, now.Add(-2*ParentPullRequestReadEvery),
+		issue, AttributionRuleVersion, testRepositoryID(deliveryRepo), forkRepo); err != nil {
+		t.Fatal(err)
+	}
+	got, err := listStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now)
+	if err != nil || len(got) != RejudgedHeadsPerPass || got[0].Number != ordinary || got[1].Number != missingBase ||
+		!got[1].taskBaseDue || got[0].PullRequestID != 0 || got[1].PullRequestID != 0 {
+		t.Fatalf("the recovery population displaced ordinary or missing-base work: %+v, %v", got, err)
+	}
+	for i, head := range got[2:] {
+		if head.Number != firstRecovery+i || head.PullRequestID != int64(100000+head.Number) || head.taskBaseDue {
+			t.Fatalf("ordinary recovery slot %d received an unexpected offer: %+v", i, head)
+		}
+	}
+	parents, err := listDueParentPullRequests(ctx, pool, now, ParentPullRequestReadEvery, ParentPullRequestBatch)
+	if err != nil || len(parents) != 1 || parents[0].Number != parent || parents[0].Repo != deliveryRepo || parents[0].taskBaseDue {
+		t.Fatalf("the ordinary proof population changed the parent worker's offer: %+v, %v", parents, err)
+	}
+}

@@ -19,22 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const taskPullRepositoryProof = `case
-	when h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
-		then lower(h.verified_head_repository) = lower(h.repo)
-	when h.checked_at is not null then coalesce(c.head_in_repo, not f.cross_repository)
-	end`
-
-const taskPullRepositoryJoins = `
-	left join merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
-		and c.head_sha = h.head_sha and c.updated_at is not distinct from h.event_at
-	left join lateral (
-		select w.cross_repository from pull_request_window_facts w
-		where lower(w.repo) = lower(h.repo) and w.number = h.number
-			and w.head_sha = h.head_sha and w.event_at is not distinct from h.event_at
-		order by (w.repo = h.repo) desc, w.repo collate "C" limit 1
-	) f on true`
-
 // TaskPullHead holds the current recorded head and whether its repository was verified at that revision.
 type TaskPullHead struct {
 	Repository, Head, Branch, Issue, Author string
@@ -55,7 +39,7 @@ func (h TaskPullHead) Identified() bool {
 func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, number int) (TaskPullHead, error) {
 	var current TaskPullHead
 	err := q.QueryRow(ctx, `
-		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, `+taskPullRepositoryProof+`,
+		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, `+store.PullRequestRepositoryProof+`,
 		       coalesce(h.pull_request_author, (select d.author from delivery_pull_requests d
 		         where lower(d.repo) = lower(h.repo) and d.number = h.number
 		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), ''),
@@ -63,7 +47,7 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		       exists (select from pull_request_heads other
 		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo),
 		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
-		from pull_request_heads h`+taskPullRepositoryJoins+`
+		from pull_request_heads h`+store.PullRequestRepositoryProofJoins+`
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
 		strings.ToLower(repository), number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue,
@@ -564,8 +548,8 @@ const taskPullEvidenceQuery = `
 		where p.issue_key = $1 and p.attribution_complete and p.pull_repository_id > 0 and p.pull_request_id > 0
 		  and exists (select from pull_request_heads n where lower(n.repo) = s.repo and n.number = s.number
 		              and n.pull_repository_id = p.pull_repository_id and n.pull_request_id = p.pull_request_id)
-	) h` + taskPullRepositoryJoins + `
-	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
+	) h` + store.PullRequestRepositoryProofJoins + `
+	cross join lateral (select (` + store.PullRequestRepositoryProof + `) is true as own) proof
 	left join merge_window_repositories r on r.repo = lower(h.repo)
 	left join repository_default_branches b on b.repo = lower(h.repo)
 	` + store.PullRequestMergeTargetJoin + `
@@ -596,8 +580,8 @@ const taskPullOtherObservationsQuery = `
 	               and c.landed_sha = h.merge_commit_sha),
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end
-	from pull_request_heads h` + taskPullRepositoryJoins + `
-	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
+	from pull_request_heads h` + store.PullRequestRepositoryProofJoins + `
+	cross join lateral (select (` + store.PullRequestRepositoryProof + `) is true as own) proof
 	` + store.PullRequestDefaultBranchJoins + `
 	` + store.PullRequestMergeTargetJoin + `
 	where h.issue_key = $1 and h.attribution_complete
@@ -634,7 +618,7 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 		                     then j.delivered_merge end, ''),
 		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
 		                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, ''),
-		       (`+taskPullRepositoryProof+`) is true,
+		       (`+store.PullRequestRepositoryProof+`) is true,
 		       array(select carried.receipt_id::text from workflow_task_carried_heads carried
 		             where carried.issue_key = h.issue_key and carried.repository = lower(h.repo) and carried.pull_request = h.number
 		               and carried.base_ref = h.base_ref and carried.head_sha = h.head_sha
@@ -644,7 +628,7 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 		from subjects s cross join lateral (
 			select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 			order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
-		) h`+taskPullRepositoryJoins+`
+		) h`+store.PullRequestRepositoryProofJoins+`
 		left join merge_window_repositories r on r.repo = lower(h.repo)
 		left join repository_default_branches b on b.repo = lower(h.repo)
 		`+store.PullRequestMergeTargetJoin+`
@@ -731,13 +715,17 @@ func (w *TaskWorkflow) ReadLegacyMergedPulls(ctx context.Context, q store.Querye
 			continue
 		}
 		var imported bool
+		var bound report.ResultPullRequest
 		err := q.QueryRow(ctx, `select exists (
 			select from workflow_task_imports i where i.issue_key = $1 and i.plan_id::text = $2
 			and i.contents->'attempts' @> jsonb_build_array(jsonb_build_object(
 				'id', $3::text, 'launches', jsonb_build_array(jsonb_build_object(
 					'number', $4::bigint, 'session', $5::text, 'agent_key', $6::text, 'placement', $7::jsonb))))
-		)`,
-			w.Issue, a.PlanID, a.ID, launch.Number, session, launch.Agent, p).Scan(&imported)
+		), coalesce(b.original_repository_id, 0), coalesce(b.original_pull_request_id, 0)
+		from (select 1) request
+		left join workflow_task_pull_requests b on b.repo = lower($8) and b.number = $9 and b.issue_key = $1`,
+			w.Issue, a.PlanID, a.ID, launch.Number, session, launch.Agent, p, p.Repository, p.PullRequest).
+			Scan(&imported, &bound.RepositoryID, &bound.PullID)
 		if err != nil {
 			return nil, err
 		}
@@ -752,6 +740,8 @@ func (w *TaskWorkflow) ReadLegacyMergedPulls(ctx context.Context, q store.Querye
 			Number: p.PullRequest, Branch: p.PlaceKey}
 		if pull.Issue == w.Issue && pull.Branch == p.PlaceKey && pull.State == "merged" &&
 			pull.AttributionComplete && !pull.Ambiguous && pull.InRepository != nil && *pull.InRepository &&
+			bound.MatchesIdentity(pull.RepositoryID, pull.PullRequestID) &&
+			(report.ResultPullRequest{RepositoryID: p.RepositoryID, PullID: p.PullID}).MatchesIdentity(pull.RepositoryID, pull.PullRequestID) &&
 			commitid.Valid(pull.Head) {
 			assigned.Head = pull.Head
 		}

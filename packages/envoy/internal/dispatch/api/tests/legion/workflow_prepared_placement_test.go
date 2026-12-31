@@ -124,9 +124,16 @@ func (f preparedPlacementFixture) binding(t *testing.T) report.Binding {
 
 func (f preparedPlacementFixture) observePull(t *testing.T, repository, head, state string, owner *string, attributed bool) {
 	t.Helper()
+	repositoryID, pullID := apitest.TestPullIDs(apitest.PreparedFixtureRepo, preparedPlacementNumber)
+	f.observePullWithIDs(t, repository, head, state, owner, attributed, repositoryID, pullID)
+}
+
+func (f preparedPlacementFixture) observePullWithIDs(t *testing.T, repository, head, state string, owner *string, attributed bool, repositoryID, pullID int64) {
+	t.Helper()
 	at := time.Now().UTC()
 	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, nil, delivery.PullRequestHead{
 		Repo: apitest.PreparedFixtureRepo, Number: preparedPlacementNumber, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key + ".d",
+		PullRepositoryID: repositoryID, PullRequestID: pullID,
 		BaseRef: "main", State: state, IssueKey: owner, AttributionComplete: attributed, AttributionSource: "branch",
 		VerifiedHeadRepository: repository, EventAt: &at, CheckedAt: &at, URL: "https://github.com/acme/widgets/pull/47",
 	}); err != nil {
@@ -558,8 +565,12 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			worker := f.Worker(t, "session-prepared-identity")
 			binding.Session = worker.Token
 			confirm("attach the session", true)
-			f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true)
+			f.observePullWithIDs(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true, 0, 0)
 			confirm("repeat it once the pull is stored without GitHub's ids", tc.imported == identity{})
+			savedBinding := binding.BindingID
+			binding.BindingID = uuid.NewString()
+			confirm("refuse a different binding while the stored pull has no ids", false)
+			binding.BindingID = savedBinding
 			submit := func(ids identity) *httptest.ResponseRecorder {
 				t.Helper()
 				facts := report.Facts{Summary: "Finished the prepared task", Commit: preparedFixtureHead, Body: "{}", PullRequest: &report.ResultPullRequest{
@@ -574,8 +585,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			}
 			store := func(id identity) {
 				t.Helper()
-				apitest.SeedExec(t, f.Database, "store the pull's ids", `update pull_request_heads set pull_repository_id = $3, pull_request_id = $4
-					where repo = $1 and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber, id.repository, id.pull)
+				f.observePullWithIDs(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true, id.repository, id.pull)
 			}
 			store(whole)
 			confirm("repeat it once the pull is stored with its ids", true)

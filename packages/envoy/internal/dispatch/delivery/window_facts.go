@@ -441,8 +441,36 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 		if err != nil {
 			return false, err
 		}
+		if tag.RowsAffected() > 0 && (cross != nil || e.p["head_repo_deleted"] == "true") {
+			if err := recordWindowRepositoryObservation(ctx, tx, e.repo, number, head, envelopePullIdentity(e.p),
+				eventAt, receivedAt(ctx), cross); err != nil {
+				return false, err
+			}
+		}
 		return requested || tag.RowsAffected() > 0, nil
 	})
+}
+
+func recordWindowRepositoryObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, ids pullIdentity, eventAt *time.Time, observed time.Time, cross *bool) error {
+	if head == "" || ids.repositoryID <= 0 || ids.pullID <= 0 {
+		return nil
+	}
+	var stamp *time.Time
+	if !observed.IsZero() {
+		stamp = &observed
+	}
+	_, err := tx.Exec(ctx, `
+		with observation as materialized (select coalesce($7::timestamptz, clock_timestamp()) as received_at)
+		update pull_request_window_facts f
+		set verified_repository_head_sha = $3, verified_pull_repository_id = $4, verified_pull_request_id = $5,
+		    verified_repository_event_at = $6, verified_repository_received_at = observation.received_at,
+		    verified_cross_repository = $8
+		from observation where f.repo = $1 and f.number = $2
+		    and (f.verified_repository_received_at is null
+		        or (coalesce($6::timestamptz, '-infinity'), observation.received_at)
+		         > (coalesce(f.verified_repository_event_at, '-infinity'), f.verified_repository_received_at))`,
+		repo, number, head, ids.repositoryID, ids.pullID, eventAt, stamp, cross)
+	return err
 }
 
 func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {

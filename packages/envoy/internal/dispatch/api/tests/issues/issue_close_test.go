@@ -1026,7 +1026,8 @@ func TestAVerifiedCloseRequiresThePlannedTasksOwnProtectedMerge(t *testing.T) {
 				if test.provedHead != "" {
 					apitest.SeedExec(t, rig.Database, "record repository evidence at the specified head", `
 						update pull_request_heads set verified_head_repository = repo,
-							verified_repository_head_sha = $3, verified_repository_event_at = event_at
+							verified_repository_head_sha = $3, verified_repository_event_at = event_at,
+							verified_repository_pull_repository_id = pull_repository_id, verified_repository_pull_request_id = pull_request_id
 						where repo = $1 and number = $2`, apitest.CloseRepo, 70, test.provedHead)
 				}
 			}

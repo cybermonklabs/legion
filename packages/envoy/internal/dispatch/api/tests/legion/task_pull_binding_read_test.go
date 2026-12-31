@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -186,8 +187,9 @@ func TestUnplannedWorkflowReportsOnlyTheOpeningGitHubReference(t *testing.T) {
 					rig.Issue.Key)
 				apitest.WriteHead(t, rig.Database, "acme/widgets", 73, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 				apitest.SeedExec(t, rig.Database, "store the exact pull request's existing repository proof", `
-					insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-					select repo, number, head_sha, event_at, $1, true from pull_request_heads
+					insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
+						verified_pull_repository_id, verified_pull_request_id)
+					select repo, number, head_sha, event_at, $1, true, pull_repository_id, pull_request_id from pull_request_heads
 					where repo = 'acme/widgets' and number = 73`, rig.Issue.Key)
 				legacy := testserver.ReadOriginalPullWorkflow(t, rig)
 				if p := legacy.OpeningPullRequest; p == nil || p.Repository != "acme/widgets" || p.Number != 73 {
@@ -285,7 +287,31 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 		t.Fatalf("the assigned pull must be visible without a verified merge head: %+v", pending)
 	}
 	apitest.RecordMerge(t, rig.Database, repository, 73, rig.Issue.Key, "main")
-	apitest.VerifyFixturePullRepository(t, rig.Database, repository, 73)
+	at := testserver.DatabaseNow(t, rig.Database.Pool).UTC().Truncate(time.Second).Add(-time.Minute)
+	apitest.SeedExec(t, rig.Database, "keep the otherwise complete merged observation from before repository proof recorded IDs", `
+		update pull_request_heads set event_at = $3, checked_at = $3, merged_at = $3,
+			attribution_rule = $4, verified_head_repository = repo, verified_repository_head_sha = head_sha,
+			verified_repository_event_at = $3, verified_repository_pull_repository_id = null,
+			verified_repository_pull_request_id = null
+		where repo = $1 and number = $2`, repository, 73, at, delivery.AttributionRuleVersion)
+	apitest.SeedExec(t, rig.Database, "keep the two unrelated merged pulls settled before reconciliation", `
+		update pull_request_heads set checked_at = $2, attribution_rule = $3
+		where repo = $1 and number in (74, 75)`, repository, at, delivery.AttributionRuleVersion)
+	if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0] != pending || reads.Load() != 0 {
+		t.Fatalf("the checked legacy pull carried an unproved merged head or caused a read: %+v, reads=%d", got.Legacy, reads.Load())
+	}
+	var refreshes atomic.Int64
+	rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/pulls/73", func(w http.ResponseWriter, _ *http.Request) {
+		refreshes.Add(1)
+		payload := apitest.AfterMergePull(rig.Issue.Key, 73, apitest.HeadCommit, branch, "main",
+			apitest.BaseMergeCommit, at.Format(time.RFC3339Nano))
+		payload["updated_at"] = at.Format(time.RFC3339Nano)
+		core.WriteJSON(w, http.StatusOK, payload)
+	})
+	runLegacyPullReconcile(t, rig)
+	if got := refreshes.Load(); got != 1 {
+		t.Fatalf("ordinary reconciliation read the imported pull %d times, want one", got)
+	}
 	after := read(worker)
 	if len(after.Legacy) != 1 || len(after.PullRequests) != 1 || after.PullRequests[0].Number != 73 {
 		t.Fatalf("readback of the exact launch added unrelated delivery or omitted the merge: %+v", after)
@@ -306,8 +332,27 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 	if got := read(unassigned); len(got.Legacy) != 0 || len(got.PullRequests) != 1 || got.PullRequests[0].Number != 73 {
 		t.Fatalf("an unnumbered launch inherited a merge or changed native delivery: %+v", got)
 	}
-	if reads.Load() != 0 {
-		t.Fatalf("reading the stored merge used the provider %d times", reads.Load())
+	repositoryID, originalID := apitest.TestPullIDs(repository, 73)
+	apitest.SeedExec(t, rig.Database, "retain the immutable binding for the same imported pull", `
+		insert into workflow_task_pull_requests (repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
+		select $1, 73, issue_key, task_key, $3, $4 from workflow_task_slots
+		where issue_key = $2 and task_id = 'build'`, repository, rig.Issue.Key, repositoryID, originalID)
+	if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Head != apitest.HeadCommit {
+		t.Fatalf("the exact original binding did not retain the merged head: %+v", got.Legacy)
+	}
+	apitest.SeedExec(t, rig.Database, "record a replacement at the same head and its independent repository proof", `
+		update pull_request_heads set pull_request_id = $2, verified_repository_pull_request_id = $2
+		where repo = $1 and number = 73`, repository, originalID+1)
+	pull, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, repository, 73)
+	if err != nil || pull.InRepository == nil || !*pull.InRepository || pull.RepositoryID != repositoryID ||
+		pull.PullRequestID != originalID+1 || pull.Head != apitest.HeadCommit {
+		t.Fatalf("fixture premise: the replacement has its own repository proof at the original head: %+v, %v", pull, err)
+	}
+	if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Number != 73 || got.Legacy[0].Head != "" {
+		t.Fatalf("the replacement's proof satisfied the retained import's original binding: %+v", got.Legacy)
+	}
+	if reads.Load() != 0 || refreshes.Load() != 1 {
+		t.Fatalf("workflow reads reached the provider: other reads=%d exact reads=%d", reads.Load(), refreshes.Load())
 	}
 }
 
@@ -540,7 +585,8 @@ func TestTaskWorkflowReadsTheReportedPullInItsOwnRepository(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "record the reported pull request merged from a fork", `
 		update pull_request_heads set state = 'merged', merge_commit_sha = $2,
 			verified_head_repository = 'a-fork/build', verified_repository_head_sha = head_sha,
-			verified_repository_event_at = event_at
+			verified_repository_event_at = event_at, verified_repository_pull_repository_id = pull_repository_id,
+			verified_repository_pull_request_id = pull_request_id
 		where repo = $1 and number = 73`, reportRepo, strings.Repeat("c", 40))
 	got = testserver.ReadOriginalPullWorkflow(t, rig).PullRequests
 	if len(got) != 1 || got[0].Protected {
@@ -564,10 +610,11 @@ func TestBoundOriginalPullKeepsItsCanonicalIssueOnAttributionRefresh(t *testing.
 	apitest.SeedExec(t, rig.Database, "seed exact repository evidence without any issue attribution", `
 		with original as (
 			update pull_request_heads set event_at = to_timestamp(1)
-			where repo = $1 and number = 73 returning repo, number, head_sha, event_at
+			where repo = $1 and number = 73 returning repo, number, head_sha, event_at, pull_repository_id, pull_request_id
 		)
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-		select repo, number, head_sha, event_at, '', true from original`,
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
+			verified_pull_repository_id, verified_pull_request_id)
+		select repo, number, head_sha, event_at, '', true, pull_repository_id, pull_request_id from original`,
 		repo)
 	readIssue := func() string {
 		t.Helper()
@@ -674,7 +721,7 @@ func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
 		wantReason string
 	}{
 		{name: "the read gives the ids", github: http.StatusOK, wantStatus: http.StatusOK},
-		{name: "the read fails", github: http.StatusNotFound, wantStatus: http.StatusBadRequest, wantReason: "needs GitHub's ids"},
+		{name: "the read fails", github: http.StatusNotFound, wantStatus: http.StatusBadRequest, wantReason: "needs the head repository"},
 		{name: "the project recorded no repository id", github: http.StatusOK, unrecorded: true, wantStatus: http.StatusBadRequest, wantReason: "recorded no GitHub repository id"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -698,6 +745,11 @@ func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
 				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
 					verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
 				values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, $1, $2, $3)`, repo, apitest.TaskWorkflowHead, at)
+			unverified, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, repo, 73)
+			if err != nil || unverified.Head != apitest.TaskWorkflowHead || unverified.RepositoryID != 0 ||
+				unverified.PullRequestID != 0 || unverified.InRepository != nil {
+				t.Fatalf("the historical head must have no identified repository proof before the provider read: %+v, %v", unverified, err)
+			}
 			rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
 			before := testserver.ReadOriginalPullWorkflow(t, rig)
 			calls := testserver.ServeOriginalPull(t, rig, test.github, repo)

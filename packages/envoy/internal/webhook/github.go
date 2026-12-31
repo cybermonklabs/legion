@@ -134,6 +134,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			w = line
 			defer line.write()
 			malformed = json.Unmarshal(body, &payload)
+			if malformed == nil && event == "pull_request" {
+				preserveGithubPullIDs(body, payload)
+			}
 			line.action, _ = payload["action"].(string)
 		}
 		if delivery == "" || event == "" {
@@ -643,6 +646,32 @@ func githubLogBodyField(value string) string {
 	return value
 }
 
+func preserveGithubPullIDs(body []byte, payload map[string]any) {
+	pull, _ := payload["pull_request"].(map[string]any)
+	if pull == nil {
+		return
+	}
+	base, _ := pull["base"].(map[string]any)
+	repo, _ := base["repo"].(map[string]any)
+	object := func(raw []byte) map[string]json.RawMessage {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return nil
+		}
+		return fields
+	}
+	rawPull := object(object(body)["pull_request"])
+	rawRepo := object(object(rawPull["base"])["repo"])
+	for _, id := range []struct {
+		fields map[string]any
+		raw    json.RawMessage
+	}{{pull, rawPull["id"]}, {repo, rawRepo["id"]}} {
+		if _, numeric := id.fields["id"].(float64); numeric {
+			id.fields["id"] = json.Number(id.raw)
+		}
+	}
+}
+
 func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
 	var value any = body
 	for _, key := range path {
@@ -655,6 +684,12 @@ func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
 	switch value := value.(type) {
 	case string:
 		return value, value != ""
+	case json.Number:
+		id, err := value.Int64()
+		if err != nil || id < 0 {
+			return "", false
+		}
+		return strconv.FormatInt(id, 10), true
 	case float64:
 		if value < 0 || value > 1<<53-1 || value != math.Trunc(value) {
 			return "", false

@@ -719,6 +719,9 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			for _, query := range []string{
 				"select status from public.request_keys limit 1",
+				"select task_base_refresh_after, task_base_route_event_at, task_base_route_read_at, task_repository_refresh_after, verified_repository_pull_repository_id, verified_repository_pull_request_id from public.pull_request_heads limit 1",
+				"select verified_cross_repository, verified_pull_repository_id, verified_pull_request_id, verified_repository_head_sha, verified_repository_event_at, verified_repository_received_at from public.pull_request_window_facts limit 1",
+				"select verified_pull_repository_id, verified_pull_request_id from public.merge_bot_pull_request_claims limit 1",
 				"select activated_at, singleton from public.qualified_need_activation",
 				"select key_owner, receipt_id, submitter_session from public.workflow_run_report_acceptances limit 1",
 				"select code, issue_key, key_owner, launch, reason, run_id, status, submitter_session from public.workflow_run_report_refusals limit 1",
@@ -750,7 +753,11 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				}
 				readerSQL(t, child, query)
 			})
-			for _, column := range headColumns {
+			for _, column := range slices.Concat(headColumns, []string{
+				"task_base_refresh_after", "task_base_route_event_at", "task_base_route_read_at",
+				"task_repository_refresh_after",
+				"verified_repository_pull_repository_id", "verified_repository_pull_request_id",
+			}) {
 				t.Run("missing "+column+" grant", func(t *testing.T) {
 					child, err := tx.Begin(t.Context())
 					if err != nil {
@@ -770,6 +777,14 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				})
 			}
 			for _, name := range []string{
+				"merge_bot_pull_request_claims.verified_pull_repository_id",
+				"merge_bot_pull_request_claims.verified_pull_request_id",
+				"pull_request_window_facts.verified_cross_repository",
+				"pull_request_window_facts.verified_pull_repository_id",
+				"pull_request_window_facts.verified_pull_request_id",
+				"pull_request_window_facts.verified_repository_head_sha",
+				"pull_request_window_facts.verified_repository_event_at",
+				"pull_request_window_facts.verified_repository_received_at",
 				"workflow_run_launches.placement",
 				"workflow_run_report_refusals.submitter_session",
 				"workflow_task_pull_requests.original_repository_id",

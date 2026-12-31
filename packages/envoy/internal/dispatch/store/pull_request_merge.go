@@ -62,3 +62,30 @@ const RepositoryDefaultBranch = `case when r.read_at is null or b.read_at >= r.r
 
 const ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
+
+// PullRequestRepositoryProof describes whether the observation at h belongs
+// to its own repository. Null means none of the current observations proves it.
+const PullRequestRepositoryProof = `case
+	when h.verified_head_repository is not null
+	     and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
+	     and h.verified_repository_pull_repository_id > 0 and h.verified_repository_pull_request_id > 0
+	     and h.verified_repository_pull_repository_id = h.pull_repository_id
+	     and h.verified_repository_pull_request_id = h.pull_request_id
+		then lower(h.verified_head_repository) = lower(h.repo)
+	when h.checked_at is not null then coalesce(c.head_in_repo, not f.cross_repository)
+	end`
+
+const PullRequestRepositoryProofJoins = `
+	left join merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
+		and c.head_sha = h.head_sha and c.updated_at is not distinct from h.event_at
+		and c.verified_pull_repository_id > 0 and c.verified_pull_request_id > 0
+		and c.verified_pull_repository_id = h.pull_repository_id and c.verified_pull_request_id = h.pull_request_id
+	left join lateral (
+		select w.verified_cross_repository as cross_repository from pull_request_window_facts w
+		where lower(w.repo) = lower(h.repo) and w.number = h.number
+			and w.head_sha = h.head_sha and w.event_at is not distinct from h.event_at
+			and w.verified_repository_head_sha = h.head_sha
+			and w.verified_repository_event_at is not distinct from h.event_at
+			and w.verified_pull_repository_id = h.pull_repository_id and w.verified_pull_request_id = h.pull_request_id
+		order by (w.repo = h.repo) desc, w.repo collate "C" limit 1
+	) f on true`
