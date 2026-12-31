@@ -464,6 +464,15 @@ func TestReaderSeesNoForbiddenItem(t *testing.T) {
 		t.Logf("CONTROL: a reader named on VLX as well (left_out=VLXB) finds %d items of the forbidden set", n)
 	}
 	readerPsql(t, database, remove)
+	apitest.SeedExec(t, database, "begin VLX's privacy", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('VLX', 1, 'preparing', 'alice', now())`)
+	readerPsql(t, database, add, "left_out=VLXB")
+	preparingHits := readerForbiddenHits(t, handler, forbidden)
+	t.Logf("with VLX in privacy preparation and left_out=VLXB, the reader finds %d items of the forbidden set", preparingHits)
+	if preparingHits != 0 {
+		t.Errorf("with VLX in privacy preparation and left_out=VLXB the reader finds %d items of the forbidden set, want 0", preparingHits)
+	}
+	readerPsql(t, database, remove)
+	apitest.SeedExec(t, database, "cancel VLX's privacy", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('VLX', 2, 'cancelled', 'alice', now())`)
 	readerPsql(t, database, add)
 
 	testserver.MakeProjectPrivate(t, database, *api.ServerDepsForTest(served), "VLX")

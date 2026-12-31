@@ -371,12 +371,12 @@ func TestRerankCopyLocalProof(t *testing.T) {
 
 	p := &proofRun{t: t, dir: dir, stay: stay, env: map[string]string{
 		"COMPARE_DSN": dsn, "COMPARE_SEARCHES": searchDir, "COMPARE_VECTORS": vectors, "COMPARE_PERSON": readerControl, "COMPARE_LIMIT": "50",
-		"COMPARE_LEFT_OUT": "VLX,VLXB", "COMPARE_FORBIDDEN_SQL": forbiddenSQL, "COMPARE_DEPLOYMENT": "stand-in-model",
+		"COMPARE_LEFT_OUT": "VLX,VLXB,SMOKE", "COMPARE_FORBIDDEN_SQL": forbiddenSQL, "COMPARE_DEPLOYMENT": "stand-in-model",
 		"COMPARE_RERANK_TIMEOUT": "1000ms", "COMPARE_GITLEAKS": gitleaks, "COMPARE_PUBLIC_KEY": publicPath,
 	}}
 
 	withoutReader := tableCounts(t, database)
-	readerPsql(t, database, filepath.Join(readerSQLDir(t), "add_reader.sql"), "left_out=VLX,VLXB")
+	readerPsql(t, database, filepath.Join(readerSQLDir(t), "add_reader.sql"), "left_out=VLX,VLXB,SMOKE")
 	before := tableCounts(t, database)
 	controlCount, forbiddenCounted := p.run("count", nil), 0.0
 	for _, line := range controlCount {
@@ -653,19 +653,46 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	onHiddenIssue := commentOn("a comment on the issue to hide", "issue_key", issues[2])
 	cleanDoc := apitest.UploadVersionsTo(t, handler, issues[5], "proof-clean.md", "A note of the count.")
 	onCleanDoc := commentOn("a comment on a clean document", "artifact_id", cleanDoc)
-	apitest.SeedExec(t, database, "delete the clean comment", `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1::uuid`, cleanComment)
+	apitest.SeedExec(t, database, "mark the primary document of an issue deleted",
+		`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) select id, now(), '{"kind":"user","id":"alice"}'::jsonb, 1 from artifacts where issue_key = $1 and is_primary`, issues[6])
+	projectIssue := map[string]string{}
+	for _, key := range []string{"PRIV", "PREP", "PREPB", "SMOKE"} {
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice"); response.Code != http.StatusCreated {
+			t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+		projectIssue[key] = apitest.CreateSearchIssue(t, handler, key, "A count of "+key, "A note of the count.")
+	}
+	apitest.SeedExec(t, database, "make a project private", `update projects set visibility = 'private' where key = 'PRIV'`)
+	apitest.SeedExec(t, database, "begin two projects' privacy, and cancel one", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+		values ('PREP', 1, 'preparing', 'alice', now()), ('PREPB', 1, 'preparing', 'alice', now()), ('PREPB', 2, 'cancelled', 'alice', now())`)
+	hiddenAsk := apitest.CreatePartAsk(t, handler, issues[7], "Which count stands?")
+	apitest.SeedExec(t, database, "hide an ask's node", `update graph_nodes set visibility = 'author' where kind = 'ask' and id = $1`, hiddenAsk.ID)
+	inHiddenAsk := readerSeedRow(t, database, "a comment in the thread of the hidden ask",
+		`insert into comments (issue_key, ask_id, author, body) values ($1, $2::uuid, '{"kind":"user","id":"alice"}'::jsonb, 'A note.') returning id::text`, issues[7], hiddenAsk.ID)
+	deletedParent := commentOn("a comment to delete, with a reply", "issue_key", issues[8])
+	replyToDeleted := readerSeedRow(t, database, "a reply to the comment to delete",
+		`insert into comments (issue_key, reply_to, author, body) values ($1, $2::uuid, '{"kind":"user","id":"alice"}'::jsonb, 'A reply.') returning id::text`, issues[8], deletedParent)
+	apitest.SeedExec(t, database, "delete the clean comment and the replied one", `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = any($1::uuid[])`, []string{cleanComment, deletedParent})
 	apitest.SeedExec(t, database, "hide an issue's node", `update graph_nodes set visibility = 'author' where kind = 'issue' and id = $1`, issues[2])
 	absent := "comment/00000000-0000-4000-8000-0000000000aa"
-	present := []string{"issue/" + issues[0], "document/" + cleanDoc, "comment/" + onCleanDoc}
+	present := []string{"issue/" + issues[0], "document/" + cleanDoc, "comment/" + onCleanDoc, "issue/" + projectIssue["PREPB"]}
 	gone := []string{"comment/" + cleanComment, "issue/" + issues[2], absent, "issue/" + leftOutIssue, "document/" + deletedDoc, "comment/" + onDeletedDoc,
-		"document/" + hiddenDoc, "comment/" + onHiddenDoc, "comment/" + onHiddenIssue}
+		"document/" + hiddenDoc, "comment/" + onHiddenDoc, "comment/" + onHiddenIssue, "issue/" + issues[6], "issue/" + projectIssue["PRIV"],
+		"issue/" + projectIssue["PREP"], "issue/" + projectIssue["SMOKE"], "comment/" + inHiddenAsk, "comment/" + deletedParent, "comment/" + replyToDeleted}
 	asked := append(slices.Clone(present), gone...)
 	query, err := os.ReadFile(filepath.Join(readerSQLDir(t), "gone.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	withoutSmoke := filepath.Join(dir, "gone-without-smoke.sql")
+	if err := os.WriteFile(withoutSmoke, append([]byte("\\set ids '{"+strings.Join(asked, ",")+"}'\n\\set left_out '{VLX,VLXB}'\n"), query...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if refused := readerPsqlRefused(t, database, withoutSmoke); !strings.Contains(refused, "lacks VLX, VLXB or SMOKE") {
+		t.Errorf("CONTROL: a given list without SMOKE stopped with %q, want the refusal of the given list", refused)
+	}
 	controlQuery := filepath.Join(dir, "gone-control.sql")
-	if err := os.WriteFile(controlQuery, append([]byte("\\set ids '{"+strings.Join(asked, ",")+"}'\n\\set left_out '{VLX,VLXB}'\n"), query...), 0o600); err != nil {
+	if err := os.WriteFile(controlQuery, append([]byte("\\set ids '{"+strings.Join(asked, ",")+"}'\n\\set left_out '{VLX,VLXB,SMOKE}'\n"), query...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	wantGone := []string{}
@@ -674,7 +701,7 @@ func TestRerankCopyLocalProof(t *testing.T) {
 	}
 	slices.Sort(wantGone)
 	got := strings.Split(strings.TrimSpace(readerPsql(t, database, controlQuery)), "\n")
-	t.Logf("CONTROL of the query: a deleted comment, a hidden issue, an absent id, a left-out issue, a deleted document and its comment, a document of the hidden issue and its comment, a comment on the hidden issue; and a clean issue, document and comment: %q", got)
+	t.Logf("CONTROL of the query: %d ids gone (deleted, hidden, absent, left out, on a deleted or hidden document or issue, of a private, preparing or listed project, an issue with a deleted primary document, a comment in a hidden ask's thread, a reply to a deleted comment) and %d present (a clean issue, document and comment, and a project whose preparation was cancelled): %q", len(gone), len(present), got)
 	sorted := slices.Clone(got)
 	if len(sorted) > 1 {
 		slices.Sort(sorted[:len(sorted)-1])
