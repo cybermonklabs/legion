@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  In a Lattice issue pod, Claude Code asks the launcher to save the workspace after each tool call
+  that can write, also after a failed call, and tells the model what the save covers, in the same
+  words as Oh My Pi. Read, Glob, Grep and LS ask nothing. The hook waits at most 2 s, always exits
+  0, and does nothing outside a Lattice pod. A Claude Code role and the agent program's Claude Code
+  adapter both run it, because the plugin root carries it.
+time: 2026-12-31T06:11:09Z
+custom:
+  Issue: INFRA-759
