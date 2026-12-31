@@ -767,6 +767,7 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 
 func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
 	if document.version == 0 {
+		s.log().Warn("SCRATCH silent return", "path", 1, "artifact", document.id)
 		return false, false, nil
 	}
 	schema := pmdoc.ServedSchema()
@@ -778,6 +779,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = err
 	case errors.Is(err, ErrSchemaChangedDuringRead):
+		s.log().Warn("SCRATCH silent return", "path", 2, "artifact", document.id)
 		return false, false, nil
 	case err != nil:
 		return false, false, err
@@ -791,12 +793,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	queued, _ := queueWrites(withWholeVersionBound(ctx), tx)
 	owner, _, err := lockArtifactOwner(queued, tx, document.id)
 	if errors.Is(err, pgx.ErrNoRows) {
+		s.log().Warn("SCRATCH silent return", "path", 3, "artifact", document.id)
 		return false, false, nil
 	}
 	if err != nil {
 		return false, false, err
 	}
 	if owner.Retired {
+		s.log().Warn("SCRATCH silent return", "path", 4, "artifact", document.id)
 		return false, false, nil
 	}
 	var version int
@@ -821,12 +825,15 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		where b.artifact_id = $1
 	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &versionAt, &owed, &markedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
+		s.log().Warn("SCRATCH silent return", "path", 5, "artifact", document.id)
 		return false, false, nil
 	}
 	if err != nil {
 		return false, false, fmt.Errorf("re-read the block index owed by %s: %w", document.id, err)
 	}
 	if version != document.version || !owed {
+		s.log().Warn("SCRATCH version or owed", "version", version, "listed", document.version, "owed", owed, "marked", markedAt)
+		s.log().Warn("SCRATCH silent return", "path", 6, "artifact", document.id)
 		return false, false, nil
 	}
 	switch {
@@ -842,10 +849,12 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	default:
 		switch judgeLive(markdown, stored, stamp, declared, markedAt != nil && !owner.Removed) {
 		case liveIsAhead:
+			s.log().Warn("SCRATCH silent return", "path", 7, "artifact", document.id)
 			return false, true, nil
 		case liveIsStray:
 			s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
 				"artifact", document.id, "version", version)
+			s.log().Warn("SCRATCH silent return", "path", 8, "artifact", document.id)
 			return false, false, nil
 		}
 	}
@@ -865,6 +874,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		}
 	}
 	if s.overtaken(document.id, schema) {
+		s.log().Warn("SCRATCH silent return", "path", 9, "artifact", document.id)
 		return false, false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {

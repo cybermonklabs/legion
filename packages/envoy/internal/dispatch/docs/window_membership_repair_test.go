@@ -68,7 +68,7 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 	document := createOwedDocument(t, database, service, "CORE-1", "", "membership", "First paragraph.\n\nSecond paragraph.\n", "")
 	settle(t, database, document)
 	comment, message, ask := seedItemsWithBlocks(t, database)
-	reconcileBlockIndex(t, service, "")
+	tick := reconcileBlockIndex(t, service, "")
 	owners := map[string]string{
 		refs.DocumentWindowKind: document,
 		"comment_block":         "comment/" + comment,
@@ -79,7 +79,13 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 	for kind, owner := range owners {
 		want[kind] = windowsOf(t, database, kind, owner)
 		if len(want[kind]) == 0 {
-			t.Fatalf("fixture %s has no windows", kind)
+			var row string
+			_ = database.Pool.QueryRow(ctx, `select format('index=%s pending=%s versions=%s windows=%s',
+				(select row_to_json(b)::text from document_block_versions b where artifact_id = $1::uuid),
+				(select row_to_json(p)::text from doc_settlements_pending p where artifact_id = $1::uuid),
+				(select count(*) from artifact_versions where artifact_id = $1::uuid),
+				(select string_agg(kind || ' ' || id, ', ') from embeddings))`, document).Scan(&row)
+			t.Fatalf("SCRATCH fixture %s has no windows: document %s tick %+v %s", kind, document, tick, row)
 		}
 	}
 	membershipExec(t, database, `update embeddings set covers = array['obsolete']
