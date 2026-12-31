@@ -1,0 +1,85 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestAPlaceItsPersonLostIsGivenToNoRunAndNamedByNoRoute(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	ferry := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	private := w.VaultIssue(t)
+	plan := waitingPlan(t, w, w.Alice, ferry, "Ferry work again")
+	apitest.SeedExec(t, w.Db, "put the waiting plan on the vault page", `update going_runs set context = $2::jsonb where id = $1::uuid`,
+		plan, `{"path":"/issues/`+private+`","issue":"`+private+`","project":"VAULT"}`)
+
+	place := &api.GoingContextInputForTest{Path: "/issues/" + private, Project: "VAULT", Issue: private}
+	c := w.Converse(t, w.Alice)
+	ask := func(words, answer string) string {
+		t.Helper()
+		c.Script.Store(&apitest.ScriptedDecisions{})
+		c.Writer.Say(answer)
+		asked := c.Writer.Count()
+		c.Last = testserver.AskAndWait(t, c.As, api.GoingRunInputForTest{Words: words, Line: "ask", Continues: c.Last, Context: place})
+		return c.Writer.Since(asked)
+	}
+	read := func(path string) string {
+		t.Helper()
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
+		apitest.RequireCommandStatus(t, "read "+path, res, http.StatusOK)
+		return res.Body.String()
+	}
+
+	const answered = "Two changes wait for review."
+	if given := ask("What is open here?", answered); !strings.Contains(given, private) {
+		t.Fatalf("control: while alice reads %s, the model is not given it as the page; it read:\n%s", private, given)
+	}
+	first := c.Last
+	places := []string{apitest.GoingConversations, apitest.GoingConversations + "/" + first, meInboxPath}
+	for _, path := range places {
+		if body := read(path); !strings.Contains(body, "VAULT") {
+			t.Fatalf("control: while alice reads VAULT, %s does not name the place: %s", path, body)
+		}
+	}
+	if body := read(apitest.CommandBarRuns + "/" + first); !strings.Contains(body, answered) {
+		t.Fatalf("control: while alice reads VAULT, the answer given on its page is not read back: %s", body)
+	}
+
+	w.LeaveVault(t, private)
+	for _, path := range places {
+		if body := read(path); strings.Contains(body, "VAULT") {
+			t.Errorf("after alice lost VAULT, %s names it: %s", path, body)
+		}
+	}
+	if body := read(apitest.CommandBarRuns + "/" + first); strings.Contains(body, answered) || !strings.Contains(body, core.GoingWordsHiddenForTest) {
+		t.Errorf("after alice lost VAULT, the answer given on its page reads %s; want only the sentence that she can no longer see something it was made from", body)
+	}
+	c.Script.Store(&apitest.ScriptedDecisions{})
+	c.Writer.Say("Ask the owner of the project.")
+	asked := c.Writer.Count()
+	follow := testserver.StartBarRun(t, w.Alice, api.GoingRunInputForTest{Words: "And what should I do about that?", Line: "ask", Continues: first, Context: place})
+	var stored *string
+	if err := w.Db.Pool.QueryRow(t.Context(), `select context::text from going_runs where id = $1::uuid`, follow).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != nil {
+		t.Errorf("the follow-up is stored with the place %s, which alice can no longer read", *stored)
+	}
+	testwait.Until(t, "the follow-up to end", func() (string, bool) {
+		state := apitest.DecodeBody[struct{ State string }](t, apitest.DispatchRequest(t, w.Alice, http.MethodGet, apitest.CommandBarRuns+"/"+follow, nil, "")).State
+		return state, state == "done" || state == "failed" || state == "stopped"
+	})
+	if given := c.Writer.Since(asked); strings.Contains(given, "VAULT") {
+		t.Errorf("after alice lost VAULT, the model of the follow-up is given it:\n%s", given)
+	}
+}

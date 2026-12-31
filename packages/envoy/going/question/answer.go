@@ -3,6 +3,7 @@ package question
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"maps"
@@ -37,6 +38,11 @@ const (
 	itemChars       = 3000
 	documentChars   = 12000
 	workIssuesKept  = 12
+	peoplePage      = 200
+	peoplePages     = 5
+	rosterPage      = 200
+	rosterPages     = 5
+	rosterPasses    = 3
 )
 
 var issueKey = regexp.MustCompile(`(?i)\b` + text.IssueKeyShape + `\b`)
@@ -48,9 +54,9 @@ type meRead struct {
 	Person *string `json:"person"`
 }
 
-type personRead struct {
+type userRead struct {
+	Login string  `json:"login"`
 	Name  *string `json:"name"`
-	Email string  `json:"email"`
 }
 
 // namesMe says whether the question speaks of the person who asks it.
@@ -72,14 +78,17 @@ func (a *answer) readMe(ctx context.Context) error {
 		return nil
 	}
 	a.me = strings.ToLower(*me.Person)
-	var people []personRead
-	if _, found, err := a.get(ctx, "Read the people", "/api/v1/people", &people); err != nil {
+	mine := func(rows []userRead) bool {
+		return slices.ContainsFunc(rows, func(person userRead) bool { return strings.EqualFold(person.Login, a.me) })
+	}
+	people, err := readPages(ctx, a, pageList[userRead]{label: "Read the people", path: "/api/v2/users", limit: peoplePage, pages: peoplePages,
+		key: func(person userRead) string { return strings.ToLower(person.Login) }, enough: mine}, paged[userRead]{})
+	if err != nil {
 		return err
-	} else if found {
-		for _, person := range people {
-			if strings.EqualFold(person.Email, a.me) && person.Name != nil {
-				a.meName = strings.TrimSpace(*person.Name)
-			}
+	}
+	for _, person := range people.rows {
+		if strings.EqualFold(person.Login, a.me) && person.Name != nil {
+			a.meName = strings.TrimSpace(*person.Name)
 		}
 	}
 	a.facts = append(a.facts, fmt.Sprintf(`The person asking is %s. "Me", "my" and "I" in the question mean that person.`, a.person()))
@@ -98,6 +107,7 @@ type projectRead struct {
 	Key        string  `json:"key"`
 	Name       string  `json:"name"`
 	Repository *string `json:"default_repository"`
+	OpenAsks   int     `json:"open_asks"`
 }
 
 type hit struct {
@@ -122,32 +132,35 @@ type hit struct {
 }
 
 type answer struct {
-	run         Run
-	request     Request
-	page        *issueRead
-	projects    []projectRead
-	projectsAll int
-	hits        []hit
-	look        firstLook
-	issues      map[string]issueRead
-	cites       []citation
-	cited       map[string]int
-	facts       []string
-	blocks      []going.BlockData
-	shaped      bool
-	lists       map[string]listed
-	roster      []rosterRow
-	listed      bool
-	missed      bool
-	missedReads []string
-	counted     string
-	none        bool
-	answering   []string
-	general     map[string]bool
-	claimTitles map[string]string
-	me          string
-	meName      string
-	catalogued  bool
+	run          Run
+	request      Request
+	page         *issueRead
+	projects     []projectRead
+	projectsAll  int
+	projectsRead paged[projectRead]
+	hits         []hit
+	look         firstLook
+	issues       map[string]issueRead
+	cites        []citation
+	cited        map[string]int
+	facts        []string
+	blocks       []going.BlockData
+	shaped       bool
+	lists        map[string]listed
+	roster       []rosterRow
+	listed       bool
+	missed       bool
+	missedReads  []string
+	counted      string
+	none         bool
+	answering    []string
+	unjudged     bool
+	uncalled     []string
+	general      map[string]bool
+	claimTitles  map[string]string
+	me           string
+	meName       string
+	catalogued   bool
 }
 
 func newAnswer(run Run, request Request) *answer {
@@ -159,26 +172,37 @@ func (a *answer) get(ctx context.Context, label, path string, into any) (Read, b
 	if err != nil {
 		return read, false, err
 	}
-	switch {
-	case read.Status/100 == 2:
-	case read.Status == http.StatusNotFound || read.Status == http.StatusGone:
+	if why := unreadWhy(read); why != "" {
+		a.unread(label, why)
 		return read, false, nil
-	case read.Status == http.StatusUnauthorized || read.Status == http.StatusForbidden:
-		a.unread(label, "you may not read it")
+	}
+	if read.Status == http.StatusNotFound || read.Status == http.StatusGone {
 		return read, false, nil
-	case read.Status/100 == 5 || read.Status == http.StatusTooManyRequests:
-		a.unread(label, fmt.Sprintf("Dispatch answered status %d", read.Status))
-		return read, false, nil
-	default:
-		return read, false, fmt.Errorf("question: the read %s answered status %d: %s", path, read.Status, cut(string(read.Body), 300))
 	}
 	if into == nil {
 		return read, true, nil
 	}
 	if err := decode(read.Body, into); err != nil {
-		return read, false, fmt.Errorf("question: read %s: %w", path, err)
+		a.unread(label, "its answer did not read as Dispatch's answer")
+		return read, false, nil
 	}
 	return read, true, nil
+}
+
+func unreadWhy(read Read) string {
+	switch status := read.Status; {
+	case read.Unread != "":
+		return read.Unread
+	case status/100 == 2, status == http.StatusNotFound, status == http.StatusGone:
+		return ""
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return "you may not read it"
+	case status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests:
+		return "Dispatch was too busy to answer it"
+	case status/100 == 5:
+		return "Dispatch could not answer it now"
+	}
+	return "Dispatch refused it"
 }
 
 // unread records a read that did not answer, so that the answer says what it could not read
@@ -212,17 +236,25 @@ func (a *answer) citeIssue(issue issueRead, body string) string {
 }
 
 func (a *answer) gather(ctx context.Context) error {
-	looked, err := a.lookAtSubject(ctx)
-	if err != nil {
-		return err
-	}
+	settled := a.lookAtSubject(ctx)
 	a.run.Hold()
 	read := a.readFirst(ctx)
-	if err := looked(); err != nil {
+	found, err := settled()
+	if err != nil {
 		return err
 	}
 	if read != nil {
 		return read
+	}
+	if !found.Answers {
+		if err := a.run.Release(ctx, false); err != nil {
+			return err
+		}
+		return ErrUnasked
+	}
+	a.request.ThenPlan = a.request.ThenPlan || found.ThenPlan
+	if a.look.generalOnly() && a.searchMatches() {
+		a.look.records = true
 	}
 	if a.look.generalOnly() {
 		look := a.look
@@ -271,8 +303,26 @@ func (a *answer) gather(ctx context.Context) error {
 	if err := a.readCatalogue(ctx); err != nil {
 		return err
 	}
+	if err := a.readScopeAsks(ctx); err != nil {
+		return err
+	}
 	a.citeSessions()
 	return a.readOutside(ctx)
+}
+
+func (a *answer) readScopeAsks(ctx context.Context) error {
+	scope := a.scope()
+	at := slices.IndexFunc(a.projects, func(p projectRead) bool { return p.Key == scope })
+	if scope == "" || at < 0 || a.projects[at].OpenAsks == 0 {
+		return nil
+	}
+	asks, err := a.listAll(ctx, openAsks, scope)
+	if err != nil || len(asks.steps) == 0 {
+		return err
+	}
+	a.sayPart(asks)
+	a.citeRows(asks.rows, true)
+	return nil
 }
 
 // readFirst reads what every question about Dispatch needs first: the issue of the page it was
@@ -299,23 +349,12 @@ func (a *answer) readFirst(ctx context.Context) error {
 }
 
 func (a *answer) readProjects(ctx context.Context, pages int) error {
-	for range pages {
-		label, path := "Read the projects", "/api/v2/projects?limit="+strconv.Itoa(projectsPage)
-		if held := len(a.projects); held > 0 {
-			label += fmt.Sprintf(", from row %d", held+1)
-			path += "&offset=" + strconv.Itoa(held)
-		}
-		var read list[projectRead]
-		_, found, err := a.get(ctx, label, path, &read)
-		if err != nil {
-			return err
-		}
-		a.projects = append(a.projects, read.Items...)
-		a.projectsAll = max(a.projectsAll, read.Total)
-		if !found || len(read.Items) == 0 || len(a.projects) >= read.Total {
-			break
-		}
+	read, err := readPages(ctx, a, pageList[projectRead]{label: "Read the projects", path: "/api/v2/projects", limit: projectsPage, pages: pages,
+		key: func(project projectRead) string { return project.Key }}, a.projectsRead)
+	if err != nil {
+		return err
 	}
+	a.projectsRead, a.projects, a.projectsAll = read, read.rows, max(read.total, len(read.rows))
 	return nil
 }
 
@@ -352,33 +391,106 @@ type rosterRow struct {
 	LastActivity *string `json:"last_activity"`
 }
 
+func rosterList() pageList[rosterRow] {
+	return pageList[rosterRow]{label: "Read the agent roster", path: "/api/v2/agents", limit: rosterPage, pages: rosterPages,
+		key: func(row rosterRow) string { return row.SessionID }}
+}
+
 func (a *answer) readRoster(ctx context.Context) error {
-	read, err := a.run.Get(ctx, "Read the agent roster", "/api/v1/agents")
+	read, err := readPages(ctx, a, rosterList(), paged[rosterRow]{})
 	if err != nil {
 		return err
 	}
-	var roster []rosterRow
-	if read.Status != 200 || decode(read.Body, &roster) != nil {
+	switch {
+	case read.unread && len(read.rows) == 0:
 		a.facts = append(a.facts, "Dispatch could not read whether a session is live, unresponsive or gone. When the question is about an agent, say so in a few words and answer from the records.")
-		return nil
+	case !read.whole:
+		a.facts = append(a.facts, "Dispatch could not read the whole agent roster, as sessions started or ended while it read it or it holds more sessions than Dispatch reads. The sessions below are live or unresponsive as said, "+
+			"but the roster may miss some: never say from it that a session is gone, and say in a few words that the roster may be incomplete when the question is about an agent.")
 	}
-	a.roster = roster
-	on := map[string]bool{}
-	for _, row := range roster {
-		on[row.SessionID] = true
+	a.roster = read.rows
+	for _, row := range read.rows {
 		line := fmt.Sprintf("The agent session %q (%s) is %s, last seen %s", row.Title, row.SessionID, row.State, seenAt(row.LastSeen, a.request.Now))
 		if row.LastActivity != nil && *row.LastActivity != "" {
 			line += ", last active " + when(*row.LastActivity, a.request.Now)
 		}
 		a.facts = append(a.facts, line+".")
 	}
+	return a.readClaimants(ctx)
+}
+
+func (a *answer) readClaimants(ctx context.Context) error {
+	listed := map[string]bool{}
+	for _, row := range a.roster {
+		listed[row.SessionID] = true
+	}
+	held := map[string][]string{}
 	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
-		issue := a.issues[key]
-		if issue.Claim != nil && issue.Claim.Actor.Kind == "session" && !on[issue.Claim.Actor.ID] {
-			a.facts = append(a.facts, fmt.Sprintf("The agent session %s holds the claim of %s, but it is gone: it no longer runs.", issue.Claim.Actor.ID, key))
+		if claim := a.issues[key].Claim; claim != nil && claim.Actor.Kind == "session" && !listed[claim.Actor.ID] {
+			held[claim.Actor.ID] = append(held[claim.Actor.ID], key)
+		}
+	}
+	for batch := range slices.Chunk(slices.Sorted(maps.Keys(held)), contracts.KnownSessionsMax) {
+		var states list[rosterRow]
+		_, found, err := a.get(ctx, "Read the state of the agent session "+strings.Join(batch, ", "), "/api/v2/agents/states?"+url.Values{"id": batch}.Encode(), &states)
+		if err != nil {
+			return err
+		}
+		for _, row := range states.Items {
+			keys, claims := held[row.SessionID]
+			if !found || !claims {
+				continue
+			}
+			a.roster = append(a.roster, row)
+			a.facts = append(a.facts, fmt.Sprintf("The agent session %q (%s), which holds %s, is %s, last seen %s.", row.Title, row.SessionID, claimsOf(keys), row.State, seenAt(row.LastSeen, a.request.Now)))
+			delete(held, row.SessionID)
+		}
+	}
+	for _, session := range slices.Sorted(maps.Keys(held)) {
+		if err := a.judgeClaimant(ctx, session, held[session]); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (a *answer) judgeClaimant(ctx context.Context, session string, keys []string) error {
+	var issue struct {
+		Claim *claimRead `json:"claim"`
+		Reach *struct {
+			HolderState string  `json:"holder_state"`
+			LastSeen    *string `json:"last_seen"`
+		} `json:"reach"`
+	}
+	key := keys[0]
+	_, found, err := a.get(ctx, "Read whether the agent session that holds the claim of "+key+" still runs", "/api/v2/issues/"+escapedPath(key)+"?include=reach", &issue)
+	if err != nil {
+		return err
+	}
+	state := ""
+	if found && issue.Claim != nil && issue.Claim.Actor.Kind == "session" && issue.Claim.Actor.ID == session && issue.Reach != nil {
+		state = issue.Reach.HolderState
+	}
+	switch state {
+	case "gone":
+		a.facts = append(a.facts, fmt.Sprintf("The agent session %s holds %s, but Dispatch judges it gone: it is not in Dispatch's own copy of the Envoy listener's sessions, so it no longer runs.", session, claimsOf(keys)))
+	case "live", "unresponsive":
+		line := fmt.Sprintf("The agent session %s, which holds %s, is %s as Dispatch judged it when it read %s", session, claimsOf(keys), state, key)
+		if issue.Reach.LastSeen != nil {
+			line += ", last seen " + when(*issue.Reach.LastSeen, a.request.Now)
+		}
+		a.facts = append(a.facts, line+".")
+	default:
+		a.facts = append(a.facts, fmt.Sprintf("Dispatch could not confirm whether the agent session %s, which holds %s, still runs: never say that it is gone or that it still runs.", session, claimsOf(keys)))
+	}
+	return nil
+}
+
+func claimsOf(keys []string) string {
+	if len(keys) == 1 {
+		return "the claim of " + keys[0]
+	}
+	return "the claims of " + strings.Join(keys, " and ")
 }
 
 func seenAt(at int64, now time.Time) string {
@@ -395,7 +507,10 @@ func (a *answer) judgeFirst(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	found, err := a.run.Decide(ctx, state, questions)
+	found, err := a.decideRead(ctx, state, questions, doChoose)
+	if errors.Is(err, errNoCall) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -692,7 +807,7 @@ func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string
 	if err != nil || !found {
 		return err
 	}
-	if len(artifacts.Items) == 0 {
+	if len(artifacts.Items) == 0 && artifacts.Total == 0 {
 		a.citeIssue(issue, issue.Key+" holds no spec and no file.")
 	}
 	for _, artifact := range artifacts.Items {
@@ -806,28 +921,28 @@ func (a *answer) readBlockers(ctx context.Context, issue issueRead) error {
 			a.citeIssue(blocker, "blocks "+issue.Key+": "+blocker.line())
 		}
 	}
-	read, err := a.listAll(ctx, "issues", projectOf(issue.Key))
-	if err != nil || len(read.steps) == 0 {
+	var held struct {
+		Blocks []string `json:"blocks"`
+	}
+	if _, found, err := a.get(ctx, "Read the issues that "+issue.Key+" blocks", "/api/v2/issues/"+escapedPath(issue.Key)+"?include=blocks", &held); err != nil || !found {
 		return err
 	}
-	a.sayPart(read)
-	chain := going.Chain{{Op: going.TransformFilter, Field: "blocked_by", Has: new(going.Operand(issue.Key))}}
-	blocked, err := chain.Run(read.rows)
-	if err != nil {
-		return err
+	if len(held.Blocks) == 0 {
+		a.facts = append(a.facts, fmt.Sprintf("No issue that the person can see is blocked by %s.", issue.Key))
+		return nil
 	}
-	for _, row := range blocked {
-		var other issueRead
-		if remarshal(row, &other) == nil {
+	a.facts = append(a.facts, fmt.Sprintf("%s blocks %d issues that the person can see: %s.", issue.Key, len(held.Blocks), strings.Join(held.Blocks, ", ")))
+	for batch := range slices.Chunk(held.Blocks, contracts.MaxIssuePageLimit) {
+		var blocked list[issueRead]
+		values := url.Values{"key": batch, "limit": {strconv.Itoa(len(batch))}}
+		if _, found, err := a.get(ctx, "Read the issues blocked by "+issue.Key, "/api/v2/issues?"+values.Encode(), &blocked); err != nil {
+			return err
+		} else if !found {
+			continue
+		}
+		for _, other := range blocked.Items {
 			a.citeIssue(other, other.Key+" is blocked by "+issue.Key+": "+other.line())
 		}
-	}
-	if len(blocked) == 0 && read.whole {
-		a.facts = append(a.facts, fmt.Sprintf("No issue of %s is blocked by %s.", projectOf(issue.Key), issue.Key))
-	}
-	if len(blocked) == 0 && !read.whole {
-		a.facts = append(a.facts, fmt.Sprintf("Of the %d issues of %s that Dispatch read, which are not all %d of them, none is blocked by %s.",
-			len(read.rows), projectOf(issue.Key), read.total, issue.Key))
 	}
 	return nil
 }
@@ -934,8 +1049,7 @@ func (a *answer) readWork(ctx context.Context) error {
 		}
 	}
 	if len(work) == 0 && read.whole {
-		a.facts = append(a.facts, "No open issue "+scopeWords(scope)+" has a claim or a route to an agent session.")
-		return nil
+		return a.sayNoWork(ctx, scope)
 	}
 	if len(work) == 0 {
 		a.facts = append(a.facts, fmt.Sprintf("Of the %d issues %s that Dispatch read, which are not all %d of them, none that is open has a claim or a route to an agent session.",
@@ -956,6 +1070,51 @@ func (a *answer) readWork(ctx context.Context) error {
 			cut(ask.whole(*ask.IssueKey, a.request.Now), itemChars))
 	}
 	return nil
+}
+
+func (a *answer) sayNoWork(ctx context.Context, scope string) error {
+	open := func(name, value string) url.Values {
+		values := url.Values{"open": {"true"}}
+		if scope != "" {
+			values.Set("project", scope)
+		}
+		if name != "" {
+			values.Set(name, value)
+		}
+		return values
+	}
+	of := "the open issues " + scopeWords(scope)
+	all, counted, err := a.count(ctx, "/api/v2/issues", "Count "+of, open("", ""))
+	if err != nil || !counted {
+		return a.unconfirmedWork(scope, err)
+	}
+	unclaimed, counted, err := a.count(ctx, "/api/v2/issues", "Count "+of+" that no agent session claims", open("claim", "unclaimed"))
+	if err != nil || !counted {
+		return a.unconfirmedWork(scope, err)
+	}
+	routed := 0
+	for _, state := range []string{"live", "holder_unresponsive", "no_holder"} {
+		held, counted, err := a.count(ctx, "/api/v2/issues", "Count "+of+" whose route stands "+strings.ReplaceAll(state, "_", " "), open("route_status", state))
+		if err != nil || !counted {
+			return a.unconfirmedWork(scope, err)
+		}
+		routed += held
+	}
+	if all == unclaimed && routed == 0 {
+		a.facts = append(a.facts, "No open issue "+scopeWords(scope)+" has a claim or a route to an agent session.")
+		return nil
+	}
+	a.facts = append(a.facts, fmt.Sprintf("Dispatch's own counts say that %d open issues %s have a claim and %d a route to an agent session, but they changed while Dispatch read the issues, so none of them is below. "+
+		"Say so in a few words, and never say that no issue has a claim or a route.", max(all-unclaimed, 0), scopeWords(scope), routed))
+	return nil
+}
+
+func (a *answer) unconfirmedWork(scope string, err error) error {
+	if err == nil {
+		a.facts = append(a.facts, "Dispatch read every issue "+scopeWords(scope)+" and found none that is open with a claim or a route to an agent session, but it could not confirm that with its own count. "+
+			"Say that it found none in what it read, and never say that no issue has a claim or a route.")
+	}
+	return err
 }
 
 func scopeWords(scope string) string {
@@ -998,7 +1157,7 @@ func (a *answer) sayScope(ctx context.Context) (bool, error) {
 		a.look.scope = a.projectOfWords()
 	}
 	if a.look.scope == pickOther && !grouped && a.projectsAll > len(a.projects) {
-		if err := a.readProjects(ctx, projectPagesAll-len(a.projects)/projectsPage); err != nil {
+		if err := a.readProjects(ctx, projectPagesAll); err != nil {
 			return false, err
 		}
 		a.look.scope = a.projectOfWords()
@@ -1104,33 +1263,27 @@ func (a *answer) readList(ctx context.Context, what, project string) (listed, er
 		values.Set("state", "open")
 	}
 	out := listed{of: what + " " + scopeWords(project)}
-	for page := range listPages {
-		values.Set("limit", strconv.Itoa(listPage))
-		values.Set("offset", strconv.Itoa(page*listPage))
-		var body struct {
-			Items []map[string]any `json:"items"`
-			Total int              `json:"total"`
-		}
-		shown := label
-		if page > 0 {
-			shown = fmt.Sprintf("%s, from row %d", label, page*listPage+1)
-		}
-		read, found, err := a.get(ctx, shown, base+"?"+values.Encode(), &body)
-		if err != nil {
-			return out, err
-		}
-		if !found {
-			return out, nil
-		}
-		out.rows = append(out.rows, body.Items...)
-		out.steps = append(out.steps, read.Step)
-		out.total = max(out.total, body.Total)
-		if len(out.rows) >= body.Total || len(body.Items) == 0 {
-			out.whole = true
-			break
+	read, err := readPages(ctx, a, pageList[map[string]any]{label: label, path: base, values: values, limit: listPage, pages: listPages, key: rowKey}, paged[map[string]any]{})
+	if err != nil || len(read.steps) == 0 {
+		return out, err
+	}
+	out.rows, out.steps, out.total, out.whole = read.rows, read.steps, max(read.total, len(read.rows)), read.whole
+	return out, nil
+}
+
+func rowKey(row map[string]any) string {
+	for _, name := range []string{"key", "id", "session_id", "login", "slug", "number"} {
+		switch held := row[name].(type) {
+		case string:
+			if held != "" {
+				return name + " " + held
+			}
+		case json.Number:
+			return name + " " + held.String()
 		}
 	}
-	return out, nil
+	encoded, _ := json.Marshal(row)
+	return string(encoded)
 }
 
 // count asks the server how many rows a filtered list holds, with a read of one row.

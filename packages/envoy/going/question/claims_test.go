@@ -1,6 +1,7 @@
 package question
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -292,8 +293,13 @@ func TestAnAnswerCutOffBeforeItsEndIsNeverTheReply(t *testing.T) {
 	}
 	run = ferryRun("The deployment is safe")
 	run.pieces, run.faults = 4, []error{cut, cut}
-	if outcome := ask(t, run, "what does FERRY-7 say"); strings.Contains(outcome.Answer, "deployment") || strings.Contains(run.streamed(), "deployment") {
-		t.Fatalf("two drafts were cut off, and the answer is %q", outcome.Answer)
+	outcome, err := Answer(t.Context(), run, Request{Words: "what does FERRY-7 say", Now: noon})
+	var said going.ProseFault
+	if !errors.As(err, &said) || said.Fault != agentloop.FaultLength {
+		t.Fatalf("two drafts were cut off, and the answer is %q with %v; want the cut, which stops the run at its output tokens", outcome.Answer, err)
+	}
+	if strings.Contains(run.streamed(), "deployment") || slices.ContainsFunc(run.frames, func(f shownFrame) bool { return f.name == FrameReply }) {
+		t.Fatalf("two drafts were cut off, and the stream shows %q", run.streamed())
 	}
 	run = ferryRun("The deployment is safe")
 	run.faults = []error{going.ProseFault{Fault: agentloop.FaultProviderError, Status: 429}}

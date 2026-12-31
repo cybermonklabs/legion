@@ -55,10 +55,12 @@ test("on a child's Threads tab the tree draws, the bar opened before the tree an
     expect(screen.getByTestId("label").textContent).toBe("");
     expect(JSON.parse(screen.getByTestId("context").textContent ?? "")).toEqual({
       block: "",
+      blocks: [],
       issue: "",
       issues: [],
       path: "/issues/CORE-1/threads",
       project: "",
+      selection: "",
       session: "",
     });
 
@@ -80,10 +82,12 @@ test("on a child's Threads tab the tree draws, the bar opened before the tree an
     });
     expect(JSON.parse(screen.getByTestId("context").textContent ?? "")).toEqual({
       block: "",
+      blocks: [],
       issue: "CORE-1",
       issues: [],
       path: "/issues/CORE-1/threads",
       project: "CORE",
+      selection: "",
       session: "",
     });
   } finally {
@@ -101,10 +105,12 @@ test("an address that settles with a replace under the open bar leaves its label
 
     expect(JSON.parse(screen.getByTestId("context").textContent ?? "")).toEqual({
       block: "",
+      blocks: [],
       issue: "CORE-1",
       issues: [],
       path: "/issues/OPS-4/spec",
       project: "CORE",
+      selection: "",
       session: "",
     });
     expect(screen.getByTestId("label").textContent).toBe("CORE-1");

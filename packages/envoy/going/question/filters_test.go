@@ -16,6 +16,10 @@ func manyAsks(from, count int) string {
 	return strings.Join(rows, ",")
 }
 
+func askRow(n int) string { return manyAsks(n, 1) }
+
+func projectRow(n int) string { return manyProjects(n, 1) }
+
 func offeredTo(t *testing.T, run *fakeRun, id string) map[string]string {
 	t.Helper()
 	var offered map[string]string
@@ -27,9 +31,8 @@ func offeredTo(t *testing.T, run *fakeRun, id string) map[string]string {
 
 func TestACountOfEveryAskCountsTheAnsweredOnesToo(t *testing.T) {
 	run := opsRun(931, "There are asks.")
-	for page := range 4 {
-		run.reads[fmt.Sprintf("/api/v2/asks?limit=200&offset=%d&state=all", page*200)] = fmt.Sprintf(`{"items":[%s],"total":931}`, manyAsks(page*200+1, 200))
-	}
+	delete(run.reads, "/api/v2/asks?limit=200&offset=0&state=all")
+	run.lists = append(run.lists, servedList("/api/v2/asks", []string{"state=all"}, rowsOf(1, 931, askRow)))
 	run.reads["/api/v2/asks?limit=1&offset=0&state=all"] = `{"items":[],"total":931}`
 	run.reads["/api/v2/asks?limit=1&offset=0"] = `{"items":[],"total":5}`
 	run.yes = map[string]bool{aspectAskListing: true, aspectCount: true}
@@ -59,9 +62,8 @@ func TestTheOpenAsksAreTheOnesTheServersOwnListCallsOpen(t *testing.T) {
 
 func TestACutListOfEveryAskIsNotSaidOfAWholeListOfTheOpenOnes(t *testing.T) {
 	run := opsRun(931, "One ask is open.")
-	for page := range 4 {
-		run.reads[fmt.Sprintf("/api/v2/asks?limit=200&offset=%d&state=all", page*200)] = fmt.Sprintf(`{"items":[%s],"total":931}`, manyAsks(page*200+1, 200))
-	}
+	delete(run.reads, "/api/v2/asks?limit=200&offset=0&state=all")
+	run.lists = append(run.lists, servedList("/api/v2/asks", []string{"state=all"}, rowsOf(1, 931, askRow)))
 	run.reads["/api/v2/asks?limit=200&offset=0&state=open"] = `{"items":[{"id":"ask-900","issue_key":"OPS-1","state":"open","question":"May I skip the bucket?","created_at":"2026-11-01T09:00:00Z"}],"total":1}`
 	run.yes = map[string]bool{aspectAskListing: true}
 	run.picks = map[string]string{pickStatus: "open"}
@@ -70,7 +72,7 @@ func TestACutListOfEveryAskIsNotSaidOfAWholeListOfTheOpenOnes(t *testing.T) {
 	if !strings.Contains(facts, "Number of open asks: 1.") || !strings.Contains(facts, "May I skip the bucket?") {
 		t.Errorf("the open ask past the rows of the list of every ask is not in the answer:\n%s", facts)
 	}
-	if strings.Contains(facts, "Dispatch read the first 800") {
+	if strings.Contains(facts, "Dispatch read the first 797") {
 		t.Errorf("the facts say the list is cut, and the list the answer uses is whole:\n%s", facts)
 	}
 }
@@ -100,7 +102,7 @@ func TestAFilterThatFitsNoRowIsSaidAndNeverDropped(t *testing.T) {
 			if strings.Contains(facts, "Number of issues") || len(run.drawn) != 0 || strings.Contains(facts, "[1]") {
 				t.Errorf("%s of %d: the answer is given the issues without the limit, with %d blocks:\n%.900s", row.pick, total, len(run.drawn), facts)
 			}
-			if cut := strings.Contains(facts, "are not all"); cut != (total > 800) {
+			if cut := strings.Contains(facts, "are not all"); cut != (total > 797) {
 				t.Errorf("%s of %d: the facts say that the list is cut: %v\n%.900s", row.pick, total, cut, facts)
 			}
 		}
@@ -153,8 +155,8 @@ func manyProjects(from, count int) string {
 
 func TestAProjectPastTheFirstPageIsOfferedWhereTheWordsNameIt(t *testing.T) {
 	run := opsRun(2, "ZEBRA has 1 issue.")
-	run.reads["/api/v2/projects?limit=200"] = fmt.Sprintf(`{"items":[%s],"total":202}`, manyProjects(1, 200))
-	run.reads["/api/v2/projects?limit=200&offset=200"] = `{"items":[{"key":"YAK","name":"Yak"},{"key":"ZEBRA","name":"Zebra"}],"total":202}`
+	delete(run.reads, "/api/v2/projects?limit=200&offset=0")
+	run.lists = append(run.lists, servedList("/api/v2/projects", []string{""}, slices.Concat(rowsOf(1, 200, projectRow), []string{`{"key":"YAK","name":"Yak"}`, `{"key":"ZEBRA","name":"Zebra"}`})))
 	run.reads["/api/v2/issues?limit=200&offset=0&project=ZEBRA"] = `{"items":[{"key":"ZEBRA-1","title":"Stripes","status":"todo","labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}],"total":1}`
 	run.yes = map[string]bool{aspectListing: true, aspectCount: true}
 	run.picks = map[string]string{pickScope: "ZEBRA"}
@@ -177,20 +179,22 @@ func TestAProjectPastTheProjectsReadFirstIsFoundAndNeverWidenedToEveryProject(t 
 		{"the words name it by its key", "how many issues does ZEBRA have", `{"items":[{"key":"ZEBRA","name":"Striped herd"}],"total":1001}`, "Number of issues of ZEBRA: 1.", everyIssue},
 		{"the words name it by its name", "how many issues does the striped herd have", `{"items":[{"key":"ZEBRA","name":"Striped herd"}],"total":1001}`, "Number of issues of ZEBRA: 1.", everyIssue},
 		{"no project has the name", "how many PDF issues are there", `{"items":[{"key":"ZEBRA","name":"Striped herd"}],"total":1001}`, everyIssue, "looked at"},
-		{"the last projects are not read", "how many issues does ZEBRA have", "", "found no project by a name in the question among those the person can see (it looked at 1000 of their 1001 projects)", "Number of issues"},
+		{"the last projects are not read", "how many issues does ZEBRA have", "", "found no project by a name in the question among those the person can see (it looked at 996 of their 1001 projects)", "Number of issues"},
 		{"the words group by project", "how many issues by project", "", "Number of issues", "found no project"},
 	} {
 		run := opsRun(2, "ZEBRA has 1 issue.")
-		for page := range projectPages {
-			path := "/api/v2/projects?limit=200"
-			if page > 0 {
-				path += fmt.Sprintf("&offset=%d", page*projectsPage)
-			}
-			run.reads[path] = fmt.Sprintf(`{"items":[%s],"total":1001}`, manyProjects(1+page*projectsPage, projectsPage))
-		}
+		delete(run.reads, "/api/v2/projects?limit=200&offset=0")
+		last := `{"key":"PROJ1001","name":"Project number 1001"}`
 		if tc.last != "" {
-			run.reads["/api/v2/projects?limit=200&offset=1000"] = tc.last
+			last = `{"key":"ZEBRA","name":"Striped herd"}`
 		}
+		projects := servedList("/api/v2/projects", []string{""}, slices.Concat(rowsOf(1, 1000, projectRow), []string{last}))
+		run.lists = append(run.lists, func(path string) (string, bool) {
+			if tc.last == "" && strings.HasSuffix(path, "&offset=995") {
+				return "", false
+			}
+			return projects(path)
+		})
 		run.reads["/api/v2/issues?limit=200&offset=0&project=ZEBRA"] = `{"items":[{"key":"ZEBRA-1","title":"Stripes","status":"todo","labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}],"total":1}`
 		run.yes = map[string]bool{aspectListing: true, aspectCount: true}
 		run.picks = map[string]string{pickScope: pickOther, pickShape: shapeNumber}

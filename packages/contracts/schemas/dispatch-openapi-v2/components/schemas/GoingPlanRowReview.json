@@ -19,7 +19,8 @@
         "needs",
         "always_waits",
         "agent_session",
-        "text"
+        "text",
+        "another_holder"
       ],
       "type": "string"
     }

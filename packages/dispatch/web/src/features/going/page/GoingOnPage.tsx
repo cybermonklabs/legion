@@ -4,8 +4,8 @@ import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import { askOpenRun } from "../open-ask";
+import { usePanelCovers } from "../panel/panel-covers";
 import { panelRun, subscribePanel } from "../panel/panel-store";
-import { usePanelCovers } from "../panel/side-panel-loader";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { runEnded } from "../plan-card/run-api";
@@ -82,7 +82,7 @@ export function GoingOnPage({
           drawn: drawn.length,
           edits: live.edits,
           onOpen: () => {
-            askOpenRun(id);
+            askOpenRun(id, "bar");
             onOpen();
           },
           phase: live.phase,
@@ -104,7 +104,7 @@ export function GoingOnPage({
       kind={kind}
       onDismiss={runEnded(run.state) ? () => forgetRun(id) : undefined}
       onOpen={() => {
-        askOpenRun(id);
+        askOpenRun(id, "bar");
         onOpen();
       }}
       title={titleOf(run, mine?.typed ?? "")}

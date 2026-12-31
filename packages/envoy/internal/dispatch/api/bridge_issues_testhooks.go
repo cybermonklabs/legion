@@ -345,7 +345,9 @@ var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
 var ServerAskUsesForTest = (*server).AskUses
 
-var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
+func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {
+	return v.ConfiguredNewIssue(r.Context())
+}
 
 func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return v.deleteNewIssueSettings

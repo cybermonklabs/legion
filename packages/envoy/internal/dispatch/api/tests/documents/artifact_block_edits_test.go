@@ -208,3 +208,42 @@ func TestABlockEditCallRowIsKeptWhenTheDocumentChangedAfterIt(t *testing.T) {
 	}
 	d.require(t, "after the kept Undo", blockEditsLater, 3)
 }
+
+func TestABlockEditUndoThatItsClosedIssueRefusedRunsOnceTheIssueOpensAgain(t *testing.T) {
+	t.Parallel()
+	d, c := startBlockEditsCall(t)
+	status := func(doing, status string) {
+		t.Helper()
+		apitest.RequireCommandStatus(t, doing, apitest.DispatchRequest(t, d.w.Alice, http.MethodPatch, "/api/v2/issues/"+d.issue,
+			map[string]any{"status": status}, ""), http.StatusOK)
+	}
+	undo := func(doing string) goingplan.Undo {
+		t.Helper()
+		res := apitest.ReverseCommand(c.W.Alice, c.Path)
+		apitest.RequireCommandStatus(t, doing, res, http.StatusOK)
+		outcome := apitest.DecodeBody[goingplan.Undo](t, res)
+		if len(outcome.Lines) != 1 || len(outcome.Lines[0].Fields) == 0 {
+			t.Fatalf("%s answered %s, want the row's one line", doing, res.Body)
+		}
+		return outcome
+	}
+	status("close the issue", "done")
+	for _, field := range undo("the Undo while the issue is closed").Lines[0].Fields {
+		if field.OK || !strings.HasPrefix(field.Message, "kept; Dispatch refused to reverse it: ") {
+			t.Fatalf("the Undo while the issue is closed answered %+v, want the route's refusal", field)
+		}
+	}
+	d.require(t, "after the refused Undo", blockEditsAfter, 2)
+	var kept int
+	if err := d.w.Db.Pool.QueryRow(t.Context(), `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`,
+		c.Id).Scan(&kept); err != nil || kept != 0 {
+		t.Fatalf("the refusal of a closed issue is kept as the row's reversal %d times (%v), want never: the issue can be opened again", kept, err)
+	}
+	status("open the issue again", "todo")
+	for _, field := range undo("the Undo once the issue is open").Lines[0].Fields {
+		if !field.OK {
+			t.Fatalf("the Undo once the issue is open again answered %+v, want the row reversed", field)
+		}
+	}
+	d.require(t, "after the Undo once the issue opened again", blockEditsBefore, 3)
+}

@@ -606,7 +606,11 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *core.PlanBackend,
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}
-		if newer || !goingplan.SameValue(values[field], effect.After[field]) || (effect.Kind == "create" && issue.ClosedAt != nil) {
+		now, wrote := values[field], effect.After[field]
+		if field == "components" {
+			now, wrote = goingOwnComponents(now), goingOwnComponents(wrote)
+		}
+		if newer || !goingplan.SameValue(now, wrote) || (effect.Kind == "create" && issue.ClosedAt != nil) {
 			line.Fields = append(line.Fields, keptGoingField(field, writer))
 			continue
 		}
@@ -670,6 +674,8 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *core.PlanBackend,
 				return goingplan.Call{}, nil, err
 			}
 			m.Rank = &rank
+		case field == "components":
+			body[field] = goingOwnComponents(value)
 		case field == "advances":
 			body["advances_revision"] = json.RawMessage(strconv.FormatInt(issue.AdvancesRevision, 10))
 			body[field] = value
@@ -682,6 +688,14 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *core.PlanBackend,
 		return goingplan.Call{}, m, nil
 	}
 	return goingplan.Call{Method: http.MethodPatch, Path: path, Body: core.GoingValue(body)}, m, nil
+}
+
+func goingOwnComponents(value json.RawMessage) json.RawMessage {
+	var components model.IssueComponents
+	if json.Unmarshal(value, &components) != nil || (components.InheritedFrom == nil && components.Mode != "inherit") {
+		return value
+	}
+	return json.RawMessage(`{"mode":"inherit"}`)
 }
 
 func goingSetDifference(a, b []string) []string {
@@ -702,16 +716,46 @@ func undoneGoingField(field string) goingplan.UndoField {
 	return goingplan.UndoField{Field: field, OK: true, Message: "reversed"}
 }
 
+var goingUnwrittenKinds = []string{
+	"architecture.sync_failed", "architecture.synced",
+	"artifact.human_edited",
+	"ask.anchor_refreshed", "ask.follower_added", "ask.follower_removed", "ask.rewrite_failed",
+	"block.invalid", "block.repaired",
+	"check.state_changed",
+	"comment.anchor_refreshed", "comment.delivery",
+	"controller.feed",
+	"deploy.recorded", "deploy.written",
+	"github_repository.invalidated",
+	"issue.deployed", "issue.eligibility_changed", "issue.pull_request_closed",
+	"issue.stopped",
+	"merge_bot.group_recorded", "merge_window.stack_lending_changed",
+	"message.accepted", "message.delivery", "message.withdrawn",
+	"pull_request.finalized",
+	"references.published",
+	"role.undelivered",
+	"subscription.remove_requested", "subscription.removed",
+	"thread.follower_added", "thread.follower_removed",
+	"user_agent_state.updated", "user_state.updated", "user_thread_state.updated",
+	"workflow.task.github_readiness.changed", "workflow.wait.acknowledged",
+}
+
 func goingLaterWriter(ctx context.Context, q core.Queryer, issue, run, field string, after int, created bool) (*goingplan.UndoWriter, bool, error) {
+	return goingLaterWriterAmong(ctx, q, issue, run, field, after, created, goingUnwrittenKinds)
+}
+
+func goingLaterWriterAmong(ctx context.Context, q core.Queryer, issue, run, field string, after int, created bool, unwritten []string) (*goingplan.UndoWriter, bool, error) {
 	var who goingplan.UndoWriter
-	err := q.QueryRow(ctx, `select coalesce(actor->>'kind', ''), coalesce(actor->>'id', '') from events
-		where issue_key = $1 and seq > $2 and actor->'act'->>'run' is distinct from $3
-		and ((type in ('issue.updated', 'issue.closed', 'issue.created') and coalesce(payload->'changed', '[]'::jsonb) ? $4)
-		or ($4 = 'claim' and type in ('issue.claimed', 'issue.released'))
-		or ($5 and actor->>'kind' in ('user', 'session') and
-		  (type like 'ask.%' or type like 'message.%' or type like 'comment.%'
-		    or type in ('issue.updated', 'issue.closed', 'issue.claimed', 'issue.released'))))
-		order by seq desc limit 1`, issue, after, run, field, created).Scan(&who.Kind, &who.ID)
+	err := q.QueryRow(ctx, `select coalesce(actor->>'kind', ''), coalesce(actor->>'id', '') from (
+			select e.id, e.actor from events e
+			where e.issue_key = $1 and e.seq > $2 and e.actor->'act'->>'run' is distinct from $3
+			and ((e.type in ('issue.updated', 'issue.closed', 'issue.created') and coalesce(e.payload->'changed', '[]'::jsonb) ? $4)
+			or ($4 = 'claim' and e.type in ('issue.claimed', 'issue.released'))
+			or ($5 and e.type <> all($6::text[])))
+			union all
+			select e.id, e.actor from issues c join events e on e.issue_key = c.key and e.type = 'issue.created'
+			where $5 and c.parent_key = $1 and e.actor->'act'->>'run' is distinct from $3
+		) later
+		order by id desc limit 1`, issue, after, run, field, created, unwritten).Scan(&who.Kind, &who.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}

@@ -35,7 +35,7 @@ import {
   wordsOf,
   writes,
 } from "./plan-bar-fixture";
-import { changePlan, planRow } from "./plan-fixture";
+import { changePlan, newIssueCall, planRow } from "./plan-fixture";
 import type { PlanRow } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
@@ -106,14 +106,14 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
   }
 });
 
-test("other words put the Do row on top unchosen, where Enter opens the first hit", async () => {
+test("other words put the first hit on top, with Do below it, where Enter opens the hit", async () => {
   const bar = openBar({ hits: [astrolabe] });
   try {
     await typeWords(bar, "astrolabe history");
     const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe(DO_ROW);
-    expect(options[0]?.getAttribute("aria-selected")).toBe("false");
-    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options[0]?.id).toBe("search-option-issue-DEMO-3");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.map((one) => one.id)).toContain(DO_ROW);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
@@ -171,20 +171,20 @@ async function pasteWords(bar: Bar, words: string): Promise<void> {
   await bar.user.paste(words);
 }
 
-test("an issue whose title is the words leads the hits and is chosen", async () => {
+test("an issue whose title is the words leads the hits and is chosen, with Do below it", async () => {
   const bar = openBar({ hits: [astrolabe, drawer] });
   try {
     await typeWords(bar, "close the sextant drawer");
     const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe(DO_ROW);
-    expect(options[1]?.textContent).toContain("DEMO-4");
-    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options[0]?.textContent).toContain("DEMO-4");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.findIndex((one) => one.id === DO_ROW)).toBeGreaterThan(0);
   } finally {
     bar.restore();
   }
 });
 
-test("an exact issue title arriving after the Do row led takes the choice, and Enter opens it", async () => {
+test("an exact issue title arriving after the Do row led takes the top and the choice, and Enter opens it", async () => {
   const bar = openBar({ hits: [drawer] });
   try {
     await pasteWords(bar, "close the sextant drawer");
@@ -192,9 +192,9 @@ test("an exact issue title arriving after the Do row led takes the choice, and E
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
     await tick(600, 50);
     const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe(DO_ROW);
-    expect(options[1]?.textContent).toContain("DEMO-4");
-    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options[0]?.textContent).toContain("DEMO-4");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.findIndex((one) => one.id === DO_ROW)).toBeGreaterThan(0);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
@@ -212,9 +212,7 @@ test("a Do row picked with an arrow key stays picked while hits arrive", async (
     expect(screen.getAllByRole("option")[0]?.id).toBe(DO_ROW);
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
     await tick(600, 50);
-    const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe(DO_ROW);
-    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(box().getAttribute("aria-activedescendant")).toBe(DO_ROW);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs").map(wordsOf)).toEqual([
@@ -225,7 +223,7 @@ test("a Do row picked with an arrow key stays picked while hits arrive", async (
   }
 });
 
-test("an action whose name starts with the words leads over the Do row, and Enter picks it", async () => {
+test("an action whose name starts with the words leads, with Do below it, and Enter picks it", async () => {
   const unregister = appKeymap.register("global", [
     {
       effect: "moves nothing",
@@ -239,9 +237,9 @@ test("an action whose name starts with the words leads over the Do row, and Ente
   try {
     await typeWords(bar, "move the focus");
     const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe(DO_ROW);
-    expect(options[1]?.id).toBe("search-option-action-global-focus-pane");
-    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options[0]?.id).toBe("search-option-action-global-focus-pane");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.findIndex((one) => one.id === DO_ROW)).toBeGreaterThan(0);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
@@ -252,18 +250,17 @@ test("an action whose name starts with the words leads over the Do row, and Ente
   }
 });
 
-test("a question never gets a Do row: with answers it gets Ask on top, without them no step row", async () => {
+test("a question puts Ask on top with answers and the first hit without them, and Do stays below", async () => {
   for (const [asks, first] of [
-    [true, "Ask: who owns the astrolabe"],
-    [false, undefined],
+    [true, "search-option-ask"],
+    [false, "search-option-issue-DEMO-3"],
   ] as const) {
     const bar = openBar({ asks, hits: [astrolabe] });
     try {
       await typeWords(bar, "who owns the astrolabe");
-      const options = screen.getAllByRole("option");
-      expect(options.some((one) => one.textContent?.includes("Do:"))).toBe(false);
-      if (first === undefined) expect(options[0]?.id).not.toBe(DO_ROW);
-      else expect(options[0]?.textContent).toContain(first);
+      const options = screen.getAllByRole("option").map((one) => one.id);
+      expect(options[0]).toBe(first);
+      expect(options.indexOf(DO_ROW)).toBeGreaterThan(0);
     } finally {
       bar.restore();
     }
@@ -570,6 +567,36 @@ test("a new issue's edited title goes with the approval", async () => {
         ],
       }),
     ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a new issue's spec is under its title and project, closed, and a reader who lost a source reads it hidden", async () => {
+  const spec = "Read each card move aloud.\n\nSay the column it lands in.";
+  const hidden = "You can no longer see something this answer was made from.";
+  const bar = openBar();
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        newIssueCall(0, { spec, title: "Keyboard: announce card moves" }),
+        newIssueCall(1, { title: "Keyboard: move a card up and down" }),
+        newIssueCall(2, { spec: hidden, title: "Keyboard: move a card to another column" }),
+      ])
+    );
+    const part = planRowElement(0).querySelector<HTMLDetailsElement>("[data-plan-spec]");
+    if (part === null) throw new Error("the new issue's row shows no spec");
+    expect(part.tagName).toBe("DETAILS");
+    expect(part.hasAttribute("open")).toBe(false);
+    expect(part.querySelector("summary")?.textContent).toBe("Spec");
+    expect(part.querySelector("p")?.textContent).toBe(spec);
+    const fields = planRowElement(0).querySelector("[data-plan-fields]");
+    expect(
+      fields === null ? 0 : fields.compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).not.toBe(0);
+    expect(planRowElement(1).querySelector("[data-plan-spec]")).toBeNull();
+    expect(planRowElement(2).querySelector("[data-plan-spec] p")?.textContent).toBe(hidden);
   } finally {
     bar.restore();
   }
@@ -930,17 +957,17 @@ test("a question marks the Ask line on top, and Enter hands it to the panel", as
   }
 });
 
-test("searched words keep Ask on top unmarked: Enter opens the first hit, and one arrow up marks Ask", async () => {
+test("searched words put the first hit on top: Enter opens it, and the arrows reach Ask below", async () => {
   const bar = openBar({ asks: true, hits: [astrolabe] });
   try {
     await bar.user.click(box());
     await bar.user.paste("astrolabe");
     await flush();
-    expect(screen.getAllByRole("option")[0]?.id).toBe("search-option-ask");
+    const options = screen.getAllByRole("option").map((one) => one.id);
+    expect(options[0]).toBe("search-option-issue-DEMO-3");
     expect(box()).toHaveAttribute("aria-activedescendant", "search-option-issue-DEMO-3");
-    await bar.user.keyboard("{ArrowUp}");
-    expect(box()).toHaveAttribute("aria-activedescendant", "search-option-ask");
-    await bar.user.keyboard("{ArrowDown}{Enter}");
+    expect(options.indexOf("search-option-ask")).toBeGreaterThan(0);
+    await bar.user.keyboard("{Enter}");
     await flush();
     expect(bar.onClose).toHaveBeenCalled();
     expect(runsStarted(bar)).toEqual([]);
@@ -1279,6 +1306,36 @@ test("a document change gives its summary, and its lines out and in under Show t
   }
 });
 
+test("under a finished answer that asks nothing the box asks for a follow-up, and only a reply that asks something asks for an answer", async () => {
+  const bar = openBar();
+  const ended = async (run: string, text: string) => {
+    await give(bar, run, "reply", { text });
+    bar.runs.set(run, { ...runOf(bar, run), state: "done" });
+    await give(bar, run, "end", { offers: [], state: "done" });
+  };
+  try {
+    await startRun(bar, "close this");
+    await ended("run-1", "Two are open: DEMO-15 and DEMO-16.");
+    expect(box().placeholder).toBe("Follow up, or say what to change…");
+    expect(screen.getByRole("combobox", { name: "Say what to change" })).toBe(box());
+  } finally {
+    bar.restore();
+  }
+  const asking = openBar();
+  try {
+    await startRun(asking, "close this");
+    await give(asking, "run-1", "reply", {
+      text: "Two match.\n\nWhich do you mean, **DEMO-15 or DEMO-16?** I close only one.",
+    });
+    asking.runs.set("run-1", { ...runOf(asking, "run-1"), state: "done" });
+    await give(asking, "run-1", "end", { offers: [], state: "done" });
+    expect(box().placeholder).toBe("Answer, or say what to change…");
+    expect(screen.getByRole("combobox", { name: "Answer, or say what to change" })).toBe(box());
+  } finally {
+    asking.restore();
+  }
+});
+
 test("a question from the bar is said beside the drawn mark, and the box asks for the answer", async () => {
   const bar = openBar();
   try {
@@ -1302,6 +1359,50 @@ test("the search Filter leaves the box while a run is open", async () => {
     expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
     await startRun(bar);
     expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a new issue's assignee has its label over it like Project and Parent, and says (default) when the words named nobody", async () => {
+  const bar = openBar();
+  const filed = (row: number, body: Record<string, unknown>) =>
+    planRow(row, {
+      after: {
+        assignee: "ana@example.com",
+        parent: "DEMO-1",
+        priority: 1,
+        title: `Child ${row + 1}`,
+      },
+      arguments: { body, method: "POST", path: "/api/v2/issues" },
+      before: null,
+      class: "create_plain",
+      fields: ["issue"],
+      issue: undefined,
+      item: "DEMO",
+    });
+  const line = (row: number) =>
+    planRowElement(row).querySelector<HTMLElement>("[data-plan-field-line]")?.textContent;
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        filed(0, { parent: "DEMO-1", priority: 1, project: "DEMO", title: "Child 1" }),
+        filed(1, {
+          assignee: "ana@example.com",
+          parent: "DEMO-1",
+          priority: 1,
+          project: "DEMO",
+          title: "Child 2",
+        }),
+      ])
+    );
+    expect(line(0)).toBe(
+      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneeana@example.com(default)Priority: P1"
+    );
+    expect(line(1)).toBe(
+      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneeana@example.comPriority: P1"
+    );
   } finally {
     bar.restore();
   }
@@ -1428,7 +1529,7 @@ test("a new issue's title stands on the baseline of its project and parent, and 
     expect(measure?.parentElement?.className.split(" ")).toContain("basis-full");
     const line = planRowElement(0).querySelector<HTMLElement>("[data-plan-field-line]");
     expect(line?.textContent).toBe(
-      "ProjectDEMOParentDEMO-1Footnotes in documentsPriority: P1Assignee: bo@example.com"
+      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneebo@example.comPriority: P1"
     );
     expect(
       line?.contains(

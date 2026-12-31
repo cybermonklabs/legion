@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -36,7 +36,7 @@ func TestTheLastTryGivesEachChangeItsRetriesAndItsFinalCall(t *testing.T) {
 		held.Unlock()
 		core.WriteErrorForTest(out, r, apicode.EditQueueFull, "the edit queue is full")
 	})
-	(*api.ServerGoingWritesForTest(w.Server)) = full
+	testserver.GoingWritesOf(w.Server).Put(full)
 	w.PlannerCarriesOut(t, 2*time.Second)
 	plan := w.ReadPlan(t, path)
 	for i, key := range keys {
@@ -96,7 +96,7 @@ func TestTheLastTryOfAChangeThatMeetsAServerFaultKeepsItsLastNamedRefusal(t *tes
 				}
 				core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 			})
-			(*api.ServerGoingWritesForTest(w.Server)) = faulty
+			testserver.GoingWritesOf(w.Server).Put(faulty)
 			w.PlannerCarriesOut(t, lastTryAtOnce)
 			if row := w.ReadPlan(t, path).Rows[0]; row.State != "failed" || row.Reason != tc.told || writes != 2 {
 				t.Fatalf("after %d writes the change is %s %q, want failed %q after two", writes, row.State, row.Reason, tc.told)
@@ -140,7 +140,7 @@ func TestAChangeWhoseWriteCommitsAfterItsLastTryWasAnsweredIsDone(t *testing.T) 
 		}
 		return count
 	}
-	routes, writes := (*api.ServerGoingWritesForTest(w.Server)), 0
+	routes, writes := testserver.GoingWritesOf(w.Server).Handler(), 0
 	lost := http.NewServeMux()
 	lost.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		writes++
@@ -150,7 +150,7 @@ func TestAChangeWhoseWriteCommitsAfterItsLastTryWasAnsweredIsDone(t *testing.T) 
 		}
 		core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 	})
-	(*api.ServerGoingWritesForTest(w.Server)) = lost
+	testserver.GoingWritesOf(w.Server).Put(lost)
 	released := make(chan struct{})
 	go func() {
 		defer close(released)
@@ -217,7 +217,7 @@ func TestALastTryGivesTheChangeAfterARefusedOneItsCallThoughEarlierChangesTookTi
 	keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work"), w.FileIssue(t, "Pier work"), w.FileIssue(t, "Quay work")}
 	path := w.ApproveAll(t, "close the four", keys...)
 	w.LastTryOf(t, path)
-	routes := *api.ServerGoingWritesForTest(w.Server)
+	routes := testserver.GoingWritesOf(w.Server).Handler()
 	var held sync.Mutex
 	calls := map[string]int{}
 	later := http.NewServeMux()
@@ -233,7 +233,7 @@ func TestALastTryGivesTheChangeAfterARefusedOneItsCallThoughEarlierChangesTookTi
 		}
 		routes.ServeHTTP(out, r)
 	})
-	*api.ServerGoingWritesForTest(w.Server) = later
+	testserver.GoingWritesOf(w.Server).Put(later)
 	planner, run := w.PlannerClaims(t, time.Minute)
 	planner.LastClaimTime = 30 * time.Second
 	planner.Work(t.Context(), run)
@@ -265,17 +265,74 @@ func TestALastTryWithMoreChangesThanItsTimeAllowsStoresEachAsFailedWithItsReason
 		<-r.Context().Done()
 		core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 	})
-	*api.ServerGoingWritesForTest(w.Server) = slow
+	testserver.GoingWritesOf(w.Server).Put(slow)
 	planner, run := w.PlannerClaims(t, time.Minute)
 	planner.LastClaimTime = 2 * time.Second
 	planner.Work(t.Context(), run)
 	rows := w.Reaches(t, path, "done").Plan.Rows
+	tried := true
 	for i, row := range rows {
-		if row.State != "failed" || row.Reason != core.GoingRowUnwrittenWordsForTest {
-			t.Errorf("change %d of %d, whose write needs more than its share, is %s %q; want failed %q", i+1, len(rows), row.State, row.Reason, core.GoingRowUnwrittenWordsForTest)
+		if i > 0 && row.Reason == core.GoingRowUntriedWordsForTest {
+			tried = false
+		}
+		want := core.GoingRowUnwrittenWordsForTest
+		if !tried {
+			want = core.GoingRowUntriedWordsForTest
+		}
+		if row.State != "failed" || row.Reason != want {
+			t.Errorf("change %d of %d is %s %q; want failed %q: each change the last try reached in time fails unwritten, as its write needs more than its share, and each change after its time ran out fails untried",
+				i+1, len(rows), row.State, row.Reason, want)
 		}
 	}
 	w.Unchanged(t, before)
+}
+
+func TestAChangeTheLastTryReachesAfterItsTimeRanOutIsStoredUntriedAndNotWritten(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work")}
+	path := w.ApproveAll(t, "close the two", keys...)
+	before := w.Issues(t)
+	w.LastTryOf(t, path)
+	var writes sync.Mutex
+	written := 0
+	counted := http.NewServeMux()
+	counted.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		writes.Lock()
+		written++
+		writes.Unlock()
+		core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+	})
+	testserver.GoingWritesOf(w.Server).Put(counted)
+	planner, run := w.PlannerClaims(t, time.Minute)
+	planner.LastClaimTime = time.Nanosecond
+	planner.Work(t.Context(), run)
+	for i, row := range w.Reaches(t, path, "done").Plan.Rows {
+		if row.State != "failed" || row.Reason != core.GoingRowUntriedWordsForTest {
+			t.Errorf("change %d, which the last try reached after its time ran out, is %s %q; want failed %q", i+1, row.State, row.Reason, core.GoingRowUntriedWordsForTest)
+		}
+	}
+	writes.Lock()
+	defer writes.Unlock()
+	if written != 0 {
+		t.Errorf("the server tried %d writes of changes that the last try reached after its time ran out, want none", written)
+	}
+	w.Unchanged(t, before)
+}
+
+func TestOnlyALastTryLeavesAnApprovedChangeUntried(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	before := w.Issues(t)
+	_, listener, run := w.PlannerClaimsOn(t, time.Minute)
+	request := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindRoute,
+		Row: &run.Rows[0].PlanRow, Tool: run.Rows[0].Tool, Arguments: run.Rows[0].Arguments, Last: true, Untried: true}
+	if _, refusal := core.AgentListenerCallForTest(listener, t.Context(), request); refusal == nil || refusal.Code != apicode.AgentCallRefused.FrameName() {
+		t.Fatalf("an untried call on a claim before the last = %v, want CALL_REFUSED", refusal)
+	}
+	w.RequireStillApproved(t, path, before, "an untried call on a claim before the last")
 }
 
 func TestTheFinalWriteOfALastTryEndsInTimeToKeepItsOwnRefusal(t *testing.T) {
@@ -300,7 +357,7 @@ func TestTheFinalWriteOfALastTryEndsInTimeToKeepItsOwnRefusal(t *testing.T) {
 		}
 		core.WriteErrorForTest(out, r, apicode.EditQueueFull, "the issue stayed busy until the write's time ended")
 	})
-	*api.ServerGoingWritesForTest(w.Server) = busy
+	testserver.GoingWritesOf(w.Server).Put(busy)
 	planner, run := w.PlannerClaims(t, time.Minute)
 	planner.LastClaimTime = 6 * time.Second
 	planner.Work(t.Context(), run)

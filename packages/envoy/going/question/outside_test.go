@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -81,6 +82,35 @@ const harbourResults = `{"results":[
 // from outside Dispatch, and links the result it uses. The control is the same question judged not
 // to need the web: no search, and the writer's rules are the rules of an answer with no outside
 // read, word for word.
+const consistencyResults = `{"results":[
+	{"title":"Eventual consistency explained","url":"https://db.example/eventual","text":"Eventual consistency means that replicas agree once writes stop."},
+	{"title":"Consistency models","url":"https://db.example/models","text":"Eventual consistency is weaker than strong consistency."}]}`
+
+func TestAMixedQuestionWhoseWebPagesAnswerTheGeneralHalfSaysDispatchHoldsNoAnswerToTheRest(t *testing.T) {
+	const words = "what is eventual consistency, and is any issue in FERRY about it"
+	const written = "Eventual consistency means that replicas agree once writes stop, per [a page](https://db.example/eventual). " +
+		NoAnswer + " in FERRY: no issue there is about it."
+	run := ferryRun(written)
+	run.yes = map[string]bool{aspectGeneral: true, aspectRecords: true, askWebSearch: true}
+	for ref := range 12 {
+		run.yes[answersAsk+strconv.Itoa(ref+1)] = true
+	}
+	run.records = []string{"FERRY"}
+	run.outside = map[string]string{"web_search " + words: consistencyResults}
+	outcome := ask(t, run, words)
+	if !slices.ContainsFunc(run.went, func(read OutsideRead) bool { return read.Kind == OutsideWebSearch }) {
+		t.Fatalf("the question made no web search, so this test shows nothing: %+v", run.went)
+	}
+	want := "Eventual consistency means that replicas agree once writes stop, per [a page](https://db.example/eventual). " + NoAnswer + " in FERRY: no issue there is about it."
+	if outcome.Answer != want || len(run.inputs) != 1 {
+		refusal := ""
+		if len(run.inputs) > 1 {
+			refusal = run.inputs[1][strings.LastIndex(run.inputs[1], "refused"):]
+		}
+		t.Fatalf("the answer is %q after %d drafts, want the first draft, which explains the term and says that FERRY holds nothing on it; %s", outcome.Answer, len(run.inputs), refusal)
+	}
+}
+
 func TestAQuestionTheWebAnswersIsSearchedWithThePersonsOwnWords(t *testing.T) {
 	const words = "when is high tide at the ferry harbour"
 	run := ferryRun("High tide is at 14:20, per [the harbour's tide page](1).")
@@ -135,7 +165,7 @@ func TestAQuestionTheWebAnswersIsSearchedWithThePersonsOwnWords(t *testing.T) {
 // told the repository Dispatch holds for each project, so a question about it is not a web search.
 func TestAGitHubReadIsChosenFromTheWordsAndTheRepositoryOfTheProject(t *testing.T) {
 	run := ferryRun("[Pull request 16697](1) changes timetable.go.")
-	run.reads["/api/v2/projects?limit=200"] = `{"items":[{"key":"FERRY","name":"Ferry","default_repository":"acme/ferry"}],"total":1}`
+	run.reads["/api/v2/projects?limit=200&offset=0"] = `{"items":[{"key":"FERRY","name":"Ferry","default_repository":"acme/ferry"}],"total":1}`
 	run.yes = map[string]bool{askGitHub: true}
 	run.picks = map[string]string{pickGitHubPart: "files"}
 	run.outside = map[string]string{"github /repos/acme/ferry/pulls/16697/files": `[{"filename":"timetable.go","status":"modified","additions":3,"deletions":1}]`}

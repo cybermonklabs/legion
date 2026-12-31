@@ -64,28 +64,32 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 			return answer
 		}
 	}
-	ofIssue, ofProject := `{"issue":"`+issue+`"}`, `{"project":"`+apitest.PrivateTestProject+`"}`
+	ofIssue := `{"method":"GET","path":"/api/v2/issues/` + issue + `"}`
+	ofProject := func(read string) string {
+		return `{"method":"GET","path":"/api/v2/projects/` + apitest.PrivateTestProject + `/` + read + `"}`
+	}
 
 	member := started(apitest.ListedPerson)
 	for _, reader := range []struct {
-		login            string
-		read             func(tool, arguments string) agentwire.CallAnswer
-		private          int
-		sessions, claims []string
+		login    string
+		read     func(tool, arguments string) agentwire.CallAnswer
+		private  int
+		sessions []string
 	}{
-		{apitest.ListedPerson, member, http.StatusOK, []string{"ses-private", "ses-public"}, []string{issue}},
-		{apitest.UnlistedPerson, started(apitest.UnlistedPerson), http.StatusNotFound, []string{"ses-public"}, nil},
+		{apitest.ListedPerson, member, http.StatusOK, []string{"ses-private", "ses-public"}},
+		{apitest.UnlistedPerson, started(apitest.UnlistedPerson), http.StatusNotFound, []string{"ses-public"}},
 	} {
 		for _, read := range []struct {
 			tool, arguments, path string
 			status                int
 		}{
-			{"dispatch_whoami", `{}`, "/api/v1/whoami", http.StatusOK},
-			{"dispatch_limits", `{}`, "/api/v1/limits", http.StatusOK},
-			{"dispatch_priorities", `{}`, "/api/v2/priorities", http.StatusOK},
-			{agentwire.ReadProgress, ofIssue, "/api/v2/issues/" + issue, reader.private},
-			{agentwire.ReadProgress, ofProject, "/api/v2/projects/" + apitest.PrivateTestProject + "/issues", reader.private},
-			{agentwire.ReadArchitecture, ofProject, "/api/v2/projects/" + apitest.PrivateTestProject + "/architecture", reader.private},
+			{agentwire.ToolDispatch, `{"method":"GET","path":"/api/v2/me"}`, "/api/v2/me", http.StatusOK},
+			{agentwire.ToolDispatch, `{"method":"GET","path":"/api/v2/limit-set"}`, "/api/v2/limit-set", http.StatusOK},
+			{agentwire.ToolDispatch, `{"method":"GET","path":"/api/v2/priorities"}`, "/api/v2/priorities", http.StatusOK},
+			{agentwire.ToolDispatch, `{"method":"GET","path":"/api/v2/agents"}`, "/api/v2/agents", http.StatusOK},
+			{agentwire.ToolDispatch, ofIssue, "/api/v2/issues/" + issue, reader.private},
+			{agentwire.ToolDispatch, ofProject("issues"), "/api/v2/projects/" + apitest.PrivateTestProject + "/issues", reader.private},
+			{agentwire.ToolDispatch, ofProject("architecture"), "/api/v2/projects/" + apitest.PrivateTestProject + "/architecture", reader.private},
 		} {
 			own := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, read.path, nil, reader.login)
 			run := reader.read(read.tool, read.arguments)
@@ -96,23 +100,12 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 			}
 		}
 
-		var told core.GoingRosterForTest
-		if answer := reader.read(agentwire.ReadRoster, `{}`); json.Unmarshal(answer.Body, &told) != nil {
-			t.Fatalf("%s's run is told of the agents: %d %s", reader.login, answer.Status, answer.Body)
-		}
-		var own, sessions, claims []string
+		var own []string
 		for _, agent := range apitest.DecodeBody[[]core.AgentResponseForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents", nil, reader.login)) {
 			own = append(own, agent.SessionID)
 		}
-		for _, agent := range told.Sessions {
-			sessions = append(sessions, agent.SessionID)
-			for _, claim := range agent.Claims {
-				claims = append(claims, claim.Issue)
-			}
-		}
-		if !slices.Equal(own, reader.sessions) || !slices.Equal(sessions, reader.sessions) || !slices.Equal(claims, reader.claims) {
-			t.Errorf("%s sees the agents %v, and their run is told of %v with the claims %v, want %v with %v",
-				reader.login, own, sessions, claims, reader.sessions, reader.claims)
+		if !slices.Equal(own, reader.sessions) {
+			t.Errorf("%s sees the agents %v, want %v", reader.login, own, reader.sessions)
 		}
 	}
 
@@ -121,7 +114,7 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 			model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
 		return err
 	})
-	if read := member(agentwire.ReadProgress, ofIssue); read.Status != http.StatusNotFound {
+	if read := member(agentwire.ToolDispatch, ofIssue); read.Status != http.StatusNotFound {
 		t.Errorf("a run whose person lost the project reads its issue: %d %s", read.Status, read.Body)
 	}
 }

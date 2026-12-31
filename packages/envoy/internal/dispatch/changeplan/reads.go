@@ -28,6 +28,7 @@ const (
 	shapeNames = 14
 	usersPath  = "/api/v2/users"
 	usersRead  = 200
+	eachOne    = "each of these"
 )
 
 const readsHeld = "None of these: what `read` holds already answers `request`, or no read of these kinds gives what it asks."
@@ -189,10 +190,10 @@ func answerNames(catalogue goingapi.Catalogue, answer json.RawMessage) []string 
 	return names[:min(len(names), shapeNames)]
 }
 
-func (r reads) Fill(ctx context.Context, source question.ReadSource, operation string, optional bool) (call goingapi.Call, why string, left []string, err error) {
+func (r reads) Fill(ctx context.Context, source question.ReadSource, operation string, optional bool) (calls []goingapi.Call, why string, left []string, err error) {
 	read, held := r.catalogue.Named(operation)
 	if !held || read.Writes() {
-		return goingapi.Call{}, "", nil, fmt.Errorf("changeplan: %s is no read of the catalogue", operation)
+		return nil, "", nil, fmt.Errorf("changeplan: %s is no read of the catalogue", operation)
 	}
 	request := r.request
 	words, said, _ := request.whole()
@@ -201,7 +202,7 @@ func (r reads) Fill(ctx context.Context, source question.ReadSource, operation s
 	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words(), "read": read.Description})
 	if err != nil {
-		return goingapi.Call{}, "", nil, err
+		return nil, "", nil, err
 	}
 	f := &filler{ctx: ctx, source: answerSource{source}, catalogue: r.catalogue, operation: read, request: request, said: said, latest: latest, page: page,
 		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, query: map[string]string{}, body: map[string]any{},
@@ -209,16 +210,33 @@ func (r reads) Fill(ctx context.Context, source question.ReadSource, operation s
 	err = f.fill()
 	if err == nil {
 		f.pageSize()
-		call, err = f.call()
+		calls, err = f.calls()
 	}
 	var asked askError
 	if errors.As(err, &asked) {
-		return goingapi.Call{}, asked.question, f.left, nil
+		return nil, asked.question, f.left, nil
 	}
 	if err != nil {
-		return goingapi.Call{}, "", f.left, err
+		return nil, "", f.left, err
 	}
-	return call, "", f.left, nil
+	return calls, "", f.left, nil
+}
+
+func (f *filler) calls() ([]goingapi.Call, error) {
+	if f.each == "" {
+		call, err := f.call()
+		return []goingapi.Call{call}, err
+	}
+	calls := make([]goingapi.Call, 0, len(f.eachOf))
+	for _, value := range f.eachOf {
+		f.path[f.each] = value
+		call, err := f.call()
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, call)
+	}
+	return calls, nil
 }
 
 func (f *filler) pageSize() {

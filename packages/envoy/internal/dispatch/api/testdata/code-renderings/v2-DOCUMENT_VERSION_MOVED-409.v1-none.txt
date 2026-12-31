@@ -1,0 +1,2 @@
+v2 problem v2 DOCUMENT_VERSION_MOVED 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#document_version_moved","title":"Conflict","status":409,"detail":"m","code":"DOCUMENT_VERSION_MOVED","error":"m"}
+v2 v2 DOCUMENT_VERSION_MOVED 409, v1 none	409	application/json	{}	{"code":"DOCUMENT_VERSION_MOVED","error":"m"}

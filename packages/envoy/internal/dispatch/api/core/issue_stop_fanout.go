@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A stop of an issue reaches its open descendants at every depth, across projects (R36). Each
@@ -77,10 +78,10 @@ func isBacklogStatus(status string) bool {
 	return status == "backlog" || status == "icebox" || status == "triage"
 }
 
-// stopFanoutRecipients reads the keys in the same order before and after locking
-// so the patch can compare the lists directly.
-func StopFanoutRecipients(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
-	rows, err := tx.Query(ctx, stopFanoutWalkStatement, key)
+// StopFanoutRecipients reads the open descendants a stop of key reaches, in the same order before
+// and after locking, so the patch can compare the lists directly.
+func StopFanoutRecipients(ctx context.Context, q store.Queryer, key string) ([]string, error) {
+	rows, err := q.Query(ctx, stopFanoutWalkStatement, key)
 	if err != nil {
 		return nil, fmt.Errorf("walk the open descendants of %s: %w", key, err)
 	}

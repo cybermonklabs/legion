@@ -1,0 +1,178 @@
+package question
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const heldIssue = `{"key":"FERRY-7","title":"Ferry timetable for winter","status":"in_progress","priority":1,"labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z",` +
+	`"claim":{"actor":{"kind":"session","id":"s-x"},"at":"2026-12-30T09:00:00Z"}}`
+
+func agentRow(id string) string {
+	return fmt.Sprintf(`{"session_id":%q,"title":"Agent %s","state":"live","last_seen":1767171600000}`, id, id)
+}
+
+func sessions(from, count int) []string {
+	ids := make([]string, count)
+	for at := range ids {
+		ids[at] = fmt.Sprintf("s-%03d", from+at)
+	}
+	return ids
+}
+
+func rosterRun(versions ...[]string) *fakeRun {
+	run := ferryRun("The [Agent s-x](1) works on FERRY-7.")
+	run.reads["/api/v2/issues/FERRY-7"] = heldIssue
+	run.yes = map[string]bool{aspectWork: true}
+	rows := make([][]string, len(versions))
+	for at, ids := range versions {
+		for _, id := range ids {
+			rows[at] = append(rows[at], agentRow(id))
+		}
+	}
+	run.lists = append(run.lists, servedList("/api/v2/agents", []string{""}, rows...))
+	return run
+}
+
+func TestASessionThatEndsAsAnotherStartsBetweenTwoPagesIsNotMissed(t *testing.T) {
+	before := slices.Concat([]string{"s-a"}, sessions(1, 199), []string{"s-x"})
+	after := slices.Concat(sessions(1, 199), []string{"s-x", "s-new"})
+	run := rosterRun(before, after)
+	ask(t, run, "what is the agent doing on FERRY-7")
+	facts := factsOf(run)
+	if strings.Contains(facts, "s-x holds the claim of FERRY-7, but it is gone") {
+		t.Errorf("the live session s-x, moved up a row as s-a ended and s-new started, is said to be gone:\n%s", facts)
+	}
+	for _, live := range []string{"s-x", "s-new", "s-001"} {
+		if !strings.Contains(facts, fmt.Sprintf(`"Agent %s" (%s) is live`, live, live)) {
+			t.Errorf("the roster does not hold the live session %s:\n%s", live, facts)
+		}
+	}
+	if strings.Contains(facts, `(s-a) is live`) {
+		t.Errorf("the session s-a, which ended, is given from the reading that moved:\n%s", facts)
+	}
+	if strings.Contains(facts, "could not read the whole agent roster") {
+		t.Errorf("a roster read whole on its second reading is said to be partial:\n%s", facts)
+	}
+}
+
+func TestASessionThatEndsBetweenTwoPagesOfTheRosterLeavesNoLiveSessionGone(t *testing.T) {
+	run := rosterRun(slices.Concat([]string{"s-a"}, sessions(1, 199), []string{"s-x"}), slices.Concat(sessions(1, 199), []string{"s-x"}))
+	ask(t, run, "what is the agent doing on FERRY-7")
+	facts := factsOf(run)
+	if strings.Contains(facts, "s-x holds the claim of FERRY-7, but it is gone") {
+		t.Errorf("the live session s-x, moved up a page while the roster was read, is said to be gone:\n%s", facts)
+	}
+	if !strings.Contains(facts, `The agent session "Agent s-x" (s-x) is live`) {
+		t.Errorf("the roster read again does not hold the live session s-x:\n%s", facts)
+	}
+	if strings.Contains(facts, `(s-a) is live`) {
+		t.Errorf("the session s-a, which ended, is given from the reading that missed s-x:\n%s", facts)
+	}
+}
+
+func TestARosterThatMovesOnEveryReadingIsSaidToBeUnreadAndNoSessionGone(t *testing.T) {
+	var versions [][]string
+	for read := range 8 {
+		versions = append(versions, sessions(read, 201))
+	}
+	run := rosterRun(versions...)
+	ask(t, run, "what is the agent doing on FERRY-7")
+	facts := factsOf(run)
+	if strings.Contains(facts, "but it is gone") {
+		t.Errorf("a roster that was never read whole calls a session gone:\n%s", facts)
+	}
+	if !strings.Contains(facts, "Dispatch could not read the whole agent roster") {
+		t.Errorf("a roster never read whole is not said to be so:\n%s", facts)
+	}
+	reads := 0
+	for _, path := range run.steps {
+		if strings.HasPrefix(path, "/api/v2/agents?") {
+			reads++
+		}
+	}
+	if reads != 2*listReads {
+		t.Errorf("the roster was read %d times, want %d readings of 2 pages", reads, listReads)
+	}
+}
+
+const (
+	claimantStates = "/api/v2/agents/states?id=s-x"
+	claimantReach  = "/api/v2/issues/FERRY-7?include=reach"
+	notConfirmed   = "Dispatch could not confirm whether the agent session s-x, which holds the claim of FERRY-7, still runs"
+)
+
+func reachedIssue(holder, state string) string {
+	return strings.Replace(strings.TrimSuffix(heldIssue, "}"), `"id":"s-x"`, fmt.Sprintf("%q:%q", "id", holder), 1) +
+		fmt.Sprintf(`,"reach":{"route_status":null,"route_holder":null,"route_status_reason":null,"holder_state":%q,"last_seen":null,"takeable_at":null}}`, state)
+}
+
+func TestAClaimantThatAHeartbeatMovesPastThePageEdgeIsNotGone(t *testing.T) {
+	run := rosterRun(slices.Concat([]string{"s-a"}, sessions(1, 199), []string{"s-x"}), slices.Concat([]string{"s-x"}, sessions(1, 199), []string{"s-new"}))
+	ask(t, run, "what is the agent doing on FERRY-7")
+	facts := factsOf(run)
+	if strings.Contains(facts, "but it is gone") || strings.Contains(facts, "judges it gone") {
+		t.Errorf("the live session s-x, which a heartbeat moved past the edge of the first page, is said to be gone:\n%s", facts)
+	}
+	if !strings.Contains(facts, notConfirmed) {
+		t.Errorf("the claimant that no read answered for is not said to be unconfirmed:\n%s", facts)
+	}
+	if !slices.Contains(slices.Collect(maps.Values(run.steps)), claimantStates) {
+		t.Errorf("the claimant missing from the roster is not read alone; the reads are %v", run.steps)
+	}
+}
+
+func TestAClaimantMissingFromTheRosterIsSaidOnlyWhatItsOwnReadsSay(t *testing.T) {
+	noRow := `{"items":[],"total":0,"limit":100,"offset":0}`
+	for _, c := range []struct {
+		name     string
+		reads    map[string]string
+		statuses map[string]int
+		want     string
+		gone     bool
+	}{
+		{name: "no read answers", want: notConfirmed},
+		{name: "its state row", reads: map[string]string{claimantStates: `{"items":[` + agentRow("s-x") + `],"total":1}`},
+			want: `The agent session "Agent s-x" (s-x), which holds the claim of FERRY-7, is live`},
+		{name: "no row and the issue cannot judge it", reads: map[string]string{claimantStates: noRow, claimantReach: reachedIssue("s-x", "unknown")}, want: notConfirmed},
+		{name: "no row and the issue judges it unresponsive", reads: map[string]string{claimantStates: noRow, claimantReach: reachedIssue("s-x", "unresponsive")},
+			want: "The agent session s-x, which holds the claim of FERRY-7, is unresponsive as Dispatch judged it when it read FERRY-7"},
+		{name: "no row and the issue judges it gone", reads: map[string]string{claimantStates: noRow, claimantReach: reachedIssue("s-x", "gone")},
+			want: "The agent session s-x holds the claim of FERRY-7, but Dispatch judges it gone", gone: true},
+		{name: "no row and another session holds the claim now", reads: map[string]string{claimantStates: noRow, claimantReach: reachedIssue("s-y", "gone")}, want: notConfirmed},
+		{name: "the state read refused", reads: map[string]string{claimantStates: noRow, claimantReach: reachedIssue("s-x", "unknown")},
+			statuses: map[string]int{claimantStates: 503}, want: notConfirmed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := rosterRun([]string{"s-001", "s-002"})
+			maps.Copy(run.reads, c.reads)
+			run.statuses = c.statuses
+			ask(t, run, "what is the agent doing on FERRY-7")
+			facts := factsOf(run)
+			if !strings.Contains(facts, c.want) {
+				t.Errorf("want %q in the facts:\n%s", c.want, facts)
+			}
+			if said := strings.Contains(facts, "but it is gone") || strings.Contains(facts, "judges it gone"); said != c.gone {
+				t.Errorf("the claimant is said to be gone: %t, want %t:\n%s", said, c.gone, facts)
+			}
+		})
+	}
+}
+
+func TestAPersonMissingFromThePeopleIsOnlyUnnamed(t *testing.T) {
+	run := meRun("[FERRY-7](1) is yours.")
+	run.reads["/api/v2/users?limit=200&offset=0"] = `{"items":[{"login":"ben@example.com","name":"Ben Example"}],"total":2}`
+	ask(t, run, "what is assigned to me")
+	facts := factsOf(run)
+	if !strings.Contains(facts, "The person asking is ana@example.com.") {
+		t.Errorf("the person asking, whom the people list missed, is not named by login:\n%s", facts)
+	}
+	for _, wrong := range []string{"not a person", "no person", "unknown person", "not in Dispatch", "could not read who is asking"} {
+		if strings.Contains(facts, wrong) {
+			t.Errorf("a person the people list missed is said to be %q:\n%s", wrong, facts)
+		}
+	}
+}

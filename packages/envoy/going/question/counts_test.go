@@ -2,8 +2,11 @@ package question
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func factsOf(run *fakeRun) string {
@@ -26,12 +29,8 @@ func manyIssues(from, count int) string {
 
 func opsRun(total int, written ...string) *fakeRun {
 	run := ferryRun(written...)
-	run.reads["/api/v2/projects?limit=200"] = `{"items":[{"key":"OPS","name":"Operations"},{"key":"FERRY","name":"Ferry"}],"total":2}`
-	for page := range 4 {
-		rows := fmt.Sprintf(`{"items":[%s],"total":%d}`, manyIssues(page*200+1, 200), total)
-		run.reads[fmt.Sprintf("/api/v2/issues?limit=200&offset=%d", page*200)] = rows
-		run.reads[fmt.Sprintf("/api/v2/issues?limit=200&offset=%d&project=OPS", page*200)] = rows
-	}
+	run.reads["/api/v2/projects?limit=200&offset=0"] = `{"items":[{"key":"OPS","name":"Operations"},{"key":"FERRY","name":"Ferry"}],"total":2}`
+	run.lists = append(run.lists, servedList("/api/v2/issues", []string{"", "project=OPS"}, rowsOf(1, total, issueRow)))
 	for _, filters := range []string{"", "&open=true", "&project=OPS", "&open=true&project=OPS"} {
 		run.reads["/api/v2/issues?limit=1&offset=0"+filters] = fmt.Sprintf(`{"items":[],"total":%d}`, total)
 	}
@@ -47,8 +46,8 @@ func TestACountOfACutListIsTheServersCountAndNeverTheRowsRead(t *testing.T) {
 	if !strings.Contains(facts, "931") || !strings.Contains(facts, "the server's count") {
 		t.Errorf("the facts hold no server count of the issues:\n%s", facts)
 	}
-	if strings.Contains(facts, ": 800.") {
-		t.Errorf("the facts state the 800 rows read as the count:\n%s", facts)
+	if strings.Contains(facts, ": 797.") {
+		t.Errorf("the facts state the 797 rows read as the count:\n%s", facts)
 	}
 }
 
@@ -130,16 +129,94 @@ func TestTheNumberOfSubIssuesIsTheServersTotalWhenTheReadIsCut(t *testing.T) {
 	}
 }
 
-func TestNothingIsBlockedSaysWhatWasReadWhenTheListIsCut(t *testing.T) {
-	run := opsRun(931, "Nothing that Dispatch read is blocked by [OPS-1](1).")
-	run.reads["/api/v2/issues/OPS-1"] = `{"key":"OPS-1","title":"issue 1","status":"todo","priority":2,"labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}`
-	run.yes = map[string]bool{aspectBlockers: true}
-	ask(t, run, "what is blocked by OPS-1")
-	facts := factsOf(run)
-	if strings.Contains(facts, "No issue of OPS is blocked by OPS-1.") {
-		t.Errorf("the facts say no issue of OPS is blocked, from a cut list:\n%s", facts)
+func TestWhatAnIssueBlocksIsTheServersOwnListOfItAndNoPagedRead(t *testing.T) {
+	const one = `{"key":"OPS-1","title":"issue 1","status":"todo","priority":2,"labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"`
+	for _, c := range []struct {
+		name, blocks, want, never string
+	}{
+		{"two", `["OPS-2","OPS-9"]`, "OPS-1 blocks 2 issues that the person can see: OPS-2, OPS-9.", "No issue"},
+		{"none", `[]`, "No issue that the person can see is blocked by OPS-1.", "blocks 0"},
+		{"unread", "", "", "No issue"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := opsRun(931, "Nothing that Dispatch read is blocked by [OPS-1](1).")
+			run.reads["/api/v2/issues/OPS-1"] = one + "}"
+			if c.blocks != "" {
+				run.reads["/api/v2/issues/OPS-1?include=blocks"] = one + `,"blocks":` + c.blocks + "}"
+			}
+			run.reads["/api/v2/issues?key=OPS-2&key=OPS-9&limit=2"] = `{"items":[` + manyIssues(2, 1) + `,` + manyIssues(9, 1) + `],"total":2}`
+			run.yes = map[string]bool{aspectBlockers: true}
+			ask(t, run, "what is blocked by OPS-1")
+			facts := factsOf(run)
+			if !strings.Contains(facts, c.want) || strings.Contains(facts, c.never) {
+				t.Errorf("want %q and never %q in the facts:\n%s", c.want, c.never, facts)
+			}
+			if c.name == "two" && (!strings.Contains(facts, "OPS-2 is blocked by OPS-1") || !strings.Contains(facts, "OPS-9 is blocked by OPS-1")) {
+				t.Errorf("the issues OPS-1 blocks are not given:\n%s", facts)
+			}
+			for _, path := range run.steps {
+				if strings.HasPrefix(path, "/api/v2/issues?limit=200") {
+					t.Errorf("the issues of the project were read in pages to find what OPS-1 blocks: %s", path)
+				}
+			}
+		})
 	}
-	if !strings.Contains(facts, "that Dispatch read") {
-		t.Errorf("the facts do not say which issues were read:\n%s", facts)
+}
+
+func TestNoOpenIssueHasWorkOnlyWhereTheServersCountsAgreeWithTheWholeRead(t *testing.T) {
+	const counts = "/api/v2/issues?%slimit=1&offset=0&open=true&project=OPS%s"
+	unclaimed, live := fmt.Sprintf(counts, "claim=unclaimed&", ""), fmt.Sprintf(counts, "", "&route_status=live")
+	none := "No open issue of OPS has a claim or a route to an agent session."
+	for _, c := range []struct {
+		name   string
+		counts map[string]string
+		want   string
+	}{
+		{"the counts agree", map[string]string{unclaimed: `{"items":[],"total":3}`}, none},
+		{"a claim the read missed", map[string]string{unclaimed: `{"items":[],"total":2}`}, "Dispatch's own counts say that 1 open issues of OPS have a claim and 0 a route to an agent session"},
+		{"a route the read missed", map[string]string{unclaimed: `{"items":[],"total":3}`, live: `{"items":[],"total":1}`}, "Dispatch's own counts say that 0 open issues of OPS have a claim and 1 a route to an agent session"},
+		{"no count of the unclaimed", nil, "Dispatch read every issue of OPS and found none that is open with a claim or a route to an agent session, but it could not confirm that with its own count"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := opsRun(3, "Nothing in [OPS-1](1) is worked on.")
+			for _, state := range []string{"live", "holder_unresponsive", "no_holder"} {
+				run.reads[fmt.Sprintf(counts, "", "&route_status="+state)] = `{"items":[],"total":0}`
+			}
+			maps.Copy(run.reads, c.counts)
+			run.yes = map[string]bool{aspectWork: true}
+			run.picks = map[string]string{pickScope: "OPS"}
+			ask(t, run, "what are the agents working on in OPS")
+			facts := factsOf(run)
+			if !strings.Contains(facts, c.want) {
+				t.Errorf("want %q in the facts:\n%s", c.want, facts)
+			}
+			if c.want != none && strings.Contains(facts, none) {
+				t.Errorf("the facts say no open issue has work, which the counts did not confirm:\n%s", facts)
+			}
+		})
+	}
+}
+
+func TestTheOpenAsksOfTheProjectAQuestionIsAboutAreReadAndCited(t *testing.T) {
+	const asks = "/api/v2/asks?limit=200&offset=0&project=OPS&state=open"
+	const rotate = "Should the quartz keys rotate weekly or monthly?"
+	const berth = "Which berth does the night ferry use?"
+	for _, open := range []int{2, 0} {
+		run := opsRun(3, "OPS has 2 open asks.")
+		run.reads["/api/v2/projects?limit=200&offset=0"] = fmt.Sprintf(`{"items":[{"key":"OPS","name":"Operations","open_asks":%d},{"key":"FERRY","name":"Ferry","open_asks":0}],"total":2}`, open)
+		run.reads[asks] = `{"items":[` +
+			`{"id":"k-1","issue_key":"OPS-1","state":"open","question":"` + rotate + `","waiting_on_person":"bo@example.com","created_at":"2026-11-17T09:00:00Z"},` +
+			`{"id":"k-2","issue_key":"OPS-2","state":"open","question":"` + berth + `","waiting_on_person":"ana@example.com","created_at":"2026-11-16T09:00:00Z"}],"total":2}`
+		run.picks = map[string]string{pickScope: "OPS"}
+		if _, err := Answer(t.Context(), run, Request{Words: "Who owns this project, who may see it, and what is open in it?", Project: "OPS", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}); err != nil {
+			t.Fatal(err)
+		}
+		facts, read := factsOf(run), slices.Contains(slices.Collect(maps.Values(run.steps)), asks)
+		switch {
+		case open > 0 && (!read || !strings.Contains(facts, rotate) || !strings.Contains(facts, berth)):
+			t.Errorf("a project with %d open asks: read them %v, want both asks in the facts:\n%s", open, read, facts)
+		case open == 0 && read:
+			t.Errorf("a project with no open ask had its asks read: %v", run.steps)
+		}
 	}
 }

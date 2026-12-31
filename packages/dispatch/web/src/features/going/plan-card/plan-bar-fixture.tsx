@@ -9,11 +9,12 @@ import { type HeldStream, holdStreams } from "../../../__tests__/held-streams";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../../api/query-refresh";
 import type { SearchResult } from "../../../api/types";
 import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { changePlan, changeRun, planRow } from "./plan-fixture";
+import { changePlan, changeRun, newIssueCall, planRow } from "./plan-fixture";
 import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
 
 export const RUN_ROUTE = "/api/v2/going-runs/{id}";
@@ -32,14 +33,7 @@ export const astrolabe: SearchResult = {
 
 export const threeRows: readonly PlanRow[] = [
   planRow(0),
-  planRow(1, {
-    after: { parent: "DEMO-1", title: "Parse footnotes" },
-    before: null,
-    class: "create_plain",
-    fields: ["issue"],
-    issue: undefined,
-    item: "DEMO",
-  }),
+  newIssueCall(1, { parent: "DEMO-1", title: "Parse footnotes" }),
   planRow(2, {
     after: { parent: "$1" },
     before: { parent: "DEMO-1" },
@@ -73,6 +67,9 @@ export interface Bar {
   readonly lineAnswer: { current: (words: string) => Promise<{ line: string }> };
   readonly linesAsked: LineAsked[];
   readonly onClose: Mock<() => void>;
+  // The live feed starts again without its whole replay, as when the person loses a project:
+  // the page reads each query again, a query read in the last second once that second is over.
+  readonly readAll: () => Promise<void>;
   readonly readFault: { current: unknown };
   readonly readHold: { current: Promise<void> | undefined };
   readonly reads: string[];
@@ -82,6 +79,7 @@ export interface Bar {
   readonly user: UserEvent;
   readonly reopen: (reopening?: Reopening) => void;
   readonly restore: () => void;
+  readonly searchAgain: (hits: readonly SearchResult[]) => Promise<void>;
 }
 
 export const ASKER = "ana@example.com";
@@ -160,8 +158,9 @@ export function openBar({
   } = {
     current: () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such route" })),
   };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([...hits]));
   const spies = [
-    spyOn(api, "search").mockResolvedValue(searchAnswer([...hits])),
+    search,
     spyOn(api, "getGoingCapability").mockImplementation(() =>
       capabilityAfter === undefined
         ? Promise.resolve(capability)
@@ -227,6 +226,10 @@ export function openBar({
     lineAnswer,
     linesAsked,
     onClose,
+    readAll: async () => {
+      await act(async () => refreshQueries(queryClient));
+      await tick(MIN_REFETCH_INTERVAL_MS + 200, 50);
+    },
     readFault,
     readHold,
     reads,
@@ -243,6 +246,13 @@ export function openBar({
       queryClient.clear();
     },
     runs,
+    searchAgain: async (found) => {
+      search.mockResolvedValue(searchAnswer([...found]));
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ["search"] });
+      });
+      await flush();
+    },
     sent,
     streams: held.reads,
     user: userOnFakeClock(),

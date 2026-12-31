@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A write that the command bar sends with an idempotency key now tells the bar the code of its
+  refusal. The buffered answer of a keyed write kept only the refusal's name for the access log and
+  dropped its code, so the bar read every keyed refusal as an unnamed failure. Undo of a change on
+  a busy issue (EDIT_QUEUE_FULL) answered 500 instead of waiting and sending the undo again, and an
+  approved document change that schema installs overtook was refused as CALL_FAILED with no reason
+  instead of DOC_SERVICE_UNAVAILABLE. The answer of a comment that is answered as a missing message
+  keeps the code the same way. The access log's lines do not change.
+time: 2026-12-31T08:45:41Z
+custom:
+    Issue: keyed-answer-keeps-refusal-code

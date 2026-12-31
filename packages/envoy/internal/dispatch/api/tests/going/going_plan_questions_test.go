@@ -3,8 +3,8 @@
 package going_test
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,11 +27,7 @@ import (
 
 func e4Claim(t *testing.T, issue string) agentwire.PlanChange {
 	t.Helper()
-	args, err := json.Marshal(map[string]string{"issue": issue})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return agentwire.PlanChange{Tool: "dispatch_claim", Arguments: args}
+	return apitest.CommandCall(t, http.MethodPut, "/api/v2/issues/"+issue+"/claim", map[string]any{})
 }
 
 const questionClaimSQL = `update issues set
@@ -127,67 +123,153 @@ func (l *claimQuestionListener) requireAsked(t *testing.T, want ...string) {
 	}
 }
 
-func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
+func approvedClaimRows(t *testing.T, w testserver.CommandWitness, listener *claimQuestionListener, changes ...agentwire.PlanChange) (*agentwire.ClaimedRun, int, agentwire.Client) {
+	t.Helper()
+	path, client := w.Propose(t, "Claim the held issues", changes...)
+	plan := w.ReadPlan(t, path)
+	ticks, rows := make([]apitest.CommandTick, len(plan.Rows)), make([]int, len(plan.Rows))
+	for index := range plan.Rows {
+		ticks[index], rows[index] = apitest.CommandTick{Row: index, Tick: true}, index
+	}
+	apitest.RequireCommandStatus(t, "approve the claims", w.Review(t, path, plan, ticks...), http.StatusOK)
+	if stored := w.ReadPlan(t, path); stored.State != "approved" {
+		t.Fatalf("the reviewed plan is %s, want approved", stored.State)
+	}
+	listener.requireAsked(t)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, rows)
+	return run, step, client
+}
+
+func runClaimRow(t *testing.T, client agentwire.Client, run *agentwire.ClaimedRun, step, index int) string {
+	t.Helper()
+	outcome, _ := claimRowAnswer(t, client, run, step, index)
+	return outcome
+}
+
+func claimRowAnswer(t *testing.T, client agentwire.Client, run *agentwire.ClaimedRun, step, index int) (outcome, message string) {
+	t.Helper()
+	row := run.Rows[index]
+	answer, err := client.Call(testwait.Context(t), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step + index, Call: 1,
+		Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	if answered := fmt.Sprintf("%+v %v", answer, err); strings.Contains(answered, failingListenerWords) {
+		t.Errorf("claim row %d's answer repeats the listener's words: %s", index, answered)
+	}
+	var refused *agentwire.Error
+	switch {
+	case errors.As(err, &refused):
+		return strings.TrimSpace(refused.Code + " " + refused.Reason), refused.Message
+	case err != nil:
+		t.Fatalf("run claim row %d: %v", index, err)
+	}
+	return strings.TrimSpace(fmt.Sprintf("%d %s", answer.Status, apitest.RefusalCode(answer.Body))), ""
+}
+
+func requireClaimHolder(t *testing.T, database *store.Store, issue, want string) {
+	t.Helper()
+	var holder string
+	err := database.Pool.QueryRow(t.Context(), `select coalesce(claimed_by->>'kind', '') || ':' || coalesce(claimed_by->>'id', '')
+		from issues where key = $1`, issue).Scan(&holder)
+	if err != nil || holder != want {
+		t.Errorf("the claim of %s is held by %q, %v; want %q", issue, holder, err, want)
+	}
+}
+
+// TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer: the plan call and the approval of a
+// claim of an issue a session holds ask the listener nothing. When the approved row runs, the claim
+// route asks the listener about each session holder it reads, with the run's row free and no
+// transaction open, and answers by what the listener says: a live holder or a person keeps the
+// issue, a holder that moves twice while it is asked is contended, and a gone holder, a release or
+// a move to the caller lets the claim land.
+func TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer(t *testing.T) {
 	t.Parallel()
+	alice := "user:" + apitest.CommandWitnessAlice
+	issueClaimed, contended := "409 "+apicode.IssueClaimed.Name(), apicode.AgentCallFailed.FrameName()+" "+apicode.ClaimContended.Name()
 	for _, tc := range []struct {
 		name, holder string
 		moves, asked []string
-		refusal      string
+		outcomes     []string
+		held         string
 	}{
-		{"a live holder keeps the issue", "s-live", nil, []string{"s-live"}, "the issue's claim is held by someone else"},
-		{"a gone holder holds nothing", "s-gone", nil, []string{"s-gone"}, ""},
-		{"a holder that releases while the listener is asked holds nothing", "s-live", []string{""}, []string{"s-live"}, ""},
-		{"a holder that moves once is judged again", "s-live", []string{"session:s-gone"}, []string{"s-live", "s-gone"}, ""},
-		{"a holder that moves twice is refused as contended", "s-live", []string{"session:s-live-2", "session:s-live-3"}, []string{"s-live", "s-live-2"}, "the issue's claim changed while the plan was checked"},
-		{"a holder that moves to a person is refused", "s-live", []string{"user:carol"}, []string{"s-live"}, "the issue's claim is held by someone else"},
-		{"a holder that moves to the caller permits the claim", "s-live", []string{"user:bob"}, []string{"s-live"}, ""},
-		{"a failed read of a former holder does not refuse the next holder", "s-failing", []string{"session:s-gone"}, []string{"s-failing", "s-gone"}, ""},
+		{"a live holder keeps the issue", "s-live", nil, []string{"s-live"}, []string{issueClaimed}, "session:s-live"},
+		{"a gone holder holds nothing", "s-gone", nil, []string{"s-gone"}, []string{"200"}, alice},
+		{"a holder that releases while the listener is asked holds nothing", "s-live", []string{""}, []string{"s-live"}, []string{"200"}, alice},
+		{"a holder that moves once is judged again", "s-live", []string{"session:s-gone"}, []string{"s-live", "s-gone"}, []string{"200"}, alice},
+		{"a holder that moves twice is refused as contended", "s-live", []string{"session:s-live-2", "session:s-live-3"}, []string{"s-live", "s-live-2"},
+			[]string{contended}, "session:s-live-3"},
+		{"a holder that moves to a person is refused", "s-live", []string{"user:carol"}, []string{"s-live"}, []string{issueClaimed}, "user:carol"},
+		{"a holder that moves to the caller permits the claim", "s-live", []string{alice}, []string{"s-live"}, []string{"200"}, alice},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.url})
-			issue := testserver.CreateTestIssue(t, mux, "TAKE", "Held by a session")
-			testserver.SeedMember(t, db, deps, "bob", "full", "")
-			apitest.SeedExec(t, db, "give the issue's claim to a session", questionClaimSQL, issue, "session:"+tc.holder)
-			id := e4StartRun(t, mux, db, "bob")
-			listener.watch(t, db, id, issue, tc.moves)
-			client, req := testserver.E4Lease(t, served, id)
-			req.Proposal = &agentwire.PlanProposal{Summary: "Claim the held issue", Changes: []agentwire.PlanChange{e4Claim(t, issue)}}
-			reply, err := client.Call(testwait.Context(t), req)
-			if tc.refusal != "" {
-				e4RequirePlanRefusal(t, reply, err, apicode.AgentCallRefused.FrameName(), "")
-				var refused *agentwire.Error
-				if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
-					t.Errorf("refusal %v, want %q", err, tc.refusal)
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Held by a session")
+			apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:"+tc.holder)
+			run, step, client := approvedClaimRows(t, w, listener, e4Claim(t, issue))
+			listener.watch(t, w.Db, run.ID, issue, tc.moves)
+			for try, want := range tc.outcomes {
+				if got := runClaimRow(t, client, run, step, 0); got != want {
+					t.Errorf("try %d of the claim row answered %q, want %q", try+1, got, want)
 				}
-				e4RequirePlanCounts(t, db, id, e4PlanCounts{})
-			} else {
-				if err != nil || reply.Status != http.StatusOK {
-					t.Fatalf("status=%d body=%s err=%v, want the stored plan", reply.Status, reply.Body, err)
-				}
-				apitest.SeedExec(t, db, "change the holder before replaying the saved step", questionClaimSQL, issue, "session:s-live")
-				replayed, err := client.Call(testwait.Context(t), req)
-				if err != nil || replayed.Status != http.StatusOK || !slices.Equal(replayed.Body, reply.Body) {
-					t.Errorf("saved step replay = %+v, %v; want the original answer without another listener question", replayed, err)
-				}
-				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
 			}
 			listener.requireAsked(t, tc.asked...)
+			requireClaimHolder(t, w.Db, issue, tc.held)
 		})
 	}
 }
 
-func TestTheApprovalAsksTheListenerWithNoTransactionOpen(t *testing.T) {
+// TestAFailedHolderReadLeavesTheClaimRowToTheNextHolder: a claim row whose holder cannot be read
+// fails its call without a refusal. The holder moved to a gone session while the listener was
+// asked, so the next try refuses nothing and shows the person the plan again with the holder the
+// issue has then; once the person approves it, the row's run judges that holder and the claim lands.
+func TestAFailedHolderReadLeavesTheClaimRowToTheNextHolder(t *testing.T) {
+	t.Parallel()
+	listener := newClaimQuestionListener(t)
+	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Held by a session")
+	apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-failing")
+	path, client := w.Propose(t, "Claim the held issue", e4Claim(t, issue))
+	plan := w.ReadPlan(t, path)
+	tick := apitest.CommandTick{Row: 0, Tick: true}
+	apitest.RequireCommandStatus(t, "approve the claim", w.Review(t, path, plan, tick), http.StatusOK)
+	listener.requireAsked(t)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+	listener.watch(t, w.Db, run.ID, issue, []string{"session:s-gone"})
+	for try, want := range []string{apicode.AgentCallFailed.FrameName() + " " + apicode.EnvoyUnavailable.Name(), apicode.AgentRowWaits.FrameName()} {
+		if got := runClaimRow(t, client, run, step, 0); got != want {
+			t.Errorf("try %d of the claim row answered %q, want %q", try+1, got, want)
+		}
+	}
+	requireClaimHolder(t, w.Db, issue, "session:s-gone")
+	fresh := w.ReadPlan(t, path)
+	if fresh.State != "waiting" || fresh.Version == plan.Version || len(fresh.Rows) != 1 || fresh.Rows[0].State != "waiting" ||
+		!bytes.Contains(fresh.Rows[0].Before, []byte("s-gone")) {
+		t.Fatalf("after the holder moved the plan is %+v, want it shown again, waiting, with the holder s-gone", fresh)
+	}
+	apitest.RequireCommandStatus(t, "approve the claim of the next holder", w.Review(t, path, fresh, tick), http.StatusOK)
+	resumed, resumedStep := apitest.ClaimCommandRows(t, client, run.ID, []int{0})
+	if got := runClaimRow(t, client, resumed, resumedStep, 0); got != "200" {
+		t.Errorf("the reviewed claim row answered %q, want 200", got)
+	}
+	listener.requireAsked(t, "s-failing", "s-gone")
+	requireClaimHolder(t, w.Db, issue, "user:"+apitest.CommandWitnessAlice)
+}
+
+// TestTheApprovalOfAClaimRowAsksTheListenerNothing: the approval of a claim row reads the issue's
+// holder from the issue alone and asks the listener nothing, so no transaction stands open on an
+// answer of the listener; the row's run judges the holder. A holder that has not moved since the
+// plan leaves the plan approved, and one that moved since, once or twice, shows the plan again,
+// waiting, with the holder the issue has.
+func TestTheApprovalOfAClaimRowAsksTheListenerNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		moves, asked []string
-		contended    bool
+		name  string
+		moves []string
+		held  string
 	}{
-		{"the holder stays gone", nil, []string{"s-gone"}, false},
-		{"the holder moves once", []string{"session:s-gone-2"}, []string{"s-gone", "s-gone-2"}, false},
-		{"the holder moves twice", []string{"session:s-gone-2", "session:s-gone-3"}, []string{"s-gone", "s-gone-2"}, true},
+		{"the holder stays gone", nil, ""},
+		{"the holder moves once", []string{"session:s-gone-2"}, "s-gone-2"},
+		{"the holder moves twice", []string{"session:s-gone-2", "session:s-gone-3"}, "s-gone-3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -197,121 +279,113 @@ func TestTheApprovalAsksTheListenerWithNoTransactionOpen(t *testing.T) {
 			apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-gone")
 			path, _ := w.Propose(t, "Claim the issue", e4Claim(t, issue))
 			plan := w.ReadPlan(t, path)
-			<-listener.asked
-			listener.watch(t, w.Db, plan.Run, issue, tc.moves)
-			review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true})
-			if tc.contended {
-				apitest.RequireCommandStatus(t, "refuse a twice-moved claim", review, http.StatusBadRequest)
-				if !strings.Contains(review.Body.String(), "the issue's claim changed while the plan was checked") {
-					t.Errorf("refusal = %s, want the contended claim", review.Body)
-				}
-				stored := w.ReadPlan(t, path)
-				if stored.Version != plan.Version || stored.State != "waiting" {
-					t.Errorf("the contended approval changed its plan: %+v", stored)
-				}
-			} else {
-				apitest.RequireCommandStatus(t, "review the claim", review, http.StatusOK)
-				stored := w.ReadPlan(t, path)
-				want := "approved"
-				if len(tc.moves) > 0 {
-					want = "waiting"
-					if stored.Rows[0].Claim == nil || stored.Rows[0].Claim.ID != "s-gone-2" {
-						t.Errorf("the refreshed claim = %+v, want s-gone-2", stored.Rows[0].Claim)
-					}
-				}
-				if stored.State != want {
-					t.Errorf("reviewed plan state = %s, want %s", stored.State, want)
+			listener.watch(t, w.Db, plan.Run, issue, nil)
+			for _, move := range tc.moves {
+				apitest.SeedExec(t, w.Db, "move the issue's claim before the approval", questionClaimSQL, issue, move)
+			}
+			apitest.RequireCommandStatus(t, "review the claim", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			stored := w.ReadPlan(t, path)
+			want := "approved"
+			if tc.held != "" {
+				want = "waiting"
+				if stored.Rows[0].Claim == nil || stored.Rows[0].Claim.ID != tc.held {
+					t.Errorf("the refreshed claim = %+v, want %s", stored.Rows[0].Claim, tc.held)
 				}
 			}
-			listener.requireAsked(t, tc.asked...)
+			if stored.State != want {
+				t.Errorf("reviewed plan state = %s, want %s", stored.State, want)
+			}
+			listener.requireAsked(t)
 		})
 	}
 }
 
-func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
+// TestAClaimRowRefusedForAHolderThatMovedRunsBeforeALaterRowsFailedRead: approved claim rows run
+// in their order, each judged by its own holder, and the second row cannot run first. The first
+// row's holder moves from a gone session to a live one while the listener is asked, so the route
+// reads it again and refuses the claim; then the second row's holder cannot be read, so its call
+// fails without a refusal.
+func TestAClaimRowRefusedForAHolderThatMovedRunsBeforeALaterRowsFailedRead(t *testing.T) {
 	t.Parallel()
 	listener := newClaimQuestionListener(t)
-	mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.url})
-	first := testserver.CreateTestIssue(t, mux, "TAKE", "Its holder moves while the listener is asked")
-	second := testserver.CreateProjectIssue(t, mux, "TAKE", "Its holder cannot be read", "")
-	testserver.SeedMember(t, db, deps, "bob", "full", "")
-	apitest.SeedExec(t, db, "give the first claim to a session", questionClaimSQL, first, "session:s-gone")
-	apitest.SeedExec(t, db, "give the second claim to a session", questionClaimSQL, second, "session:s-failing")
-	id := e4StartRun(t, mux, db, "bob")
-	listener.watch(t, db, id, first, []string{"session:s-live"})
-	client, req := testserver.E4Lease(t, served, id)
-	req.Proposal = &agentwire.PlanProposal{Summary: "Claim the two held issues", Changes: []agentwire.PlanChange{e4Claim(t, first), e4Claim(t, second)}}
-	reply, err := client.Call(testwait.Context(t), req)
-	e4RequirePlanRefusal(t, reply, err, apicode.AgentCallRefused.FrameName(), "")
-	var refused *agentwire.Error
-	if !errors.As(err, &refused) || !strings.Contains(refused.Message, "change 0 (dispatch_claim): the issue's claim is held by someone else") {
-		t.Errorf("refusal %v, want the first row's held claim before the second row's failed read", err)
+	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+	first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Its holder moves while the listener is asked")
+	second := testserver.CreateProjectIssue(t, w.Alice, apitest.CommandWitnessProject, "Its holder cannot be read", "")
+	apitest.SeedExec(t, w.Db, "give the first claim to a session", questionClaimSQL, first, "session:s-gone")
+	apitest.SeedExec(t, w.Db, "give the second claim to a session", questionClaimSQL, second, "session:s-failing")
+	run, step, client := approvedClaimRows(t, w, listener, e4Claim(t, first), e4Claim(t, second))
+	listener.watch(t, w.Db, run.ID, first, []string{"session:s-live"})
+	for _, row := range []struct {
+		index int
+		want  string
+	}{
+		{1, apicode.AgentWriteNotApproved.FrameName()},
+		{0, "409 " + apicode.IssueClaimed.Name()},
+		{1, apicode.AgentCallFailed.FrameName() + " " + apicode.EnvoyUnavailable.Name()},
+	} {
+		if got := runClaimRow(t, client, run, step, row.index); got != row.want {
+			t.Errorf("claim row %d answered %q, want %q", row.index, got, row.want)
+		}
 	}
-	e4RequirePlanCounts(t, db, id, e4PlanCounts{})
-	listener.requireAsked(t, "s-gone", "s-failing", "s-live")
+	listener.requireAsked(t, "s-gone", "s-live", "s-failing")
+	requireClaimHolder(t, w.Db, first, "session:s-live")
+	requireClaimHolder(t, w.Db, second, "session:s-failing")
 }
 
-func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *testing.T) {
+// TestAClaimRowsFailedHolderReadIsAnsweredBeforeALaterRowsRefusal: the plan call and the approval
+// of a claim whose holder cannot be read, then an edit of a closed issue's document, ask the
+// listener nothing. When the rows run, the claim's call fails without a refusal and its row stays
+// approved, so the edit, which a closed issue refuses, cannot run before it.
+func TestAClaimRowsFailedHolderReadIsAnsweredBeforeALaterRowsRefusal(t *testing.T) {
 	t.Parallel()
-	for _, approval := range []bool{false, true} {
-		t.Run(map[bool]string{false: "plan call", true: "approval"}[approval], func(t *testing.T) {
-			t.Parallel()
-			listener := newClaimQuestionListener(t)
-			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
-			document := testserver.SeedCommandDocument(t, w)
-			first := testserver.CreateProjectIssue(t, w.Alice, apitest.CommandWitnessProject, "The first row's listener read fails", "")
-			edit := document.EditChange(t)
-			apitest.SeedExec(t, w.Db, "give the first claim to a session", questionClaimSQL, first, "session:s-gone")
-			if approval {
-				path, _ := w.Propose(t, "Claim the first issue and edit the second", e4Claim(t, first), edit)
-				plan := w.ReadPlan(t, path)
-				<-listener.asked
-				apitest.SeedExec(t, w.Db, "the first row's holder can no longer be read", questionClaimSQL, first, "session:s-failing")
-				apitest.SeedExec(t, w.Db, "close the second row's issue", `update issues set closed_at = now() where key = $1`, document.Issue)
-				listener.watch(t, w.Db, plan.Run, "", nil)
-				review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true})
-				apitest.RequireCommandStatus(t, "answer the first row's unavailable listener", review, http.StatusServiceUnavailable)
-				if code, text := testserver.RefusalOf(t, review); code != "ENVOY_UNAVAILABLE" || text != "the Envoy listener did not say whether session s-failing is still working" {
-					t.Errorf("refusal = %s, want ENVOY_UNAVAILABLE in Dispatch's own words", review.Body)
-				}
-				if stored := w.ReadPlan(t, path); stored.Version != plan.Version {
-					t.Errorf("the failed approval changed its plan: %+v", stored)
-				}
-			} else {
-				apitest.SeedExec(t, w.Db, "the first row's holder cannot be read", questionClaimSQL, first, "session:s-failing")
-				apitest.SeedExec(t, w.Db, "close the second row's issue", `update issues set closed_at = now() where key = $1`, document.Issue)
-				id := e4StartRun(t, w.Alice, w.Db, apitest.CommandWitnessAlice)
-				listener.watch(t, w.Db, id, "", nil)
-				client, req := testserver.E4Lease(t, w.Server, id)
-				req.Proposal = &agentwire.PlanProposal{Summary: "Claim the first issue and edit the second", Changes: []agentwire.PlanChange{e4Claim(t, first), edit}}
-				reply, err := client.Call(testwait.Context(t), req)
-				e4RequirePlanRefusal(t, reply, err, apicode.AgentCallFailed.FrameName(), "")
-				if answered := fmt.Sprintf("%+v %v", reply, err); strings.Contains(answered, failingListenerWords) {
-					t.Errorf("the plan call's refusal repeats the listener's words: %s", answered)
-				}
-				e4RequirePlanCounts(t, w.Db, id, e4PlanCounts{})
-			}
-			listener.requireAsked(t, "s-failing")
-		})
+	listener := newClaimQuestionListener(t)
+	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+	document := testserver.SeedCommandDocument(t, w)
+	first := testserver.CreateProjectIssue(t, w.Alice, apitest.CommandWitnessProject, "The first row's listener read fails", "")
+	apitest.SeedExec(t, w.Db, "the first row's holder cannot be read", questionClaimSQL, first, "session:s-failing")
+	path, client := w.Propose(t, "Claim the first issue and edit the second", e4Claim(t, first), document.EditChange(t))
+	plan := w.ReadPlan(t, path)
+	apitest.SeedExec(t, w.Db, "close the second row's issue", `update issues set closed_at = now() where key = $1`, document.Issue)
+	apitest.RequireCommandStatus(t, "approve both rows", w.Review(t, path, plan,
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	if stored := w.ReadPlan(t, path); stored.State != "approved" {
+		t.Fatalf("the reviewed plan is %s, want approved", stored.State)
 	}
+	listener.requireAsked(t)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0, 1})
+	listener.watch(t, w.Db, run.ID, "", nil)
+	got, told := claimRowAnswer(t, client, run, step, 0)
+	if want := apicode.AgentCallFailed.FrameName() + " " + apicode.EnvoyUnavailable.Name(); got != want {
+		t.Errorf("the claim row answered %q, want %q", got, want)
+	}
+	if want := "the Envoy listener did not say whether session s-failing is still working"; told != want {
+		t.Errorf("the claim row said %q, want %q in Dispatch's own words", told, want)
+	}
+	if got := runClaimRow(t, client, run, step, 1); got != apicode.AgentWriteNotApproved.FrameName() {
+		t.Errorf("the edit row answered %q before the claim row ran, want %s", got, apicode.AgentWriteNotApproved.FrameName())
+	}
+	listener.requireAsked(t, "s-failing")
 }
 
-func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *testing.T) {
+// TestAPlanCallOfClaimsAsksTheListenerNothing: a plan call reads no claim's holder. It refuses a
+// claim of a hidden issue and of a key no issue has as a target this person cannot see, a proposal
+// of more changes than a plan holds, and a claim with a body member the claim route does not take;
+// it stores two claims of one held issue; and it asks the listener nothing in each.
+func TestAPlanCallOfClaimsAsksTheListenerNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, refusal string
-		asked         []string
 		changes       func(t *testing.T, visible, private string) []agentwire.PlanChange
 	}{
-		{"a private issue", core.PlanTargetRefusal().Reason, nil,
+		{"a private issue", core.PlanTargetRefusal().Reason,
 			func(t *testing.T, _, private string) []agentwire.PlanChange {
 				return []agentwire.PlanChange{e4Claim(t, private)}
 			}},
-		{"a key no issue has", core.PlanTargetRefusal().Reason, nil,
+		{"a key no issue has", core.PlanTargetRefusal().Reason,
 			func(t *testing.T, _, _ string) []agentwire.PlanChange {
 				return []agentwire.PlanChange{e4Claim(t, "TAKE-999")}
 			}},
-		{"more changes than a plan holds", "a plan needs 1 to 50 changes; got 51", nil,
+		{"more changes than a plan holds", "a plan needs 1 to 50 changes; got 51",
 			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
 				changes := make([]agentwire.PlanChange, 51)
 				for index := range changes {
@@ -319,15 +393,12 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 				}
 				return changes
 			}},
-		{"an argument Build refuses", `unknown argument "bogus"`, nil,
+		{"a body member the route does not take", "body.bogus is no member this route takes",
 			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
-				args, err := json.Marshal(map[string]any{"issue": visible, "bogus": true})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return []agentwire.PlanChange{e4Claim(t, visible), {Tool: "dispatch_claim", Arguments: args}}
+				return []agentwire.PlanChange{e4Claim(t, visible),
+					apitest.CommandCall(t, http.MethodPut, "/api/v2/issues/"+visible+"/claim", map[string]any{"bogus": true})}
 			}},
-		{"two changes naming one issue", "the issue's claim is held by someone else", []string{"s-live"},
+		{"two changes naming one issue", "",
 			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
 				return []agentwire.PlanChange{e4Claim(t, visible), e4Claim(t, visible)}
 			}},
@@ -348,13 +419,20 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 			client, req := testserver.E4Lease(t, served, id)
 			req.Proposal = &agentwire.PlanProposal{Summary: "Claim held issues", Changes: tc.changes(t, visible, private)}
 			reply, err := client.Call(testwait.Context(t), req)
-			e4RequirePlanRefusal(t, reply, err, apicode.AgentCallRefused.FrameName(), "")
-			var refused *agentwire.Error
-			if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
-				t.Errorf("refusal %v, want %q", err, tc.refusal)
+			if tc.refusal == "" {
+				if err != nil || reply.Status != http.StatusOK {
+					t.Fatalf("status=%d body=%s err=%v, want the stored plan", reply.Status, reply.Body, err)
+				}
+				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 2, 1})
+			} else {
+				e4RequirePlanRefusal(t, reply, err, apicode.AgentCallRefused.FrameName(), "")
+				var refused *agentwire.Error
+				if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
+					t.Errorf("refusal %v, want %q", err, tc.refusal)
+				}
+				e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 			}
-			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
-			listener.requireAsked(t, tc.asked...)
+			listener.requireAsked(t)
 		})
 	}
 }

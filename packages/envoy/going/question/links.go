@@ -1,6 +1,7 @@
 package question
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -92,6 +93,10 @@ func seenAddresses(sources []string) addresses {
 		if !strings.ContainsAny(source, ":@.") {
 			continue
 		}
+		for _, address := range addressInText.FindAllString(source, -1) {
+			seen.add(address)
+			seen.add(strings.TrimRight(address, addressTail))
+		}
 		doc, read, _ := readAnswer(source)
 		_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 			switch node := n.(type) {
@@ -154,17 +159,19 @@ func linkHref(mark pmdoc.Mark) (string, bool) {
 type edit struct {
 	from, to int
 	with     string
+	drops    string
 }
 
 // clean answers text as the page may draw it: no image and no HTML, and a link or an address
 // only where it is an item of the answer or an address of the items or of the person's words.
-// It answers false when the text cannot be made so.
+// It answers false when the text cannot be made so, and when a sentence would lose an address
+// that it names, which leaves a hole in it: whole takes such a sentence out.
 func (l *linker) clean(text string) (string, bool) {
 	for range cleanPasses {
 		l.readBytes += len(text)
 		doc, source, found := readAnswer(text)
 		edits, whole := l.edits(source, doc, found)
-		if !whole {
+		if !whole || slices.ContainsFunc(edits, func(e edit) bool { return e.drops != "" }) {
 			return "", false
 		}
 		if len(edits) == 0 {
@@ -173,6 +180,51 @@ func (l *linker) clean(text string) (string, bool) {
 		text = applyEdits(text, edits)
 	}
 	return "", false
+}
+
+// whole is text as clean answers it, with each sentence left out whole that names an address
+// that no item and none of the person's words hold, and the first such address. It answers no
+// text when no such address is in it, or when what is left cannot be drawn.
+func (l *linker) whole(text string) (string, string) {
+	first := ""
+	for range cleanPasses {
+		l.readBytes += len(text)
+		doc, source, found := readAnswer(text)
+		edits, whole := l.edits(source, doc, found)
+		if !whole {
+			return "", first
+		}
+		at := slices.IndexFunc(edits, func(e edit) bool { return e.drops != "" })
+		if at < 0 {
+			break
+		}
+		first = cmp.Or(first, edits[at].drops)
+		text = withoutSentence(text, edits[at].from, edits[at].to)
+	}
+	if first == "" {
+		return "", ""
+	}
+	kept, safe := l.clean(strings.TrimSpace(text))
+	if !safe {
+		return "", first
+	}
+	return kept, first
+}
+
+// withoutSentence is text without the sentence, or the line, that holds text[from:to].
+func withoutSentence(text string, from, to int) string {
+	start, end := 0, len(text)
+	for _, found := range sentenceEnd.FindAllStringIndex(text, -1) {
+		if found[1] <= from {
+			start = found[1]
+			continue
+		}
+		if found[1] > to {
+			end = found[1]
+			break
+		}
+	}
+	return text[:start] + text[end:]
 }
 
 func (l *linker) edits(source []byte, doc ast.Node, found spans) ([]edit, bool) {
@@ -189,7 +241,7 @@ func (l *linker) edits(source []byte, doc ast.Node, found spans) ([]edit, bool) 
 				whole = false
 				return ast.WalkStop, nil
 			}
-			edits = append(edits, edit{from, to, string(source[from+2 : closed])})
+			edits = append(edits, edit{from, to, string(source[from+2 : closed]), ""})
 			return ast.WalkSkipChildren, nil
 		case *ast.Link:
 			from, closed, to, held := labelSpan(source, node, found, false)
@@ -205,7 +257,7 @@ func (l *linker) edits(source []byte, doc ast.Node, found spans) ([]edit, bool) 
 			if with == string(source[from:to]) {
 				return ast.WalkContinue, nil
 			}
-			edits = append(edits, edit{from, to, with})
+			edits = append(edits, edit{from, to, with, ""})
 			return ast.WalkSkipChildren, nil
 		case *ast.AutoLink:
 			from, to, held := autolinkSpan(source, node, found)
@@ -214,23 +266,25 @@ func (l *linker) edits(source []byte, doc ast.Node, found spans) ([]edit, bool) 
 				return ast.WalkStop, nil
 			}
 			if !l.seen.written[string(node.Label(source))] && !l.hrefs[string(node.URL(source))] {
-				edits = append(edits, edit{from, to, ""})
+				edits = append(edits, edit{from, to, "", string(node.Label(source))})
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.RawHTML:
 			if node.Segments.Len() > 0 {
 				from, to := node.Segments.At(0).Start, node.Segments.At(node.Segments.Len()-1).Stop
-				edits = append(edits, edit{from, to, l.htmlAsText(string(source[from:to]))})
+				with, drops := l.htmlAsText(string(source[from:to]))
+				edits = append(edits, edit{from, to, with, drops})
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.HTMLBlock:
 			if from, to, held := linesSpan(node, node.HasClosure(), node.ClosureLine); held {
-				edits = append(edits, edit{from, to, l.htmlAsText(string(source[from:to]))})
+				with, drops := l.htmlAsText(string(source[from:to]))
+				edits = append(edits, edit{from, to, with, drops})
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.LinkReferenceDefinition:
 			if from, to, held := linesSpan(node, false, gmtext.Segment{}); held {
-				edits = append(edits, edit{from, to, ""})
+				edits = append(edits, edit{from, to, "", ""})
 			}
 			return ast.WalkSkipChildren, nil
 		}
@@ -306,21 +360,27 @@ func applyEdits(text string, edits []edit) string {
 	return b.String()
 }
 
+const addressTail = ".,;:!?)]}*_~"
+
 var (
-	markAngles = strings.NewReplacer("<", `\<`, ">", `\>`)
-	webInText  = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s"'<>\\]+`)
+	markAngles    = strings.NewReplacer("<", `\<`, ">", `\>`)
+	webInText     = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s"'<>\\]+`)
+	addressInText = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s"'<>\\]+|[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+`)
 )
 
 // htmlAsText keeps text that a reader wrote as angle brackets, such as --project <key>, and takes
-// away both its meaning as HTML and any address in it that no item and none of the words give.
-func (l *linker) htmlAsText(text string) string {
+// away both its meaning as HTML and any address in it that no item and none of the words give,
+// the first of which it names.
+func (l *linker) htmlAsText(text string) (string, string) {
+	drops := ""
 	kept := webInText.ReplaceAllStringFunc(text, func(address string) string {
 		if l.seen.written[address] || l.hrefs[address] {
 			return address
 		}
+		drops = cmp.Or(drops, address)
 		return ""
 	})
-	return markAngles.Replace(kept)
+	return markAngles.Replace(kept), drops
 }
 
 func (l *linker) drawsSafely(text string) bool {

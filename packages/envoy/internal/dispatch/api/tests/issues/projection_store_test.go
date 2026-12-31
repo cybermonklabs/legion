@@ -579,14 +579,14 @@ func (w *watchedWrite) Add(sql string, pid uint32) {
 	w.statements = append(w.statements, tracedStatement{sql: strings.Join(strings.Fields(sql), " "), pid: pid})
 }
 
-func (w *watchedWrite) all() []tracedStatement {
+func (w *watchedWrite) All() []tracedStatement {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.statements)
 }
 
 func (w *watchedWrite) index(clause string) int {
-	for position, statement := range w.all() {
+	for position, statement := range w.All() {
 		if strings.Contains(statement.sql, clause) {
 			return position
 		}
@@ -596,7 +596,7 @@ func (w *watchedWrite) index(clause string) int {
 
 func (w *watchedTx) elsewhere() []string {
 	var off []string
-	for _, statement := range w.traced.all() {
+	for _, statement := range w.traced.All() {
 		if statement.pid != w.backend {
 			off = append(off, fmt.Sprintf("backend %d: %s", statement.pid, statement.sql))
 		}
@@ -793,7 +793,7 @@ func requireOneTransactionPerWrite(t *testing.T, ctx context.Context, run *proje
 		if off := watched.elsewhere(); len(off) != 0 {
 			t.Errorf("%s ran statements outside its transaction:\n  %s", writer.name, strings.Join(off, "\n  "))
 		}
-		traced := watched.traced.all()
+		traced := watched.traced.All()
 		tracedNode := watched.traced.index("insert into graph_nodes")
 		if tracedNode < 0 {
 			t.Fatalf("%s issued no node write on the run's pool; it ran %v", writer.name, traced)

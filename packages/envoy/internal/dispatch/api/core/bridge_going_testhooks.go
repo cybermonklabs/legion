@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -63,6 +66,23 @@ var GoingAutoReviewVerdictForTest = goingAutoReviewVerdict
 
 var GoingAutoReviewWordsForTest = goingAutoReviewWords
 
+const GoingClaimWaitForTest = goingClaimWait
+
+var GoingAutoReviewAskedForTest = goingAutoReviewAsked
+
+func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row goingplan.Row, login string) ([]model.Event, error) {
+	call, _, err := s.goingRowCall(row)
+	if err != nil {
+		return nil, err
+	}
+	listed, err := goingRowEvents(row, call, login, goingRowLookupsOn(ctx, q))
+	events := make([]model.Event, 0, len(listed))
+	for _, one := range listed {
+		events = append(events, one.event)
+	}
+	return events, err
+}
+
 const GoingRowMovedWordsForTest = goingRowMovedWords
 
 const GoingRowUnknownWordsForTest = goingRowUnknownWords
@@ -70,6 +90,8 @@ const GoingRowUnknownWordsForTest = goingRowUnknownWords
 var GoingRowWordsForTest = goingRowWords
 
 const ReviewAgentSessionForTest = reviewAgentSession
+
+const ReviewOtherHolderForTest = reviewOtherHolder
 
 const ReviewAlwaysWaitsForTest = reviewAlwaysWaits
 
@@ -170,11 +192,11 @@ const GoingReplyFrameForTest = GoingReplyFrame
 
 var GoingRequestBodyForTest = GoingRequestBody
 
-type GoingRosterForTest = goingRoster
-
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
+
+const GoingRowUntriedWordsForTest = goingRowUntriedWords
 
 func GoingRunSightHiddenForTest(v *goingRunSight) bool { return v.Hidden }
 
@@ -220,8 +242,6 @@ func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 	return &goingSource{id: f.Id, kind: f.Kind}
 }
 
-const QuestionReadToolForTest = questionReadTool
-
 const SourceAskForTest = sourceAsk
 
 const SourceCommentForTest = sourceComment
@@ -242,27 +262,13 @@ const SourceSessionForTest = sourceSession
 
 var RunsMadeFromForTest = runsMadeFrom
 
-var WithoutWordsForTest = WithoutWords
+var GoingRowPartsForTest = goingRowParts
 
-func NewPlanBackendForTest(f PlanBackendFieldsForTest) *PlanBackend {
-	return &PlanBackend{Writer: f.Writer, Holders: f.Holders}
-}
+const GoingPartShapeForTest = goingPartShape
 
-func NewPlanHolderForTest(f PlanHolderFieldsForTest) *PlanHolder {
-	return &PlanHolder{judged: f.Judged, err: f.Err}
-}
+const GoingPartWordsForTest = goingPartWords
 
-type PlanBackendFieldsForTest struct {
-	Writer  IssueWriter
-	Holders map[string]PlanHolder
-}
-
-type PlanHolderFieldsForTest struct {
-	Judged Judgement
-	Err    error
-}
-
-var AgentListenerReadPathForTest = (*AgentListener).readPath
+const GoingPartPlacedForTest = goingPartPlaced
 
 func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots }
 

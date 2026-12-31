@@ -23,6 +23,17 @@ func LockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	return lockLease(ctx, tx, id, token)
 }
 
+// LockEnded takes the run row lock that Stop takes and reports whether the run has ended. A
+// worker whose route wrote a change before the run ended, and whose lease the end took, keeps
+// that change's landing under this lock, so the run says what was made.
+func LockEnded(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+	var state string
+	if err := tx.QueryRow(ctx, `select state from going_runs where id = $1::uuid for no key update`, id).Scan(&state); err != nil {
+		return false, err
+	}
+	return Ended(state), nil
+}
+
 // PlanFrame announces a revision without putting reviewed values in the event stream.
 // The caller holds the run row lock.
 func PlanFrame(ctx context.Context, tx pgx.Tx, id string, number int, state string) error {

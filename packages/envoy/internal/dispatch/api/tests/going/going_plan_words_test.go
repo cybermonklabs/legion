@@ -45,8 +45,8 @@ func TestAProjectWordInTheWordsOfARunHidesNothing(t *testing.T) {
 	hiddenProjectIssue(t, w, "API")
 	hiddenProjectIssue(t, w, "STOPPED")
 
-	path, _ := w.Propose(t, "create an issue to improve the tests", agentwire.PlanChange{Tool: "dispatch_issue",
-		Arguments: apitest.CommandJSON(t, map[string]string{"project": apitest.CommandWitnessProject, "title": "Improve API tests"})})
+	path, _ := w.Propose(t, "create an issue to improve the tests", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": apitest.CommandWitnessProject, "title": "Improve API tests"}))
 	plan := w.ReadPlan(t, path)
 	apitest.RequireCommandStatus(t, "approve the create under a title that names API", w.Review(t, path, plan,
 		apitest.CommandTick{Row: 0, Tick: true, Values: map[string]string{"title": "Improve API docs"}}), http.StatusOK)
@@ -222,8 +222,8 @@ func TestWhatAReaderLostSightOfStillHidesThePlanOrTheReply(t *testing.T) {
 		w := testserver.NewCommandWitness(t)
 		testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 		private := w.VaultIssue(t)
-		path, _ := w.Propose(t, "create an issue for the audit", agentwire.PlanChange{Tool: "dispatch_issue",
-			Arguments: apitest.CommandJSON(t, map[string]string{"project": "VAULT", "title": "Audit the gates"})})
+		path, _ := w.Propose(t, "create an issue for the audit", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues",
+			map[string]any{"project": "VAULT", "title": "Audit the gates"}))
 		w.ReadPlan(t, path)
 		w.LeaveVault(t, private)
 		apitest.RequireCommandStatus(t, "read the plan that creates in VAULT after alice lost VAULT",

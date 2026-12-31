@@ -3,6 +3,7 @@ import { spyOn } from "bun:test";
 import { api } from "../api/client";
 
 export interface HeldStream {
+  readonly after: string | undefined;
   readonly path: string;
   give(frame: string): void;
   drop(): void;
@@ -11,7 +12,7 @@ export interface HeldStream {
 export function holdStreams() {
   const bytes = new TextEncoder();
   const reads: HeldStream[] = [];
-  const readStream = spyOn(api, "readStream").mockImplementation(async (path) => {
+  const readStream = spyOn(api, "readStream").mockImplementation(async (path, _signal, after) => {
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
     const body = new ReadableStream<Uint8Array>({
       start(given) {
@@ -19,6 +20,7 @@ export function holdStreams() {
       },
     });
     reads.push({
+      after,
       drop: () => controller?.error(new Error("the connection dropped")),
       give: (frame) => controller?.enqueue(bytes.encode(frame)),
       path,

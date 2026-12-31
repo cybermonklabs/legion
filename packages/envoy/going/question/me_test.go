@@ -9,7 +9,7 @@ import (
 func meRun(written ...string) *fakeRun {
 	run := ferryRun(written...)
 	run.reads["/api/v2/me"] = `{"kind":"user","person":"Ana@Example.com","scopes":["person"]}`
-	run.reads["/api/v1/people"] = `[{"name":"Ana Example","email":"ana@example.com"},{"name":"Ben Example","email":"ben@example.com"}]`
+	run.reads["/api/v2/users?limit=200&offset=0"] = `{"items":[{"login":"ana@example.com","name":"Ana Example"},{"login":"ben@example.com","name":"Ben Example"}],"total":2}`
 	return run
 }
 

@@ -157,3 +157,11 @@ func (p *planner) shown(keys []string) map[string]*Issue {
 	}
 	return shown
 }
+
+func (p *planner) tickedShown() map[string]*Issue {
+	shown := make(map[string]*Issue, len(p.selected))
+	for _, key := range p.selected {
+		shown[key] = p.ticked[key]
+	}
+	return shown
+}

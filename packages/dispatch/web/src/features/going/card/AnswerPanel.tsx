@@ -54,12 +54,6 @@ function note(kind: string, words: string, role?: "status" | "alert"): ReactNode
   );
 }
 
-function changedText(dropped: number): string {
-  return dropped === 1
-    ? "the answer changed: a link was dropped"
-    : `the answer changed: ${dropped} links, images or tags were dropped`;
-}
-
 function writesKey(text: string, key: string): boolean {
   return text
     .replace(/\\(.)/gu, "$1")
@@ -124,7 +118,8 @@ export function ShortAnswerPanel({
   useLayoutEffect(() => onPaint?.(), [onPaint]);
   const stale = presentation?.stale === true;
   const onOpenInPanel = presentation?.onOpenInPanel;
-  const actions = onStop !== undefined || onOpenInPanel !== undefined;
+  const foot = answer.state === "ended" ? footWords(answer) : undefined;
+  const actions = onStop !== undefined || onOpenInPanel !== undefined || foot !== undefined;
   const answering = !stale && !answerSettled(answer);
   return (
     <section
@@ -159,7 +154,12 @@ export function ShortAnswerPanel({
         </AnswerBody>
       </div>
       {actions ? (
-        <div className="flex justify-end gap-2 px-3 pt-1 pb-2">
+        <div className="flex flex-wrap items-center justify-end gap-2 px-3 pt-1 pb-2">
+          {foot === undefined ? null : (
+            <p className={`mr-auto text-xs ${textMutedOnSurface}`} data-testid="going-answer-foot">
+              {foot}
+            </p>
+          )}
           {onStop === undefined ? null : (
             <Button
               data-testid="going-answer-stop"
@@ -187,6 +187,27 @@ export function ShortAnswerPanel({
   );
 }
 
+function footWords(answer: GoingAnswer): string | undefined {
+  if (answer.end === undefined) return undefined;
+  const { items } = answer.end;
+  const read = items === 0 ? "no items" : items === 1 ? "1 item" : `${items} items`;
+  const took =
+    answer.tookMs === undefined ? "" : ` · in ${Math.max(1, Math.round(answer.tookMs / 1000))} s`;
+  return `Short answer · read ${read}${took}`;
+}
+
+const GENERAL_KNOWLEDGE = [
+  "The full answer answers this from general knowledge.",
+  "The full answer answers the rest from general knowledge.",
+];
+
+const ESCAPED_PUNCTUATION = /\\([!-/:-@[-`{-~])/gu;
+
+function answersFromGeneralKnowledge(markdown: string): boolean {
+  const said = markdown.replace(ESCAPED_PUNCTUATION, "$1");
+  return GENERAL_KNOWLEDGE.some((sentence) => said.includes(sentence));
+}
+
 function AnswerBody({
   answer,
   children,
@@ -201,7 +222,10 @@ function AnswerBody({
   const follow = useFollowInPlace();
   const wait = useWaitWords(!stale && !answerSettled(answer) ? answer.waitingUntil : undefined);
   const restsOnNothing =
-    answer.end?.items === 0 && (children === undefined || children === null) && !answer.none;
+    answer.end?.items === 0 &&
+    (children === undefined || children === null) &&
+    !answer.none &&
+    !answersFromGeneralKnowledge(answer.text);
   const inText = useMemo(
     () =>
       answer.items
@@ -274,7 +298,6 @@ function AnswerBody({
           {wait === undefined ? null : note("wait", wait, "status")}
           {answer.none ? note("none", "no answer found", "status") : null}
           {answer.cut === undefined ? null : note("cut", `answer cut to ${answer.cut} words`)}
-          {answer.changed === undefined ? null : note("changed", changedText(answer.changed))}
           {restsOnNothing ? note("no-source", "This answer rests on no source.") : null}
           {answer.state === "stopped"
             ? note(

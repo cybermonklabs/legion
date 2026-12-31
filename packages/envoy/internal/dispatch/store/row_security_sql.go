@@ -318,7 +318,7 @@ var contentStampsAlone = tableStage{
 
 // RowSecurityContentMigrations renders the functions and the triggers that fill the key columns, in that order.
 func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
-	classes := contentSQLRegistry()
+	classes := beforeAutoReview(contentSQLRegistry())
 	for _, name := range contentStampedLater {
 		table := classes[name]
 		table.stampedLater = true

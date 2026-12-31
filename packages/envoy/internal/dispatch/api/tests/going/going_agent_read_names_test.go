@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -33,21 +32,11 @@ func goingReadNameProblems(names []string, tools []toolspec.DispatchTool) []stri
 	return problems
 }
 
-// TestEachReadOfTheCatalogueIsNamedWhereItIsAskedFor: the catalogue's own reads carry agentwire's
-// names, which the worker sends, and each of its dispatch reads is a tool of the generated
-// specification. The control gives the same walk a name of each shape that is wrong and holds it
-// to naming both.
+// TestEachReadOfTheCatalogueIsNamedWhereItIsAskedFor: each dispatch read of the catalogue is a
+// tool of the generated specification. The control gives the same walk a name of each shape that
+// is wrong and holds it to naming both.
 func TestEachReadOfTheCatalogueIsNamedWhereItIsAskedFor(t *testing.T) {
 	t.Parallel()
-	for _, pair := range []struct{ catalogue, wire string }{
-		{goingtools.ReadRoster, agentwire.ReadRoster},
-		{goingtools.ReadProgress, agentwire.ReadProgress},
-		{goingtools.ReadArchitecture, agentwire.ReadArchitecture},
-	} {
-		if pair.catalogue != pair.wire {
-			t.Errorf("the catalogue calls a read %q and the worker's wire calls it %q", pair.catalogue, pair.wire)
-		}
-	}
 	names := make([]string, 0, len(goingtools.AgentReads()))
 	for _, read := range goingtools.AgentReads() {
 		names = append(names, read.Name)
