@@ -128,7 +128,7 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
     save(list) {
       const known = unfollows.length;
       return records.inOrder(async () => {
-        const next = unfollows.slice(known).reduce<LedgerState>(followsAfter, list);
+        const next = unfollows.slice(process.env["LEGION_CONTROL"] === "waiting-list" ? unfollows.length : known).reduce<LedgerState>(followsAfter, list);
         follows ??= await records.saved();
         const change = followChange(follows, next);
         if (change !== undefined) await records.append(change);
@@ -138,15 +138,19 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
     },
     claim: (removal) =>
       records.inOrder(async () => {
-        follows ??= await records.saved();
+        if (!(process.env["LEGION_CONTROL"] === "first-save")) follows ??= await records.saved();
         const claim = removalClaim(records.binding, removal, records.now());
         const earlier = await records.appendIf(claim.records, claim.may);
         const change =
           earlier === undefined
             ? claim.change
             : unfollowChange(claimedBefore(earlier, removal).topics);
-        unfollows.push(change);
-        follows = followsAfter(follows, change);
+        if (!(process.env["LEGION_CONTROL"] === "lost-list") || earlier === undefined) unfollows.push(change);
+        if (!(process.env["LEGION_CONTROL"] === "lost-baseline") || earlier === undefined)
+          follows =
+            process.env["LEGION_CONTROL"] === "whole-record" && earlier !== undefined
+              ? savedFollows(earlier).state
+              : followsAfter(follows, change);
         return earlier;
       }),
   };

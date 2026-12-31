@@ -506,3 +506,29 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_waiting_list_2",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'is not undone by a list of follows'"],
+    env = {"LEGION_CONTROL": "waiting-list"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_saved_otherwise_5",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'leaves a follow made again while such a list'"],
+    env = {"LEGION_CONTROL": "saved-otherwise"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)

@@ -202,7 +202,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
           state,
           snapshot: () => ({ state: JSON.parse(json) as LedgerState, ledger: ledger.list() }),
         });
-        if (saved !== undefined) writtenState = JSON.stringify(saved);
+        if (!(process.env["LEGION_CONTROL"] === "saved-otherwise") && saved !== undefined) writtenState = JSON.stringify(saved);
         else if (state !== undefined) writtenState = json;
         return true;
       } catch (error) {

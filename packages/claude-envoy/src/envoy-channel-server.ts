@@ -3514,7 +3514,7 @@ function installRelay(
     },
     drop(topics) {
       for (const topic of topics) userTopics.delete(topic)
-      dropFromTopics(topics, "exact")
+      dropFromTopics(topics, process.env["LEGION_CONTROL"] === "widened-drop" ? "widened" : "exact")
     },
   }
 

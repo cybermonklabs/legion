@@ -894,3 +894,107 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_waiting_list_0",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'a list of follows that waited behind'"],
+    env = {"LEGION_CONTROL": "waiting-list", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_waiting_list_1",
+    size = "small",
+    srcs = ["tests/codex-removals.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'a list of follows that waited behind'"],
+    env = {"LEGION_CONTROL": "waiting-list"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_saved_otherwise_4",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'a follow made again while such a list'"],
+    env = {"LEGION_CONTROL": "saved-otherwise", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_first_save_6",
+    size = "small",
+    srcs = ["tests/claude-record-positions.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'an unfollow is saved also where'"],
+    env = {"LEGION_CONTROL": "first-save", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_lost_list_7",
+    size = "small",
+    srcs = ["tests/claude-record-positions.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'the list of a terminal that another one was ahead of'"],
+    env = {"LEGION_CONTROL": "lost-list", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_lost_baseline_8",
+    size = "small",
+    srcs = ["tests/claude-record-positions.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'a follow that a terminal made again after an unsubscribe'"],
+    env = {"LEGION_CONTROL": "lost-baseline", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_whole_record_9",
+    size = "small",
+    srcs = ["tests/claude-record-positions.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'the list of a terminal that another one was ahead of'"],
+    env = {"LEGION_CONTROL": "whole-record", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_widened_drop_10",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'a terminal that hears late of an unsubscribe'"],
+    env = {"LEGION_CONTROL": "widened-drop", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)

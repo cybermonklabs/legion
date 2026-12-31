@@ -683,3 +683,17 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_saved_otherwise_3",
+    size = "small",
+    srcs = ["src/__tests__/delivery-ledger.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/__tests__/delivery-ledger.test.ts", "-t", "'are written again where the host saved another list'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "saved-otherwise"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
