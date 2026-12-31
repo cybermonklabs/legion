@@ -354,8 +354,10 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
 	began := time.Now()
 	heads := make([]string, 0, open)
+	var probeAnswers, probeOpen, probeSettle, probeEdit time.Duration
 	for _, n := range numbers {
 		head := fmt.Sprintf("%040x", n)
+		p0 := time.Now()
 		if answers != nil {
 			for i, previous := range heads {
 				q := conflicts.Question{Head: head, Protected: previous}
@@ -364,19 +366,31 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		}
 		heads = append(heads, head)
 		worker.head(head, n)
+		p1 := time.Now()
 		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
+		p2 := time.Now()
 		r.h.Settle(n, head)
+		p3 := time.Now()
 		r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
 			p.Mergeable = mergewindow.MergeableYes
 			p.ReviewDecision = "APPROVED"
 			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
 		})
+		p4 := time.Now()
+		probeAnswers, probeOpen, probeSettle, probeEdit = probeAnswers+p1.Sub(p0), probeOpen+p2.Sub(p1), probeSettle+p3.Sub(p2), probeEdit+p4.Sub(p3)
 	}
+	p5 := time.Now()
 	r.h.Reconcile()
+	p6 := time.Now()
+	var probeAnalyze, probeSeed time.Duration
 	if !cold {
 		r.h.Exec("analyze")
+		p7 := time.Now()
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
+		probeAnalyze, probeSeed = p7.Sub(p6), time.Since(p7)
 	}
+	t.Logf("PROBE setup phases: answers %s, open %s, settle %s, edit %s, reconcile %s, analyze %s, seed %s",
+		probeAnswers, probeOpen, probeSettle, probeEdit, p6.Sub(p5), probeAnalyze, probeSeed)
 	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
 
 	r.h.Exec(`create function verdict_time_notify_decided() returns trigger language plpgsql as $$
