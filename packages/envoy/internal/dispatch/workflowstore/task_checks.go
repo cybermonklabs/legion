@@ -61,69 +61,6 @@ func checkedCommit(a *TaskAttempt) string {
 	return a.TestedCommit
 }
 
-// PullFreeTestingPlacements reads the selected testers that use revision checks.
-func PullFreeTestingPlacements(ctx context.Context, q store.Queryer, issue string) ([]report.Placement, error) {
-	type candidate struct {
-		attempt string
-		launch  int64
-	}
-	var candidates []candidate
-	err := readTaskRows(ctx, q, issue, `
-		select a.id::text, a.task, launch.launch
-		from issues i
-		join workflow_task_slots s on s.issue_key = i.key and not s.cancelled
-		join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = coalesce(s.attempt, s.result_attempt)
-		cross join lateral (
-			select l.launch, l.session, l.placement, l.retired from workflow_run_launches l
-			where l.issue_key = a.issue_key and l.run_id = a.id order by l.launch desc limit 1
-		) launch
-		where i.key = $1 and i.closed_at is null and launch.session <> ''
-		  and launch.placement->>'repository' <> '' and launch.placement->>'revision' <> ''
-		  and coalesce(launch.placement->>'pull_request', '0') = '0'
-		  and ((s.attempt = a.id and s.closed_at is null and not launch.retired) or exists (
-			select 1 from workflow_run_reports r
-			where r.issue_key = a.issue_key and r.run_id = a.id and r.launch = launch.launch
-			  and r.state in ('accepted', 'applied') and r.task_decision = 'pass'
-		  ))
-		order by a.id`, func(row pgx.Rows) error {
-		var held candidate
-		var task storedTaskDefinition
-		if err := row.Scan(&held.attempt, &task, &held.launch); err != nil {
-			return err
-		}
-		if task.PlanTask.Testing() {
-			candidates = append(candidates, held)
-		}
-		return nil
-	})
-	if err != nil || len(candidates) == 0 {
-		return nil, err
-	}
-	w, err := readTaskWorkflowFacts(ctx, q, issue)
-	if err != nil || !w.Open {
-		return nil, err
-	}
-	var placements []report.Placement
-	for _, held := range candidates {
-		a := w.Attempt(held.attempt)
-		if a == nil || w.TaskResultAttempt(w.Slot(a.TaskKey)) != a {
-			continue
-		}
-		launch := a.LatestLaunch()
-		if launch == nil || launch.Number != held.launch || launch.Placement == nil {
-			continue
-		}
-		placement := launch.Placement
-		revisionOnly := false
-		if w.visitTestingCheckTargets(a, placement, placement.Revision, func(_ string, _ *TaskPull, number int) {
-			revisionOnly = revisionOnly || number == 0
-		}) && revisionOnly {
-			placements = append(placements, *placement)
-		}
-	}
-	return placements, nil
-}
-
 func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
 	saved := w.byAttempt[a.ID].decision
 	if saved == report.TaskFail {
