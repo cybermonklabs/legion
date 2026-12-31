@@ -27,6 +27,7 @@ _STEP_MODELS_CHAIN = [
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsChecksCatchARetiredRecordAndAnEarlyTester",
     "TestStepModelsLive",
+    "TestStepModelsSkipsOnlyAfterAFailedChain",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
 ]
 

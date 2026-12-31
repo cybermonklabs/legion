@@ -601,6 +601,8 @@ const stepModelsWait = 30 * time.Second
 
 const stepModelsBudget = 55 * time.Second
 
+const stepModelsCaptureNeed = 10 * time.Second
+
 func (r *stepModelsLive) bound(wait time.Duration) time.Duration {
 	if left := time.Until(r.deadline); left < wait {
 		return max(left, 0)
@@ -666,6 +668,7 @@ type stepModelsLive struct {
 	notes                                           *bytes.Buffer
 	deadline                                        time.Time
 	reported                                        map[claim.Token][]time.Time
+	captureSkip                                     string
 }
 
 func TestStepModelsLive(t *testing.T) {
@@ -2290,6 +2293,7 @@ func copyEvidenceFile(from, to string) error {
 }
 
 func (r *stepModelsLive) recordHolds(issueName string, role claim.Role, attempt int, endedBy string) {
+	r.reachedRecords()
 	issue := r.issueNamed(issueName)
 	token := r.token(issue.key, role)
 	pane := r.panes[token]
@@ -2428,6 +2432,7 @@ func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 // attempt, and each attempt that its agent ended names its task and the result the script gave it.
 // The stopped attempts are held by the stopped-recorded stages.
 func (r *stepModelsLive) scriptedRecords() {
+	r.reachedRecords()
 	for _, issue := range r.issues {
 		scripted := 0
 		for at, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
@@ -2492,6 +2497,39 @@ func stepModelsTesterGate(lines []stepLine, released []time.Time) string {
 	return ""
 }
 
+// stepModelsCaptureSkip names why the captures do not run: only after a failed chain that left
+// less than a capture needs of the test's budget. A slow chain that passed still runs them, and fails.
+func stepModelsCaptureSkip(chained bool, left time.Duration) string {
+	if chained || left >= stepModelsCaptureNeed {
+		return ""
+	}
+	return fmt.Sprintf("skipped: the-chain failed and spent the test's budget of %s (%s left, a capture needs %s)",
+		stepModelsBudget, max(left, 0).Round(time.Millisecond), stepModelsCaptureNeed)
+}
+
+// stepModelsRecordsReached says whether a record stage runs: it runs after a chain that read the
+// records, it is not reached after a failed chain, and a chain that neither failed nor read them is a fault.
+func stepModelsRecordsReached(chained, chainFailed bool) (skip, fault string) {
+	switch {
+	case chained:
+		return "", ""
+	case chainFailed:
+		return "not reached: the-chain failed before it read the records", ""
+	}
+	return "", "the-chain neither failed nor read the records"
+}
+
+func (r *stepModelsLive) reachedRecords() {
+	r.t.Helper()
+	skip, fault := stepModelsRecordsReached(r.chained, r.top.Failed())
+	if fault != "" {
+		r.fails("the chain's end", "%s", fault)
+	}
+	if skip != "" {
+		r.t.Skip(skip)
+	}
+}
+
 func stepModelsOutputLines(out string) []string {
 	return strings.Split(strings.TrimRight(out, "\n"), "\n")
 }
@@ -2506,6 +2544,9 @@ type stepModelsCapture struct {
 
 func (r *stepModelsLive) runCaptures() {
 	r.captures = map[string]*stepModelsCapture{}
+	if r.captureSkip = stepModelsCaptureSkip(r.chained, time.Until(r.deadline)); r.captureSkip != "" {
+		r.t.Skip(r.captureSkip)
+	}
 	differ := r.captureClaude("capture-differ", stepModelsCaptureServed)
 	r.captures[differ.name] = differ
 	if differ.result {
@@ -2610,6 +2651,9 @@ func stepModelsLastLines(text string, n int) []string {
 }
 
 func (r *stepModelsLive) claudeCapture() {
+	if r.captureSkip != "" {
+		r.t.Skip(r.captureSkip)
+	}
 	var capture *stepModelsCapture
 	for _, name := range []string{"capture-differ", "capture-same"} {
 		if attempt := r.captures[name]; attempt != nil && attempt.result {
@@ -2695,5 +2739,26 @@ func TestStepModelsChecksCatchARetiredRecordAndAnEarlyTester(t *testing.T) {
 	}
 	if why := stepModelsTesterGate(nil, released); why == "" {
 		t.Error("the records hold no tester attempt, and the gate check found no fault")
+	}
+}
+
+func TestStepModelsSkipsOnlyAfterAFailedChain(t *testing.T) {
+	if why := stepModelsCaptureSkip(false, time.Second); why == "" {
+		t.Error("the-chain failed with 1s of the budget left, and the captures were not skipped")
+	}
+	if why := stepModelsCaptureSkip(false, stepModelsCaptureNeed); why != "" {
+		t.Errorf("the-chain failed with %s of the budget left, and the captures were skipped: %s", stepModelsCaptureNeed, why)
+	}
+	if why := stepModelsCaptureSkip(true, 0); why != "" {
+		t.Errorf("the-chain passed and spent the budget, and the captures were skipped (%s), want them to run and fail", why)
+	}
+	if skip, fault := stepModelsRecordsReached(true, false); skip != "" || fault != "" {
+		t.Errorf("the-chain read the records, and a record stage reads skip %q, fault %q, want it to run", skip, fault)
+	}
+	if skip, fault := stepModelsRecordsReached(false, true); skip == "" || fault != "" {
+		t.Errorf("the-chain failed, and a record stage reads skip %q, fault %q, want it not reached", skip, fault)
+	}
+	if skip, fault := stepModelsRecordsReached(false, false); skip != "" || fault == "" {
+		t.Errorf("the-chain neither failed nor read the records, and a record stage reads skip %q, fault %q, want a fault", skip, fault)
 	}
 }
