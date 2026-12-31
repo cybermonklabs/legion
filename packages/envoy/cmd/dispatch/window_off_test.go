@@ -133,16 +133,16 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 			t.Errorf("a pass without an App key asked GitHub for %s, which no kept event needs", read)
 		}
 	}
-	const settingsReadLog = "dispatch delivery: deploy_repo setting"
+	settingsReadLine := logLine("dispatch delivery: deploy_repo setting")
 	process.awaitLinesQueuedSoFar(t)
-	if process.logged(settingsReadLog) {
+	if process.loggedLine(settingsReadLine) {
 		t.Fatal("Dispatch logged a delivery settings refusal before the fixture wrote the invalid repository")
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		update delivery_settings set deploy_repo = 'invalid-repository'`); err != nil {
 		t.Fatalf("write the invalid delivery settings after the broker-backed intake started: %v", err)
 	}
-	process.awaitLog(t, settingsReadLog)
+	process.awaitLoggedLine(t, settingsReadLine)
 	process.Terminate(t)
 	process.WaitExit(t, "Dispatch to finish all GitHub activity with the scoped broker grants")
 	if got := github.refusedRequests(); len(got) != 0 {
@@ -274,25 +274,8 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 
 func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool) {
 	t.Helper()
-	address, listening := pprofListeningAddress(process.Output.String())
-	if !listening {
-		t.Fatalf("Dispatch did not log its profiler's address:\n%s", process.Output.String())
-	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+address+"/debug/pprof/goroutine?debug=2", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("read goroutine stacks: %v", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "goroutine ") {
-		t.Fatalf("read goroutine stacks: %d, %v: %.300s", response.StatusCode, err, body)
-	}
-	stacks := string(body)
-	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run(")
+	running := process.goroutines(t)
+	return len(holding(running, "/mergewindow.Run(")) != 0, len(holding(running, "/delivery.(*WindowReconcile).Run(")) != 0
 }
 
 func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess, *windowOffGitHub, *store.Store) {

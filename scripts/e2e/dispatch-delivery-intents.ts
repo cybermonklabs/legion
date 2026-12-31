@@ -36,7 +36,8 @@ import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:
 
 import { connect } from "@nats-io/transport-node";
 
-import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
+import { wholeNumber } from "./lib/dispatch-log-line";
+import { dispatchRequestLine } from "./lib/dispatch-request-line";
 
 const [dispatchUrl, natsUrl, listenerUrl] = process.argv.slice(2);
 const agentToken = process.env.DELIVERY_INTENTS_E2E_AGENT_TOKEN ?? "";
@@ -612,6 +613,15 @@ function registeredBeside(known: string): boolean {
   );
 }
 
+function outboxHoldRowBeforeRegistration(known: string): boolean {
+  return (
+    sql(
+      `select exists (select 1 from duty_holds where name = '${publisherHold}') and not exists (select 1 from server_processes where instance::text <> all(string_to_array('${known}', ',')))`,
+      "read whether the outbox's publisher hold stands without the restarted server's registration"
+    ) === "t"
+  );
+}
+
 /** The heartbeat of the server the start-order case refuses: its LiveWindow is three of them
  *  (6 s), and it waits a LiveWindow and a HeartbeatInterval (8 s) after its first refusal,
  *  retrying every heartbeat (cmd/dispatch's startup_preflight). */
@@ -672,7 +682,7 @@ function agentMessage(session: string, marker: string): Promise<unknown> {
 
 /** The person's broadcast to both sessions, marked `marker`. */
 function broadcast(marker: string): Promise<unknown> {
-  return asPerson("POST", "/api/v1/broadcasts", {
+  return asPerson("POST", "/api/v2/broadcasts", {
     body: `${marker} - a broadcast to both sessions.`,
     delivery: "aside",
     session_ids: [sessionA, sessionB],
@@ -760,7 +770,7 @@ if (mode === "timing") {
         .toString("utf8")
         .split("\n")) {
         const request = dispatchRequestLine(line);
-        const elapsed = requestNumber(request?.elapsed_ms);
+        const elapsed = wholeNumber(request?.elapsed_ms);
         if (request?.route === agentMessageRoute && elapsed !== undefined) times.push(elapsed);
       }
       if (times.length >= count || Date.now() >= deadline) {
@@ -1003,7 +1013,7 @@ await runCase("message-direct-during-registration", async () => {
     for (;;) {
       const relayed = countOf(sessionA, pending) !== 0;
       earlyRelay ||= relayed && !registeredBeside(known);
-      earlyHold ||= outboxHoldRow() && !registeredBeside(known);
+      earlyHold ||= outboxHoldRowBeforeRegistration(known);
       const log = logSince();
       const registered = log.indexOf(registeredLine);
       if (registered !== -1) {
