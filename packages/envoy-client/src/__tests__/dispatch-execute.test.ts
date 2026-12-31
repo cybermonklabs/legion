@@ -462,7 +462,7 @@ describe("executeDispatchTool", () => {
 
     const read = await run("dispatch_read", { issue: "DSP-1" });
     expect(read).toStartWith(
-      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
+      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
     );
     expect(read).not.toContain("<");
     expect(read).toEndWith("so a retry may succeed.");
@@ -9467,7 +9467,7 @@ describe("executeDispatchTool", () => {
     });
     expect(followedAsk(result.details)).toBeNull();
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
       "/api/v1/artifacts/artifact-42/versions/3",
       "/api/v1/issues/DSP-42/comments",
       "/api/v2/artifacts/artifact-42/reviews?limit=200&offset=0",
@@ -9631,7 +9631,7 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
       "/api/v1/artifacts/artifact-42/text",
       "/api/v1/issues/DSP-42/comments",
     ]);
@@ -9805,11 +9805,34 @@ describe("executeDispatchTool", () => {
     ],
     open_asks: [],
   };
+  function issueWithVersionsAsked(
+    issue: {
+      readonly artifacts: readonly { readonly versions: readonly unknown[] }[];
+      readonly [field: string]: unknown;
+    },
+    target: URL
+  ): unknown {
+    if (target.searchParams.get("versions") !== "latest") return issue;
+    return {
+      ...issue,
+      artifacts: issue.artifacts.map((artifact) => ({
+        ...artifact,
+        versions: artifact.versions.slice(-1),
+        version_count: artifact.versions.length,
+      })),
+    };
+  }
   function fileServer(requests: string[]) {
     return (async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/DSP-42") return response(fileIssue);
+      if (target.pathname === "/api/v1/issues/DSP-42") {
+        return response(issueWithVersionsAsked(fileIssue, target));
+      }
+      if (target.pathname === "/api/v1/artifacts/file-7") return response(fileIssue.artifacts[1]);
+      if (target.pathname === "/api/v1/artifacts/file-7/versions/3") {
+        return response({ code: "NOT_FOUND", error: "artifact version not found" }, 404);
+      }
       if (/^\/api\/v1\/artifacts\/(file-7|image-8)\/text$/.test(target.pathname)) {
         return response({ code: "NOT_DOCUMENT", error: "artifact is not a document" }, 400);
       }
@@ -9857,11 +9880,18 @@ describe("executeDispatchTool", () => {
       text: 'File sweep.json: application/json, version 1 of 2, 10 bytes.\n\n{"rows":1}',
       details: { issue: "DSP-42" },
     });
+    await expect(read({ ref: "dispatch://DSP-42/artifact/sweep-json@v3" })).rejects.toThrow(
+      "artifact version not found"
+    );
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
       "/api/v1/artifacts/file-7/versions/2",
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v1/artifacts/file-7",
       "/api/v1/artifacts/file-7/versions/1",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v1/artifacts/file-7",
+      "/api/v1/artifacts/file-7/versions/3",
     ]);
   });
 
@@ -9886,7 +9916,7 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
       "/api/v1/artifacts/image-8/versions/1",
     ]);
   });
@@ -9894,31 +9924,36 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_doc_read reads a document's file version through the file read", async () => {
     const planText = "# Plan\n\nThe plan as a text file.\n";
+    const plan = {
+      id: "plan-9",
+      slug: "plan-md",
+      name: "plan.md",
+      kind: "doc",
+      role: "plan",
+      primary: false,
+      versions: [
+        { number: 1, mime: "text/plain; charset=utf-8", size: 33, sha256: "a".repeat(64) },
+        { number: 2, size: 20 },
+      ],
+    };
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
       if (target.pathname === "/api/v1/issues/DSP-42") {
-        return response({
-          key: "DSP-42",
-          primary_artifact_id: "artifact-42",
-          artifacts: [
+        return response(
+          issueWithVersionsAsked(
             {
-              id: "plan-9",
-              slug: "plan-md",
-              name: "plan.md",
-              kind: "doc",
-              role: "plan",
-              primary: false,
-              versions: [
-                { number: 1, mime: "text/plain; charset=utf-8", size: 33, sha256: "a".repeat(64) },
-                { number: 2, size: 20 },
-              ],
+              key: "DSP-42",
+              primary_artifact_id: "artifact-42",
+              artifacts: [plan],
+              open_asks: [],
             },
-          ],
-          open_asks: [],
-        });
+            target
+          )
+        );
       }
+      if (target.pathname === "/api/v1/artifacts/plan-9") return response(plan);
       if (target.pathname === "/api/v1/artifacts/plan-9/versions/1") {
         return new Response(planText, {
           status: 200,
@@ -9953,9 +9988,10 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+      "/api/v1/artifacts/plan-9",
       "/api/v1/artifacts/plan-9/versions/1",
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
       "/api/v1/artifacts/plan-9/versions/2",
       "/api/v1/issues/DSP-42/comments",
       "/api/v2/artifacts/plan-9/reviews?limit=200&offset=0",
