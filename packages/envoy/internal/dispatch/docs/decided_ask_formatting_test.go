@@ -294,75 +294,241 @@ const (
 	openAskUnderIt = "\n  :::ask{#crew urgency=\"med\" multiple=\"false\"}\n  Which crew loads them?\n  :::\n"
 )
 
-func TestABlockUnderADecidedOptionComesBackUnderANewIDWhereItsOwnIsInUse(t *testing.T) {
-	t.Parallel()
-	takeTask := func(tree *pmdoc.Node) (options, task *pmdoc.Node) {
-		ask := firstAsk(tree)
-		options = ask.Children[len(ask.Children)-1]
-		evening := options.Children[1]
-		task = evening.Children[1]
-		evening.Children = evening.Children[:1]
-		return options, task
+func parcelsWithUnderEvening(under string) string {
+	return strings.NewReplacer(":::ask{#parcels", ":::::ask{#parcels", eveningOption+":::\n", eveningOption+under+":::::\n").Replace(parcelsDocument)
+}
+
+func requireUnderEvening(t *testing.T, service *Service, document string, want ...string) {
+	t.Helper()
+	if under := typedBlocksIn(optionsOf(liveTree(t, service, document)).Children[1]); !slices.Equal(under, want) {
+		t.Fatalf("under the second option stand %q, want %q", under, want)
 	}
-	for name, test := range map[string]struct {
-		change func(tree *pmdoc.Node) *pmdoc.Node
-		under  func(tree *pmdoc.Node) *pmdoc.Node
-		renews bool
-	}{
-		"somebody moved it below the ask": {
-			change: func(tree *pmdoc.Node) *pmdoc.Node {
-				options, task := takeTask(tree)
+}
+
+func detached(node *pmdoc.Node, id string) *pmdoc.Node {
+	for index, child := range node.Children {
+		if child.ID() == id {
+			node.Children = slices.Delete(node.Children, index, index+1)
+			return child
+		}
+		if found := detached(child, id); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func optionsOf(tree *pmdoc.Node) *pmdoc.Node {
+	ask := firstAsk(tree)
+	return ask.Children[len(ask.Children)-1]
+}
+
+func typedBlocksIn(tree *pmdoc.Node) []string {
+	var blocks []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if pmdoc.IsTypedBlock(node.Type) {
+			blocks = append(blocks, node.Type+" "+node.ID())
+		}
+		return true
+	})
+	return blocks
+}
+
+func openAsksOf(t *testing.T, service *Service, document string) (blocks []string) {
+	t.Helper()
+	if err := service.store.Pool.QueryRow(context.Background(),
+		`select coalesce(array_agg(block_id order by block_id), '{}') from asks where block_artifact_id = $1 and state = 'open'`, document).Scan(&blocks); err != nil {
+		t.Fatalf("read the document's open asks: %v", err)
+	}
+	return blocks
+}
+
+func TestATypedBlockThatStandsElsewhereDoesNotComeBackWithItsOptionASecondTime(t *testing.T) {
+	t.Parallel()
+	typed := func(place func(tree, task, ask *pmdoc.Node)) func(*testing.T, *Service, string) {
+		return func(t *testing.T, service *Service, document string) {
+			newRoomPeer(t, service, document, 1, typist, nil).editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+				task, ask := detached(tree, "load"), detached(tree, "crew")
+				options := optionsOf(tree)
 				options.Children = options.Children[:1]
-				tree.Children = append(tree.Children, task)
+				place(tree, task, ask)
 				return tree
-			},
-			under: func(tree *pmdoc.Node) *pmdoc.Node { return tree }, renews: true,
+			})
+		}
+	}
+	atTheEnd := []string{"ask parcels", "plan_task load", "ask crew"}
+	for name, move := range map[string]func(t *testing.T, service *Service, document string){
+		"moved to the end by typing": typed(func(tree, task, ask *pmdoc.Node) { tree.Children = append(tree.Children, task, ask) }),
+		"moved under the other option by typing": typed(func(tree, task, ask *pmdoc.Node) {
+			morning := optionsOf(tree).Children[0]
+			morning.Children = append(morning.Children, task, ask)
+		}),
+		"moved to the end by an agent's edit": func(t *testing.T, service *Service, document string) {
+			if _, err := joinedApplyOps(service, document, []model.EditOp{
+				{Op: "move", Block: "load", After: "Closing words."},
+				{Op: "move", Block: "crew", After: "block:load"},
+				{Op: "delete", Block: optionsOf(liveTree(t, service, document)).Children[1].ID()},
+			}, editingSession, nil); err != nil {
+				t.Fatalf("move both blocks and delete their option: %v", err)
+			}
 		},
-		"somebody moved it under the other option": {
-			change: func(tree *pmdoc.Node) *pmdoc.Node {
-				options, task := takeTask(tree)
-				options.Children = options.Children[:1]
-				options.Children[0].Children = append(options.Children[0].Children, task)
-				return tree
-			},
-			under: func(tree *pmdoc.Node) *pmdoc.Node {
-				ask := firstAsk(tree)
-				return ask.Children[len(ask.Children)-1].Children[0]
-			}, renews: true,
-		},
-		"it went with its option": {
-			change: func(tree *pmdoc.Node) *pmdoc.Node {
-				options, _ := takeTask(tree)
-				options.Children = options.Children[:1]
-				return tree
-			},
+		"moved to the end by an upload": func(t *testing.T, service *Service, document string) {
+			uploadVersion(t, service, document, func(markdown string) string {
+				before, rest, _ := strings.Cut(markdown, eveningOption)
+				rest, _, _ = strings.Cut(rest, "\n\nClosing words.")
+				fence := strings.LastIndex(rest, "\n") + 1
+				return before + rest[fence:] + "\n\nClosing words.\n" + strings.ReplaceAll(rest[:fence], "\n  ", "\n")
+			})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			service, document, _ := answeredParcelsIn(t, strings.Replace(parcelsDocument, eveningOption, eveningOption+taskUnderIt, 1))
-			newRoomPeer(t, service, document, 1, typist, nil).editTree(test.change)
-			var ids []string
-			for range 2 {
-				settleCurrentGeneration(t, service, document)
-				settled := persistedProofTree(t, service.store, document)
-				_, back := takeTask(settled)
-				if back.Type != "plan_task" || pmdoc.TextContent(back) != "Load the parcels." {
-					t.Fatalf("the option holds the %s %q, want its task back", back.Type, pmdoc.TextContent(back))
-				}
-				if renewed := back.ID() != "load"; renewed != test.renews {
-					t.Errorf("the task came back as %q, want a new id: %t", back.ID(), test.renews)
-				}
-				if test.renews {
-					holder := test.under(settled)
-					if moved := holder.Children[len(holder.Children)-1]; moved.Type != "plan_task" || moved.ID() != "load" {
-						t.Errorf("the task that somebody moved is now the %s %q, want it to keep \"load\"", moved.Type, moved.ID())
-					}
-				}
-				ids = append(ids, back.ID())
+			service, document, _ := answeredParcelsIn(t, parcelsWithUnderEvening(taskUnderIt+openAskUnderIt))
+			requireUnderEvening(t, service, document, "plan_task load", "ask crew")
+			asked := blockAskOn(t, service, document, "crew").ID
+			move(t, service, document)
+			if moved := typedBlocksIn(liveTree(t, service, document)); !slices.Equal(moved, atTheEnd) {
+				t.Fatalf("after the move the document holds %q, want %q", moved, atTheEnd)
 			}
-			if ids[0] != ids[1] {
-				t.Errorf("the task came back as %q, and the next settlement renamed it to %q", ids[0], ids[1])
+			settled := func(when string) {
+				t.Helper()
+				tree := persistedProofTree(t, service.store, document)
+				if holds := typedBlocksIn(tree); !slices.Equal(holds, atTheEnd) {
+					t.Errorf("%s the document holds %q, want each block once: %q", when, holds, atTheEnd)
+				}
+				if items := optionsOf(tree).Children; len(items) != 2 || pmdoc.TextContent(items[1]) != "Evening: Leaves at six." || len(items[1].Children) != 1 {
+					t.Errorf("%s the ask's list holds %d options, want the second one back with its words alone", when, len(items))
+				}
+				if open := openAsksOf(t, service, document); !slices.Equal(open, []string{"crew"}) || blockAskOn(t, service, document, "crew").ID != asked {
+					t.Errorf("%s the document's open asks stand on %q, want the one on \"crew\" as it was", when, open)
+				}
+			}
+			settleCurrentGeneration(t, service, document)
+			settled("after the settlement")
+			loaded := newTestServiceOn(t, service.store)
+			holdRoomsResident(t, loaded)
+			typeWord(newRoomPeer(t, loaded, document, 2, typist, nil), "Closing words.", "words", "lines")
+			settleCurrentGeneration(t, loaded, document)
+			settled("once the room is loaded again and settled")
+		})
+	}
+}
+
+func TestADecidedOptionComesBackWithoutTheEmptyShellOfAMovedBlock(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		under string
+		holds []string
+		left  []string
+	}{
+		"a quote":                       {under: "\n  > :::plan_task{#load}\n  > Load the parcels.\n  > :::\n"},
+		"a list of one item":            {under: "\n  - :::plan_task{#load}\n    Load the parcels.\n    :::\n"},
+		"an item of a longer list":      {under: "\n  - By hand.\n  - :::plan_task{#load}\n    Load the parcels.\n    :::\n", left: []string{"bullet_list", "list_item", "paragraph By hand."}},
+		"a quote with words of its own": {under: "\n  > Mind the step.\n  >\n  > :::plan_task{#load}\n  > Load the parcels.\n  > :::\n", left: []string{"blockquote", "paragraph Mind the step."}},
+		"a typed block that is gone":    {under: "\n  ::::callout{#note kind=\"note\"}\n  :::plan_task{#load}\n  Load the parcels.\n  :::\n  ::::\n", holds: []string{"callout note"}, left: []string{"callout note", "paragraph "}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, document, _ := answeredParcelsIn(t, parcelsWithUnderEvening(test.under))
+			requireUnderEvening(t, service, document, append(test.holds, "plan_task load")...)
+			newRoomPeer(t, service, document, 1, typist, nil).editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+				task := detached(tree, "load")
+				options := optionsOf(tree)
+				options.Children = options.Children[:1]
+				tree.Children = append(tree.Children, task)
+				return tree
+			})
+			settleCurrentGeneration(t, service, document)
+			tree := persistedProofTree(t, service.store, document)
+			items := optionsOf(tree).Children
+			if len(items) != 2 {
+				t.Fatalf("the settled ask has %d options, want both", len(items))
+			}
+			var left []string
+			for _, block := range items[1].Children[1:] {
+				pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+					switch {
+					case node.Type == "text":
+					case node.Type == "paragraph":
+						left = append(left, "paragraph "+pmdoc.TextContent(node))
+					case pmdoc.IsTypedBlock(node.Type):
+						left = append(left, node.Type+" "+node.ID())
+					default:
+						left = append(left, node.Type)
+					}
+					return true
+				})
+			}
+			if !slices.Equal(left, test.left) {
+				t.Errorf("under the option that came back stand %q, want %q", left, test.left)
+			}
+			if last := tree.Children[len(tree.Children)-1]; last.Type != "plan_task" || last.ID() != "load" {
+				t.Errorf("the document ends with the %s %q, want the task that was moved there", last.Type, last.ID())
+			}
+			settleTwiceBackTo(t, service, document, storedAsk(t, service, document))
+		})
+	}
+}
+
+func parsedBlockOf(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := parseInput(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree.Children[0]
+}
+
+const crewAsk = ":::ask{#crew urgency=\"med\" multiple=\"false\"}\nWhich crew loads them?\n:::\n"
+
+func TestAnOpenAskIsRetractedWhereItsTextIsGone(t *testing.T) {
+	t.Parallel()
+	underTheChangedOption := func(tree, ask *pmdoc.Node) {
+		evening := optionsOf(tree).Children[1]
+		evening.Children[0].Children[0].Text = "Evening: Leaves at seven."
+		evening.Children = append(evening.Children, ask)
+	}
+	for name, test := range map[string]struct {
+		change func(t *testing.T, tree *pmdoc.Node)
+		holds  []string
+	}{
+		"it became a decision under its own id": {
+			change: func(t *testing.T, tree *pmdoc.Node) {
+				tree.Children[len(tree.Children)-1] = parsedBlockOf(t, ":::decision{#crew}\nThe night crew loads them.\n:::\n")
+			},
+			holds: []string{"ask parcels", "decision crew"},
+		},
+		"it was moved under a decided option whose words changed": {
+			change: func(_ *testing.T, tree *pmdoc.Node) { underTheChangedOption(tree, detached(tree, "crew")) },
+			holds:  []string{"ask parcels"},
+		},
+		"it was deleted, and a new one typed under a decided option whose words changed": {
+			change: func(t *testing.T, tree *pmdoc.Node) {
+				detached(tree, "crew")
+				underTheChangedOption(tree, parsedBlockOf(t, strings.Replace(crewAsk, "#crew", "#late", 1)))
+			},
+			holds: []string{"ask parcels"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, document, _ := answeredParcelsIn(t, parcelsDocument+"\n"+crewAsk)
+			if open := openAsksOf(t, service, document); !slices.Equal(open, []string{"crew"}) {
+				t.Fatalf("the document's open asks stand on %q, want \"crew\"", open)
+			}
+			newRoomPeer(t, service, document, 1, typist, nil).editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+				test.change(t, tree)
+				return tree
+			})
+			settleCurrentGeneration(t, service, document)
+			if holds := typedBlocksIn(persistedProofTree(t, service.store, document)); !slices.Equal(holds, test.holds) {
+				t.Fatalf("the settled document holds %q, want %q", holds, test.holds)
+			}
+			if open := openAsksOf(t, service, document); len(open) != 0 {
+				t.Errorf("the document's open asks stand on %q, want none: their text is gone", open)
+			}
+			if ask := blockAskOn(t, service, document, "crew"); !settlementRetracted(ask) {
+				t.Errorf("the ask is %s with the resolution %+v, want the settlement's retraction", ask.State, ask.Resolution)
 			}
 		})
 	}
@@ -373,7 +539,8 @@ func TestAnAskUnderADecidedOptionStaysAsItIsWhereTheOptionComesBack(t *testing.T
 	for name, answered := range map[string]bool{"open": false, "answered": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			service, document, _ := answeredParcelsIn(t, strings.Replace(parcelsDocument, eveningOption, eveningOption+openAskUnderIt, 1))
+			service, document, _ := answeredParcelsIn(t, parcelsWithUnderEvening(openAskUnderIt))
+			requireUnderEvening(t, service, document, "ask crew")
 			if answered {
 				if err := closeSource(context.Background(), service, document, "crew", blockAskOn(t, service, document, "crew"), &model.AskAnswer{User: "alice", Selected: []string{}, Text: new("The night crew."), At: time.Now().UTC()}, nil); err != nil {
 					t.Fatal(err)

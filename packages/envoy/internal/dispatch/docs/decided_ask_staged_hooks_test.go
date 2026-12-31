@@ -84,10 +84,12 @@ func TestAnAnsweredAsksOptionComesBackWithWhatStoodUnderItOnlyWhereThisBuildMayW
 		closing string
 		opened  bool
 		plain   bool
+		moved   bool
 	}{
-		"the document holds no other role":    {closing: "Closing words.", plain: true},
-		"the document holds another role":     {closing: ":::plan_task{#ship role=\"clerk\"}\nShip the parcels.\n:::"},
-		"the process creates the plan fields": {closing: "Closing words.", opened: true},
+		"the document holds no other role":         {closing: "Closing words.", plain: true},
+		"the task stands elsewhere without a role": {closing: "Closing words.", moved: true},
+		"the document holds another role":          {closing: ":::plan_task{#ship role=\"clerk\"}\nShip the parcels.\n:::"},
+		"the process creates the plan fields":      {closing: "Closing words.", opened: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var served pmdoc.BlockSchema
@@ -110,15 +112,25 @@ func TestAnAnsweredAsksOptionComesBackWithWhatStoodUnderItOnlyWhereThisBuildMayW
 			if !strings.Contains(before.markdown, `role="loader"`) {
 				t.Fatalf("the answered ask holds no task with a role:\n%s", before.markdown)
 			}
-			onAsk(func(ask *pmdoc.Node) {
-				list := ask.Children[len(ask.Children)-1]
-				list.Children = slices.Delete(list.Children, 1, 2)
-			})(newRoomPeer(t, service, document, 1, typist, nil))
+			newRoomPeer(t, service, document, 1, typist, nil).editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+				task := detached(tree, "load")
+				options := optionsOf(tree)
+				options.Children = options.Children[:1]
+				if test.moved {
+					delete(task.Attrs.Block, "role")
+					tree.Children = append(tree.Children, task)
+				}
+				return tree
+			})
 			settleCurrentGeneration(t, service, document)
 			settled := storedAsk(t, service, document)
-			if test.plain {
-				if !strings.Contains(settled.markdown, "- Evening: Leaves at six from platform one.\n") || strings.Contains(settled.markdown, "plan_task") || !strings.Contains(settled.markdown, "**Decision:**") {
-					t.Errorf("the settled ask reads\n%s\nwant its option back as plain words and the rest as it stood", settled.markdown)
+			if test.plain || test.moved {
+				option := "- Evening: Leaves at six from [platform one](https://trains.example/platforms).\n"
+				if test.plain {
+					option = "- Evening: Leaves at six from platform one.\n"
+				}
+				if !strings.Contains(settled.markdown, option) || strings.Contains(settled.markdown, "plan_task") || !strings.Contains(settled.markdown, "**Decision:**") {
+					t.Errorf("the settled ask reads\n%s\nwant its option back as %q and the rest as it stood", settled.markdown, option)
 				}
 			} else if settled.markdown != before.markdown {
 				t.Errorf("the settled ask reads\n%s\nwant\n%s", settled.markdown, before.markdown)

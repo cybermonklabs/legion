@@ -76,9 +76,9 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 		if known && was.Quote != anchor.Quote || anchor.Orphaned && (!known || was.Orphaned) {
 			continue
 		}
-		named := blockNamedBy(anchor)
+		named, home := blockNamedBy(anchor), blockNamedBy(was)
 		if anchor.Orphaned {
-			named = blockNamedBy(was)
+			named = home
 		}
 		stood := left[named]
 		if len(at.marked) > 0 {
@@ -95,14 +95,16 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 				continue
 			}
 		}
-		var block *pmdoc.Node
-		if stood != nil {
-			if block = restored[stood.ID()]; block == nil {
-				block = inPlaceOf[stood]
+		block := restored[home]
+		if home == "" {
+			if stood != nil {
+				if block = restored[stood.ID()]; block == nil {
+					block = inPlaceOf[stood]
+				}
 			}
-		}
-		if block == nil {
-			block = restored[named]
+			if block == nil {
+				block = restored[named]
+			}
 		}
 		if block == nil {
 			continue

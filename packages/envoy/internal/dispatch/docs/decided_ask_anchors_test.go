@@ -120,13 +120,14 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 		}
 	}
 	for name, test := range map[string]struct {
-		markdown  string
-		kind      MarkKind
-		quote     string
-		change    func(t *testing.T, service *Service, document string)
-		orphaned  bool
-		rowQuote  string
-		announced int
+		markdown   string
+		kind       MarkKind
+		quote      string
+		occurrence int
+		change     func(t *testing.T, service *Service, document string)
+		orphaned   bool
+		rowQuote   string
+		announced  int
 	}{
 		"a comment on a deleted option":                  {quote: "Leaves at eight", change: firstOptionDeleted},
 		"a comment on an option that an upload took out": {quote: "Leaves at eight", change: firstOptionUploadedAway, announced: 1},
@@ -162,6 +163,18 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 			quote: "before you", change: uploaded([]string{"See the", "Read the"}, []string{"Read the", "Open the", "Closing words.", "Closing lines."}), announced: 1,
 		},
 		"a comment whose words stand in another paragraph too": {quote: "trains stop", change: paragraphDeleted},
+		"a comment in a paragraph that somebody moves into the place of a deleted one": {
+			markdown: strings.NewReplacer("Run `parcels --count` first.", "Ship on Monday.", "Closing words.", "Review on Monday.").Replace(parcelsDocument),
+			quote:    "Monday", occurrence: 1, orphaned: true,
+			change: func(t *testing.T, service *Service, document string) {
+				newRoomPeer(t, service, document, 1, typist, nil).editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+					last := len(tree.Children) - 1
+					firstAsk(tree).Children[2] = tree.Children[last]
+					tree.Children = tree.Children[:last]
+					return tree
+				})
+			},
+		},
 		"a comment whose paragraph comes back in doubt": {
 			markdown: strings.Replace(parcelsDocument, "**Both trains stop at the mill.**", "Both trains stop at the mill.", 1),
 			quote:    "trains stop", change: paragraphDeleted, orphaned: true,
@@ -200,7 +213,7 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 				kind = MarkComment
 			}
 			service, document, _ := answeredParcelsIn(t, markdown)
-			blockID := anchorOn(t, service, document, kind, test.quote, 0)
+			blockID := anchorOn(t, service, document, kind, test.quote, test.occurrence)
 			settleCurrentGeneration(t, service, document)
 			before := pmdoc.FindMarks(liveTree(t, service, document), []pmdoc.MarkRef{{Type: string(kind), ID: anchorRowID}})
 			refreshes := func() (count int) {

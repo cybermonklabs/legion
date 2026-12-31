@@ -462,7 +462,11 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			reconciled.copiedFrom[block.id] = source.ask.ID
 		}
 	}
+	removed := map[*pmdoc.Node]bool{}
 	for _, block := range blocks {
+		if removed[block.node] {
+			continue
+		}
 		ask, exists := rows[block.id]
 		if !exists {
 			if source, copied := sources[block.id]; copied {
@@ -543,7 +547,12 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 				if err := s.putAnchorsBack(ctx, tx, artifactID, tree, block.node, whole); err != nil {
 					return settlementReconciliation{}, err
 				}
+				before := nodesUnder(block.node)
 				changed, err = putDecidedWordingBack(block.node, whole.block, ask)
+				for node := range nodesUnder(block.node) {
+					delete(before, node)
+				}
+				maps.Copy(removed, before)
 			}
 			switch {
 			case err != nil:
@@ -584,7 +593,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		}
 	}
 
-	standing := askBlockIDs(tree)
+	standing := openAskBlockIDs(tree)
 	for blockID, ask := range rows {
 		if _, back := standing[blockID]; back {
 			continue
@@ -602,7 +611,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		return settlementReconciliation{}, err
 	}
 	if len(credit.askSources.recorded) > 0 {
-		if err := deleteSettledAskAuthors(ctx, tx, artifactID, reconciled.indexedAskBlocks, standing); err != nil {
+		if err := deleteSettledAskAuthors(ctx, tx, artifactID, reconciled.indexedAskBlocks, askBlockIDs(tree)); err != nil {
 			return settlementReconciliation{}, err
 		}
 	}

@@ -84,11 +84,14 @@ func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest l
 	if err != nil {
 		return nil, err
 	}
+	inAsk := nodesUnder(block.node)
+	staying := source.idsStaying(tree, written, inAsk)
+	dropStanding(written, inAsk, staying)
 	whole := &decidedContent{block: written, version: source.number, droppedLinks: pmdoc.DropNewImageLinks(written, tree)}
 	if pmdoc.RefuseUncreatable(written, tree) != nil {
 		return nil, nil
 	}
-	if err := source.nameBlocks(ctx, tx, artifactID, tree, block.node, written); err != nil {
+	if err := source.nameBlocks(ctx, tx, artifactID, tree, block.node, written, staying); err != nil {
 		return nil, err
 	}
 	nameItems(block.node, written)
@@ -231,38 +234,64 @@ func blockIDsUnder(node *pmdoc.Node) map[string]bool {
 	return ids
 }
 
-func (source *versionAsk) nameBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced, whole *pmdoc.Node) error {
-	inAsk := map[*pmdoc.Node]bool{}
-	pmdoc.Walk(replaced, func(node *pmdoc.Node) bool {
-		inAsk[node] = true
+func nodesUnder(node *pmdoc.Node) map[*pmdoc.Node]bool {
+	nodes := map[*pmdoc.Node]bool{}
+	pmdoc.Walk(node, func(under *pmdoc.Node) bool {
+		nodes[under] = true
 		return true
 	})
-	staying, taken := map[string]bool{}, blockIDsUnder(tree)
+	return nodes
+}
+
+func (source *versionAsk) idsStaying(tree, whole *pmdoc.Node, inAsk map[*pmdoc.Node]bool) map[string]bool {
+	staying := map[string]bool{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if !inAsk[node] {
-			staying[node.ID()] = true
+		if id := node.ID(); id != "" && !inAsk[node] {
+			staying[id] = true
 		}
 		return true
 	})
-	restored := map[string][]*pmdoc.Node{}
-	var typed []*pmdoc.Node
 	pmdoc.Walk(whole, func(node *pmdoc.Node) bool {
-		sum, fromVersion := source.sumsByParsedID[node.ID()]
-		switch {
-		case fromVersion:
-			restored[sum] = append(restored[sum], node)
-		case node != whole && !inAsk[node] && pmdoc.IsTypedBlock(node.Type):
-			typed = append(typed, node)
-		default:
-			staying[node.ID()] = true
+		id := node.ID()
+		if _, fromVersion := source.sumsByParsedID[id]; id != "" && !fromVersion && (inAsk[node] || !pmdoc.IsTypedBlock(node.Type)) {
+			staying[id] = true
 		}
 		return true
 	})
-	for _, node := range typed {
-		if staying[node.ID()] {
-			node.Attrs.BlockID = pmdoc.Some(pmdoc.MintBlockID())
+	return staying
+}
+
+func dropStanding(node *pmdoc.Node, inAsk map[*pmdoc.Node]bool, staying map[string]bool) (emptied bool) {
+	kept := make([]*pmdoc.Node, 0, len(node.Children))
+	for _, child := range node.Children {
+		if !inAsk[child] && (pmdoc.IsTypedBlock(child.Type) && staying[child.ID()] || dropStanding(child, inAsk, staying)) {
+			continue
 		}
+		kept = append(kept, child)
 	}
+	if len(kept) == len(node.Children) {
+		return false
+	}
+	node.Children = kept
+	switch node.Type {
+	case "bullet_list", "ordered_list", "list_item", "blockquote":
+		return !slices.ContainsFunc(kept, func(child *pmdoc.Node) bool { return child.Type != "paragraph" || len(child.Children) > 0 })
+	}
+	if len(kept) == 0 {
+		node.Children = []*pmdoc.Node{{Type: "paragraph"}}
+		pmdoc.EnsureBlockIDs(node)
+	}
+	return false
+}
+
+func (source *versionAsk) nameBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced, whole *pmdoc.Node, staying map[string]bool) error {
+	restored := map[string][]*pmdoc.Node{}
+	pmdoc.Walk(whole, func(node *pmdoc.Node) bool {
+		if sum, fromVersion := source.sumsByParsedID[node.ID()]; fromVersion {
+			restored[sum] = append(restored[sum], node)
+		}
+		return true
+	})
 	if len(restored) == 0 {
 		return nil
 	}
@@ -276,6 +305,7 @@ func (source *versionAsk) nameBlocks(ctx context.Context, tx pgx.Tx, artifactID 
 			sumOf[id] = sum
 		}
 	}
+	taken := blockIDsUnder(tree)
 	left := map[string][]string{}
 	pmdoc.Walk(replaced, func(node *pmdoc.Node) bool {
 		if sum, known := sumOf[node.ID()]; known && !staying[node.ID()] {
