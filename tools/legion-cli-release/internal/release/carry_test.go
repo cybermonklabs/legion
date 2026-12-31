@@ -21,6 +21,10 @@ func (r fakeRunner) Run(_ context.Context, dir string, env []string, name string
 	return r(dir, env, name, args...)
 }
 
+func (r fakeRunner) RunCaptured(_ context.Context, _ []string, name string, args ...string) ([]byte, []byte, error) {
+	return nil, nil, fmt.Errorf("unexpected captured process %s %q", name, args)
+}
+
 func runCommand(t *testing.T, repo string, runner Runner, status int, message string, args ...string) string {
 	t.Helper()
 	if runner == nil {

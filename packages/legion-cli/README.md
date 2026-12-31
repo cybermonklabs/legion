@@ -78,6 +78,7 @@ Pass `--version ''` to leave the binaries unstamped and give the npm packages ve
 `--no-notices` skips third-party notice generation, and `--no-pack` writes only the unpacked packages.
 
 On a runner for a release target, `legion-cli-release ship-check --target <goos>/<goarch> <assets dir> <version>` verifies the runner's platform and `SHA256SUMS`, compares the archive binary with the one in the npm package, and runs each copy with `--version` and `--help`.
+When the release list includes `envoy`, the ship check proves that each packed copy reports `UNKNOWN_IDENTITY` under an Oh My Pi parent without a session and `NO_SESSION` from a plain process.
 `legion-cli-release notes <assets dir>` prints the names of the shipped commands after verifying that every release archive holds the binaries named in the list.
 
 ## Publishing

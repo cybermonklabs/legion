@@ -2,6 +2,7 @@
 package release
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,13 +10,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
 
-// Runner runs a child process and returns its standard output.
+// Runner runs a child process and returns its output.
 type Runner interface {
 	Run(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error)
+	RunCaptured(ctx context.Context, unset []string, name string, args ...string) (stdout, stderr []byte, err error)
 }
 
 type processRunner struct{ stderr io.Writer }
@@ -30,6 +34,18 @@ func (r processRunner) Run(ctx context.Context, dir string, env []string, name s
 		return out, fmt.Errorf("%s: %w", name, err)
 	}
 	return out, nil
+}
+
+func (r processRunner) RunCaptured(ctx context.Context, unset []string, name string, args ...string) ([]byte, []byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(unset, key)
+	})
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	return stdout, stderr.Bytes(), err
 }
 
 type application struct {
