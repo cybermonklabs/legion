@@ -843,7 +843,10 @@ func (r *reloadedRoom) closeUnderHeldDeparture() func() {
 	held, letDeparture := r.holdDeparture()
 	_ = r.socket.Close()
 	r.awaitHeld(held, "the second room's browser")
-	if err := r.awaitSecondClose(r.service.srv.CloseRoom); err != nil {
+	closeRoom := func(room string, force bool) error {
+		return r.service.srv.closeRoom(context.Background(), room, force)
+	}
+	if err := r.awaitSecondClose(closeRoom); err != nil {
 		r.t.Fatalf("close the second room: %v", err)
 	}
 	r.awaitUnload("the second room")
