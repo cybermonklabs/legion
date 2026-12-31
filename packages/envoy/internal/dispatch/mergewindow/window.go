@@ -627,7 +627,7 @@ func (w *window) inFlight(i int) bool {
 }
 
 func (w *window) sharesHead(i int) bool {
-	return slices.ContainsFunc(w.atHead[w.prs[i].Head], func(j int) bool { return j != i && w.subject(j) })
+	return slices.ContainsFunc(w.atHead[w.prs[i].Head], func(j int) bool { return j != i && w.subject(j) && !w.draft(j) })
 }
 
 func (w *window) unread(i int) bool {
