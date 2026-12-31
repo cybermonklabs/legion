@@ -28,6 +28,9 @@ export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
 export type HistoryRead = { status: number; frames: number; earlier: boolean };
 export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
 export type SendMode = "steer" | "aside";
+
+const SEND_MODE_NAMES: Readonly<Record<SendMode, string>> = { aside: "Aside", steer: "Send" };
+
 type ModelList = {
   readonly current: string | null;
   readonly leave: () => Promise<void>;
@@ -337,7 +340,8 @@ export class ConversationPage {
     { mode = "steer", held }: { mode?: SendMode; held?: HeldAnswer } = {}
   ): Promise<StoredSend> {
     const composer = this.page.getByTestId("agent-composer");
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
+    await this.page.getByRole("combobox", { name: "Delivery mode" }).click();
+    await this.page.getByRole("option", { exact: true, name: SEND_MODE_NAMES[mode] }).click();
     await composer.locator("textarea").fill(message);
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
     await this.page.getByTestId("agent-thread").evaluate(

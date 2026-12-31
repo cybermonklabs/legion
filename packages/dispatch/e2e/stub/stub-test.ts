@@ -1,6 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { test as base, type Route } from "@playwright/test";
 
 import { keepTodaysConversation } from "../conversation-option";
@@ -27,10 +26,6 @@ import {
 } from "./recording";
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
-
-const RECORDED_WHEN_QUIET_MS = 1_000;
-
-const RECORDER_WAITS_MS = 15_000;
 
 export { answerTheBuildPoll };
 
@@ -164,14 +159,11 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       mkdirSync(dirname(scene), { recursive: true });
       writeFileSync(scene, `${JSON.stringify(value, null, 2)}\n`);
       await answerTheLiveSocket(page);
-      const { watchTraffic } = await import("../traffic");
+      const { expectLoadSettled, watchTraffic } = await import("../traffic");
       const traffic = watchTraffic(page);
       const recorded = await captureReads(page);
       await use(value);
-      const latest = Date.now() + RECORDER_WAITS_MS;
-      while (!page.isClosed() && !traffic.quietFor(RECORDED_WHEN_QUIET_MS) && Date.now() < latest) {
-        await sleep(50);
-      }
+      if (test.status === "passed" && !page.isClosed()) await expectLoadSettled(traffic);
       await context.close();
       if (test.status === "skipped") {
         rmSync(scene, { force: true });

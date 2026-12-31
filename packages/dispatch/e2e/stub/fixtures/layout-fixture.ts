@@ -324,7 +324,7 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
     fixedRead(`${issuePath}/messages`, [] satisfies Result<"/api/v1/issues/{key}/messages", "get">),
     {
       answer: (_world, ask) => {
-        if (!matchesQuery(ask, { limit: "200", offset: "0" })) {
+        if (!matchesQuery(ask, { limit: "200", sort: "session_id" })) {
           throw new UnmodelledQuery("expected the first page of the issue's subscribers");
         }
         return answers({ items: [], limit: 200, offset: 0, total: 0 } satisfies Result<
@@ -334,7 +334,7 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
       },
       method: "GET",
       path: `/api/v2/issues/${encodeURIComponent(issueKey)}/subscribers`,
-      queries: ["limit", "offset"],
+      queries: ["limit", "sort"],
     },
     fixedRead(
       `/api/v1/projects/${encodeURIComponent(given.project.key)}/architecture-sources`,

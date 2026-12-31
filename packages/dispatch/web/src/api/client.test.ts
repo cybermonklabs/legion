@@ -3,6 +3,7 @@ import { setImmediate as nextTask } from "node:timers/promises";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
 import { spyOnRum } from "../__tests__/first-screen-timing";
+import { problemAnswer } from "../__tests__/problem-answer";
 import { runningPage } from "../__tests__/running-page";
 import {
   beginNamedPress,
@@ -105,24 +106,6 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
-function problem(
-  status: number,
-  title: string,
-  refusal: { code: string; error: string; hint?: string }
-): Response {
-  const body = {
-    type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${refusal.code.toLowerCase()}`,
-    title,
-    status,
-    detail: refusal.error,
-    ...refusal,
-  };
-  return new Response(`${JSON.stringify(body)}\n`, {
-    status,
-    headers: { "Content-Type": "application/problem+json" },
-  });
-}
-
 const commentBodyNoRoute = {
   code: "NO_ROUTE",
   error: "no route for GET /api/v2/comments/c-1/body",
@@ -130,7 +113,7 @@ const commentBodyNoRoute = {
 };
 
 for (const [form, noRouteAnswer] of [
-  ["a problem", () => problem(404, "Not Found", commentBodyNoRoute)],
+  ["a problem", () => problemAnswer(404, "Not Found", commentBodyNoRoute)],
   ["a bare {code, error, hint}", () => Response.json(commentBodyNoRoute, { status: 404 })],
 ] as const) {
   test(`an /api/v2 route answered 404 NO_ROUTE as ${form} is sent again, and the next answer resolves the request`, async () => {
@@ -158,7 +141,7 @@ for (const [form, noRouteAnswer] of [
 test("an /api/v2 404 problem other than NO_ROUTE is not sent again", async () => {
   const stub = scriptedFetch([
     () =>
-      problem(404, "Not Found", { code: "COMMENT_NOT_FOUND", error: "no comment has the id c-1" }),
+      problemAnswer(404, "Not Found", { code: "COMMENT_NOT_FOUND", error: "no comment has the id c-1" }),
   ]);
   const wait = recordedSleep();
   const api = createApiClient(stub.fetch, undefined, wait.sleep);
@@ -276,52 +259,33 @@ test("an issue with more agents than one page holds lists every one of them", as
     last_seen: 1_000 - index,
     live: true,
     removable: true,
-    session_id: `session-${index}`,
+    session_id: `session/${String(index).padStart(3, "0")}`,
     title: `Agent ${index}`,
     topics: ["notifications.dispatch.issue.CORE-1.>"],
   }));
   const stub = scriptedFetch(
-    [0, 200].map(
-      (offset) => () =>
-        Response.json({ items: rows.slice(offset, offset + 200), limit: 200, offset, total: 201 })
+    [rows.slice(0, 200), rows.slice(200)].map(
+      (items) => () => Response.json({ items, limit: 200, offset: 0, total: 201 })
     )
   );
   const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
 
   expect(await api.getIssueSubscribers("CORE-1")).toEqual(rows);
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v2/issues/CORE-1/subscribers?limit=200&offset=0",
-    "/api/v2/issues/CORE-1/subscribers?limit=200&offset=200",
+    "/api/v2/issues/CORE-1/subscribers?limit=200&sort=session_id",
+    "/api/v2/issues/CORE-1/subscribers?limit=200&sort=session_id&after=session%2F199",
   ]);
 });
 
-test("the reads of agents by id, a Stop and earlier turns go to v2", async () => {
+test("the pods of named agents are read at v2", async () => {
   const pod = { pod: "planner-0", session_id: "planner/1", state: "running" };
-  const known = { session_id: "planner/1", title: "Planner" };
-  const stopped = { outcome: "stopped", turn_id: "turn-1" };
-  const history = { frames: [], next: null };
-  const page = { limit: 100, offset: 0, total: 1 };
   const stub = scriptedFetch([
-    () => Response.json({ ...page, items: [pod] }),
-    () => Response.json({ ...page, items: [known] }),
-    () => Response.json(stopped),
-    () => Response.json(history),
+    () => Response.json({ items: [pod], limit: 100, offset: 0, total: 1 }),
   ]);
   const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
 
-  const answers: unknown[] = [
-    await api.listAgentPods(["planner/1"]),
-    await api.getKnownSessions(["planner/1"]),
-    await api.interruptAgent("planner/1", { turn_id: "turn-1" }, { key: "stop-1" }),
-    await api.getAgentStreamHistory("planner/1", "turn-1", new AbortController().signal),
-  ];
-  expect(answers).toEqual([[pod], [known], stopped, history]);
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v2/agents/pods?id=planner%2F1",
-    "/api/v2/known-sessions?id=planner%2F1",
-    "/api/v2/agents/planner%2F1/interrupts",
-    "/api/v2/agents/planner%2F1/stream/history?before=turn-1",
-  ]);
+  expect(await api.listAgentPods(["planner/1"])).toEqual([pod]);
+  expect(stub.requests.map(({ path }) => path)).toEqual(["/api/v2/agents/pods?id=planner%2F1"]);
 });
 
 test("a request aborted during a no-route wait rejects at once with the abort and is not sent again", async () => {

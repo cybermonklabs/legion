@@ -58,7 +58,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v2/issues/CORE-1/subscribers?limit=200&offset=0",
+    request: "GET //stub/api/v2/issues/CORE-1/subscribers?limit=200&sort=session_id",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {

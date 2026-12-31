@@ -181,7 +181,8 @@ export class Browser {
   }
 
   async send(body: string): Promise<void> {
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+    await this.page.getByRole("combobox", { name: "Delivery mode" }).click();
+    await this.page.getByRole("option", { exact: true, name: "Send" }).click();
     const composer = this.page.getByTestId("agent-composer");
     await composer.locator("textarea").fill(body);
     await composer.getByRole("button", { name: "Send" }).click({ timeout: 60_000 });

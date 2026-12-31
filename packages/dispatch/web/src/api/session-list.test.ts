@@ -2,64 +2,72 @@ import { expect, test } from "bun:test";
 
 import { everySession, SESSION_LIST_PAGE } from "./session-list";
 
-const sessions = (count: number) =>
+interface Row {
+  readonly session_id: string;
+  readonly last_seen: number;
+}
+
+const sessions = (count: number): Row[] =>
   Array.from({ length: count }, (_, index) => ({
-    session_id: `session-${index}`,
+    session_id: `session-${String(index).padStart(4, "0")}`,
     last_seen: count - index,
   }));
 
-function served(lists: readonly ReturnType<typeof sessions>[]) {
-  const offsets: number[] = [];
+function served(first: readonly Row[], between: (list: readonly Row[], read: number) => Row[]) {
+  let list = [...first];
+  const asked: (string | undefined)[] = [];
   return {
-    offsets,
-    readPage: async ({ limit, offset }: { limit: number; offset: number }) => {
-      const list = lists[Math.min(offsets.length, lists.length - 1)] ?? [];
-      offsets.push(offset);
-      return { items: list.slice(offset, offset + limit), total: list.length };
+    asked,
+    readPage: async ({ after, limit }: { after?: string; limit: number }) => {
+      const items = list
+        .filter((row) => after === undefined || row.session_id > after)
+        .sort((left, right) => (left.session_id < right.session_id ? -1 : 1))
+        .slice(0, limit);
+      asked.push(after);
+      list = between(list, asked.length);
+      return { items };
     },
   };
 }
 
-test("one page is one read, an empty one too", async () => {
-  const full = served([sessions(SESSION_LIST_PAGE)]);
-  expect(await everySession(full.readPage)).toEqual(sessions(SESSION_LIST_PAGE));
-  expect(full.offsets).toEqual([0]);
+const unchanged = (list: readonly Row[]) => [...list];
 
-  expect(await everySession(async () => ({ items: null, total: 0 }))).toEqual([]);
+test("a page with fewer rows than its limit is the last one, and a full one is not", async () => {
+  const short = served(sessions(SESSION_LIST_PAGE - 1), unchanged);
+  expect(await everySession(short.readPage)).toEqual(sessions(SESSION_LIST_PAGE - 1));
+  expect(short.asked).toEqual([undefined]);
+
+  const full = served(sessions(SESSION_LIST_PAGE), unchanged);
+  expect(await everySession(full.readPage)).toEqual(sessions(SESSION_LIST_PAGE));
+  expect(full.asked).toEqual([undefined, "session-0199"]);
+
+  expect(await everySession(async () => ({ items: null }))).toEqual([]);
 });
 
-test("sessions whose heartbeats move them to the front between every two pages are each listed once, newest first", async () => {
-  let list = sessions(2 * SESSION_LIST_PAGE + 50);
-  let reads = 0;
-  const readPage = async ({ limit, offset }: { limit: number; offset: number }) => {
-    const items = list.slice(offset, offset + limit);
-    reads += 1;
-    const moved = { session_id: list.at(-1)?.session_id ?? "", last_seen: 1000 + reads };
-    list = [moved, ...list.slice(0, -1)];
-    return { items, total: list.length };
-  };
+test("sessions that send heartbeats between two pages are each listed once, newest first", async () => {
+  const count = 2 * SESSION_LIST_PAGE + 50;
+  const { asked, readPage } = served(sessions(count), (list, read) =>
+    list.map((row, index) => (index % 3 === read % 3 ? { ...row, last_seen: 1000 + index } : row))
+  );
 
   const listed = await everySession(readPage);
 
-  expect(listed).toHaveLength(2 * SESSION_LIST_PAGE + 50);
-  expect(new Set(listed.map((row) => row.session_id)).size).toBe(listed.length);
+  expect(listed.map((row) => row.session_id).sort()).toEqual(
+    sessions(count).map((row) => row.session_id)
+  );
   const seen = listed.map((row) => row.last_seen);
   expect(seen).toEqual([...seen].sort((left, right) => right - left));
-  expect(reads).toBe(4);
+  expect(asked).toHaveLength(3);
 });
 
-test("a session that leaves between two pages is not listed", async () => {
+test("a session that leaves while another joins hides no session that stays", async () => {
   const before = sessions(SESSION_LIST_PAGE + 2);
-  const { readPage } = served([before, before.slice(1)]);
-
-  expect(await everySession(readPage)).toEqual(before.slice(1));
-});
-
-test("a list whose total changes at every read is refused, not shown short", async () => {
-  const { offsets, readPage } = served(
-    Array.from({ length: 6 }, (_, index) => sessions(SESSION_LIST_PAGE + 2 + index))
+  const joined = { session_id: "session-0000-new", last_seen: 5000 };
+  const { readPage } = served(before, (list, read) =>
+    read === 1 ? [joined, ...list.slice(1)] : [...list]
   );
 
-  await expect(everySession(readPage)).rejects.toThrow("Try again");
-  expect(offsets).toHaveLength(6);
+  const listed = new Set((await everySession(readPage)).map((row) => row.session_id));
+
+  for (const row of before.slice(1)) expect(listed).toContain(row.session_id);
 });
