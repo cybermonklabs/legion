@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -272,7 +272,7 @@ func TestAKeyedRepeatOfADefinitionsAnswerGoesToItsWriterAlone(t *testing.T) {
 		t.Helper()
 		apitest.RequireTaken(t, name, first, http.StatusAccepted)
 		if again.Code != http.StatusAccepted || again.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" ||
-			apitest.DecodeBody[conversations.DefinitionAnswerReadForTest](t, again) != apitest.DecodeBody[conversations.DefinitionAnswerReadForTest](t, first) {
+			!reflect.DeepEqual(apitest.DecodeBody[map[string]any](t, again), apitest.DecodeBody[map[string]any](t, first)) {
 			t.Errorf("%s, sent again under its key: %d %v %s, want the first answer replayed: %s", name, again.Code, again.Header(), again.Body, first.Body)
 		}
 	}

@@ -185,6 +185,6 @@ func (s *Server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, fmt.Errorf("read the kept answer to definition %s's side question: %w", id, err))
 		return true
 	}
-	core.WriteJSON(w, status, kept)
+	s.WriteRefreshed(w, r, status, stored, kept)
 	return true
 }
