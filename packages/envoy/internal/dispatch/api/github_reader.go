@@ -37,7 +37,7 @@ func (g GitHubReader) Restricted() bool { return g.viewer.Restricted }
 
 // Number answers whether the reader may read the pull request or the issue number of repository.
 func (g GitHubReader) Number(ctx context.Context, repository string, number int) (githubapi.Sight, error) {
-	if access.SeesEveryRow(g.viewer) {
+	if access.SeesEveryRow(g.viewer) || g.database != nil {
 		return githubapi.Seen, nil
 	}
 	return g.sightOf(ctx, repository, []int{number})
@@ -46,7 +46,7 @@ func (g GitHubReader) Number(ctx context.Context, repository string, number int)
 // Commit answers whether the reader may read the checks of commit. It hides a commit that is a stored
 // head, the one that stands or a former one, of hidden pull requests alone.
 func (g GitHubReader) Commit(ctx context.Context, repository, commit string) (githubapi.Sight, error) {
-	if access.SeesEveryRow(g.viewer) {
+	if access.SeesEveryRow(g.viewer) || g.database != nil {
 		return githubapi.Seen, nil
 	}
 	numbers, err := g.pullRequestsAt(ctx, repository, commit)
