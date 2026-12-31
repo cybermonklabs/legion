@@ -298,9 +298,9 @@ Use them only if the new result is the same as one from nothing.
   A directory counts where the call made or removed a name in it. With `--watch` the recorder gives it.
   Where the unit read a file and changed it, and the file holds again what the unit read while its time moved, the run is as complete as before only where that time is at most 10 ms after this moment.
   Else somebody else can have put back what the unit read after it wrote there, and a run of the unit on that would write there again, so the next run starts it.
-  A unit that writes a file longer than 10 ms after it opened it runs again in the next run too.
+  Without a moment for such a path the next run starts it too, and so it does for a unit that writes a file longer than 10 ms after it opened it.
   On a busy machine that can happen now and then to any unit that writes its own input, and then costs one start.
-  A path without a moment counts as the unit left it, as before the recorder gave moments: that is a change that the recorder did not see, such as one that only the plug-in says. Only there the gap of before stays open, and a plug-in that gives no moments has it too.
+  A plug-in that says a unit changed a file that it read, and gives no moment for it, gets that start in each run: what nobody can tell runs.
   Somebody else who puts back what the unit read within one tick (`clock::TICK`, 10 ms) after that moment is not seen: the time of a file comes from a coarse clock, so its time is then within those 10 ms, and the run counts as complete.
   Only runs under `--watch` meet this, `run --watch` and `check --beside --watch`: without the recorder no answer that a unit got counts as seen by it.
   A unit that rewrites a file that it read comes to rest where it writes the new text to a file of its own and renames that over the old one, as `sed -i` does.

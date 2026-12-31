@@ -7269,7 +7269,8 @@ impl<'a> Engine<'a> {
                 // The recorder saw the run get this answer and no other one, and it is the same still. So only the time is new, as
                 // where the run itself wrote anew what was there. What the run changed there itself must be as it left it: else
                 // somebody put back what it read, and a run on that would change it again.
-                Some(_) if recorded.contains(note) && self.is_as_noted(*note) && self.is_left_by(held, *note) => {}
+                Some(_)
+                    if recorded.contains(note) && self.is_as_noted(*note) && self.is_left_by(&unit, held, *note) => {}
                 Some((_, why)) => {
                     moved = true;
                     if matches!(*why.gap, Gap::Changed { .. }) {
@@ -7393,9 +7394,8 @@ impl<'a> Engine<'a> {
     /// can be new. It is so where the unit changed nothing there. The recorder says when the unit last changed each place
     /// ([`Own::changed_at`]), and what is there has a time at most a tick after that. That time is read now, after the look of
     /// [`Engine::is_as_noted`]: a time from before that look says nothing of what it found. What is gone counts by its directory.
-    /// A place of which nobody says when the unit changed it counts as left by it, as before the recorder said when: that is a change
-    /// that the recorder did not see, such as one that only the plug-in says.
-    fn is_left_by(&self, held: &Held, note: NoteNo) -> bool {
+    /// A place that the unit changed and of which nobody says when is not taken as left by it.
+    fn is_left_by(&self, unit: &str, held: &Held, note: NoteNo) -> bool {
         use std::os::unix::fs::MetadataExt;
         let number = self.store.facts.notes.get(note).question;
         let Some(path) = world::path_of(self.store.facts.questions.get(number)) else { return true };
@@ -7409,7 +7409,7 @@ impl<'a> Engine<'a> {
         let is_there = |at: &Path| places.iter().flatten().any(|place| at.starts_with(place));
         let its: Vec<&(PathBuf, u64)> = moments.iter().filter(|(at, _)| is_there(at)).collect();
         if its.is_empty() {
-            return true;
+            return !self.is_own_doing(unit, number);
         }
         let tick = u64::try_from(clock::TICK.as_nanos()).unwrap_or(u64::MAX);
         let changed = |meta: fs::Metadata| {

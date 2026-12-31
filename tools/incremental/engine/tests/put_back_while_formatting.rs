@@ -145,22 +145,23 @@ fn a_unit_that_writes_a_file_over_several_ticks_is_never_kept_wrongly() {
     );
 }
 
-/// While the unit runs, and before it reads `in`, somebody writes into `in` the text that is there. The plug-in says that the unit
-/// changed `in`, though no call of the unit did, so nobody says when the unit changed it. The file holds what the unit read, and the
-/// run after keeps the unit, as it did before the recorder said when.
+/// The unit reads `in`, and the plug-in says that the unit changed `in`, though no call of the unit did: so nobody says when. While
+/// the unit runs, after its read, `in` gets the unit's other text, 2, by a process that the recorder does not see, and then somebody
+/// puts back the 1 that the unit read. The file holds what the unit read, as it does where the unit wrote that text itself, and
+/// nothing tells the two apart. A build from nothing runs the unit on 1, so the next run must start it.
 #[test]
-fn a_unit_that_its_plug_in_says_changed_its_input_is_kept_where_the_input_holds_what_it_read() {
+fn a_unit_that_its_plug_in_says_changed_its_input_runs_again_where_nobody_says_when() {
     let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = with_one();
-    let unit = "own=claims:in:: > memory/wrote; while ! test -e memory/back; do sleep 0.01; done; cat in";
-    let first = once(&scratch, unit, Some("echo 1 > in"));
+    let unit: &str = &format!("own=claims:in:cat in{WAITS}");
+    let first = once(&scratch, unit, Some("echo 2 > in; sleep 0.02; echo 1 > in"));
     assert!(first.starts_with("ran"), "UNKNOWN: it did not run: {first}");
-    assert_eq!(scratch.read("in"), "1\n", "UNKNOWN: somebody changed the text");
+    assert_eq!(scratch.read("in"), "1\n", "UNKNOWN: the stranger did not write last");
     std::thread::sleep(Duration::from_millis(60));
     let second = once(&scratch, unit, None);
-    println!("test note: said changed by the plug-in: first {first}; second {second}");
+    println!("test note: said changed by the plug-in, put back by somebody: first {first}; second {second}");
     assert!(!second.contains("moved: "), "UNKNOWN: the recorder saw `in` change under the unit: {second}");
-    assert!(second.starts_with("kept"), "NEEDLESS START: the unit ran again, though `in` holds what it read: {second}");
+    assert!(second.starts_with("ran"), "WRONG KEEP: the unit was kept on the text that somebody put back: {second}");
 }
 
 /// A scratch with `in` holding 1, and `other` a second name of the same file.
