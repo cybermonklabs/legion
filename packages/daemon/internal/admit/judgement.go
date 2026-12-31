@@ -68,7 +68,7 @@ func (a *operation) judgeAdmissionLine(ctx context.Context, tx pgx.Tx, issues []
 		facts.ReadyTaskWork = make(map[string]bool)
 		for _, issue := range issues {
 			read, known := knownTaskAdmission(ctx, issue)
-			if known && dispatch.NoRouteAtV2(read.err) {
+			if known && dispatch.NoRoute(read.err) {
 				continue
 			}
 			var waiting []string

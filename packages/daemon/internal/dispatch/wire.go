@@ -258,12 +258,6 @@ type actor struct {
 	ID   string `json:"id"`
 }
 
-type designGatesWrite struct {
-	Gates []DesignGateDocument `json:"gates"`
-	Open  *bool                `json:"open"`
-	Actor actor                `json:"actor"`
-}
-
 type roleHoldersWrite struct {
 	Holders []RoleHolder `json:"holders"`
 	Actor   actor        `json:"actor"`

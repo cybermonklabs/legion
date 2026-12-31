@@ -433,7 +433,7 @@ func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
 		return nil
 	}
 	order, err := reader.RankOrder(ctx, w.dispatchProject)
-	if dispatch.NoRouteAtV2(err) {
+	if dispatch.NoRoute(err) {
 		return nil
 	}
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
@@ -370,6 +371,14 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    slices.Concat(keyedRefusals, []string{dispatch.ParentContended}),
 		routes:      []string{"POST /api/v2/projects/{key}/legion-outages"},
 	},
+	"PutDesignGates": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutDesignGates(ctx, callIssue, []issues.DesignGate{sampled[issues.DesignGate](d, "IssueDesignGateInput")}, new(true))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound},
+		routes:      []string{"PATCH /api/v2/issues/{key}"},
+	},
 	"PutRoleHolders": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return c.PutRoleHolders(ctx, callIssue, []dispatch.RoleHolder{sampled[dispatch.RoleHolder](d, "IssueRoleHolderSetEntry")})
@@ -674,6 +683,7 @@ var rawValues = map[string]reflect.Type{
 	"IssueReadV2.created_at":                    timeType,
 	patchedIssue + ".created_at":                timeType,
 	patchedIssue + ".resolved_priority":         reflect.TypeFor[*int](),
+	"PatchIssueV2Input.design_gates_open":       reflect.TypeFor[*bool](),
 	"ProjectControllerInput.revision":           reflect.TypeFor[int64](),
 	"ProjectControllerInput.session":            reflect.TypeFor[*string](),
 	"IssueReadV2.resolved_priority":             reflect.TypeFor[*int](),
@@ -1228,9 +1238,7 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		server.where = r.Method + " " + r.URL.Path
 		server.sent[server.where] = true
-		if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
-			server.fault("the document has no such route")
-		}
+		server.fault("the document has no such route")
 		http.NotFound(w, r)
 	})
 	for path, methods := range document.paths {

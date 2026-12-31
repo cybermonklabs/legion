@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon publishes an issue's design gates with `PATCH /api/v2/issues/{key}`: `design_gates` holds the
+  gated documents, and `design_gates_open` whether the gate is open, which Dispatch's merge bot reads. The
+  daemon needs a Dispatch that takes `design_gates_open`.
+time: 2026-12-31T14:00:00Z
+custom:
+  Issue: INFRA-10463

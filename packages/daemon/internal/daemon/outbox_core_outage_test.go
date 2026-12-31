@@ -60,8 +60,6 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 		echo   bool
 		want   string
 	}{
-		{"the router's 404 of a Dispatch older than /api/v2", http.StatusNotFound, "NOT_FOUND",
-			`{"code":"NOT_FOUND","error":"no route for POST ` + path + `","hint":"GET /api/v1 lists every route"}`, false, "waits"},
 		{"the router's 404 of a Dispatch with no outage route", http.StatusNotFound, "NO_ROUTE",
 			`{"code":"NO_ROUTE","error":"no route for POST ` + path + `","hint":"GET /api/v2 lists every route"}`, false, "waits"},
 		{"422 KEY_REUSED", http.StatusUnprocessableEntity, "KEY_REUSED",

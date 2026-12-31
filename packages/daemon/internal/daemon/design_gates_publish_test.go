@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -38,7 +39,7 @@ var gatePublishSteps = []record.DesignStep{record.DesignStepCriteria, record.Des
 
 type gatePublished struct {
 	Issue string
-	Gates []dispatch.DesignGateDocument
+	Gates []issues.DesignGate
 	Open  *bool
 }
 
@@ -49,8 +50,8 @@ type gatePublishDispatch struct {
 	t       testing.TB
 }
 
-func (d *gatePublishDispatch) PutDesignGates(_ context.Context, key string, gates []dispatch.DesignGateDocument, open *bool) error {
-	d.puts = append(d.puts, gatePublished{Issue: key, Gates: append(make([]dispatch.DesignGateDocument, 0, len(gates)), gates...), Open: open})
+func (d *gatePublishDispatch) PutDesignGates(_ context.Context, key string, gates []issues.DesignGate, open *bool) error {
+	d.puts = append(d.puts, gatePublished{Issue: key, Gates: append(make([]issues.DesignGate, 0, len(gates)), gates...), Open: open})
 	if len(d.answers) == 0 {
 		return nil
 	}
@@ -264,10 +265,10 @@ func (r *gatePublishRig) wantPublished(what string, got []gatePublished, want ..
 	}
 }
 
-func wire(pairs ...record.DesignGateDocument) []dispatch.DesignGateDocument {
-	sent := make([]dispatch.DesignGateDocument, 0, len(pairs))
+func wire(pairs ...record.DesignGateDocument) []issues.DesignGate {
+	sent := make([]issues.DesignGate, 0, len(pairs))
 	for _, pair := range pairs {
-		sent = append(sent, dispatch.DesignGateDocument{Step: string(pair.Step), ArtifactID: pair.ArtifactID, Holds: pair.Holds})
+		sent = append(sent, issues.DesignGate{Step: string(pair.Step), ArtifactID: pair.ArtifactID, Holds: pair.Holds})
 	}
 	return sent
 }
@@ -327,9 +328,9 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	t.Parallel()
 	const root, spec = "LEGION-730", "artifact-spec"
 	type publication struct {
-		Gates []dispatch.DesignGateDocument `json:"gates"`
-		Open  *bool                         `json:"open"`
-		Actor dispatch.Actor                `json:"actor"`
+		Gates []issues.DesignGate `json:"design_gates"`
+		Open  *bool               `json:"design_gates_open"`
+		Actor dispatch.Actor      `json:"actor"`
 	}
 	received := make(chan publication, 2)
 	take := func() publication {
@@ -343,7 +344,7 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method != http.MethodPut || request.URL.Path != "/api/v1/issues/"+root+"/design-gates" {
+		if request.Method != http.MethodPatch || request.URL.Path != "/api/v2/issues/"+root {
 			t.Errorf("publication reached %s %s", request.Method, request.URL.Path)
 		}
 		var body publication
@@ -351,7 +352,7 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 			t.Errorf("decode publication: %v", err)
 		}
 		received <- body
-		w.WriteHeader(http.StatusNoContent)
+		_, _ = w.Write([]byte("{}"))
 	}))
 	defer server.Close()
 	r := newGatePublishRig(t, 1, []record.DesignStep{record.DesignStepSpec})
@@ -464,7 +465,7 @@ func TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree(t *testing.T) {
 	t.Run("a criteria row a root registered beside a deployment of spec alone holds the tree", func(t *testing.T) {
 		r := newGatePublishRig(t, 1, []record.DesignStep{record.DesignStepSpec})
 		r.wantPublished("the registrations under a deployment of spec alone", registerBoth(r),
-			gatePublished{Issue: root, Gates: []dispatch.DesignGateDocument{
+			gatePublished{Issue: root, Gates: []issues.DesignGate{
 				{Step: string(record.DesignStepCriteria), ArtifactID: criteria, Holds: new(true)},
 				{Step: string(record.DesignStepSpec), ArtifactID: spec, Holds: new(true)},
 			}, Open: new(false)})
@@ -473,7 +474,7 @@ func TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree(t *testing.T) {
 	t.Run("no row holds a tree under gates.design off", func(t *testing.T) {
 		r := newGatePublishRig(t, 1, []record.DesignStep{})
 		r.wantPublished("the registrations under gates.design off", registerBoth(r),
-			gatePublished{Issue: root, Gates: []dispatch.DesignGateDocument{
+			gatePublished{Issue: root, Gates: []issues.DesignGate{
 				{Step: string(record.DesignStepCriteria), ArtifactID: criteria, Holds: new(false)},
 				{Step: string(record.DesignStepSpec), ArtifactID: spec, Holds: new(false)},
 			}, Open: new(true)})
@@ -488,7 +489,7 @@ func TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree(t *testing.T) {
 				NextAt:  r.clock()})
 		})
 		r.wantPublished("the row an older daemon queued", r.published(),
-			gatePublished{Issue: issue, Gates: []dispatch.DesignGateDocument{
+			gatePublished{Issue: issue, Gates: []issues.DesignGate{
 				{Step: string(record.DesignStepSpec), ArtifactID: spec},
 			}})
 	})
@@ -496,7 +497,7 @@ func TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree(t *testing.T) {
 
 func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 	t.Parallel()
-	empty := []dispatch.DesignGateDocument{}
+	empty := []issues.DesignGate{}
 	criteria := record.DesignGateDocument{Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria"}
 	spec := record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: "artifact-spec"}
 
@@ -592,7 +593,7 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 	}
 	r.client.answers = []error{
 		fmt.Errorf("publish the design gates of %s: %w", issue, errors.New("Dispatch is down")),
-		&dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for PUT /api/v1/issues/" + issue + "/design-gates"},
+		&dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for PATCH /api/v2/issues/" + issue},
 		&dispatch.Error{Status: http.StatusNotFound, Message: "<html>404 Not Found</html>"},
 		&dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_ISSUE", Message: `"spec" names no document: artifact_id is the document that step's gate recorded`},
 		&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"},
@@ -608,7 +609,7 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 		after time.Duration
 	}{
 		{what: "a Dispatch that is down", rows: 1},
-		{what: "the router's 404 NOT_FOUND of a Dispatch with no such route", rows: 1, after: time.Minute},
+		{what: "the router's 404 NO_ROUTE of a Dispatch with no such route", rows: 1, after: time.Minute},
 		{what: "a 404 with no code at all, from whatever stands in front of Dispatch", rows: 1, after: time.Minute},
 		{what: "the route's own 400 INVALID_ISSUE, which an operator repairs by changing the gate", rows: 1, after: time.Minute},
 		{what: "the 404 that names the issue as unknown", rows: 0, after: time.Minute},

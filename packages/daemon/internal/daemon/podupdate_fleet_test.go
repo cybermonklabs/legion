@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -348,7 +349,7 @@ func (d *fleetHandoffs) ApprovedVersionBefore(context.Context, string, int) (int
 	return 0, nil, nil
 }
 func (d *fleetHandoffs) PutGatedSteps(context.Context, string, []string) error { return nil }
-func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
+func (d *fleetHandoffs) PutDesignGates(context.Context, string, []issues.DesignGate, *bool) error {
 	return nil
 }
 func (d *fleetHandoffs) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {

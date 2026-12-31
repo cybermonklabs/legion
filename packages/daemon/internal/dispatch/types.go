@@ -45,7 +45,7 @@ type Client interface {
 	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (documents.ArtifactChanges, error)
 	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
-	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
+	PutDesignGates(ctx context.Context, key string, gates []issues.DesignGate, open *bool) error
 	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error
 	PutStep(ctx context.Context, key, id string, write report.StepWrite) error
 	PutStepRating(ctx context.Context, key, id string, write report.StepRatingWrite) error
@@ -56,12 +56,6 @@ type Client interface {
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
 	OutageJoin(ctx context.Context, join OutageJoin) (string, error)
 	OutageEnd(ctx context.Context, project string, item, effect int64) error
-}
-
-type DesignGateDocument struct {
-	Step       string `json:"step"`
-	ArtifactID string `json:"artifact_id"`
-	Holds      *bool  `json:"holds"`
 }
 
 type RoleHolder struct {
@@ -614,21 +608,10 @@ const ProjectNotFound = "PROJECT_NOT_FOUND"
 
 func NoRoute(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
-		(refusal.Code == noRouteCodeV1 || refusal.Code == noRouteCodeV2) &&
-		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCode
 }
 
-func NoRouteAtV2(err error) bool {
-	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCodeV2
-}
-
-const (
-	noRouteCodeV1        = "NOT_FOUND"
-	noRouteCodeV2        = "NO_ROUTE"
-	noRouteMessagePrefix = "no route for "
-)
+const noRouteCode = "NO_ROUTE"
 
 func PermanentRefusal(err error) (*Error, bool) {
 	var refusal *Error
