@@ -15,9 +15,10 @@ import (
 
 // TestTheSearchForManyPullRequestsAsksTheIndexOfTheLinksForEach: ACME is private and one of its issues
 // links each of 5,000 pull requests, in one of the four forms that an address can have. A reader who does
-// not see ACME asks about 50 of them, with the repository in capitals. Each is hidden from them, and
-// PostgreSQL reads no link but through the index, whether it plans for these pull requests or for any, and
-// also before it has statistics of the links.
+// not see ACME asks about 10 of them and about 50, with the repository in capitals. Each is hidden from
+// them, and PostgreSQL reads no link but through the index, also before it has statistics of the links. That
+// holds for a plan made for these pull requests, as in the first reads of a connection, and for a plan made
+// for any, which a connection may keep from its sixth read on.
 func TestTheSearchForManyPullRequestsAsksTheIndexOfTheLinksForEach(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -46,46 +47,51 @@ func TestTheSearchForManyPullRequestsAsksTheIndexOfTheLinksForEach(t *testing.T)
 		t.Fatal(err)
 	}
 
-	asked := make([]int, 50)
-	for at := range asked {
-		asked[at] = 7 * (at + 1)
-	}
-	read, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = read.Rollback(ctx) }()
-	recorded := &explaintest.RecordedTx{Tx: read}
-	sights, err := core.PullRequestSights(ctx, recorded, model.Viewer{Person: "outside@d.example", Open: true, AnyPrivate: true}, "Acme/Web", asked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, number := range asked {
-		if want := (core.PullRequestSight{Hidden: true}); sights[number] != want {
-			t.Errorf("acme/web#%d is %+v to a reader who does not see its issue, want %+v", number, sights[number], want)
+	var searches []explaintest.Statement
+	for _, count := range []int{10, 50} {
+		asked := make([]int, count)
+		for at := range asked {
+			asked[at] = 7 * (at + 1)
 		}
-	}
-	if err := read.Rollback(ctx); err != nil {
-		t.Fatal(err)
+		read, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = read.Rollback(ctx) }()
+		recorded := &explaintest.RecordedTx{Tx: read}
+		sights, err := core.PullRequestSights(ctx, recorded, model.Viewer{Person: "outside@d.example", Open: true, AnyPrivate: true}, "Acme/Web", asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, number := range asked {
+			if want := (core.PullRequestSight{Hidden: true}); sights[number] != want {
+				t.Errorf("of %d asked, acme/web#%d is %+v to a reader who does not see its issue, want %+v", count, number, sights[number], want)
+			}
+		}
+		if err := read.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		searches = append(searches, recorded.Holding(t, core.PullRequestIssuesSQLForTest))
 	}
 
-	search := recorded.Holding(t, core.PullRequestIssuesSQLForTest)
 	for _, statistics := range []bool{false, true} {
 		if statistics {
 			if _, err := database.Pool.Exec(ctx, `analyze issue_external_links`); err != nil {
 				t.Fatal(err)
 			}
 		}
-		for _, mode := range explaintest.PlanCacheModes {
-			t.Run(fmt.Sprintf("statistics %t, %s", statistics, mode), func(t *testing.T) {
-				plan := explaintest.ExplainBuffered(t, ctx, database.Pool, search, mode, "json")
-				byAddress := slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool {
-					return node.Index == "issue_external_links_item" && node.IndexCond != ""
+		for _, search := range searches {
+			for _, mode := range explaintest.PlanCacheModes {
+				t.Run(fmt.Sprintf("%d asked, statistics %t, %s", len(search.Args[1].([]int)), statistics, mode), func(t *testing.T) {
+					plan := explaintest.ExplainBuffered(t, ctx, database.Pool, search, mode, "json")
+					byAddress := slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool {
+						return node.Index == "issue_external_links_item" && node.IndexCond != ""
+					})
+					if !byAddress || explaintest.SeqScansRelation(t, plan, "issue_external_links") {
+						t.Errorf("the search reads links other than by their address in issue_external_links_item:\n%s", explaintest.Outline(t, plan))
+					}
 				})
-				if !byAddress || explaintest.SeqScansRelation(t, plan, "issue_external_links") {
-					t.Errorf("the search reads links other than by their address in issue_external_links_item:\n%s", explaintest.Outline(t, plan))
-				}
-			})
+			}
 		}
 	}
 }
