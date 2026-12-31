@@ -188,6 +188,9 @@ _TICK_NS = 10_000_000
 _LARGE_DIRECTORY = 1 << 20
 
 
+_COLLECTIONS = dict, set, list
+
+
 class Seen:
     """What was heard since a moment, as the listener of the hooks."""
 
@@ -259,10 +262,11 @@ class Seen:
     def as_of_now(self) -> Seen:
         """A copy, for who goes through it. A thread that goes on can still be putting into this one
         what it did last, and then nobody can go through its dictionaries and sets."""
-        copy = Seen()
-        for name, value in [*vars(self).items()]:
-            is_many = isinstance(value, dict | set | list)
-            setattr(copy, name, value.copy() if is_many else value)
+        copy = Seen.__new__(Seen)
+        vars(copy).update(vars(self))
+        for name, value in vars(self).items():
+            if isinstance(value, _COLLECTIONS):
+                setattr(copy, name, value.copy())
         return copy
 
     def beyond(self, counts: dict[str, int]) -> Seen:
@@ -273,7 +277,8 @@ class Seen:
             if len(mine) > count:
                 getattr(late, what).update({key: mine[key] for key in [*mine][count:]})
         late.hollow = self.hollow & late.reads.keys()
-        late.of_project, late.named_in = {*self.of_project}, {*self.named_in}
+        late.of_project = self.of_project & late.variables.keys()
+        late.named_in = self.named_in & late.variables.keys()
         late.untold.update({path: self.untold[path] for path in late.lists})
         for path in {**late.reads, **late.links, **late.lists}:
             late.since[path] = self.since.get(path, self.began)
@@ -1134,8 +1139,11 @@ _ended: tuple[Seen, dict[str, int]] | None = None
 def _hear_late() -> None:
     """A thread that goes on can have begun to look in the stage before and put that down only now.
     What it found then can be in the hands of any later stage."""
-    if _ended is not None:
-        late = _ended[0].beyond(_ended[1])
+    if _ended is None:
+        return
+    live, counts = _ended
+    if any(len(getattr(live, what)) > count for what, count in counts.items()):
+        late = live.beyond(counts)
         _find_modules(late)
         _earlier.take_over(late)
 

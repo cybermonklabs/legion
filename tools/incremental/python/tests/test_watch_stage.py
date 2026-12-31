@@ -1171,6 +1171,23 @@ def test_what_a_thread_puts_down_after_its_stage_counts_for_each_later_one(
     assert [has_it(lambda: None), has_it(lambda: None)] == [True, True]
 
 
+def test_what_a_thread_puts_down_late_brings_nothing_else_of_its_stage(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.txt").write_text("old")
+    told = list[Any]()
+
+    def work() -> None:
+        told.append(_hooks.listener)
+        told[0].variable("LEVEL", by_project=True)
+        told[0].read(f"{root}/other.txt")
+
+    assert stage(work)["of_project"] == ["LEVEL"]
+    told[0].read(f"{root}/words.txt")
+    record = stage(lambda: None)
+    assert (record["files"], record["of_project"]) == (["words.txt"], [])
+
+
 @pytest.mark.parametrize(
     ("asks", "fails"),
     [
