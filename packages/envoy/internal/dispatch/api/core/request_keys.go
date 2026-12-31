@@ -58,7 +58,6 @@ type KeyedRoute struct {
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
-	NameSteps              func(*http.Request, http.Header, []byte) ([]byte, bool)               `json:"-" dispatch:"private"`
 }
 
 func CommentReplay(s *Server) KeyedReplay { return ReplayRecovered(s, s.ReplayComment) }
@@ -275,6 +274,9 @@ type FilePickerUpload struct {
 	Version    int    `json:"-" dispatch:"private"`
 }
 
+// NameSteps adds the invocation's other steps to a refusal's body.
+type NameSteps func(*http.Request, http.Header, []byte) ([]byte, bool)
+
 type HeldRequestKey struct {
 	Digest           string                            `json:"-" dispatch:"private"`
 	Method           string                            `json:"-" dispatch:"private"`
@@ -287,11 +289,13 @@ type HeldRequestKey struct {
 	FilePickerUpload FilePickerUpload                  `json:"-" dispatch:"private"`
 	Recipients       *model.WriteRecipients            `json:"-" dispatch:"private"`
 	Response         []byte                            `json:"-" dispatch:"private"`
+	OwnRefusal       bool                              `json:"-" dispatch:"private"`
 	Problem          *apirefusal.ProblemRepresentation `json:"-" dispatch:"private"`
 	Kept             bool                              `json:"-" dispatch:"private"`
 	Recovery         json.RawMessage                   `json:"-" dispatch:"private"`
 	Finished         bool                              `json:"-" dispatch:"private"`
 	Outside          bool                              `json:"-" dispatch:"private"`
+	NameSteps        NameSteps                         `json:"-" dispatch:"private"`
 	Committed        bool                              `json:"-" dispatch:"private"`
 	Lapsed           bool                              `json:"-" dispatch:"private"`
 	Expired          bool                              `json:"-" dispatch:"private"`
@@ -361,7 +365,7 @@ func (held HeldRequestKey) Succeeded() bool {
 }
 
 func (held HeldRequestKey) keptForm() apirefusal.Form {
-	if held.Problem != nil {
+	if held.Problem != nil || held.Headers.Get("Content-Type") == apirefusal.ProblemContentType {
 		return apirefusal.V2Problem
 	}
 	return apirefusal.V2
@@ -393,22 +397,33 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		}
 		headers := held.Headers
 		body = s.refreshWriteRecipients(r.Context(), body)
-		var problem bool
-		if body, problem, err = replayedAnswer(RequestRefusalForm(r), *held.Status, body, held.Problem); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		form := RequestRefusalForm(r)
+		replayed := body
+		if held.Problem != nil {
+			if !held.OwnRefusal {
+				replayed = ReplayedBody(form.Names(), *held.Status, replayed)
+			}
+			replayed, err = held.Problem.Restore(*held.Status, replayed)
+			if err != nil {
+				s.WriteHandlerError(w, r, fmt.Errorf("restore a kept problem: %w", err))
+				return
+			}
+			form = apirefusal.V2Problem
+		} else if !held.OwnRefusal {
+			replayed = ReplayedBody(form, *held.Status, replayed)
 		}
-		if problem {
+		if !bytes.Equal(replayed, body) {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
-			headers.Set("Content-Type", apirefusal.ProblemContentType)
+			headers.Set("Content-Type", form.ContentType())
 		}
-		if route.NameSteps != nil && *held.Status >= http.StatusBadRequest {
-			if refusal, named := route.NameSteps(r, headers, body); named {
+		body = replayed
+		if held.NameSteps != nil && *held.Status >= http.StatusBadRequest {
+			if refusal, named := held.NameSteps(r, headers, body); named {
 				body = refusal
 			}
 		}
-		if problem || *held.Status/100 != 2 {
+		if !held.Succeeded() {
 			apirefusal.NoteBodyCode(w, body)
 		}
 		if headers.Get("Content-Length") != "" {
@@ -532,12 +547,16 @@ func ReplayRecovered[T RecoveryPoint](
 	s *Server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
 ) KeyedReplay {
 	return func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
+		if held.Recovery == nil {
+			s.ReplayStoredAnswer(w, r, KeyedRoute{}, held, false)
+			return
+		}
 		var point T
 		if err := json.Unmarshal(held.Recovery, &point); err != nil {
 			s.WriteHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))
 			return
 		}
-		if route, mounted := mountedRoute(r.Context()); mounted && route.NoWriteRecipients {
+		if route, mounted := MountedRoute(r.Context()); mounted && route.NoWriteRecipients {
 			replay(w, r, point, stored)
 			return
 		}
@@ -565,25 +584,15 @@ func ReplayKeptOrRecovered[T RecoveryPoint](
 }
 
 type KeyedAnswer struct {
-	W          http.ResponseWriter `json:"-" dispatch:"private"`
-	Request    *http.Request       `json:"-" dispatch:"private"`
-	header     http.Header
-	status     int
-	Body       bytes.Buffer `json:"-" dispatch:"private"`
-	Passed     bool         `json:"-" dispatch:"private"`
-	passedCode string
-	Recipients *model.WriteRecipients `json:"-" dispatch:"private"`
-	refusal    string
-}
-
-// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
-// accesslog.RefusalHolder: noteRefusal names it on the request's line once the answer goes out.
-func (a *KeyedAnswer) HoldRefusal(name string) { a.refusal = name }
-
-func (a *KeyedAnswer) noteRefusal() {
-	if a.refusal != "" {
-		accesslog.NoteRefusal(a.W, a.refusal)
-	}
+	HeldRefusal `dispatch:"private"`
+	W           http.ResponseWriter `json:"-" dispatch:"private"`
+	Request     *http.Request       `json:"-" dispatch:"private"`
+	header      http.Header
+	status      int
+	Body        bytes.Buffer `json:"-" dispatch:"private"`
+	Passed      bool         `json:"-" dispatch:"private"`
+	passedCode  string
+	Recipients  *model.WriteRecipients `json:"-" dispatch:"private"`
 }
 
 // RefusalCode is the code that a refusal's body states, "" where it states none. Of a refusal too
@@ -630,7 +639,7 @@ func (a *KeyedAnswer) Write(p []byte) (int, error) {
 	if a.status >= http.StatusBadRequest {
 		a.passedCode = keptRefusalCode(slices.Concat(a.Body.Bytes(), p))
 	}
-	a.noteRefusal()
+	a.NoteRefusal(a.W)
 	if a.Recipients != nil {
 		body := append(a.Body.Bytes(), p...)
 		err := deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), body, a.Recipients)
@@ -672,6 +681,6 @@ func (a *KeyedAnswer) Deliver() {
 	if a.Passed {
 		return
 	}
-	a.noteRefusal()
+	a.NoteRefusal(a.W)
 	_ = deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), a.Body.Bytes(), a.Recipients)
 }

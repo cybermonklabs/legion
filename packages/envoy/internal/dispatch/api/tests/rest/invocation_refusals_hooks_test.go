@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,7 +60,11 @@ func (s *unansweredStops) Interrupt(send, reply context.Context, session, turn s
 func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]string {
 	t.Helper()
 	named := map[string]string{}
-	for _, step := range apitest.DecodeBody[apitest.InvocationReadForTest](t, response).Steps {
+	body := apitest.DecodeBody[struct {
+		Read    []invocations.Step `json:"steps"`
+		Refused []invocations.Step `json:"invocation_steps"`
+	}](t, response)
+	for _, step := range append(body.Read, body.Refused...) {
 		code := 0
 		if step.Status != nil {
 			code = *step.Status
@@ -98,7 +105,7 @@ func TestInvocationRefusalNamesStepsThatWroteOutsideTheDatabase(t *testing.T) {
 		taken = append(taken, step.name)
 		id = uuid.NewString()
 		looksUp(id)
-		secrets.Answer(http.MethodPost, fmt.Sprintf(step.broker, id), http.StatusNotFound, map[string]string{"code": core.BrokerNotFoundCodeForTest, "error": "no such record"})
+		secrets.Answer(http.MethodPost, fmt.Sprintf(step.broker, id), http.StatusNotFound, map[string]string{"code": apicode.NotFound.Name(), "error": "no such record"})
 		if response := send(step.method, fmt.Sprintf(step.path, id), step.body, step.name+"-refused"); response.Code < http.StatusBadRequest {
 			t.Fatalf("%s that the broker refuses: %d %s, want a refusal", step.name, response.Code, response.Body)
 		}
@@ -135,7 +142,9 @@ func TestInvocationRefusalNamesStepsThatWroteOutsideTheDatabase(t *testing.T) {
 		t.Fatalf("the refused step: %d %s, want 404", refused.Code, refused.Body)
 	}
 	var named []string
-	for _, step := range apitest.DecodeBody[struct{ Steps []struct{ Key string } }](t, refused).Steps {
+	for _, step := range apitest.DecodeBody[struct {
+		Steps []struct{ Key string } `json:"invocation_steps"`
+	}](t, refused).Steps {
 		named = append(named, step.Key)
 	}
 	if !slices.Equal(named, taken) {
@@ -159,7 +168,7 @@ func TestAStepThatMayHaveWrittenOutsideTheDatabaseReadsAsRecovered(t *testing.T)
 				<-release
 			}
 		} else if strings.Contains(r.URL.Path, refused) {
-			core.WriteJSON(w, http.StatusNotFound, map[string]string{"code": core.BrokerNotFoundCodeForTest, "error": "no such record"})
+			core.WriteJSON(w, http.StatusNotFound, map[string]string{"code": apicode.NotFound.Name(), "error": "no such record"})
 			return
 		}
 		core.WriteJSON(w, http.StatusOK, map[string]string{"state": "revoked"})
@@ -301,5 +310,73 @@ func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
 		if found, want := stepsNamed(t, refused)[step.name], fmt.Sprintf("%s %d", api.InvocationStateAnsweredForTest, step.status); found != want {
 			t.Errorf("a later refusal shows %s as %q, want %q: %s", step.name, found, want, refused.Body)
 		}
+	}
+	const stop = "POST /api/v2/agents/{session_id}/interrupts"
+	if undeclared := apitest.TakeRoutePolicyViolations(stop); len(undeclared) != 1 {
+		t.Errorf("%s recorded %d refusals its row does not declare, want one: the 404 of the event the trigger loses, which no program loses: %s",
+			stop, len(undeclared), apitest.FormatRoutePolicyViolations(undeclared))
+	}
+}
+
+func TestARepeatedRefusalNamesTheEarlierStepsOnEachReplay(t *testing.T) {
+	t.Parallel()
+	secrets := apitest.NewTourSecretsBroker(t)
+	grant, record := uuid.NewString(), uuid.NewString()
+	const lookup = "/v1/machine-logins/lookup"
+	denial := "/v1/credential-requests/" + record + "/deny"
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == denial {
+			secrets.Answer(http.MethodPost, lookup, http.StatusForbidden,
+				map[string]string{"code": apicode.BrowserSignInRequired.Name(), "error": "a browser sign-in is required"})
+		}
+		secrets.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	testcleanup.Add(t, broker.Close)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentSecretsURL: broker.URL})
+	issue := apitest.CreateArtifactIssue(t, handler)
+	secrets.Answer(http.MethodPost, "/v1/grants/"+grant+"/revoke-by-approver", http.StatusNotFound,
+		map[string]string{"code": apicode.NotFound.Name(), "error": "no such record"})
+	secrets.Answer(http.MethodPost, denial, http.StatusOK, map[string]string{"state": "denied"})
+	secrets.Answer(http.MethodPost, lookup, http.StatusOK,
+		map[string]string{"record_id": record, "kind": "launcher_credential", "state": "pending", "approver": "alice"})
+	for index, step := range []struct {
+		name, method, path string
+		body               any
+		status             int
+		outside            bool
+	}{
+		{"a broker's refusal", http.MethodDelete, "/credential-grants/" + grant, nil, http.StatusNotFound, false},
+		{"a refusal after a write outside the database", http.MethodPut, "/credential-requests/" + record + "/state",
+			map[string]any{"state": "denied", "code": "ABCD-EFGH"}, http.StatusForbidden, true},
+		{"a refusal of a write that keeps a recovery point", http.MethodPost, "/issues/" + issue.Key + "/comments",
+			map[string]any{"body": ""}, http.StatusBadRequest, false},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			invocation := fmt.Sprintf("repeated-refusal-%d", index)
+			send := invocationSender(t, handler, invocation)
+			if noted := send(http.MethodPost, "/issues/"+issue.Key+"/comments", map[string]any{"body": "An earlier step."}, "note"); noted.Code != http.StatusCreated {
+				t.Fatalf("the earlier step: %d %s", noted.Code, noted.Body)
+			}
+			first := send(step.method, step.path, step.body, "refused")
+			if first.Code != step.status {
+				t.Fatalf("the first answer: %d %s, want %d", first.Code, first.Body, step.status)
+			}
+			const stored = ` from request_invocation_steps s join request_invocations i using (login, generation)
+				where s.login = k.login and s.physical_key = k.idempotency_key and s.step_key = 'refused' and i.invocation_id = $1`
+			if kept := apitest.CountRows(t, database, `select count(*) from request_keys k where recovery ? 'outside' and exists (select 1`+stored+`)`, invocation) == 1; kept != step.outside {
+				t.Fatalf("the key keeps its point outside the database: %t, want %t", kept, step.outside)
+			}
+			apitest.SeedExec(t, database, "take the steps out of the kept refusal", `
+				update request_keys k set response = convert_to((convert_from(k.response, 'UTF8')::jsonb - 'invocation_steps')::text, 'UTF8')`+stored, invocation)
+			repeat := send(step.method, step.path, step.body, "refused")
+			if repeat.Code != first.Code || !apitest.Replayed(repeat) || repeat.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+				t.Fatalf("the repeat: %d %s %s, replayed %t, want the kept %d problem",
+					repeat.Code, repeat.Header().Get("Content-Type"), repeat.Body, apitest.Replayed(repeat), first.Code)
+			}
+			got, want := stepsNamed(t, repeat), map[string]string{"note": fmt.Sprintf("%s %d", api.InvocationStateAnsweredForTest, http.StatusCreated)}
+			if !maps.Equal(got, want) || !maps.Equal(stepsNamed(t, first), want) {
+				t.Errorf("the repeat names the steps %v and the first answer %v, want %v: %s", got, stepsNamed(t, first), want, repeat.Body)
+			}
+		})
 	}
 }

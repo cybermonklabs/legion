@@ -17,8 +17,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or one that does not exist answers 404 DEFINITION_NOT_FOUND. It needs the person scope.",
 		Handler:  (&server{Server: s}).getDefinition,
 		Resource: "definitions", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.DefinitionRead{}},
-		IDs:      &core.IdRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, definitionMissingRefusal},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.DefinitionRead{}},
+		IDs:         &core.IdRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves"},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, definitionMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

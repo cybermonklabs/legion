@@ -227,6 +227,7 @@ go_test(
         "project_rank_order_create_test.go",
         "project_repositories_reader_test.go",
         "project_repositories_test.go",
+        "project_scope_second_check_test.go",
         "project_scope_test.go",
         "project_settings_restricted_test.go",
         "projection_sql_guard_test.go",
@@ -307,6 +308,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going/agentwire",

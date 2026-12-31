@@ -97,7 +97,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 1, 0
-	run := consumerRun{spec: spec, pool: testpg.ForProject(pool), names: &issueNames{}, remade: &remadeFailures{}}
+	run := consumerRun{spec: spec, pool: testpg.ForProject(pool), names: &issueNames{}, remade: &remadeFailures{}, placed: &time.Time{}}
 	failing := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		return Result{}, errors.New("the handler fails")
 	})

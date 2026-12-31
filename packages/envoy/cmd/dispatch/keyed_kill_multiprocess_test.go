@@ -161,12 +161,13 @@ func TestARevokeAProcessDiedAfterSendingIsNamedWithNoStatus(t *testing.T) {
 				Status *int   `json:"status"`
 			}
 			var body struct {
-				Steps []namedStep `json:"steps"`
+				Steps   []namedStep `json:"steps"`
+				Refused []namedStep `json:"invocation_steps"`
 			}
 			if err := json.Unmarshal(answer.body, &body); err != nil {
 				t.Fatalf("%s: decode %s: %v: %s", when, where, err, answer.body)
 			}
-			body.Steps = slices.DeleteFunc(body.Steps, func(named namedStep) bool { return named.Key != step })
+			body.Steps = slices.DeleteFunc(append(body.Steps, body.Refused...), func(named namedStep) bool { return named.Key != step })
 			if want := []namedStep{{Key: step, State: state, Status: status}}; !reflect.DeepEqual(body.Steps, want) {
 				t.Errorf("%s: %s does not name the revoke once as %s with the status it has: %s", when, where, state, answer.body)
 			}

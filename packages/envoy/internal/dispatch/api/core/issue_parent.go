@@ -395,8 +395,8 @@ func (e openForeignChildrenError) Error() string {
 		e.issue, named)
 }
 
-func (e openForeignChildrenError) body(code string) ForeignChildOpenError {
-	return ForeignChildOpenError{Code: code, Error: e.Error(), Issues: e.children}
+func (e openForeignChildrenError) body(name string) ForeignChildOpenError {
+	return ForeignChildOpenError{Code: name, Error: e.Error(), Issues: e.children}
 }
 
 // refuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of

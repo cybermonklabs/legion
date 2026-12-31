@@ -53,7 +53,7 @@ func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, 
 }
 
 func withoutKeptIssueEligibility(ctx context.Context, body []byte) ([]byte, error) {
-	route, mounted := mountedRoute(ctx)
+	route, mounted := MountedRoute(ctx)
 	if !mounted || route.Version != ApiV1 || !answersIssue(route.Shape) {
 		return body, nil
 	}
@@ -108,7 +108,7 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 }
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
-	route, mounted := mountedRoute(ctx)
+	route, mounted := MountedRoute(ctx)
 	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) {
 		return body, nil
 	}
@@ -270,7 +270,10 @@ func (sight keptIssueSight) refusal(body []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return replaceMember(body, "error", func([]byte) ([]byte, error) { return reason, nil })
+	if body, err = replaceMember(body, "error", func([]byte) ([]byte, error) { return reason, nil }); err != nil {
+		return nil, err
+	}
+	return apirefusal.RestatedProblem(body)
 }
 
 func replaceMember(object []byte, name string, rewrite func(member []byte) ([]byte, error)) ([]byte, error) {

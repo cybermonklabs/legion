@@ -283,6 +283,7 @@ type LinkedGitHub struct {
 	Refusing                           []string
 	RateLimited                        []string
 	Erroring                           []string
+	ErrorMessage                       string
 	Hidden                             []string
 	StateReads, ReadThroughs, Compares map[string]int
 	Served                             []string
