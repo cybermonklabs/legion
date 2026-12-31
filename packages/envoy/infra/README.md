@@ -24,6 +24,7 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
 - <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
+- [`envoy-infra accounts-compare`](docs/nats-hub.md#the-comparison-in-a-deploy): compare the accounts that each server of a clustered hub runs with those of the hub's file, in the Job that a deploy starts.
 - [`envoy-infra waiting-items-metrics`](docs/nats-hub.md#waiting-items-monitoring): serve the count, bytes and oldest age of the hub's waiting items beside a NATS server.
 - `envoy-infra census read`: start one UID-fenced census and report a reading or a no-reading reason.
   The `envoy-infra:index:CensusGate` resource refuses an envelope with a field that its release does not know, so take this command and the provider from one release.
@@ -31,7 +32,6 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
   An exit of zero is not a usable reading.
   A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 - [`envoy-infra census readers`](#census-readers): name each reader whose deliveries a store of the hub takes, before a NATS server build refuses such readers.
-- <a name="envoy-infra-fanout"></a>`envoy-infra fanout marks`: end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
@@ -66,6 +66,7 @@ For a database with ownerless projects, set `projectOwnerFallback` to the lowerc
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
 Omit `bucketProvisioning` during `heldRender` and when both `streamsOperatorMade` and `authCallout` are enabled. These modes remove permissions the Job needs.
+Omit it on a hub with `accountLayout` too: the Job makes its buckets before [`AccountGate`](docs/nats-hub.md#the-comparison-in-a-deploy) can compare the accounts of the hub's servers.
 The static bucket grant is for hubs without `privateProjects`.
 For a private-project hub, follow the [operator procedure for a first deployment](docs/buckets.md#first-deployment-replacement-and-restore) before starting the listener.
 Include the Dispatch namespace in the hub's `clientNamespaces`.

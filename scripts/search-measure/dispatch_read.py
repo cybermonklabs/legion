@@ -93,7 +93,7 @@ class _ProxyConnection(http.client.HTTPConnection):
 
 class ReadOnlyDispatch:
 
-    def __init__(self, base=None, token=None, timeout=120.0, user_agent=None):
+    def __init__(self, base=None, token=None, timeout=120.0, user_agent=None, pace=0.0):
         dispatch_url = os.environ.get("DISPATCH_URL")
         base = base or dispatch_url
         if not base:
@@ -122,6 +122,9 @@ class ReadOnlyDispatch:
             self.proxy_socket, self.token = None, token or _token()
         self.timeout = timeout
         self.user_agent = user_agent
+        self.pace = pace
+        self._turn = threading.Lock()
+        self._next_start = 0.0
         self.opener = urllib.request.build_opener(_SameOriginRedirect())
 
     def get(self, path, tries=5):
@@ -151,7 +154,7 @@ class ReadOnlyDispatch:
             if attempt:
                 time.sleep(1.0 * attempt)
             try:
-                return send(path, headers, decode)
+                return self._send_in_turn(send, path, headers, decode)
             except DispatchRefused:
                 raise
             except urllib.error.HTTPError as error:
@@ -163,6 +166,17 @@ class ReadOnlyDispatch:
             except Exception as error:  # noqa: BLE001 - a transport error is worth another try
                 last, status = repr(error), None
         raise DispatchUnanswered(path, status, last)
+
+    def _send_in_turn(self, send, path, headers, decode):
+        """With a pace, one GET at a time, each try starting at least pace seconds after the one before."""
+        if self.pace <= 0:
+            return send(path, headers, decode)
+        with self._turn:
+            wait = self._next_start - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._next_start = time.monotonic() + self.pace
+            return send(path, headers, decode)
 
     def _send(self, path, headers, decode):
         request = urllib.request.Request(self.base + path, headers=headers, method="GET")
