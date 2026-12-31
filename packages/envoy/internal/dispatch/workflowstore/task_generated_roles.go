@@ -66,8 +66,12 @@ func (plan *Plan) generatedTasks() []generatedTask {
 	return generated
 }
 
+// generatedSource returns the plan task and the attempt that duty serves. Only the current
+// generation's duties have a source, except a retro or production check of an earlier generation
+// whose own slot holds a run taken for the delivered merge: that run keeps serving the merge after
+// a reopen, so it can launch again and report (mergeDutyElsewhere).
 func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAttempt) {
-	if w.Plan == nil || duty.generation != w.Plan.Generation {
+	if w.Plan == nil {
 		return nil, nil
 	}
 	slot := w.Slot(duty.serves)
@@ -75,8 +79,12 @@ func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAtte
 		return nil, nil
 	}
 	attempt := w.TaskResultAttempt(slot)
-	if duty.role != generatedMerger && attempt != nil && attempt.Delivered {
+	if duty.role != generatedMerger && attempt != nil && attempt.Delivered &&
+		(duty.generation == w.Plan.Generation || w.heldFor(duty, attempt.ID)) {
 		return (*PlanTask)(&attempt.Definition), attempt
+	}
+	if duty.generation != w.Plan.Generation {
+		return nil, nil
 	}
 	index, authored := w.bySlug[slot.ID]
 	if !authored || slot.Cancelled {
@@ -96,7 +104,7 @@ func (w *TaskWorkflow) generatedPlanTask(id string) *PlanTask {
 		return nil
 	}
 	_, source := w.generatedSource(duty)
-	if source == nil {
+	if source == nil || duty.generation != w.Plan.Generation {
 		if attempt := w.Attempt(slot.Attempt); attempt != nil {
 			return (*PlanTask)(&attempt.Definition)
 		}
@@ -147,8 +155,67 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 		return true
 	}
 	inputs, ready := w.generatedInputs(duty)
+	if ready && attempt == nil && w.mergeDutyElsewhere(slot.Key, inputs[0].Attempt) != nil {
+		return true
+	}
 	slot.Ready = ready && w.readyForTaskInputs(slot, inputs)
 	return true
+}
+
+// mergeDutyElsewhere returns the attempt of another slot of key's retro or production check, of any
+// generation of the plan, that does that work for the merge of the source attempt: an attempt that
+// reported on that merge, else one whose slot still holds it. A reopen selects a plan of a new
+// generation, and a generated slot's key names its generation, so the new plan holds a second slot
+// for a merge whose retro or production check an earlier generation ran or still runs. That merge
+// has its one retro and its one production check (R13), and the reopen starts only the requested
+// work (R22), so the second slot is not offered.
+func (w *TaskWorkflow) mergeDutyElsewhere(key, source string) *TaskAttempt {
+	duty, generated := generatedTaskOf(key)
+	if !generated || duty.role == generatedMerger {
+		return nil
+	}
+	var held *TaskAttempt
+	for i := range w.Tasks {
+		other := &w.Tasks[i]
+		task, generated := generatedTaskOf(other.Key)
+		if !generated || other.Key == key || task.role != duty.role || task.serves != duty.serves {
+			continue
+		}
+		attempt := w.TaskResultAttempt(other)
+		switch {
+		case !takenFor(attempt, source):
+		case attempt.Report != nil:
+			return attempt
+		case other.Attempt == attempt.ID:
+			held = attempt
+		}
+	}
+	return held
+}
+
+// heldFor reports whether duty's own slot holds an attempt taken for the merge of the source attempt.
+func (w *TaskWorkflow) heldFor(duty generatedTask, source string) bool {
+	slot := w.Slot(duty.key())
+	return slot != nil && takenFor(w.Attempt(slot.Attempt), source)
+}
+
+func takenFor(attempt *TaskAttempt, source string) bool {
+	return attempt != nil && slices.ContainsFunc(attempt.Inputs, func(input AttemptInput) bool { return input.Attempt == source })
+}
+
+// MergeProductionCheck returns the attempt that checks merge, the delivered attempt of a task, for
+// the generated production check key: the slot's own result where it checks that merge, else the
+// check of the merge that another generation's slot ran or runs (mergeDutyElsewhere), else the
+// slot's own result.
+func (w *TaskWorkflow) MergeProductionCheck(key, merge string) *TaskAttempt {
+	own := w.TaskResultAttempt(w.Slot(key))
+	if takenFor(own, merge) {
+		return own
+	}
+	if other := w.mergeDutyElsewhere(key, merge); other != nil {
+		return other
+	}
+	return own
 }
 
 // VisibleTaskSlots includes closed generated work so its release can be opened explicitly.
