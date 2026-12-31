@@ -939,6 +939,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   const draft = "half a reply";
   const reply = threadsPane(page).getByRole("textbox", { name: "Reply" });
   const search = page.locator(THREADS.root).locator("[data-control='search-box']");
+  await expect(reply).toBeVisible();
   await page.keyboard.press("r");
   await expect(reply, "r put no caret in the clock's reply box").toBeFocused();
   await page.keyboard.type(draft);
@@ -1002,6 +1003,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await page.goto(threadsAt(seeded.key, far));
   await expect(threadsPane(page).getByText("Mirror reply 48").first()).toBeVisible();
   await expect(threadsRow(page, replyRowId(far)), "the list draws the far thread").toHaveCount(0);
+  await expect(reply).toBeVisible();
   await page.keyboard.press("r");
   await expect(reply, "r put no caret in the reply box of the far thread").toBeFocused();
 });
