@@ -13,7 +13,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"golang.org/x/oauth2"
 )
 
 const originPath = "/v1/e2e/whoami"
@@ -238,64 +238,6 @@ func writeSecretFile(t *testing.T, name, text string) string {
 	return path
 }
 
-type deviceLoginFixture struct {
-	path, credentialID, refreshToken, accessToken string
-	key                                           *ecdsa.PrivateKey
-}
-
-func newDeviceLogin(t *testing.T, rig *ciphertest.Rig) deviceLoginFixture {
-	t.Helper()
-	parsed, err := url.Parse(rig.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := ciphertest.NewSigningKey(t)
-	client := ciphertest.NewClient(t, rig.URL, parsed.Host)
-	client.DPoP, client.UIToken = cipherclient.NewDPoPTransport, rig.UIToken
-	authorization := client.DeviceLogin(t, key, rig.Operator, "e2e-devbox")
-	credentialID := rig.DecideMachineLogin(t, authorization.UserCode, true)
-	token, err := client.DeviceToken(t, key, authorization)
-	if err != nil {
-		t.Fatal("could not redeem the approved device code")
-	}
-	expires, _ := token.Extra("credential_expires_at").(string)
-	answered, _ := token.Extra("credential_id").(string)
-	life, _ := token.Extra("expires_in").(float64)
-	if token.AccessToken == "" || token.RefreshToken == "" || expires == "" || answered != credentialID || life <= 0 {
-		t.Fatal("the device token answer did not carry the approved credential, expiry, access token and refresh token")
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file, err := json.Marshal(struct {
-		Key               string `json:"key"`
-		CredentialID      string `json:"credential_id"`
-		RefreshToken      string `json:"refresh_token"`
-		ExpiresAt         string `json:"expires_at"`
-		Broker            string `json:"broker"`
-		AccessToken       string `json:"access_token"`
-		AccessExpiresAt   string `json:"access_expires_at"`
-		AccessLifeSeconds int64  `json:"access_life_seconds"`
-	}{
-		Key: base64.StdEncoding.EncodeToString(der), CredentialID: credentialID, RefreshToken: token.RefreshToken,
-		ExpiresAt: expires, Broker: rig.URL, AccessToken: token.AccessToken,
-		AccessExpiresAt: token.Expiry.UTC().Format("2006-01-02T15:04:05.000Z"), AccessLifeSeconds: int64(life),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(t.TempDir(), "legion")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "device-login.json")
-	if err := os.WriteFile(path, file, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return deviceLoginFixture{path: path, credentialID: credentialID, refreshToken: token.RefreshToken, accessToken: token.AccessToken, key: key}
-}
-
 func requireNoSecret(t *testing.T, what, text string, secrets map[string]string) {
 	t.Helper()
 	for name, value := range secrets {
@@ -362,6 +304,67 @@ func TestADeviceLoginTradesForTheOriginWithAndWithoutASession(t *testing.T) {
 			t.Errorf("the origin saw %d requests from the revoked login, want none", len(seen))
 		}
 	})
+}
+
+//nolint:paralleltest // the trade sends on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
+func TestAWrongDeviceApprovalCodeLeavesNoLoginAndMakesNoTrade(t *testing.T) {
+	counter := &tradeCounter{}
+	rig := ciphertest.NewRig(t, counter.option())
+	key := ciphertest.NewSigningKey(t)
+	client := deviceFlowClient(t, rig)
+	authorization := client.DeviceLogin(t, key, rig.Operator, "e2e-wrong-code")
+	status, body := rig.UI(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]string{"code": authorization.UserCode})
+	var record struct {
+		ID    string `json:"record_id"`
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(body, &record); status != http.StatusOK || err != nil || record.ID == "" || record.State != "pending" {
+		t.Fatalf("looking up the pending machine login returned HTTP %d", status)
+	}
+	if authorization.UserCode == "" {
+		t.Fatal("the device authorization omitted its user code")
+	}
+	replacement := "B"
+	if strings.EqualFold(authorization.UserCode[:1], replacement) {
+		replacement = "C"
+	}
+	wrongCode := replacement + authorization.UserCode[1:]
+	status, body = rig.UI(t, http.MethodPost, "/v1/credential-requests/"+record.ID+"/approve",
+		map[string]string{"approver": rig.Operator, "code": wrongCode})
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &refusal); status != http.StatusForbidden || err != nil || refusal.Code != "CODE_MISMATCH" {
+		t.Errorf("wrong approval returned HTTP %d, want 403 CODE_MISMATCH", status)
+	}
+	beforeRedeem := counter.trades.Load()
+	token, err := client.DeviceToken(t, key, authorization)
+	var pending *oauth2.RetrieveError
+	if token != nil || !errors.As(err, &pending) || pending.ErrorCode != "authorization_pending" {
+		t.Error("redeeming the device code after the wrong approval did not return authorization_pending without a token")
+	}
+	if counter.trades.Load() == beforeRedeem {
+		t.Fatal("the device-code redemption did not reach the broker")
+	}
+	beforeRequest := counter.trades.Load()
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "legion", "device-login.json")
+	env := environment{
+		"AGENT_SECRETS_URL": rig.URL, "AGENT_SECRETS_MACHINE_IDENTITY": "device-login", "HOME": home,
+	}
+	o := newOrigin(t)
+	if err := o.get(t, env, "wrong-device-code"); err == nil {
+		t.Error("the library served a session after the wrong device approval")
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Error("a login file appeared after the wrong device approval")
+	}
+	if got := counter.trades.Load() - beforeRequest; got != 0 {
+		t.Errorf("the broker received %d token requests for the refused login, want zero", got)
+	}
+	if got := len(o.taken()); got != 0 {
+		t.Errorf("the origin received %d requests for the refused login, want zero", got)
+	}
 }
 
 type tradeCounter struct{ trades atomic.Int64 }

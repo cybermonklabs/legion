@@ -121,6 +121,7 @@ go_test(
     name = "cipherclient_test",
     size = "small",  # keep
     srcs = [
+        "acceptance_device_writes_test.go",
         "accountsession_policy_retry_test.go",
         "accountsession_test.go",
         "airlock_placeholder_test.go",

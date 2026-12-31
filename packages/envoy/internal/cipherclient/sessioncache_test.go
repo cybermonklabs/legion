@@ -229,6 +229,18 @@ func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
 			t.Setenv("TMPDIR", scratch)
 			t.Setenv("HOME", home)
 			paths := []string{probe, home, scratch}
+			if row == "unset runtime" {
+				for _, setting := range []string{"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"} {
+					dir := privateRuntimeFixture(t)
+					if setting != "XDG_RUNTIME_DIR" {
+						t.Setenv(setting, dir)
+					}
+					if len(directoryNames(t, dir)) != 0 {
+						t.Fatalf("fixture for %s is not empty", setting)
+					}
+					paths = append(paths, dir)
+				}
+			}
 			before := make([][]string, len(paths))
 			for i, path := range paths {
 				before[i] = directoryNames(t, path)
@@ -252,7 +264,7 @@ func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
 			}
 			for i, path := range paths {
 				if after := directoryNames(t, path); !reflect.DeepEqual(before[i], after) {
-					t.Errorf("directory listing changed during the credential requests in the %s case", row)
+					t.Errorf("directory listing changed during the %s credential requests at %s: %v", row, path, after)
 				}
 			}
 		})
