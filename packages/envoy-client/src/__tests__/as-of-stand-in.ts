@@ -28,7 +28,7 @@ import {
   issueResultsBody,
   pageOf,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const SESSION = WHOAMI_NO_CUT.session;
@@ -43,7 +43,7 @@ const ASK_REPLY = "c0e00003-0000-4000-8000-000000000003";
 
 const HOUR = 3_600_000;
 
-export type RouteKind = "answers" | "present only" | "no history" | "caller now";
+export type RouteKind = "answers" | "no history" | "caller now";
 
 const ANSWERS_ROUTES = [
   "/api/v1/issues/{key}",
@@ -74,13 +74,11 @@ const ANSWERS_ROUTES = [
   "/api/v1/issues/{key}/artifacts/{slug}/blocks",
   "/api/v1/projects/{key}/artifacts/{slug}/blocks",
   "/api/v2/issues/{key}/checks",
-  "/api/v1/search/results",
+  "/api/v2/search-results",
   "/api/v2/agents/{session_id}/answers",
   "/api/v1/asks/open",
   "/api/v2/me/inbox",
 ];
-
-const PRESENT_ONLY_ROUTES = ["/api/v2/search-results"];
 
 const NO_HISTORY_ROUTES = [
   "/api/v1/references",
@@ -103,7 +101,6 @@ function matchRoute(method: string, pathname: string): MatchedRoute {
   let best: { readonly matched: MatchedRoute; readonly literals: number } | undefined;
   const tables: [readonly string[], RouteKind][] = [
     [ANSWERS_ROUTES, "answers"],
-    [PRESENT_ONLY_ROUTES, "present only"],
     [NO_HISTORY_ROUTES, "no history"],
     [[WHOAMI_ROUTE], "caller now"],
   ];
@@ -334,7 +331,7 @@ function issueListing(when: When): Answered {
   };
 }
 
-function searchHit(when: When): SearchResult {
+function searchResults(when: When): Answered {
   const hit = {
     kind: "ask",
     owner: { kind: "issue", key: ISSUE, title: "Native workspace", status: "todo" },
@@ -344,7 +341,10 @@ function searchHit(when: When): SearchResult {
     href: `/issues/${ISSUE}/ask/${ASK}`,
     ask: { state: "open" },
   };
-  return presentOnly(hit, when, ["href", "snippet"]) as SearchResult;
+  return {
+    body: fakeSearchPage([presentOnly(hit, when, ["href", "snippet"]) as SearchResult]),
+    absent: ["/items/*/href", "/items/*/snippet"],
+  };
 }
 
 const SPEC_TABLE = "| Mode | Opens |\n| --- | --- |\n| native | yes |";
@@ -657,13 +657,8 @@ function answerFor(
       return documentText(when, query.get("blocks") === "true");
     case "GET /api/v2/issues/{key}/checks":
       return results(when);
-    case "GET /api/v1/search/results":
-      return {
-        body: fakeSearchResponse([searchHit(when)]),
-        absent: ["/results/*/href", "/results/*/snippet"],
-      };
     case "GET /api/v2/search-results":
-      return { body: fakeSearchPage([searchHit(when)]) };
+      return searchResults(when);
     case "GET /api/v2/agents/{session_id}/answers":
       return answers(when);
     case "GET /api/v1/asks/open":
@@ -867,7 +862,6 @@ export function callsAtCutProblems(run: Run, cut: string): string[] {
     ...run.calls.flatMap((call) => {
       if (call.method !== "GET") return [`${call.text}: a read command wrote`];
       if (call.kind === "no history") return [`${call.text}: a route that holds no history`];
-      if (call.kind === "present only") return [`${call.text}: a route that answers the present`];
       if (call.kind === "caller now") {
         return call.asOf.length === 0 ? [] : [`${call.text}: whoami was sent as_of`];
       }

@@ -30,7 +30,7 @@ import {
   pageOf,
   versionBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-as-of-calls");
@@ -273,7 +273,7 @@ const OPEN_ASKS = {
   asks: [],
 };
 
-type Kind = "answers" | "present only" | "no history" | "caller now";
+type Kind = "answers" | "no history" | "caller now";
 
 interface TableRow {
   readonly routes: readonly string[];
@@ -502,14 +502,9 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["results: an issue named owner/repo#n"],
   },
   {
-    routes: ["GET /api/v1/search/results"],
-    kind: "answers",
-    calledAtACutBy: ["search: a query", "search: --kind"],
-  },
-  {
     routes: ["GET /api/v2/search-results"],
-    kind: "present only",
-    calledAtThePresentBy: ["search: a query", "search: --kind"],
+    kind: "answers",
+    calledBy: ["search: a query", "search: --kind"],
   },
   {
     routes: ["GET /api/v2/agents/{session_id}/answers"],
@@ -870,8 +865,6 @@ function answerFor(
       return Response.json([RUNBOOK_BLOCK]);
     case "GET /api/v2/issues/{key}/checks":
       return Response.json(checksPage(issueResultsBody()));
-    case "GET /api/v1/search/results":
-      return Response.json(fakeSearchResponse([]));
     case "GET /api/v2/search-results":
       return Response.json(fakeSearchPage([]));
     case "GET /api/v2/agents/{session_id}/answers":
@@ -1017,7 +1010,7 @@ function callProblem(call: Call): string | undefined {
   if (call.kind === undefined) {
     return `${call.text}: the plan's table names no such route, so it holds no history, and it was called`;
   }
-  if (call.kind === "no history" || call.kind === "present only") {
+  if (call.kind === "no history") {
     return `${call.text}: a route of kind "${call.kind}" was called`;
   }
   if (call.kind === "caller now") {

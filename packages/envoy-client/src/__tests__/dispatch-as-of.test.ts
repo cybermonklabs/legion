@@ -46,16 +46,6 @@ afterAll(() => {
   standIn.stop();
 });
 
-const PAST_ROUTES: Readonly<Record<string, string>> = {
-  "GET /api/v2/search-results": "GET /api/v1/search/results",
-};
-
-function pastRoutes(present: Run): string[] {
-  return [...routesCalled(present, "answers"), ...routesCalled(present, "present only")]
-    .map((route) => PAST_ROUTES[route] ?? route)
-    .sort();
-}
-
 function said(run: Run): string {
   return `exit ${run.code}: ${run.stdout}${run.stderr}`;
 }
@@ -88,7 +78,7 @@ async function readBothWays(
   }).toEqual({
     present: [],
     past: [],
-    answersAtTheCut: pastRoutes(present),
+    answersAtTheCut: routesCalled(present, "answers"),
     noHistoryAtThePresent: [...expected.noHistory].sort(),
     leftOut: named.length === 0 ? ["nothing"] : named,
   });

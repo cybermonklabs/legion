@@ -39,7 +39,7 @@ import {
   type SearchOptions,
   writeOutcomeUnknown,
 } from "../dispatch-http";
-import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 
 interface RecordedRequest {
   readonly url: string;
@@ -481,10 +481,10 @@ describe("DispatchClient", () => {
   test.each([
     ["q alone", {}],
     ["a kind", { kind: ["issue"] } as const],
-  ])("a search of %s at a past time asks for /api/v1/search/results", async (_, options) => {
+  ])("a search of %s at a past time asks for /api/v2/search-results", async (_, options) => {
     const past = "2026-11-10T12:00:00Z";
     const { fetchImpl, requests } = fakeFetch([
-      Response.json(fakeSearchResponse([]), { headers: { [DISPATCH_AS_OF_HEADER]: past } }),
+      Response.json(fakeSearchPage([]), { headers: { [DISPATCH_AS_OF_HEADER]: past } }),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -492,10 +492,11 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    await client.search("astrolabe", options, { asOf: past });
+    const answer = await client.search("astrolabe", options, { asOf: past });
 
+    expect(answer).toMatchObject({ results: [], total: 0 });
     const url = new URL(requests[0]?.url ?? "");
-    expect(url.pathname).toBe("/api/v1/search/results");
+    expect(url.pathname).toBe("/api/v2/search-results");
     expect(url.searchParams.getAll("as_of")).toEqual([past]);
   });
 
