@@ -489,6 +489,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 	if !ValidRepo(repo) || !ValidEngineHash(engine) || !ValidGeneration(generation) {
 		return Prepared{}, errors.New("fetch requires a normalized repo, 64-hex engine and UUID generation")
 	}
+	c = c.withPartialReads()
 	order, _ := c.bucketOrder(ctx)
 	sources, err := c.readSources(ctx, order)
 	if err != nil {

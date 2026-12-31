@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -606,6 +607,12 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 			resultErr = c.updateDiskLowMarker(ctx, checkout, repo, engine, resultErr)
 		}
 	}()
+	c = c.withPartialReads()
+	defer func() {
+		if resultErr != nil {
+			resultErr = c.partial.join(resultErr)
+		}
+	}()
 	if err := c.applyMarks(ctx, engine, repo, repositoryID); err != nil {
 		return Prepared{}, err
 	}
@@ -752,8 +759,74 @@ func (c Consumer) readConsumerIndex(ctx context.Context, bucket, repo string, re
 		cause = fmt.Errorf("%w: skipped index entries", ErrObjectIntegrity)
 	}
 	reason := &indexPartialReason{bucket: bucket, object: object, err: cause}
-	c.log("%s", reason.typed())
+	if c.partial.record(reason) {
+		c.log("%s", reason.typed())
+	}
 	return index, complete, reason, err
+}
+
+type partialReads struct {
+	mu      sync.Mutex
+	seen    map[string]bool
+	reasons []*indexPartialReason
+}
+
+func (c Consumer) withPartialReads() Consumer {
+	if c.partial == nil {
+		c.partial = &partialReads{seen: make(map[string]bool)}
+	}
+	return c
+}
+
+func (p *partialReads) record(reason *indexPartialReason) bool {
+	if p == nil {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	typed := reason.typed()
+	if p.seen[typed] {
+		return false
+	}
+	p.seen[typed] = true
+	p.reasons = append(p.reasons, reason)
+	return true
+}
+
+func (p *partialReads) join(err error) error {
+	if p == nil || err == nil {
+		return err
+	}
+	p.mu.Lock()
+	reasons := slices.Clone(p.reasons)
+	p.mu.Unlock()
+	held := make(map[string]bool)
+	var walk func(error)
+	walk = func(err error) {
+		switch e := err.(type) {
+		case nil:
+		case *indexPartialReason:
+			held[e.typed()] = true
+			walk(e.err)
+		case interface{ Unwrap() []error }:
+			for _, inner := range e.Unwrap() {
+				walk(inner)
+			}
+		case interface{ Unwrap() error }:
+			walk(e.Unwrap())
+		}
+	}
+	walk(err)
+	joined := []error{err}
+	for _, reason := range reasons {
+		if !held[reason.typed()] {
+			joined = append(joined, reason)
+		}
+	}
+	if len(joined) == 1 {
+		return err
+	}
+	return errors.Join(joined...)
 }
 
 func (c Consumer) markFromIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine string, index Index) error {

@@ -115,24 +115,24 @@ func reportLag(ctx context.Context, c codegraphbases.Consumer, repo, engine stri
 func lagSample(ctx context.Context, c codegraphbases.Consumer, client *lag.Client, repo, engine string, out io.Writer) error {
 	now := time.Now().UTC()
 	var failures []error
-	read := make(map[int64]codegraphbases.Withdrawals)
-	withdrawals := func(repositoryID int64) (codegraphbases.Withdrawals, error) {
+	read := make(map[int64]codegraphbases.RepositoryIndexes)
+	indexes := func(repositoryID int64) (codegraphbases.RepositoryIndexes, error) {
 		if known, ok := read[repositoryID]; ok {
 			return known, nil
 		}
-		known, err := c.Objects.ReadWithdrawals(ctx, c.Buckets, repo, repositoryID, engine)
+		known, err := c.Objects.ReadRepositoryIndexes(ctx, c.Buckets, repo, repositoryID, engine)
 		if err != nil {
-			return codegraphbases.Withdrawals{}, err
+			return codegraphbases.RepositoryIndexes{}, err
 		}
 		read[repositoryID] = known
-		for _, reason := range known.Unread {
+		for _, reason := range known.Withdrawals.Unread {
 			_, _ = fmt.Fprintln(out, reason)
 		}
 		return known, nil
 	}
 	for _, region := range c.Buckets.Regions() {
 		bucket := c.Buckets[region]
-		entry, behind, err := lagInBucket(ctx, c.Objects, client, bucket, repo, engine, now, withdrawals)
+		entry, behind, err := lagInBucket(ctx, c.Objects, client, bucket, repo, now, indexes)
 		switch {
 		case err != nil:
 			_, _ = fmt.Fprintf(out, "%s %s %s %s unavailable %v\n", now.Format(time.RFC3339), repo, engine, region, err)
@@ -147,7 +147,7 @@ func lagSample(ctx context.Context, c codegraphbases.Consumer, client *lag.Clien
 	return errors.Join(failures...)
 }
 
-func lagInBucket(ctx context.Context, store codegraphbases.Store, client *lag.Client, bucket, repo, engine string, now time.Time, withdrawals func(int64) (codegraphbases.Withdrawals, error)) (codegraphbases.Entry, time.Duration, error) {
+func lagInBucket(ctx context.Context, store codegraphbases.Store, client *lag.Client, bucket, repo string, now time.Time, indexes func(int64) (codegraphbases.RepositoryIndexes, error)) (codegraphbases.Entry, time.Duration, error) {
 	list, _, err := store.ReadSources(ctx, bucket)
 	if err != nil {
 		return codegraphbases.Entry{}, 0, err
@@ -162,11 +162,11 @@ func lagInBucket(ctx context.Context, store codegraphbases.Store, client *lag.Cl
 	if selected.Repo == "" {
 		return codegraphbases.Entry{}, 0, fmt.Errorf("%s has no default branch in the source list", repo)
 	}
-	known, err := withdrawals(selected.RepositoryID)
+	known, err := indexes(selected.RepositoryID)
 	if err != nil {
 		return codegraphbases.Entry{}, 0, err
 	}
-	entry, err := store.NewestUsable(ctx, bucket, repo, selected.RepositoryID, engine, known)
+	entry, err := store.NewestUsable(ctx, bucket, repo, selected.RepositoryID, known)
 	if err != nil {
 		return codegraphbases.Entry{}, 0, err
 	}

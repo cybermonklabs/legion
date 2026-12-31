@@ -72,8 +72,14 @@ type indexReadMode uint8
 const (
 	indexAdministrative indexReadMode = iota
 	indexConsumer
-	indexReporting
 )
+
+type indexRead struct {
+	index      Index
+	generation int64
+	complete   bool
+	skipped    error
+}
 
 // ReadIndex returns the complete chain index and its Cloud Storage generation.
 // Administrative callers use this reader before rewriting the index or deleting objects.
@@ -97,18 +103,23 @@ func (s Store) readCandidateIndex(ctx context.Context, bucket, repo string, repo
 }
 
 func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, mode indexReadMode, requiredGeneration string) (Index, int64, bool, error) {
+	read, err := s.readIndexEntries(ctx, bucket, repo, repositoryID, engineHash, mode, requiredGeneration)
+	return read.index, read.generation, read.complete, err
+}
+
+func (s Store) readIndexEntries(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, mode indexReadMode, requiredGeneration string) (indexRead, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
 	defer cancel()
 	name, err := IndexObjectName(repo, repositoryID, engineHash)
 	if err != nil {
-		return Index{}, 0, false, err
+		return indexRead{}, err
 	}
 	stored, generation, body, answered, err := readStoreJSONBody[storedIndex](ctx, s, bucket, name, 0)
-	fail := func(err error) (Index, int64, bool, error) {
+	fail := func(err error) (indexRead, error) {
 		if mode != indexConsumer || !answered {
-			return Index{}, 0, false, err
+			return indexRead{}, err
 		}
-		return Index{Withdrawn: salvageWithdrawals(body, repositoryID)}, 0, false, &partialIndexRead{err: err}
+		return indexRead{index: Index{Withdrawn: salvageWithdrawals(body, repositoryID)}}, &partialIndexRead{err: err}
 	}
 	if err != nil {
 		return fail(err)
@@ -122,41 +133,51 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 	}
 	index.Entries = make([]Entry, 0, len(stored.Entries))
 	complete := true
-	omit := func(generation string) {
+	var skipped error
+	skip := func(reason error) {
+		complete = false
+		if skipped == nil {
+			skipped = reason
+		}
+	}
+	omit := func(generation string, reason error) {
 		if requiredGeneration == "" || generation == requiredGeneration {
-			complete = false
+			skip(reason)
 		}
 	}
 	for i, raw := range stored.Entries {
 		var entry indexedEntry
 		if err := decodeStoreRecord(raw, &entry); err != nil {
-			if mode == indexConsumer {
-				id := indexEntryGeneration(raw)
-				if id == "" {
-					complete = false
-				}
-				omit(id)
-				if id := canonicalWithdrawal(raw, repositoryID); id != "" {
-					index.Withdrawn = append(index.Withdrawn, id)
-				}
-				continue
+			decodeErr := fmt.Errorf("decode gs://%s/%s %s: %w", bucket, name, indexEntryLabel(raw, i), err)
+			if mode != indexConsumer {
+				return indexRead{}, decodeErr
 			}
-			return Index{}, 0, false, fmt.Errorf("decode gs://%s/%s %s: %w", bucket, name, indexEntryLabel(raw, i), err)
+			if id := indexEntryGeneration(raw); id == "" {
+				skip(decodeErr)
+			} else {
+				omit(id, decodeErr)
+			}
+			if id := canonicalWithdrawal(raw, repositoryID); id != "" {
+				index.Withdrawn = append(index.Withdrawn, id)
+			}
+			continue
 		}
 		err := decodeStoreRecord(entry.Generation, &entry.Entry.Generation)
 		if err != nil || !ValidGeneration(entry.Entry.Generation) {
-			if mode != indexAdministrative {
-				omit("")
-				continue
+			generationErr := fmt.Errorf("read gs://%s/%s: %w: entry %d has an invalid generation", bucket, name, ErrObjectIntegrity, i)
+			if mode != indexConsumer {
+				return indexRead{}, generationErr
 			}
-			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: entry %d has an invalid generation", bucket, name, ErrObjectIntegrity, i)
+			omit("", generationErr)
+			continue
 		}
 		if entry.Withdrawn == nil {
-			if mode == indexConsumer {
-				omit(entry.Entry.Generation)
-				continue
+			withdrawnErr := fmt.Errorf("read gs://%s/%s: %w: generation %s requires withdrawn", bucket, name, ErrObjectIntegrity, entry.Entry.Generation)
+			if mode != indexConsumer {
+				return indexRead{}, withdrawnErr
 			}
-			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: generation %s requires withdrawn", bucket, name, ErrObjectIntegrity, entry.Entry.Generation)
+			omit(entry.Entry.Generation, withdrawnErr)
+			continue
 		}
 		entry.Entry.Withdrawn = *entry.Withdrawn
 		validationErr := validateIndexEntry(entry.Entry, repositoryID)
@@ -164,19 +185,15 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 			validationErr = validateObjectDigest(entry.Entry.Raw, "raw database")
 		}
 		if validationErr != nil {
-			if mode == indexConsumer {
-				omit(entry.Entry.Generation)
-				if entry.Entry.Withdrawn && entry.Entry.RepositoryID == repositoryID {
-					index.Withdrawn = append(index.Withdrawn, entry.Entry.Generation)
-				}
-				continue
+			validationErr = fmt.Errorf("read gs://%s/%s: %w", bucket, name, validationErr)
+			if mode != indexConsumer {
+				return indexRead{}, validationErr
 			}
-			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, validationErr)
-		}
-		if mode == indexReporting {
-			if err := validateEntryObjects(repo, repositoryID, engineHash, entry.Entry); err != nil {
-				return Index{}, 0, false, fmt.Errorf("read gs://%s/%s generation %s: %w", bucket, name, entry.Entry.Generation, err)
+			omit(entry.Entry.Generation, validationErr)
+			if entry.Entry.Withdrawn && entry.Entry.RepositoryID == repositoryID {
+				index.Withdrawn = append(index.Withdrawn, entry.Entry.Generation)
 			}
+			continue
 		}
 		index.Entries = append(index.Entries, entry.Entry)
 	}
@@ -185,10 +202,10 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 	}
 	if mode == indexAdministrative {
 		if err := validateIndexObjectNames(repo, repositoryID, index); err != nil {
-			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+			return indexRead{}, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 		}
 	}
-	return index, generation, complete, nil
+	return indexRead{index: index, generation: generation, complete: complete, skipped: skipped}, nil
 }
 
 // ReadSources returns the source list and the Cloud Storage generation of the payload it read.

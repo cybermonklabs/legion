@@ -62,6 +62,7 @@ type Consumer struct {
 	Buckets   BucketPair
 	CodeGraph string
 	Log       io.Writer
+	partial   *partialReads
 }
 
 // EngineID identifies the engine selected by the installed CLI and its environment.

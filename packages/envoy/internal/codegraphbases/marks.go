@@ -53,6 +53,7 @@ func (c Consumer) Marks(ctx context.Context) error {
 	if c.Log != nil {
 		c.Log = &marksLogWriter{output: c.Log}
 	}
+	c = c.withPartialReads()
 	sources, allowInstalled, sourceErr := c.markSources(ctx)
 	failures := make([]error, len(engines))
 	var suppliers sync.WaitGroup
