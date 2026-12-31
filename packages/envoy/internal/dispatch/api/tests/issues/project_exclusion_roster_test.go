@@ -37,14 +37,14 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 	}
 	notReader, unseen := refusal{http.StatusForbidden, apicode.ServiceCallerRequired}, refusal{http.StatusNotFound, apicode.ProjectNotFound}
 	for visibility, unlisted := range map[string]refusal{"public": notReader, "private": unseen} {
-		apitest.SeedExec(t, rig.Database, "make ACME "+visibility, `update projects set visibility = $1 where key = 'ACME'`, visibility)
+		apitest.SeedExec(t, rig.Database, "make both projects "+visibility, `update projects set visibility = $1 where key in ('ACME', 'OTHER')`, visibility)
 		for _, tc := range []struct {
 			name, path, service, session string
 			want                         int
 			code                         apicode.Code
 		}{
 			{"listed reader", target, service, service, http.StatusOK, apicode.Code{}},
-			{"other project", "/api/v2/projects/OTHER/exclusion-roster", service, service, http.StatusForbidden, apicode.ServiceCallerRequired},
+			{"other project", "/api/v2/projects/OTHER/exclusion-roster", service, service, unlisted.status, unlisted.code},
 			{"other service", target, "other-worker", service, unlisted.status, unlisted.code},
 			{"other session", target, service, "other-session", unlisted.status, unlisted.code},
 			{"wrong requested session", target + "?session=other-session", service, service, http.StatusForbidden, apicode.ActorSessionMismatch},
