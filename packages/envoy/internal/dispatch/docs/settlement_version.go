@@ -175,15 +175,8 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {
 			return false, err
 		}
-		versionEvent := model.Event{
-			IssueKey: st.owner.IssueKey,
-			Type:     "artifact.version",
-			Actor:    st.credit.versionActor(),
-			Payload:  ArtifactVersionEventPayload(room, st.owner.Name, result.version, nil, result.changes),
-		}
-		if st.owner.IssueKey == nil {
-			versionEvent.ArtifactID = &room
-		}
+		versionEvent := documentOwnerEvent(model.ArtifactVersion, st.owner, room, st.credit.versionActor(),
+			ArtifactVersionEventPayload(room, st.owner.Name, result.version, nil, result.changes))
 		if err := st.appendEvents(ctx, settlementEvent{event: versionEvent, facts: []*graphstore.Uncaused{&result.blocks}}); err != nil {
 			return false, err
 		}
@@ -195,6 +188,11 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		}
 	} else if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, nil); err != nil {
 		return false, err
+	}
+	if !versioning {
+		if err := s.refreshSettledAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
+			return false, err
+		}
 	}
 	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
 		return false, err

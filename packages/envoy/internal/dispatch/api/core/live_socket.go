@@ -39,7 +39,7 @@ type LiveSocket struct {
 	Cancel       context.CancelFunc   `json:"-" dispatch:"private"`
 	Credential   *model.Credential    `json:"-" dispatch:"private"`
 	Caller       model.Actor          `json:"-" dispatch:"private"`
-	ReadMu       sync.Mutex           `json:"-" dispatch:"private"`
+	Reading      chan struct{}        `json:"-" dispatch:"private"`
 	Read         LiveSocketRead       `json:"-" dispatch:"private"`
 	Queue        chan any             `json:"-" dispatch:"private"`
 	Stream       chan LiveStreamFrame `json:"-" dispatch:"private"`
@@ -293,6 +293,8 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 		}
 		queued.from.progress.Written = frame.Position
 		return true
+	case LiveAgentFrame:
+		return queued.from.Withdrawn.Load() || socket.writeFrame(ctx, frame)
 	default:
 		return socket.writeFrame(ctx, queued.frame)
 	}

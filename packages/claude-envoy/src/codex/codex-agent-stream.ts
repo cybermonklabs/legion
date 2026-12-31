@@ -77,10 +77,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     string,
     { readonly path: string; readonly source: AgentStreamHistorySource<unknown> }
   >()
-  const hold = new WorkHold((plan, subagents) => {
+  const hold = new WorkHold((plan, subagents, kept) => {
     const listed = new Set(subagents.map(({ id }) => id))
     for (const id of childRecords.keys()) if (!listed.has(id)) childRecords.delete(id)
-    publisher.setPlan(framesSubject(), plan)
+    publisher.setPlan(framesSubject(), plan, kept)
     publisher.setSubagents(
       framesSubject(),
       subagents.map((subagent) => {
@@ -89,6 +89,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           ? subagent
           : { ...subagent, transcriptCursor: childPages.cursor(record.path, record.source) }
       }),
+      kept,
     )
   })
   const hostStarted = now()
@@ -180,7 +181,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (control.stopped) return () => undefined
       work.reset()
       hold.release()
-      const read = hold.hold()
+      const read = hold.holdFirstRead()
       forget()
       firstRead = read
       publisher.resetConversation()

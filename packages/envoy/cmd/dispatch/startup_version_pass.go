@@ -59,7 +59,7 @@ func runVersionPass(ctx context.Context, pool *store.Pool, waits versionPassWait
 			return
 		}
 		wait = waits.idle
-		report, err := dispatchversions.Pass(ctx, pool, versionPassGate, dispatchversions.DefaultPassLimits, logger)
+		report, err := dispatchversions.Pass(ctx, pool, versionPassGate, store.ExecLockWait, dispatchversions.DefaultPassLimits, logger)
 		switch {
 		case ctx.Err() != nil:
 			return

@@ -2,8 +2,10 @@ package bus
 
 import (
 	"context"
+	"strconv"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -21,6 +23,30 @@ type SessionPosition struct {
 	Floor         uint64
 	FloorConsumer uint64
 	At            time.Time
+}
+
+// SessionLook is what an idle heartbeat says of a consumer: after its delivery with the number Consumer it has looked
+// through the stream as far as Stream for the next one. It passes a message that left the stream unread without a word,
+// and it carries no time.
+type SessionLook struct {
+	Stream   uint64
+	Consumer uint64
+}
+
+func sessionLookOf(header nats.Header) (look SessionLook, told bool) {
+	stream, streamErr := strconv.ParseUint(header.Get("Nats-Last-Stream"), 10, 64)
+	consumer, consumerErr := strconv.ParseUint(header.Get("Nats-Last-Consumer"), 10, 64)
+	return SessionLook{Stream: stream, Consumer: consumer}, streamErr == nil && consumerErr == nil
+}
+
+// After is p with a look of the same consumer that was noted before the question for p. A consumer with one copy
+// reports its last delivery as p.Stream, however far it has looked. A look from before or after another delivery says
+// nothing here: that delivery may still be on its way.
+func (p SessionPosition) After(look SessionLook) SessionPosition {
+	if look.Consumer == p.Consumer {
+		p.Stream = max(p.Stream, look.Stream)
+	}
+	return p
 }
 
 func sessionPositionOf(streamID string, info *jetstream.ConsumerInfo) SessionPosition {
