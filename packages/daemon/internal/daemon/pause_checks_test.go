@@ -47,7 +47,10 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}
 	a := r.running(X, claim.RolePlanner, supervise.StateWorking)
 	a.Pending = &planning
-	r.seed(r.root(X, phase.Planning), a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
+	// X's root stands at the revision the task reconcile reads from, as give requires of an issue whose work it shows.
+	xRoot := r.root(X, phase.Planning)
+	xRoot.LastDispatchSeq = pauseTaskWorkRevision
+	r.seed(xRoot, a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
 	r.seed(r.root(Y, phase.Implementing), r.stopped(Y, claim.RoleImplementer))
 	r.seed(r.taskRoot(W), r.readyInIssueWorkspace(W, claim.RoleImplementer))
 	r.seed(r.root(V, phase.Implementing), r.unfinished(V, claim.RoleImplementer))
@@ -103,8 +106,18 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.enqueue(Y, record.RoleMessage{Role: string(C), Body: "Read the issue before you continue."})
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
 		Count: 1, Counts: map[string]int{phase.Pair(phase.Implementing, phase.Planning): 1}, Prompt: "Read the thread first."})
-	r.applyFact("api", "handoff-a", intake.HandoffComplete{Issue: X, Role: claim.RolePlanner, Claim: A, Generation: 1,
-		Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1, Report: `{"note":"the plan"}`})
+	// Under task custody the planner's completion is its task report to Dispatch: Dispatch makes X's next task
+	// ready and publishes the change. give shows that task, and the change's notification cues the daemon's read
+	// of X while the pause holds it. No production entry point applies a positional HandoffComplete for A, whose
+	// work the previous daemon delivered: the handoff API stages A's report into the task import or answers 409
+	// HANDOFF_NO_RUN (api/handoff.go).
+	work.give(X, claim.RoleImplementer)
+	xWorkflow := "/api/v2/issues/" + X + "/workflow"
+	r.board.startCountingReads()
+	work.notifyTaskChanged(X)
+	r.eventually("the daemon to read X's workflow on Dispatch's notification while the pause holds X", func() bool {
+		return r.board.pathReads(xWorkflow) > 0
+	})
 	r.board.show(Z, "todo")
 	r.applyFact("dispatch", "issue-z", intake.DispatchIssue{Key: Z, Seq: 1, Type: "task", Status: "todo", Title: Z, Rank: "U",
 		HandedOver: true, ResolvedRepo: liveRepo})
@@ -136,11 +149,14 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 			{"B's wake", X, string(record.OutboxKindSupervise), B},
 			{"C's role message", Y, string(record.OutboxKindRoleMessage), C},
 			{"A's notice", X, string(record.OutboxKindHookPrompt), A},
-			{"the start of X's next phase", X, string(record.OutboxKindSupervise), implementerOfX},
 		} {
 			if !slices.ContainsFunc(heldIn(state.Paused.Held, want.kind, want.issue), func(row api.PauseHeldView) bool { return row.Claim == want.claim }) {
 				return fmt.Sprintf("%s (a %s row of %s for %s) is not among the rows the pause holds: %+v", want.what, want.kind, want.issue, want.claim, state.Paused.Held)
 			}
+		}
+		// The start of X's next phase is its task's launch, which the pause holds (task_launch.go taskWorkHold).
+		if launches, err := r.st.TaskClaimLaunches(r.ctx, implementerOfX); err != nil || len(launches) != 0 {
+			return fmt.Sprintf("X's next task has launches %+v (%v), want the pause to hold its launch", launches, err)
 		}
 		r.noneDue(state.Paused.Held)
 		if starts := r.startRows(Y, claim.RoleImplementer); len(starts) != 0 {
@@ -173,6 +189,9 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	dDelivery := runtime.SendDelivery(dPrompt.ID)
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
 	d := r.claim(D)
+	if d.ProviderErrorRun != 1 {
+		t.Fatalf("D's claim counts %d provider errors after its turn ended in a 529, want its one failed turn", d.ProviderErrorRun)
+	}
 	if d.Pending == nil || d.Pending.TaskLaunch == nil || d.Pending.Task != given {
 		t.Fatalf("D after its turn failed holds %+v, want its task launch's brief", d.Pending)
 	}
@@ -228,6 +247,13 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		len(held), stops, len(started))
 	if len(held) == 0 || stops == 0 {
 		t.Fatalf("k1 read %d held rows and %d stopped roles, want both above 0", len(held), stops)
+	}
+
+	// The resume lets out the launch the pause held.
+	r.resumeProject()
+	r.awaitLaunch(implementerOfX, 1)
+	if launches, err := r.st.TaskClaimLaunches(r.ctx, implementerOfX); err != nil || len(launches) != 1 || launches[0].Issue != X || launches[0].ProcessGeneration == 0 {
+		t.Fatalf("after the resume X's implementer has launches %+v (%v), want its one task launch bound to a process", launches, err)
 	}
 }
 
