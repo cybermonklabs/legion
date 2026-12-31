@@ -215,8 +215,9 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		var events int
 		err = rig.rig.Database.Pool.QueryRow(t.Context(), `
 			select count(*) from events where issue_key = $1 and type = 'result.superseded'
-				and payload->>'result_id' = $2 and payload->>'supersedes' = $3`,
-			rig.issue, pass.ID, fail.ID).Scan(&events)
+				and payload = jsonb_build_object('result_id', $2::text, 'supersedes', $3::text,
+					'check_block_id', 'c9', 'commit_sha', $4::text)`,
+			rig.issue, pass.ID, fail.ID, branchNewestC).Scan(&events)
 		if err != nil || events != 1 {
 			t.Fatalf("supersession wake events = %d, err=%v, want one after the original write and retry", events, err)
 		}

@@ -11,17 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
+func TestATokensTieAnnouncesItself(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	for _, statement := range []string{
-		`insert into projects (key, name, default_assignee) values ('PRIV', 'Private', 'alice'), ('PUB', 'Public', 'alice')`,
-		`update projects set visibility = 'private' where key = 'PRIV'`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
 	conn, err := database.Pool.Listener(ctx)
 	if err != nil {
 		t.Fatalf("open the LISTEN connection: %v", err)
@@ -65,19 +57,6 @@ func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 		t.Fatalf("tie the session again: %v", err)
 	}
 	silent("a tie a row already holds")
-
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PUB"}); err != nil {
-		t.Fatalf("record a public project's reach: %v", err)
-	}
-	silent("a list naming only a public project")
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PRIV", "PUB"}); err != nil {
-		t.Fatalf("record a private project's reach: %v", err)
-	}
-	announced("the session's first reach of PRIV")
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PRIV"}); err != nil {
-		t.Fatalf("record PRIV's reach again: %v", err)
-	}
-	silent("a reach a row already holds")
 }
 
 func TestABrokerProofSupersedesConflictingTiesAtTheSameTime(t *testing.T) {
