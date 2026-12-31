@@ -6,7 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { stubFailedCopy } from "../../__tests__/clipboard";
-import { jump, realClock } from "../../__tests__/fake-clock";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import {
   keptLongAgo,
   keptTab,
@@ -502,6 +502,136 @@ test("a Discard pressed by pointer that takes its row away moves the focus to no
   } finally {
     unmount();
   }
+});
+
+const ONE = "CORE-1 set to done";
+const TWO = "CORE-2 set to done";
+
+async function twoRefusedRows(
+  writes: Writes,
+  again: () => Promise<unknown>
+): Promise<{ attempts: string[]; row: (label: string) => ReturnType<typeof within> }> {
+  const attempts: string[] = [];
+  for (const label of [ONE, TWO]) {
+    indicatorWrite(writes, label, "PATCH", () => {
+      attempts.push(label);
+      const first = attempts.filter((sent) => sent === label).length === 1;
+      return first ? Promise.reject(verdict) : again();
+    });
+  }
+  await settle();
+  const indicator = screen.getByTestId("pending-writes");
+  const row = (label: string) =>
+    within(
+      within(indicator)
+        .getByText(new RegExp(`^Not saved: ${label}`))
+        .closest("li") as HTMLElement
+    );
+  return { attempts, row };
+}
+
+async function onPageOnFakeClock(
+  body: (user: UserEvent, writes: Writes) => Promise<void>
+): Promise<void> {
+  jest.useFakeTimers();
+  const stopBlurring = emulateChromiumFocusFixup();
+  const { unmount, writes } = mountOnPage();
+  try {
+    await body(userOnFakeClock(), writes);
+  } finally {
+    unmount();
+    stopBlurring();
+    realClock();
+  }
+}
+
+test("Enter pressed twice on one row's Retry sends no other change until a second has passed", async () => {
+  await onPageOnFakeClock(async (user, writes) => {
+    const { attempts, row } = await twoRefusedRows(writes, () => Promise.resolve(undefined));
+    const next = row(TWO).getByRole("button", { name: "Retry" });
+    act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(ONE))).not.toBeInTheDocument();
+    expect(next).toHaveFocus();
+
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(attempts).toEqual([ONE, TWO, ONE]);
+
+    await tick(1_000);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(attempts).toEqual([ONE, TWO, ONE, TWO]);
+  });
+});
+
+test("Enter pressed twice on one row's Discard takes that change away and sends no other", async () => {
+  await onPageOnFakeClock(async (user, writes) => {
+    const { attempts, row } = await twoRefusedRows(writes, () => Promise.resolve(undefined));
+    const next = row(TWO).getByRole("button", { name: "Retry" });
+    act(() => row(ONE).getByRole("button", { name: "Discard" }).focus());
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(ONE))).not.toBeInTheDocument();
+    expect(next).toHaveFocus();
+
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(attempts).toEqual([ONE, TWO]);
+    expect(next).toBeInTheDocument();
+  });
+});
+
+test("a Retry refused again sends again at once, and another row's Discard waits out the second for a like press alone", async () => {
+  await onPageOnFakeClock(async (user, writes) => {
+    const { attempts, row } = await twoRefusedRows(writes, () => Promise.reject(verdict));
+    act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await settle();
+    act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(attempts).toEqual([ONE, TWO, ONE, ONE]);
+
+    const discard = row(TWO).getByRole("button", { name: "Discard" });
+    act(() => discard.focus());
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(discard).toBeInTheDocument();
+
+    await user.keyboard(" ");
+    await settle();
+    expect(screen.queryByText(new RegExp(TWO))).not.toBeInTheDocument();
+    expect(attempts).toEqual([ONE, TWO, ONE, ONE]);
+  });
+});
+
+test("Enter on one row's Discard and again on the next row's Discard takes the first change away alone", async () => {
+  await onPageOnFakeClock(async (user, writes) => {
+    const { attempts, row } = await twoRefusedRows(writes, () => Promise.resolve(undefined));
+    const next = row(TWO).getByRole("button", { name: "Discard" });
+    act(() => row(ONE).getByRole("button", { name: "Discard" }).focus());
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(ONE))).not.toBeInTheDocument();
+
+    act(() => next.focus());
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(next).toBeInTheDocument();
+
+    await tick(1_000);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(TWO))).not.toBeInTheDocument();
+    expect(attempts).toEqual([ONE, TWO]);
+  });
 });
 
 test("a write that lands by itself, or is refused, while its Stop trying holds the focus leaves the focus on the body and scrolls nothing", async () => {

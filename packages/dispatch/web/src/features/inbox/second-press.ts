@@ -13,7 +13,7 @@ type Act =
 
 interface Presses {
   latest?: Act;
-  sent?: { readonly askId: string | undefined; readonly by: Act; at: number } | undefined;
+  sent?: { readonly item: string | undefined; readonly by: Act; at: number } | undefined;
 }
 
 const pressesOf = new WeakMap<QueryClient, Presses>();
@@ -59,20 +59,14 @@ function pressesIn(queryClient: QueryClient): Presses {
   return presses;
 }
 
-export interface AskSubmitGuard extends SubmitGuard {
-  cancelled: () => void;
-  press: (fn: () => void) => void;
-}
-
-export function useAskSubmitGuard(askId: string): AskSubmitGuard {
+function useItemPresses(item: string) {
   const queryClient = useQueryClient();
-  const submitGuard = useSubmitGuard();
   const came = useRef(0);
   const press = useMemo(() => {
     const presses = pressesIn(queryClient);
-    const pressedFor = (sentId: string | undefined): void => {
+    const pressedFor = (sentItem: string | undefined): void => {
       const by = presses.latest;
-      presses.sent = by === undefined ? undefined : { askId: sentId, at: performance.now(), by };
+      presses.sent = by === undefined ? undefined : { at: performance.now(), by, item: sentItem };
     };
     return {
       cancelled: () => pressedFor(undefined),
@@ -80,22 +74,55 @@ export function useAskSubmitGuard(askId: string): AskSubmitGuard {
         const { latest, sent } = presses;
         const now = performance.now();
         if (isTouch(latest) && now - came.current < SECOND_PRESS_MS) return true;
-        if (sent === undefined || sent.askId === askId) return false;
+        if (sent === undefined || sent.item === item) return false;
         return now - Math.max(sent.at, came.current) < SECOND_PRESS_MS;
       },
       restart: () => {
-        if (presses.sent?.askId === askId) presses.sent.at = performance.now();
+        if (presses.sent?.item === item) presses.sent.at = performance.now();
       },
       send: (fn: () => void) => {
-        pressedFor(askId);
+        pressedFor(item);
         fn();
       },
     };
-  }, [askId, queryClient]);
+  }, [item, queryClient]);
   useLayoutEffect(() => {
     came.current = performance.now();
     return press.restart;
   }, [press]);
+  return press;
+}
+
+export interface ItemPress {
+  readonly cancel: (fn: () => void) => void;
+  readonly press: (fn: () => void) => void;
+}
+
+export function useItemPress(item: string): ItemPress {
+  const press = useItemPresses(item);
+  return useMemo(
+    () => ({
+      cancel: (fn) => {
+        if (press.isSecond()) return;
+        press.cancelled();
+        fn();
+      },
+      press: (fn) => {
+        if (!press.isSecond()) press.send(fn);
+      },
+    }),
+    [press]
+  );
+}
+
+export interface AskSubmitGuard extends SubmitGuard {
+  cancelled: () => void;
+  press: (fn: () => void) => void;
+}
+
+export function useAskSubmitGuard(askId: string): AskSubmitGuard {
+  const submitGuard = useSubmitGuard();
+  const press = useItemPresses(askId);
   return useMemo(() => {
     const guard = (fn: () => void) => !press.isSecond() && submitGuard.guard(() => press.send(fn));
     return {

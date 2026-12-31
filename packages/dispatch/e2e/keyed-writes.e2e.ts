@@ -19,11 +19,14 @@ import {
   getIssueEvents,
   getMyState,
   patchIssue,
+  requestApproval,
   slowWrites,
   userHeaders,
+  withOpenedAsk,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
+import { inboxPane, selectRow } from "./inbox-pane";
 import {
   cutFirstAnswerBody,
   dropFirstAnswer,
@@ -462,6 +465,114 @@ test("an answer whose request reached Dispatch before a reload says it may have 
     await alice.close();
   }
 });
+
+async function twoAsks(
+  kind: "answer" | "approval"
+): Promise<{ ids: string[]; press: (page: Page) => Promise<void> }> {
+  await createProject({ default_assignee: "alice", key: "KW", name: "Keyed writes" });
+  if (kind === "answer") {
+    const issue = await createIssue({ project: "KW", title: "Two answers through a reload" });
+    const ids: string[] = [];
+    for (const question of ["Ship the first?", "Ship the second?"]) {
+      const options = [{ label: "Ship" }, { label: "Hold" }];
+      ids.push((await createAsk(issue.key, { options, question }, agent)).id);
+    }
+    return {
+      ids,
+      press: async (page) => {
+        await page.goto(`/issues/${issue.key}/conversation`);
+        for (const id of ids) {
+          const card = page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${id}`);
+          await card.getByRole("radio", { name: "Ship" }).check();
+          await card.getByRole("button", { exact: true, name: "Answer" }).click();
+        }
+      },
+    };
+  }
+  const ids: string[] = [];
+  for (const title of ["Ledger", "Mirror"]) {
+    const spec = `# ${title}\n\nThe ledger moves to the mirror clock.\n`;
+    const issue = await createIssue({ assignee: "alice", force: true, project: "KW", spec, title });
+    const requested = await requestApproval(
+      issue.primary_artifact_id,
+      { summary: "Ready." },
+      agent
+    );
+    ids.push(withOpenedAsk(requested).ask.id);
+  }
+  return {
+    ids,
+    press: async (page) => {
+      await page.setViewportSize({ height: 900, width: 1280 });
+      await page.goto("/");
+      for (const id of ids) {
+        await selectRow(page, id);
+        const approve = inboxPane(page)
+          .locator(`[data-ask-card="${id}"]`)
+          .getByRole("button", { exact: true, name: "Approve" });
+        await expect(approve).not.toHaveAttribute("aria-disabled", "true");
+        await approve.click();
+      }
+    },
+  };
+}
+
+for (const kind of ["answer", "approval"] as const) {
+  for (const control of ["Retry", "Discard"] as const) {
+    // SLOW(>=2s): two writes kept through a reload, and a wait past the second press
+    // If this test fails because it is brittle, delete it.
+    test(`Enter twice on the ${control} of one of two ${kind}s cut by a reload reaches no other ${kind}`, async ({
+      browser,
+    }) => {
+      const { ids, press } = await twoAsks(kind);
+      const answered = async () =>
+        (await Promise.all(ids.map(async (id) => (await getAsk(id)).ask.state))).filter(
+          (state) => state === "answered"
+        ).length;
+      const alice = await asUser(browser, "alice");
+      try {
+        const page = await alice.newPage();
+        page.on("dialog", (dialog) => void dialog.accept());
+        let blocked = true;
+        await page.route("**/api/v1/asks/*/answer", async (route) => {
+          if (blocked && route.request().method() === "POST") {
+            return route.abort("internetdisconnected");
+          }
+          return route.fallback();
+        });
+        await page.clock.install();
+        await press(page);
+        await expect.poll(() => keptWrites(page)).toBe(2);
+        await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+        await page.getByRole("link", { exact: true, name: "Settings" }).click();
+        const settings = page.getByRole("heading", { level: 1, name: "Settings" });
+        await expect(settings).toBeVisible();
+        await page.reload();
+        await expect(settings).toBeVisible();
+
+        const rows = pendingWrites(page).locator("[data-pending-write]");
+        await expect(rows).toHaveCount(2);
+        await expect(rows.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(2);
+        const first = await rows.first().getAttribute("data-pending-write");
+        blocked = false;
+        await rows.first().getByRole("button", { exact: true, name: control }).focus();
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(150);
+        await page.keyboard.press("Enter");
+        if (control === "Retry") await expect.poll(answered).toBe(1);
+        await page.waitForTimeout(1_500);
+        expect(await answered(), `the second Enter reached the other ${kind}`).toBe(
+          control === "Retry" ? 1 : 0
+        );
+        await expect(rows).toHaveCount(1);
+        await expect(rows).not.toHaveAttribute("data-pending-write", first ?? "");
+        await expect(rows.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+      } finally {
+        await alice.close();
+      }
+    });
+  }
+}
 
 // SLOW(>=2s): The first attempt waits inside Dispatch on a Postgres row lock, which is real time
 test("a repeat while the first is still running is answered 409 KEY_IN_FLIGHT, and the page asks again until it lands once", async ({
