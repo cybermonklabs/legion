@@ -226,11 +226,12 @@ func (c *leaseChecked) finishes(bound time.Duration, now time.Time) leaseOut {
 
 func (c *leaseChecked) answered(number uint64, a leaseAnswer, now time.Time) leaseOut {
 	c.notes(now)
-	t, isForWish, isRefusal := c.tried(number), false, false
+	t, isForWish, isRefusal, isRead := c.tried(number), false, false, false
 	before := c.lease.clone()
 	before.waited(now)
 	if t != nil && t.isOpen() && c.isPresent(t) && a.isDefinite() {
 		c.notesAnswer(t.call, c.seen.calls[number], a)
+		isRead = t.call.verb == native.RoleCallVerbRead
 		isForWish = t.call.verb == native.RoleCallVerbClaim && t.call.word != 0 && c.seen.calls[number] > c.seen.word
 		isRefusal = isForWish && c.seen.calls[number] == c.seen.claimAsked && c.endsWish(t.call, a)
 	}
@@ -239,7 +240,7 @@ func (c *leaseChecked) answered(number uint64, a leaseAnswer, now time.Time) lea
 	}
 	out := c.takes(c.lease.answered(number, a, now))
 	c.seen.isWishOver = c.seen.isWishOver || isForWish && c.epoch() != 0
-	if t != nil && t.call.verb == native.RoleCallVerbRead && c.seen.calls[number] > c.seen.word && a.epoch != 0 && a.epoch == c.epoch() && !a.handedBack {
+	if isRead && c.seen.calls[number] > c.seen.word && a.epoch != 0 && a.epoch == c.epoch() && !a.handedBack {
 		c.seen.isWishOver = true
 	}
 	if isForWish && a.result == native.RoleClaimResultHeld && a.epoch == c.epoch() {
@@ -380,7 +381,8 @@ func (c *leaseChecked) endsWish(call leaseCall, a leaseAnswer) bool {
 }
 
 func (c *leaseChecked) isWantedAsSeen() bool {
-	return (c.seen.kind == leaseClaims || c.seen.kind == leaseForces) && (c.seen.told != heardLost || c.seen.lostAt < c.seen.word)
+	isOver := c.seen.told == heardLost && (c.seen.lostAt > c.seen.word || c.lost != nil && !c.lost.isOpen)
+	return (c.seen.kind == leaseClaims || c.seen.kind == leaseForces) && !isOver
 }
 
 func (c *leaseChecked) lastSeen(by func(x checkedAnswer) uint64) (found checkedAnswer, is bool) {

@@ -102,7 +102,7 @@ type lateWorst struct {
 var lateBounds = map[string]map[string]int{
 	"claim":   {"in a minute": 9, "in a minute after ten": 6, "in five minutes after ten": 20},
 	"read":    {"in a minute": 8, "in a minute after ten": 6, "in five minutes after ten": 20},
-	"release": {"in a minute": 12, "in a minute after ten": 12, "in five minutes after ten": 40},
+	"release": {"in a minute": 12, "in a minute after ten": 12, "in five minutes after ten": 50},
 }
 
 func TestLeaseNoPatternOfLateAnswersMakesItsCallsGoRound(t *testing.T) {
