@@ -234,18 +234,22 @@ func TestLoginSizeOfEachAnswerIsWhatTheServiceSends(t *testing.T) {
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), sizedKinds...)
 	settings := r.listing(t, 1)
 	sent := map[answerSubject]int{}
-	for _, subject := range sizedSubjects(t) {
-		sent[subject] = r.sent(t, settings, subject)
+	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
+		for _, subject := range sizedSubjects(t) {
+			sent[subject] = max(sent[subject], r.sent(t, settings, subject))
+		}
 	}
-	measured := r.measured(t, settings)
 	r.deps.LoginDraw = func() float64 { panic("the size guard must not draw a login's length") }
-	require.Equal(t, measured, r.measured(t, settings))
+	var measured map[answerSubject]int
+	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
+		measured = r.measured(t, settings)
+		for subject, bytes := range measured {
+			require.Equal(t, sent[subject], bytes, "%s with the streams made by the operator %t", subject, r.deps.StreamsOperatorMade)
+		}
+	}
 	r.deps.LoginDraw = func() float64 { return 0 }
 	for _, subject := range sizedSubjects(t) {
 		require.Equal(t, sent[subject], r.sent(t, settings, subject), "%s with the shortest login", subject)
-	}
-	for subject, bytes := range measured {
-		require.Equal(t, sent[subject], bytes, "%s", subject)
 	}
 	require.Equal(t, atAnyStep(sent), atAnyStep(measured))
 	require.Equal(t, slices.Max(slices.Collect(maps.Values(sent))), sent[largestSubject], "another answer is the largest")
@@ -345,9 +349,11 @@ func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 	service, err := start(t.Context(), r.listing(t, longest), r.deps, Decide)
 	require.NoError(t, err)
 	service.Close()
-	_, err = start(t.Context(), r.listing(t, longest+1), r.deps, Decide)
-	require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is %d bytes, and the limit is 838860 bytes; "+
-		"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", over, longest+1, listedMachines))
+	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
+		_, err = start(t.Context(), r.listing(t, longest+1), r.deps, Decide)
+		require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is %d bytes, and the limit is 838860 bytes; "+
+			"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", over, longest+1, listedMachines))
+	}
 }
 
 func TestLoginSizeOverTheLongestTokenHasNoNumber(t *testing.T) {
