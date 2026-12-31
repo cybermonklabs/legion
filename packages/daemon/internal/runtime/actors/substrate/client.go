@@ -7,6 +7,7 @@ package substrate
 import (
 	"context"
 	"strconv"
+	"strings"
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 )
@@ -29,20 +30,9 @@ const (
 	StateReverting   = State(ateapi.ActorState_ACTOR_STATE_REVERTING)
 )
 
-var stateNames = map[State]string{
-	StateUnspecified: "UNSPECIFIED",
-	StateResuming:    "RESUMING",
-	StateRunning:     "RUNNING",
-	StateSuspending:  "SUSPENDING",
-	StateSuspended:   "SUSPENDED",
-	StateCrashed:     "CRASHED",
-	StateDeleting:    "DELETING",
-	StateReverting:   "REVERTING",
-}
-
 func (s State) String() string {
-	if name, ok := stateNames[s]; ok {
-		return name
+	if name, ok := ateapi.ActorState_name[int32(s)]; ok {
+		return strings.TrimPrefix(name, "ACTOR_STATE_")
 	}
 	return "State(" + strconv.Itoa(int(s)) + ")"
 }

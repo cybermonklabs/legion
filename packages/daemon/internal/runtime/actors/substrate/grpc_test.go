@@ -800,12 +800,10 @@ func TestPolicyARuleCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
-func TestAStateTheClientDoesNotKnowShowsItsNumber(t *testing.T) {
+func TestAStateShowsItsNameOrItsNumber(t *testing.T) {
 	t.Parallel()
-	for number, name := range ateapi.ActorState_name {
-		if got, want := State(number).String(), strings.TrimPrefix(name, "ACTOR_STATE_"); got != want {
-			t.Errorf("State(%d) is %q, want %q", number, got, want)
-		}
+	if got := StateRunning.String(); got != "RUNNING" {
+		t.Errorf("StateRunning is %q, want \"RUNNING\"", got)
 	}
 	a, err := toActor(&ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: space, Name: "infra-32-abcdefgh"},
