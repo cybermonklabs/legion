@@ -40,7 +40,10 @@ import (
 // launch that finds its worker ended stays the task's first and starts at a later pass.
 // A kept worker that asks for its task with a command (StartTask) between the launch the move refused and the
 // next pass is told to wait, not to start it: the launch bound the worker's process and its session before it
-// found the child gone from the worker's tree.
+// found the child gone from the worker's tree. A move's end that comes after the launch has read the child's tree
+// (taskTreeHold) and before it hands the task over leaves the task with the ended worker and the launch bound to
+// the process that is gone: the next passes end that launch and start the next one in the child's tree, and the
+// worker holds no task of the launch that is gone (INFRA-9239 record 33f01ad1, gap 6).
 func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 	t.Parallel()
 	const model, otherModel, repo, agent, task, moved = "test-provider/model", "test-provider/other", "acme/widgets", "same-worker", "next", "LEGION-210"
@@ -54,6 +57,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		back       bool
 		endWithin  bool
 		asks       bool
+		late       bool
 		launch     uint64
 	}{
 		{name: "a kept worker, the child not moved", kept: true},
@@ -62,6 +66,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		{name: "a kept worker, the move's end tried before the confirmation returns", kept: true, moveAt: 1, stopWithin: true, launch: 2},
 		{name: "a kept worker, the child back before the move's end has stopped it", kept: true, moveAt: 1, stopWithin: true, back: true, launch: 2},
 		{name: "a kept worker the launch replaces, the move's end before the launch has stopped it", kept: true, replaced: true, moveAt: 1, stopWithin: true, launch: 1},
+		{name: "a kept worker, the move's end after the launch read the child's tree", kept: true, moveAt: 1, stopWithin: true, late: true, launch: 2},
 		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
 		{name: "a kept worker that asks for its task after the launch the move refused", kept: true, moveAt: 1, asks: true, launch: 2},
 		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
@@ -135,6 +140,12 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			if row.moveAt > 0 {
 				client.moveAt, client.moveTo = row.moveAt, moved
 			}
+			if row.late {
+				// No hook runs between taskTreeHold and the hand-over. The move's end comes at the confirmation and the
+				// move's issue row after the launch pass, so taskTreeHold reads the tree the child is still in, as it
+				// does just before the move.
+				client.moveTo = ""
+			}
 			slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
 			ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), trees: st, project: r.project, log: quietLogger(), now: time.Now}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob}
@@ -177,7 +188,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 					within.stops, within.state = len(r.rt.CallsOf("Stop"))-stops, m.Claim().State
 				}
 			}
-			prompts, earlier := len(conn.Prompts()), movedTaskMark(r.rt)
+			held, prompts, earlier := m.Claim(), len(conn.Prompts()), movedTaskMark(r.rt)
 
 			err = w.launchSelectedTask(ctx, snapshot, slot)
 			testwait.Returns(t, "the first launch to settle", m.Wait)
@@ -228,6 +239,23 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 						within.err, within.stops, within.state)
 				}
 			}
+			if row.late {
+				// The launch read the tree before the end and handed the task over after it: the task waits with the
+				// ended worker, and the launch is bound to the process and session the end let go.
+				saved, found, readErr := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+				c := m.Claim()
+				t.Logf("after the hand-over the worker is %s with locator %v and session %q, holding %+v; launch %d is at process generation %d with session %q (found %t, %v)",
+					c.State, c.Locator, c.Session, c.Pending, saved.Launch, saved.ProcessGeneration, saved.Session, found, readErr)
+				if err != nil || readErr != nil || !found || len(first) != 0 || saved.Launch != 1 || saved.ProcessGeneration != held.Generation ||
+					saved.Session != held.Session || c.State != supervise.StateQueued || c.Locator != nil || c.Pending == nil ||
+					c.Pending.TaskLaunch == nil || *c.Pending.TaskLaunch != saved.TaskLaunch {
+					t.Fatalf("the launch whose worker a move ended after it read the tree answered %v and started workers in trees %v; want <nil>, no start, the task held by the ended worker and launch 1 bound to generation %d and session %q",
+						err, movedTaskTrees(first), held.Generation, held.Session)
+				}
+				if _, err := st.Pool().Exec(ctx, `update issues set tree = $2, parent = $2 where key = $1`, custodyTestIssue, moved); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if len(first) > 0 {
 				r.sayReady(worker, m)
 			}
@@ -264,6 +292,9 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				}
 				if m.Claim().Budgets.LaunchFailures != 0 {
 					t.Errorf("the claim has %d launch failures, want none", m.Claim().Budgets.LaunchFailures)
+				}
+				if p := m.Claim().Pending; row.late && p != nil && (p.TaskLaunch == nil || *p.TaskLaunch != saved.TaskLaunch) {
+					t.Errorf("the worker started for launch %d holds the task %+v of another launch, want none but that launch's", saved.Launch, p.TaskLaunch)
 				}
 				return
 			}
@@ -422,11 +453,11 @@ func (*movedTaskClient) WorkflowSnapshot(context.Context, string) (dispatch.Work
 	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound}
 }
 
-// ConfirmTaskLaunch moves the child at the confirmation numbered moveAt, and then runs during, if set, before
-// that confirmation returns.
+// ConfirmTaskLaunch moves the child at the confirmation numbered moveAt, where moveTo names a tree, and then runs
+// during, if set, before that confirmation returns.
 func (c *movedTaskClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
-	confirmed, moved, err := c.confirm(ctx, issue, attempt, number, binding)
-	if err == nil && moved && c.during != nil {
+	confirmed, at, err := c.confirm(ctx, issue, attempt, number, binding)
+	if err == nil && at && c.during != nil {
 		c.during(ctx)
 	}
 	return confirmed, err
@@ -452,14 +483,14 @@ func (c *movedTaskClient) confirm(ctx context.Context, issue, attempt string, nu
 		c.sessions[number] = binding.Session
 	}
 	c.confirmations++
-	moved := c.moveTo != "" && c.confirmations == c.moveAt
-	if moved {
+	at := c.confirmations == c.moveAt
+	if at && c.moveTo != "" {
 		if _, err := c.st.Pool().Exec(ctx, `update issues set tree = $2, parent = $2 where key = $1`, issue, c.moveTo); err != nil {
 			return report.Confirmation{}, false, err
 		}
 	}
 	return report.Confirmation{ReportWriteRoute: "reports", Placement: &report.Placement{Workspace: "issue", PlaceKey: issue,
-		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, moved, nil
+		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, at, nil
 }
 
 func (c *movedTaskClient) RetireReportLaunch(_ context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
