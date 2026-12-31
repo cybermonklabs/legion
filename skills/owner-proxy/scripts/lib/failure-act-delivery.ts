@@ -4,10 +4,18 @@ import {
   captureKeyedDispatchCreate,
   dispatchCreateKey,
 } from "./commands.ts";
-import { DispatchCreateRefused, decodeDispatchCreateOutcome } from "./dispatch-create-outcome.ts";
+import { decodeDispatchCreateOutcome } from "./dispatch-create-outcome.ts";
 import type { ActNoticeDelivery } from "./failure-act-report.ts";
 import { type NativeNoticeReceipt, sendNativeNotice } from "./failure-native-notice.ts";
-import { field } from "./json.ts";
+import { field, stringField } from "./json.ts";
+
+export class ReportDocumentCreateRefused extends Error {
+  override name = "ReportDocumentCreateRefused";
+
+  constructor(readonly code: string) {
+    super(`Dispatch refused to create the report document (${code})`);
+  }
+}
 
 async function run(command: string[], stdin?: string): Promise<string> {
   const result = await captureCommand(command, { timeoutMs: 30_000, stdin });
@@ -29,14 +37,14 @@ function commandOutput(command: string[], result: CommandResult): string {
   );
 }
 
-async function documentId(project: string | undefined, alreadyTargeted: boolean): Promise<string> {
+async function documentId(project: string | undefined, readOnly: boolean): Promise<string> {
   if (!project) throw new Error("The Inbox notice requires a configured report project");
   const name = "owner-proxy-reports.md";
   const slug = "owner-proxy-reports-md";
   const path = `/api/v1/projects/${encodeURIComponent(project)}/artifacts`;
   const query = ["dispatch", "api", "--path", `${path}/${slug}`];
   let artifact: unknown;
-  if (alreadyTargeted) {
+  if (readOnly) {
     artifact = JSON.parse(await run(query));
   } else {
     const result = await captureKeyedDispatchCreate(
@@ -48,14 +56,16 @@ async function documentId(project: string | undefined, alreadyTargeted: boolean)
     const outcome = decodeDispatchCreateOutcome(result);
     if (outcome.status === "created" || outcome.status === "replayed") {
       artifact = field(outcome.receipt, "artifact");
-    } else if (
-      outcome.status === "committed_no_receipt" ||
-      (outcome.status === "refused" &&
-        (outcome.code === "ARTIFACT_INPUT" || outcome.code === "ARTIFACT_NAME_TAKEN"))
-    ) {
+    } else if (outcome.status === "committed_no_receipt") {
       artifact = JSON.parse(await run(query));
     } else if (outcome.status === "refused") {
-      throw new DispatchCreateRefused(outcome.code);
+      try {
+        artifact = JSON.parse(await run(query));
+      } catch {
+        throw new ReportDocumentCreateRefused(outcome.code);
+      }
+      if (field(artifact, "kind") !== "doc" || !stringField(artifact, "id"))
+        throw new ReportDocumentCreateRefused(outcome.code);
     } else {
       throw new Error(
         outcome.status === "uncertain"
@@ -64,8 +74,8 @@ async function documentId(project: string | undefined, alreadyTargeted: boolean)
       );
     }
   }
-  const id = field(artifact, "id");
-  if (field(artifact, "kind") !== "doc" || typeof id !== "string" || !id)
+  const id = stringField(artifact, "id");
+  if (field(artifact, "kind") !== "doc" || !id)
     throw new Error(`Dispatch artifact ${project}/${slug} is not a document`);
   return id;
 }
@@ -87,7 +97,10 @@ export async function sendActNotice(
       });
     }
     case "ask": {
-      const id = await documentId(delivery.project, Boolean(delivery.notice.source));
+      const id = await documentId(
+        delivery.project,
+        Boolean(delivery.notice.source) || delivery.documentReadOnly
+      );
       return sendNativeNotice({
         notice: delivery.notice,
         path: `/api/v1/artifacts/${encodeURIComponent(id)}/asks`,

@@ -9,6 +9,7 @@ import {
 import { transitionAct } from "../../../skills/owner-proxy/scripts/lib/act-state.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { datedDays, insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { createLedger, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { fileBackend } from "../../../skills/owner-proxy/scripts/lib/ledger-file.ts";
@@ -42,23 +43,37 @@ async function prepareAuthority(dir: string) {
     })
   );
   const config = loadConfig(configPath);
-  await appendDecideMeasurements(writer, config, kind, "judge", [project]);
-  const start = await writer.append(row({ type: "start", state: "active" }));
+  let markdown = "";
+  const seed = createLedger({
+    dated: true,
+    async days() {
+      return datedDays(markdown);
+    },
+    async read() {
+      return { token: markdown, markdown };
+    },
+    async insert(snapshot, day, section, rendered) {
+      if (snapshot.token !== markdown) return { status: "stale" };
+      markdown = insertInDay(markdown, day, section, rendered);
+      return { status: "sent" };
+    },
+  });
+  await appendDecideMeasurements(seed, config, kind, "judge", [project]);
+  const start = await seed.append(row({ type: "start", state: "active" }));
   const name = "FIXTURE_WRITER";
   const grant = { name, id: "released-grant" };
-  const saveGrant = (id: string) =>
-    writer.append(
-      row({
-        type: "grant_status",
-        start_id: start.id,
-        config_at: config.changed_at,
-        write_grants: { [name]: id },
-        write_grant_expiries: { [name]: null },
-      })
-    );
-  await saveGrant(grant.id);
-  const { revision } = await readJudgeInstructions(config, project, await writer.readDays());
-  const intent = await writer.append(
+  const grantRow = (id: string) =>
+    row({
+      type: "grant_status",
+      start_id: start.id,
+      config_at: config.changed_at,
+      write_grants: { [name]: id },
+      write_grant_expiries: { [name]: null },
+    });
+  const saveGrant = (id: string) => writer.append(grantRow(id));
+  await seed.append(grantRow(grant.id));
+  const { revision } = await readJudgeInstructions(config, project, await seed.readDays());
+  const intent = await seed.append(
     row({
       type: "intent",
       state: "intent",
@@ -70,6 +85,7 @@ async function prepareAuthority(dir: string) {
       instructions_revision: revision,
     })
   );
+  await Bun.write(path, markdown);
   return { path, principles, writer, config, grant, saveGrant, intent };
 }
 

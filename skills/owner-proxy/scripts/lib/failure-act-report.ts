@@ -1,8 +1,7 @@
 import { captureCommand } from "./commands.ts";
 import { recordDispatchCommittedUnattributed } from "./dispatch-committed-unattributed.ts";
-import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
-import { sendActNotice } from "./failure-act-delivery.ts";
+import { ReportDocumentCreateRefused, sendActNotice } from "./failure-act-delivery.ts";
 import {
   type NativeNoticeReceipt,
   type NoticeSource,
@@ -30,6 +29,7 @@ export type ActNoticeDelivery = (
       channel: "ask";
       project?: string;
       asked_of: string;
+      documentReadOnly: boolean;
       notice: OwnerNotice;
     }
   | { channel: "session"; session: string }
@@ -43,6 +43,7 @@ export interface ActNoticeProgress {
   ownerEventId?: number;
   noticeSource?: NoticeSource;
   refusalCode?: string;
+  documentRefusalCode?: string;
   askId?: string;
   pending: readonly ReportTarget[];
 }
@@ -75,34 +76,53 @@ async function deliverActNotice(
         channel: "ask",
         project: config.report_project,
         asked_of: ownerEmail,
+        documentReadOnly: Boolean(previous.documentRefusalCode),
         body,
         notice,
       };
+  async function attempt(target: ReportTarget, delivery: ActNoticeDelivery | undefined) {
+    try {
+      if (!delivery && target === "session")
+        throw new Error("No parent session was found for direct Envoy delivery");
+      const value = delivery ? await send(delivery) : undefined;
+      if (target === "owner" && !value) throw new Error("No native receipt was returned");
+      return { target, value };
+    } catch (error) {
+      return {
+        target,
+        error: `${delivery?.channel ?? target} delivery failed: ${String(error)}`,
+        documentRefusalCode: error instanceof ReportDocumentCreateRefused ? error.code : undefined,
+      };
+    }
+  }
+  const ownerAttempt =
+    owner.channel === "ask" && previous.pending.includes("owner")
+      ? await attempt("owner", owner)
+      : undefined;
+  const documentRefusalCode = ownerAttempt?.documentRefusalCode ?? previous.documentRefusalCode;
+  const notificationBody = documentRefusalCode
+    ? `${body}\n\nThe full report document could not be stored (Dispatch ${documentRefusalCode}).`
+    : body;
   const deliveries: Partial<Record<ReportTarget, ActNoticeDelivery>> = {
     owner,
-    session: parent ? { channel: "session", session: parent, body } : undefined,
+    session: parent ? { channel: "session", session: parent, body: notificationBody } : undefined,
     role:
       config.report_to || !roleHolder || roleHolder === parent
         ? undefined
-        : { channel: "role", role: ownerProxyRole(config), body },
+        : { channel: "role", role: ownerProxyRole(config), body: notificationBody },
   };
-  const targets = previous.pending;
+  const targets = [...previous.pending];
+  if (
+    ownerAttempt?.documentRefusalCode &&
+    !previous.documentRefusalCode &&
+    parent &&
+    !targets.includes("session")
+  )
+    targets.push("session");
   const results = await Promise.all(
-    targets.map(async (target) => {
-      const delivery = deliveries[target];
-      try {
-        if (!delivery && target === "session")
-          throw new Error("No parent session was found for direct Envoy delivery");
-        const value = delivery ? await send(delivery) : undefined;
-        if (target === "owner" && !value) throw new Error("No native receipt was returned");
-        return { target, value };
-      } catch (error) {
-        return {
-          target,
-          error: `${delivery?.channel ?? target} delivery failed: ${String(error)}`,
-        };
-      }
-    })
+    targets.map((target) =>
+      target === "owner" && ownerAttempt ? ownerAttempt : attempt(target, deliveries[target])
+    )
   );
   const pending: ReportTarget[] = [];
   const errors: string[] = [];
@@ -119,11 +139,12 @@ async function deliverActNotice(
     }
   }
   return {
-    locallyRecorded: previous?.locallyRecorded,
+    locallyRecorded: previous.locallyRecorded,
     ownerDelivered,
     ownerReceipt,
     ownerEventId,
-    noticeSource: previous?.noticeSource,
+    noticeSource: previous.noticeSource,
+    documentRefusalCode,
     errors,
     askId,
     pending,
@@ -160,6 +181,7 @@ function noticeFields(failure: ProxyFailure, attempt: ActNoticeAttempt, retryOf?
     owner_event_id: attempt.ownerEventId,
     notice_source: attempt.noticeSource,
     delivery_refusal_code: attempt.noticeSource?.refusalCode ?? attempt.refusalCode,
+    report_document_refusal_code: attempt.documentRefusalCode,
     attempted_key: failure.key,
     delivery_errors: attempt.errors,
     delivery_pending: attempt.pending,
@@ -194,7 +216,7 @@ export async function recordActNotice(
     const priorPending = latest?.delivery_pending;
     const sourceRecord = latest?.notice_source;
     const noticeSource = parseNoticeSource(sourceRecord);
-    let refusalCode =
+    const refusalCode =
       noticeSource?.refusalCode ?? (stringField(latest, "delivery_refusal_code") || undefined);
     const pending = Array.isArray(priorPending)
       ? reportTargets.filter((target) => priorPending.includes(target))
@@ -218,6 +240,7 @@ export async function recordActNotice(
       askId: ownerDelivered ? stringField(latest, "ask_id") || undefined : undefined,
       noticeSource,
       refusalCode,
+      documentRefusalCode: stringField(latest, "report_document_refusal_code") || undefined,
       pending,
     };
     let retryOf = latest && (stringField(latest, "report_retry_of") || latest.id);
@@ -278,9 +301,12 @@ export async function recordActNotice(
         try {
           return await sendActNotice(delivery);
         } catch (error) {
-          if (error instanceof DispatchCreateRefused && !source?.refusalCode) {
-            refusalCode = error.code;
-            await save({ ...previous, refusalCode, errors: [] });
+          if (error instanceof ReportDocumentCreateRefused) {
+            const pending =
+              parent && !previous.pending.includes("session")
+                ? [...previous.pending, "session" as const]
+                : previous.pending;
+            await save({ ...previous, pending, documentRefusalCode: error.code, errors: [] });
           }
           throw error;
         }

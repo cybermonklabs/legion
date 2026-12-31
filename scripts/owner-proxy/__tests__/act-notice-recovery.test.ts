@@ -99,7 +99,11 @@ async function fixture(noReportTo = false, roleHolder?: string, reportLedger?: s
     omitPeople: false,
   };
   const askFaults = { commitOnRetry: false };
-  const reportDocument = { exists: true, requests: [] as string[] };
+  const reportDocument: {
+    exists: boolean;
+    requests: string[];
+    refusal?: { code: string; status: number };
+  } = { exists: true, requests: [] };
   const identity = { proveSession: true };
   const sent: { path: string; key: string | null; bytes: string; session: string }[] = [];
   const attempted: string[] = [];
@@ -197,12 +201,14 @@ async function fixture(noReportTo = false, roleHolder?: string, reportLedger?: s
         reportDocument.requests.push("POST");
         expect(key).toMatch(/^owner-proxy:[0-9a-f]{64}$/);
         expect(input).toEqual({ name: "owner-proxy-reports.md" });
-        if (reportDocument.exists) {
+        const refusal =
+          reportDocument.refusal ??
+          (reportDocument.exists ? { code: "ARTIFACT_INPUT", status: 400 } : undefined);
+        if (refusal)
           return Response.json(
-            { code: "ARTIFACT_INPUT" },
-            { status: 400, headers: { "Idempotency-Key": key as string } }
+            { code: refusal.code },
+            { status: refusal.status, headers: { "Idempotency-Key": key as string } }
           );
-        }
         reportDocument.exists = true;
         return created({ artifact: { kind: "doc", id: reportArtifact } }, key);
       }
@@ -641,12 +647,15 @@ test("a definite Dispatch notice refusal is recorded without repeating that POST
   }
 }, 60_000);
 
-test.each([true, false])(
-  "an Inbox notice resolves the configured project document with a keyed create (existing: %s)",
-  async (existing) => {
+test.each([400, 409, undefined])(
+  "an Inbox notice resolves the configured project document with a keyed create (refusal: %s)",
+  async (refusalStatus) => {
     const f = await fixture(true, undefined, "dispatch://UNRELATED-1/artifact/ledger-md");
     try {
+      const existing = refusalStatus !== undefined;
       f.reportDocument.exists = existing;
+      if (refusalStatus === 409)
+        f.reportDocument.refusal = { code: "ARTIFACT_NAME_TAKEN", status: refusalStatus };
       const row = await f.row();
       await f.invoke("act", row);
       expect(f.reportDocument.requests).toEqual(existing ? ["POST", "GET"] : ["POST"]);
@@ -666,6 +675,75 @@ test.each([true, false])(
   },
   60_000
 );
+
+test("a refused report document keeps the owner notice pending and alerts the parent session", async () => {
+  const f = await fixture(true);
+  try {
+    f.reportDocument.exists = false;
+    f.reportDocument.refusal = { code: "FORBIDDEN", status: 403 };
+    const row = await f.row();
+    await f.invoke("act", row);
+    expect(f.nativeAsks).toHaveLength(0);
+    expect(reports(await f.rows(), row).at(-1)).toMatchObject({
+      owner_delivered: false,
+      report_document_refusal_code: "FORBIDDEN",
+      delivery_pending: ["owner"],
+    });
+    expect(reports(await f.rows(), row).at(-1)?.delivery_refusal_code).toBeUndefined();
+    const messages = f.sent.filter(({ path }) => path === sessionMessage);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.bytes).toContain("The full report document could not be stored");
+
+    await f.invoke("wake");
+    expect(f.reportDocument.requests.filter((method) => method === "POST")).toHaveLength(1);
+    expect(f.nativeAsks).toHaveLength(0);
+    f.reportDocument.exists = true;
+    await f.invoke("wake");
+    expect(f.reportDocument.requests.filter((method) => method === "POST")).toHaveLength(1);
+    expect(f.nativeAsks).toEqual([expect.objectContaining({ asked_of: owner })]);
+    expect(reports(await f.rows(), row).at(-1)).toMatchObject({
+      owner_delivered: true,
+      delivery_pending: [],
+    });
+    expect(f.sent.filter(({ path }) => path === sessionMessage)).toHaveLength(1);
+  } finally {
+    f.server.stop(true);
+  }
+}, 60_000);
+
+test("a refused document alerts the parent after the ordinary session notice was delivered", async () => {
+  const f = await fixture(true);
+  try {
+    f.reportDocument.exists = false;
+    f.reportDocument.refusal = { code: "INTERNAL_ERROR", status: 503 };
+    const row = await f.row();
+    await f.invoke("act", row);
+    const sessionMessages = () => f.sent.filter(({ path }) => path === sessionMessage);
+    expect(sessionMessages()).toHaveLength(1);
+    expect(sessionMessages()[0]?.bytes).not.toContain(
+      "The full report document could not be stored"
+    );
+    expect(reports(await f.rows(), row).at(-1)).toMatchObject({
+      owner_delivered: false,
+      delivery_pending: ["owner"],
+    });
+
+    f.reportDocument.refusal = { code: "FORBIDDEN", status: 403 };
+    await f.endReportWindow();
+    await f.invoke("wake");
+    expect(sessionMessages()).toHaveLength(2);
+    expect(sessionMessages()[1]?.bytes).toContain("The full report document could not be stored");
+    expect(reports(await f.rows(), row).at(-1)).toMatchObject({
+      owner_delivered: false,
+      report_document_refusal_code: "FORBIDDEN",
+      delivery_pending: ["owner"],
+    });
+    expect(f.nativeAsks).toHaveLength(0);
+    expect(f.reportDocument.requests).toEqual(["POST", "POST", "GET"]);
+  } finally {
+    f.server.stop(true);
+  }
+}, 60_000);
 
 test("a committed own-name notice joins the original writer independently of the act", async () => {
   const f = await fixture();

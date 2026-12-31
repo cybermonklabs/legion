@@ -101,19 +101,25 @@ export async function finishAct(options: Finish) {
     return actResult(row);
   }
   const records = await ledger.readDays();
+  const key = stringField(entry.dispatch_write, "key");
+  const committedUnattributed =
+    !github && key !== "" && entry.dispatch_key_outcome === "committed_no_receipt";
+  const intent =
+    !github && key
+      ? records.find((row) => row.id === entry.intent_id && row.type === "intent")
+      : undefined;
   let checked = options.verification;
   if (!checked) {
     const context = { config, entry, records, text: actText(entry) };
     try {
       checked = await (github ? verifyGitHubAct(context) : verifyDispatchAct(context));
     } catch {
+      if (committedUnattributed && intent && dispatchRetryWindowOpen(intent.at))
+        return actResult(entry, "pending");
       checked = { status: "unknown", reason: "The source could not be read back" };
     }
   }
   if (checked.status === "unknown") {
-    const key = stringField(entry.dispatch_write, "key");
-    const committedUnattributed =
-      !github && key !== "" && entry.dispatch_key_outcome === "committed_no_receipt";
     if (committedUnattributed && entry.item) {
       await recordDispatchCommittedUnattributed(ledger, {
         key,
@@ -123,7 +129,6 @@ export async function finishAct(options: Finish) {
       });
     }
     if (!github && key && !committedUnattributed && entry.dispatch_key_outcome !== "receipt") {
-      const intent = records.find((row) => row.id === entry.intent_id && row.type === "intent");
       if (intent && dispatchRetryWindowOpen(intent.at)) return actResult(entry, "pending");
     }
     const row = await transitionAct(ledger, entry, session, "unknown", {

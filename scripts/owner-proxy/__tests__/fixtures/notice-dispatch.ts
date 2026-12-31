@@ -28,16 +28,27 @@ async function printKeyed(response: Response, key: string) {
       console.log(JSON.stringify({ status, receipt: await response.json() }));
       return;
     }
-    if (response.status === 409) {
-      const { code } = await response.clone().json();
-      if (code === "KEY_COMMITTED" || code === "KEY_IN_FLIGHT") {
-        const status = code === "KEY_COMMITTED" ? "committed_no_receipt" : "in_flight";
-        console.log(JSON.stringify({ status }));
-        return;
-      }
+    const code = (
+      await response
+        .clone()
+        .json()
+        .catch(() => undefined)
+    )?.code;
+    if (response.status === 409 && (code === "KEY_COMMITTED" || code === "KEY_IN_FLIGHT")) {
+      const status = code === "KEY_COMMITTED" ? "committed_no_receipt" : "in_flight";
+      console.log(JSON.stringify({ status }));
+      return;
     }
-    if (response.status === 400) {
-      const { code } = await response.json();
+    const status = response.status;
+    const refused =
+      (status >= 400 && status < 500 && ![401, 408, 429].includes(status)) ||
+      (status === 503 &&
+        [
+          "CHECK_STATES_UNSETTLED",
+          "TRANSACTION_TIMEOUT",
+          "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE",
+        ].includes(code));
+    if (refused && typeof code === "string" && code) {
       console.log(JSON.stringify({ status: "refused", code }));
       process.exitCode = 1;
       return;

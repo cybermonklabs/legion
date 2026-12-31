@@ -3,7 +3,7 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
@@ -37,6 +37,8 @@ for (const scenario of [
   "event-token-mismatch",
   "committed-matching",
   "committed-unattributed",
+  "committed-read-back-recovers",
+  "committed-read-back-expires",
   "in-flight",
   "guarded-approval-in-flight",
   "guarded-approval-committed",
@@ -58,11 +60,12 @@ for (const scenario of [
     const writePath = approval
       ? `/api/v2/artifacts/${documents[0]?.artifact_id}/approval-request-reviews`
       : `${askPath}/answer`;
-    const committed = [
-      "committed-matching",
-      "committed-unattributed",
-      "guarded-approval-committed",
-    ].includes(scenario);
+    const expiredReadBack = scenario === "committed-read-back-expires";
+    const committedReadFault = expiredReadBack || scenario === "committed-read-back-recovers";
+    const committed =
+      ["committed-matching", "committed-unattributed", "guarded-approval-committed"].includes(
+        scenario
+      ) || committedReadFault;
     const committedUnattributed = scenario === "committed-unattributed";
     const inFlight = scenario === "in-flight" || scenario === "guarded-approval-in-flight";
     const accepted =
@@ -89,6 +92,7 @@ for (const scenario of [
     const calls: string[] = [];
     const keyedRequests: { key: string; body: string }[] = [];
     let answer: Record<string, unknown> | null = null;
+    let readBackUnavailable = committedReadFault;
     let retireBeforeSending: (() => Promise<unknown>) | undefined;
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -256,6 +260,8 @@ for (const scenario of [
             );
         }
         if (path === askPath) {
+          if (readBackUnavailable && keyedRequests.length > 0)
+            return new Response("Fixture upstream unavailable", { status: 503 });
           if (retireBeforeSending) {
             const retire = retireBeforeSending;
             retireBeforeSending = undefined;
@@ -287,7 +293,10 @@ for (const scenario of [
       const noticePath = join(dir, "owner-notice");
       const privateReportPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
       const attested =
-        scenario === "pre-send" || scenario === "retired-instructions" || committedUnattributed;
+        scenario === "pre-send" ||
+        scenario === "retired-instructions" ||
+        committedUnattributed ||
+        expiredReadBack;
       const attestation = join(dir, "isolated-dispatch-origin");
       if (attested || staged) {
         await Bun.write(attestation, server.url.origin);
@@ -481,7 +490,7 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
           ? "confirmed"
           : unknown || committedUnattributed
             ? "unknown"
-            : inFlight
+            : inFlight || committedReadFault
               ? "pending"
               : "cancelled"
       );
@@ -492,7 +501,7 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
       expect(act.map((record) => record.type)).toEqual(
         accepted
           ? ["intent", "sending", "sent", "confirmed"]
-          : inFlight
+          : inFlight || committedReadFault
             ? ["intent", "sending", "sent"]
             : unknown || committedUnattributed
               ? ["intent", "sending", "sent", "unknown"]
@@ -565,6 +574,47 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
               expect.objectContaining({ version, state: "approved" })
             ),
           });
+      } else if (committedReadFault) {
+        const [intent, , pending] = act;
+        if (!intent || !pending) throw new Error("Missing the committed act");
+        expect(pending).toMatchObject({
+          type: "sent",
+          dispatch_key_outcome: "committed_no_receipt",
+        });
+        expect(comments).toHaveLength(0);
+        expect(await Bun.file(privateReportPath).exists()).toBe(false);
+        if (expiredReadBack) {
+          const file = await Bun.file(ledgerPath).text();
+          const original = renderEntry(intent);
+          expect(file).toContain(original);
+          const expired = {
+            ...intent,
+            at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+          };
+          await Bun.write(ledgerPath, file.replace(original, renderEntry(expired)));
+        } else {
+          readBackUnavailable = false;
+        }
+        const [recoveryExit, outcome] = await run(pending.id, "--recover");
+        expect(recoveryExit).toBe(0);
+        expect(outcome.status).toBe(expiredReadBack ? "unknown" : "confirmed");
+        expect(keyedRequests).toHaveLength(1);
+        const after = await ledger.readDays();
+        const terminal = after.find(({ id }) => id === outcome.entry);
+        if (expiredReadBack) {
+          expect(terminal).toMatchObject({ type: "unknown", state: "committed_unattributed" });
+          expect(
+            after.filter(({ failure_type }) => failure_type === "dispatch_committed_unattributed")
+          ).toEqual([expect.objectContaining({ failure_key: keyedRequests[0]?.key })]);
+          const beforeRecovery = calls.slice();
+          expect((await run(terminal?.id, "--recover"))[0]).toBe(0);
+          expect(calls).toEqual(beforeRecovery);
+        } else {
+          expect(terminal).toMatchObject({ type: "confirmed", source_event_id: 911 });
+          expect(
+            after.some(({ failure_type }) => failure_type === "dispatch_committed_unattributed")
+          ).toBe(false);
+        }
       } else if (committedUnattributed) {
         const terminal = act.at(-1);
         if (!terminal) throw new Error("Missing the committed checkpoint");
@@ -699,6 +749,7 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"
         noIdentityToken ||
         unknown ||
         committedUnattributed ||
+        expiredReadBack ||
         missingRoute ||
         scenario === "retired-instructions";
       expect(await Bun.file(privateReportPath).exists()).toBe(reported);

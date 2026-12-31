@@ -11,7 +11,8 @@ export class DispatchCreateRefused extends Error {
 
 export type DispatchCreateOutcome =
   | { status: "created" | "replayed"; receipt: unknown }
-  | { status: "committed_no_receipt" | "in_flight" }
+  | { status: "committed_no_receipt" }
+  | { status: "in_flight" }
   | { status: "refused"; code: string }
   | { status: "uncertain"; detail: string };
 

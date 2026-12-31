@@ -336,8 +336,6 @@ export async function sendNativeNotice({
     throw new DispatchCreateRefused(outcome.code);
   }
   if (status === "uncertain") throw new Error(outcome.detail);
-  if (status !== "created" && status !== "replayed")
-    throw new Error("Dispatch returned no keyed notice receipt");
   const { receipt } = outcome;
   const id = stringField(receipt, "id");
   if (!id || !exactBody(receipt) || (listedCommentId && id !== listedCommentId))
