@@ -2806,9 +2806,25 @@ A person can end the repeated line with an edit or move that writes the issue's 
   `reads` counts the reads of the project's live records the pass's fact or listing made, never a read outside the applied operation such as the state route's, `paused` is true where the project's pause stopped the pass before its promotion (such a pass reads the project only to judge the admission block, where it pays the owe of a fact that wrote records), and `admitted` and `released` count the issues it admitted and the slots it released.
   A pass whose transaction rolled back writes no line.
 - **`admission: the owed pass failed; the pass stays owed`** (a warning with `error` and `failures`).
-  The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
-  The pass stays owed, and the daemon applies it again once the rest after the failure has passed, which counts the time the failed apply took as it counts a committed pass's `duration`.
-  While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
+  The daemon could not apply its owed admission pass: `error` says why. The daemon writes this line once, at the first failure in a row.
+  The pass stays owed. Each try waits the rest after the failure, doubled for each failure in a row before it, up to five minutes, or the rest where that is longer. The rest counts the time the failed apply took as it counts a committed pass's `duration`.
+  While the owed pass fails no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
+- **`admission: the owed pass keeps failing; it tries again at its longest wait until a try applies`** (an error with `error`, `failures` and `every`).
+  The wait between tries of the owed pass reached its longest: `every` (integer nanoseconds in the JSON log) is five minutes, or the rest where that is longer.
+  The daemon writes this line once in a run of failures, and keeps trying at that wait while the pass stays owed.
+- **`admission: the owed admission work applied after the owed pass failed`** (an info line with `failures` and `by`).
+  The owed pass's failures in a row ended. `by` is `the owed pass` where its own try applied, or `another pass` where the pass of another fact paid the count the owed pass failed on.
+  The next owed pass waits the plain rest again.
+- **`admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass`** (a warning with `issue`, `seq`, `failures`, `limit` and `error`).
+  The owed pass applies each listing that admission held for it on its own, and this one failed: `error` says why.
+  Its changes rolled back, the other listings and the pass applied, and the next owed pass tries the listing again. `failures` counts its failures in a row, up to `limit`.
+- **`admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again`** (an error with `issue`, `seq`, `failures` and `error`).
+  The listing failed in 6 owed passes in a row, and the owed pass stopped trying it. The issue's record stays as it was: Dispatch's change at `seq` is not applied.
+  Five minutes after the drop the daemon reads the issue again (the next line), which queues the listing again where the record still differs from Dispatch; a boot or another listing of the issue does too.
+  Where the same `error` comes back each time, fix its cause.
+- **`admission: the issues of dropped retained listings are listed again`** (an info line with `issues` and `after`).
+  `after` (five minutes) after a drop, the daemon read again each issue whose listing it dropped since its last such read. Drops within that wait join the one read.
+  A read that fails then owes admission another read of the issue.
 - **The Envoy listener published no settlement event for a head.** Check the head's CI state in Dispatch.
   The Envoy listener's logs show whether it published a settlement for that head.
   Look in the logs of every listener pod of the machine: only the pod that held the delivery lease then

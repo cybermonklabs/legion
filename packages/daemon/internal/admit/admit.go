@@ -1127,9 +1127,6 @@ func listingMovesTodoChild(stored record.Issue, summary intake.DispatchIssue) bo
 	return stored.StrandedTodo() && stored.TodoMoveSeq == 0 || summary.HandedOver && !(stored.Status == "todo" && stored.HandedOver)
 }
 
-// reconcileRetainedListings applies each retained listing as a fact of its own: the handlers open it and settle it in a
-// savepoint of the listing's own, so a listing that fails rolls back alone, with what its fact noted, and the rest
-// apply. It answers the failed listings by issue.
 func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, listings map[string]heldSummary, handlers []intake.Handler) ([]rankInput, map[string]error, error) {
 	if len(listings) == 0 {
 		return nil, nil, nil

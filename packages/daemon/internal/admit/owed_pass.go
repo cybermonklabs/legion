@@ -203,7 +203,6 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 				continue
 			}
 			if found && summary.Seq > held.summary.Seq {
-				// A newer listing is another listing: its failures in a row start at none.
 				delete(a.retainedFailures, summary.Key)
 			}
 			a.stamps++
@@ -217,9 +216,6 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 	})
 }
 
-// retainedListingTries is how many owed passes in a row a retained listing can fail before it is dropped. The daemon
-// lists the issue of a dropped listing again later, so one listing that keeps failing neither stops the owed pass nor
-// holds it.
 const retainedListingTries = 6
 
 const (
@@ -227,8 +223,6 @@ const (
 	retainedListingDroppedLine = "admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again"
 )
 
-// clearRetainedListings ends the retained listings of a committed pass: an applied listing leaves, and a failed one
-// counts one more failure in a row, to be dropped at retainedListingTries.
 func (a *Admission) clearRetainedListings(listings map[string]heldSummary, failed map[string]error) {
 	type failure struct {
 		key     string
@@ -240,12 +234,15 @@ func (a *Admission) clearRetainedListings(listings map[string]heldSummary, faile
 	var failures []failure
 	a.mu.Lock()
 	for key, applied := range listings {
-		err, fails := failed[key]
-		if current, found := a.retainedListings[key]; fails && (!found || current.stamp != applied.stamp) {
-			// A newer listing replaced the failed one while the pass ran: the failure is not the newer one's.
+		current, found := a.retainedListings[key]
+		if !found {
 			delete(a.retainedFailures, key)
 			continue
 		}
+		if current.stamp != applied.stamp {
+			continue
+		}
+		err, fails := failed[key]
 		count := 0
 		if fails {
 			if a.retainedFailures == nil {
@@ -257,9 +254,7 @@ func (a *Admission) clearRetainedListings(listings map[string]heldSummary, faile
 		drop := !fails || count >= retainedListingTries
 		if drop {
 			delete(a.retainedFailures, key)
-			if a.retainedListings[key].stamp == applied.stamp {
-				delete(a.retainedListings, key)
-			}
+			delete(a.retainedListings, key)
 		}
 		if fails {
 			failures = append(failures, failure{key: key, seq: applied.summary.Seq, count: count, dropped: drop, err: err})

@@ -186,7 +186,7 @@ func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID st
 		return intake.Result{}, err
 	}
 	if work.Settle {
-		if err := store.TransactScoped(ctx, w.pool, "settle retained tree work for admission", treelock.Exclusive(), w.admission.ReconcileRetainedTrees(w.handlers...)); err != nil {
+		if err := store.TransactScoped(ctx, w.pool, "settle retained tree work for admission", treelock.Exclusive(), w.admission.ReconcileRetainedTrees(w.admission)); err != nil {
 			return intake.Result{}, err
 		}
 		ctx, err = w.readOwedTaskAdmission(ctx)
@@ -233,7 +233,6 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 		var at time.Time
 		due, owed := o.due()
 		if failures > 0 && due.paid >= failedOn {
-			// Another pass paid the count the owed pass failed on, so its failures in a row end here.
 			w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "another pass")
 			failures, lastErr, capped = 0, nil, false
 		}
@@ -294,9 +293,6 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 	}
 }
 
-// owedPassBackoffCap is the longest wait between tries of an owed pass that keeps failing. The loop keeps trying at it,
-// since the pass stays owed. INFRA-3570 v193 names no bound for the owed pass; this takes the pattern of R49 (retries on
-// a growing delay to a cap) and R39 (a delay that grows to at most five minutes).
 const owedPassBackoffCap = 5 * time.Minute
 
 const (
@@ -305,8 +301,6 @@ const (
 	owedPassRecoveredLine = "admission: the owed admission work applied after the owed pass failed"
 )
 
-// owedPassBackoff is the wait after the last of failures in a row: the rest, doubled for each failure before it, up to
-// owedPassBackoffCap, or the rest where that is longer.
 func owedPassBackoff(rest time.Duration, failures int) time.Duration {
 	wait := rest
 	for range failures - 1 {

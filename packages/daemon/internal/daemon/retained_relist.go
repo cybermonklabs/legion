@@ -10,12 +10,6 @@ import (
 	clocks "github.com/sjawhar/envoy/clock"
 )
 
-// retainedRelist reads again the issues whose retained listings admission dropped (admit.UseRetainedListingDrop), one
-// wait of owedPassBackoffCap after the drop. Each read is the issue reconcile of that issue (wakeIssueReconcile), the
-// listing that queues a retained listing again where the record still differs from Dispatch. Without it a dropped
-// listing waited for the next listing of its issue: a Dispatch gap, a failed read's retry or a boot. A listing that keeps
-// failing costs one read of its issue and retainedListingTries owed passes per wait; a drop while a read is pending
-// joins that read and moves no deadline (INFRA-9179).
 type retainedRelist struct {
 	clock owedPassClock
 	after time.Duration
@@ -56,7 +50,6 @@ func (r *retainedRelist) next() time.Time {
 	return r.due
 }
 
-// take answers the keys to read once their deadline has passed at now, and clears them.
 func (r *retainedRelist) take(now time.Time) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
