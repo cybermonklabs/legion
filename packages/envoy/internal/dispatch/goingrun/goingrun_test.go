@@ -394,6 +394,10 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 			`{"plan": 1, "row": 0, "fields": [{"field": "title", "ok": false, "message": "kept; Dispatch refused to reverse it"}]}`, true, false},
 		{"made and undone in part", "field", "skipped", "done",
 			`{"plan": 1, "row": 0, "fields": [{"field": "title", "ok": true, "message": "reversed"}, {"field": "priority", "ok": false, "message": "kept; the field is no longer the run's change"}]}`, true, false},
+		{"a new issue undone beside the issue it leaves closed", "create", "skipped", "done",
+			`{"plan": 1, "row": 0, "fields": [{"field": "status", "ok": true, "message": "reversed"}, {"field": "issue", "ok": false, "beside": true, "message": "the issue it made stays, closed; Undo does not delete an issue"}]}`, false, true},
+		{"a new issue kept beside the issue it leaves", "create", "skipped", "done",
+			`{"plan": 1, "row": 0, "fields": [{"field": "status", "ok": false, "message": "kept; Dispatch refused to reverse it"}, {"field": "issue", "ok": false, "beside": true, "message": "the issue it made stays, closed; Undo does not delete an issue"}]}`, true, false},
 	} {
 		login := strings.ReplaceAll(tc.name, " ", "-")
 		run := createTestRun(t, pool, login)

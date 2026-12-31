@@ -7,4 +7,4 @@ var goingMessageWords = map[string]string{
 	"in_reply_to_block": "part replied to", "occurrence": "occurrence", "quote": "quote", "target": "recipient",
 }
 
-var goingDelivery = map[string]goingapi.Choice{"delivery": {Values: map[string]string{"steer": "now", "btw": "BTW", "aside": "aside"}, Default: "steer"}}
+var goingDelivery = map[string]goingapi.Choice{"delivery": {Values: map[string]string{"steer": "a steer", "btw": "a BTW", "aside": "an aside"}, Default: "steer"}}
