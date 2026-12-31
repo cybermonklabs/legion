@@ -52,12 +52,18 @@ Before a ruleset requires `merge-window`, read what a complete read costs in a `
 Its queries, points and time are totals over every repository of the pass.
 The `dispatch: merge window repository read` line gives the repository's `wall` time before the separate REST file-list reads.
 A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`.
-GitHub leaves a small share of new connections without an answer, and git waits for such a connection for up to 300 seconds.
-So the conflict worker's git reaches an `https` origin through a relay in the worker's own process, which sends the first message again on a new connection where the origin answers nothing for 5 seconds, on three connections at most.
-Each one it gives up logs `merge window: the origin left a new connection without an answer`.
-A request that names a proxy of its own, as the merge bot's do, goes through that proxy and has no such bound.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
 The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `repository_ruleset` event, so each repair pass must read the default branch's rules, or the window judges a newly required check by the old ones.
+
+GitHub leaves a small share of new connections without an answer, and git waits for such a connection for up to 300 seconds.
+So the conflict worker's git reaches an `https` origin through a relay in the worker's own process.
+The relay gives a connection up where the name lookup and the connection take more than 5 seconds, or where the origin sends no byte within 5 seconds of the client's first message, and sends that message again on a new connection, on three connections at most.
+For one connection of git, the relay's three connections of 10 seconds at most make git wait at most 30 seconds for an answer or an error, well within the 5 minutes that the window gives each of its requests to the worker.
+A request whose joint fetch fails fetches for each of its questions alone, so one request can still wait on several such connections of git.
+Each connection that the relay gives up logs one line, by what happened to it: `merge window: the relay could not open a connection to the origin` where the name lookup failed or took more than its 5 seconds, or the origin refused the connection, `merge window: the origin left a new connection without an answer` where the origin did not answer the connection within its 5 seconds, or sent nothing within 5 seconds of the client's first message, and `merge window: the origin closed a new connection without an answer` where the origin closed it first.
+A count of the second line is the count of connections that GitHub left without an answer, whether it took the connection or not.
+The worker stops with an error when its relay stops, as it does when its own server stops.
+A request that names a proxy of its own, as the merge bot's do, goes through that proxy and has no such bound.
 
 GitHub's push time has whole seconds, so a force push, or a push that creates or deletes the branch, still invalidates the branch's saved file lists when it has the same time as the last recorded push: it can be a return to an earlier tip.
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
