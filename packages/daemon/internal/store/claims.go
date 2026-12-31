@@ -71,7 +71,7 @@ const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.iss
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
 const claimColumnsBeforeArchitectExit = claimColumnsBeforeBootRelaunch + `, c.boot_relaunch_owed, c.exhausted_at`
-const claimColumns = claimColumnsBeforeArchitectExit + `, c.architect_exit_streak, c.architect_exit_step`
+const claimColumns = claimColumnsBeforeArchitectExit + `, c.architect_exit_streak, c.architect_exit_step, c.end_cause`
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
@@ -371,6 +371,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		}
 		endedWork = encoded
 	}
+	var endCause []byte
+	if c.EndCause.Kind != "" {
+		encoded, err := json.Marshal(c.EndCause)
+		if err != nil {
+			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode the cause of its last end: %w", c.Token, err)
+		}
+		endCause = encoded
+	}
 	sessionRun, err := json.Marshal(c.SessionRun)
 	if err != nil {
 		return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its session's run: %w", c.Token, err)
@@ -455,12 +463,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
 		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed,
-		exhausted_at, architect_exit_streak, architect_exit_step)
+		exhausted_at, architect_exit_streak, architect_exit_step, end_cause)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103, $104::jsonb)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -545,6 +553,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		leak_check_cause = excluded.leak_check_cause,
 		ended_work = excluded.ended_work,
 		end_kept_task = excluded.end_kept_task,
+		end_cause = excluded.end_cause,
 		release_stopped = excluded.release_stopped,
 		session_run = excluded.session_run,
 		handshake_entry = excluded.handshake_entry,
@@ -646,7 +655,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c),
-		c.ArchitectExitStreak, string(c.ArchitectExitStep),
+		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause,
 	).Scan(&over)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -815,7 +824,7 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	if !hasBootRelaunch {
 		columns = claimColumnsBeforeBootRelaunch + `, false, null::timestamptz`
 	}
-	return read(columns + `, 0, ''` + claimFrom)
+	return read(columns + `, 0, '', null::jsonb` + claimFrom)
 }
 
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
@@ -1489,7 +1498,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		deathDigest, failureDigest                           []byte
 		outcomes                                             []byte
 		abandoned                                            []byte
-		endedWork                                            []byte
+		endedWork, endCause                                  []byte
 		sessionRun                                           []byte
 		updateOpened, updateTasked                           *time.Time
 		updateSignalled, updateTold                          *time.Time
@@ -1560,7 +1569,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
 		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
-		&c.ArchitectExitStreak, &c.ArchitectExitStep)
+		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1630,6 +1639,11 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	if endedWork != nil {
 		if err := json.Unmarshal(endedWork, &c.EndedWork); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: decode what its last let-go ended: %w", token, err)
+		}
+	}
+	if endCause != nil {
+		if err := json.Unmarshal(endCause, &c.EndCause); err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s: decode the cause of its last end: %w", token, err)
 		}
 	}
 	if err := json.Unmarshal(sessionRun, &c.SessionRun); err != nil {
