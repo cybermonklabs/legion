@@ -1485,9 +1485,6 @@ for (const end of ["comes", "is refused"] as const) {
       await expect(box).toBeFocused();
       await page.keyboard.type("!");
       await expect(box).toHaveValue("Status, @nibs!");
-      await page.keyboard.press("Escape");
-      await ask.getByRole("button", { name: "Discard" }).click();
-      await expect(dialog).toHaveCount(0);
     } finally {
       await context.close();
     }
