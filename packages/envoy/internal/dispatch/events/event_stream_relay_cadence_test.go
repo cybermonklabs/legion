@@ -58,6 +58,22 @@ func TestEventGapRereadCadence(t *testing.T) {
 	}
 }
 
+func TestAHeldGapIsReadAgainAfterTenMillisecondsDoubledUpToAQuarterSecond(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	want := []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 250 * ms, 250 * ms}
+	var gaps eventGapReread
+	defer gaps.stop()
+	var got []time.Duration
+	for range want {
+		gaps.schedule(5, GapHeld)
+		got = append(got, gaps.wait)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a gap that stays held is read again after %v, want %v", got, want)
+	}
+}
+
 const cadenceXid = uint64(1) << 40
 
 // A relay with nothing to publish observes nothing; an event's notification wakes one read, whose

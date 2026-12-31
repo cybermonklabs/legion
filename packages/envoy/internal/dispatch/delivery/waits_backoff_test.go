@@ -41,6 +41,11 @@ func TestTheDeliveryRetriesKeepTheirSchedules(t *testing.T) {
 			waits: owedEvery(45 * time.Minute),
 			want:  []time.Duration{time.Hour, time.Hour},
 		},
+		{
+			name:  "a step of a take-over",
+			waits: takeOverBackoff.Ceiling,
+			want:  []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 2 * time.Second},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
