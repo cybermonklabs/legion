@@ -103,7 +103,7 @@ function focusedTestId(page: Page): Promise<string> {
 }
 
 function writesField(request: Request, key: string, field: string): boolean {
-  if (request.method() !== "PATCH" || new URL(request.url()).pathname !== `/api/v1/issues/${key}`)
+  if (request.method() !== "PATCH" || new URL(request.url()).pathname !== `/api/v2/issues/${key}`)
     return false;
   const body: unknown = request.postDataJSON();
   return typeof body === "object" && body !== null && field in body;
@@ -930,7 +930,7 @@ test("a press on the status straight out of the title's editor lands on the stat
       if (writesField(request, seeded.key, "status")) statusWrites += 1;
     };
     page.on("request", countStatusWrite);
-    const held = `**/api/v1/issues/${seeded.key}`;
+    const held = `**/api/v2/issues/${seeded.key}`;
     const release = Promise.withResolvers<void>();
     let holding = false;
     await page.route(held, async (route) => {
@@ -1253,7 +1253,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
     await page.setViewportSize({ height: 900, width: 1280 });
-    const issuePath = `/api/v1/issues/${key}`;
+    const issuePath = `/api/v2/issues/${key}`;
     const refused = `**${issuePath}`;
     const refusal = { code: "ISSUE_INPUT", error: "Dispatch refused the priority" };
     await page.route(refused, async (route) => {
@@ -1343,7 +1343,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
 
     const write = page.waitForRequest(
       (request) =>
-        request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1/issues/${key}`
+        request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v2/issues/${key}`
     );
     await page.keyboard.press("2");
     expect((await write).postDataJSON()).toEqual({ priority: 2 });
@@ -1420,7 +1420,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     const palette = page.getByRole("dialog", { name: "Search" });
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
 
-    const held = `**/api/v1/issues/${key}`;
+    const held = `**/api/v2/issues/${key}`;
     const release = Promise.withResolvers<void>();
     let holding = 0;
     await page.route(held, async (route) => {
@@ -1951,7 +1951,7 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
 
     const held: (() => void)[] = [];
     const writes: unknown[] = [];
-    await page.route(`**/api/v1/issues/${key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${key}`, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
         return;
@@ -2009,7 +2009,7 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
       release();
       await framesDrawn(page, 2);
     }
-    await page.unroute(`**/api/v1/issues/${key}`);
+    await page.unroute(`**/api/v2/issues/${key}`);
     await expect
       .poll(async () => (await getIssue(key)).status, {
         message: "the status picked last is not the issue's status",
@@ -3624,7 +3624,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
       ],
       [
         "the issue's",
-        `**/api/v1/issues/${key}`,
+        `**/api/v2/issues/${key}`,
         "PATCH",
         async () => {
           await editTitleButton(page).focus();

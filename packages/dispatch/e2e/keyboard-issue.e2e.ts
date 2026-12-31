@@ -42,7 +42,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await page.keyboard.press("2");
     expect((await patch).postDataJSON()).toEqual({ priority: 2 });
@@ -167,7 +167,7 @@ test("a priority the server refuses shows the header's own failure, whether the 
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${issue.key}`, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
         return;
@@ -270,7 +270,7 @@ test.describe("issue page", () => {
       ).toBeVisible();
 
       let patched = 0;
-      await page.route(`**/api/v1/issues/${issue.key}`, (route) => {
+      await page.route(`**/api/v2/issues/${issue.key}`, (route) => {
         if (route.request().method() === "PATCH") patched += 1;
         return route.fallback();
       });
@@ -287,7 +287,7 @@ test.describe("issue page", () => {
       const patch = page.waitForRequest(
         (request) =>
           request.method() === "PATCH" &&
-          new URL(request.url()).pathname === `/api/v1/issues/${issue.key}`
+          new URL(request.url()).pathname === `/api/v2/issues/${issue.key}`
       );
       await page.keyboard.press("2");
       expect((await patch).postDataJSON()).toEqual({ priority: 2 });
@@ -336,7 +336,7 @@ test.describe("issue page", () => {
       await expect(multiple).toBeVisible();
 
       let patched = 0;
-      await page.route(`**/api/v1/issues/${issue.key}`, (route) => {
+      await page.route(`**/api/v2/issues/${issue.key}`, (route) => {
         if (route.request().method() === "PATCH") patched += 1;
         return route.fallback();
       });

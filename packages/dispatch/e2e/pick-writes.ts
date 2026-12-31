@@ -28,7 +28,7 @@ export interface HeldPatches {
 }
 
 export async function holdIssuePatches(page: Page, issueKey: string): Promise<HeldPatches> {
-  const path = `/api/v1/issues/${issueKey}`;
+  const path = `/api/v2/issues/${issueKey}`;
   const released = Promise.withResolvers<void>();
   const sent: HeldPatch[] = [];
   const forwarded: unknown[] = [];
@@ -80,7 +80,7 @@ export async function refuseIssuePatches(page: Page, issueKey: string): Promise<
   const refused: number[] = [];
   const forwarded: unknown[] = [];
   let refusing = true;
-  await page.route(`**/api/v1/issues/${issueKey}`, async (route) => {
+  await page.route(`**/api/v2/issues/${issueKey}`, async (route) => {
     const request = route.request();
     if (request.method() !== "PATCH") return route.fallback();
     if (refusing) {

@@ -893,7 +893,7 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${refused.key}`, async (route) => {
       if (route.request().method() === "PATCH")
         await route.fulfill({ status: 403, json: { error: "Move refused" } });
       else await route.continue();
@@ -971,7 +971,7 @@ test("with a refused change pending, an issue page scrolled to its end keeps the
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${refused.key}`, async (route) => {
       if (route.request().method() === "PATCH")
         await route.fulfill({ status: 403, json: { error: "Move refused" } });
       else await route.continue();
@@ -1098,7 +1098,7 @@ test("a refused bulk write retries after reload while the other operations have 
     const second = rows[1];
     const third = rows[2];
     if (!second || !third) throw new Error("Missing bulk fixtures");
-    await page.route(`**/api/v1/issues/${second.key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${second.key}`, async (route) => {
       if (route.request().method() === "PATCH")
         await route.fulfill({
           status: 403,
@@ -1135,7 +1135,7 @@ test("a refused bulk write retries after reload while the other operations have 
       `Update ${second.key}`
     );
     expect((await getIssue(third.key)).parent).toBeNull();
-    await page.unroute(`**/api/v1/issues/${second.key}`);
+    await page.unroute(`**/api/v2/issues/${second.key}`);
     await page
       .getByRole("region", { name: "Pending changes" })
       .getByRole("button", { name: "Retry", exact: true })
@@ -1657,8 +1657,8 @@ test("a stopped committed epic retries one key and reload finishes only its rema
   const held = Promise.withResolvers<void>();
   try {
     const page = await context.newPage();
-    const posts = watchWrites(page, "POST", "/api/v1/issues");
-    const committed = dropFirstAnswer(page, "**/api/v1/issues", "POST", held.promise);
+    const posts = watchWrites(page, "POST", "/api/v2/issues");
+    const committed = dropFirstAnswer(page, "**/api/v2/issues", "POST", held.promise);
     await page.clock.install();
     await page.goto("/projects/CORE/issues");
     await page.getByRole("checkbox", { name: `Select ${first.key}`, exact: true }).check();
@@ -1732,10 +1732,10 @@ test("reload mid Start next finishes the recorded order without repeating its co
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const completed = watchWrites(page, "PATCH", `/api/v1/issues/${last.key}`);
+    const completed = watchWrites(page, "PATCH", `/api/v2/issues/${last.key}`);
     let mode: "hold" | "refuse" | "through" = "hold";
     let held = false;
-    await page.route(`**/api/v1/issues/${middle.key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${middle.key}`, async (route) => {
       if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
       if (mode === "hold") {
         held = true;
@@ -1807,9 +1807,9 @@ test("reload mid merge moves current open descendants then records one reason an
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const completed = watchWrites(page, "PATCH", `/api/v1/issues/${completedChild.key}`);
+    const completed = watchWrites(page, "PATCH", `/api/v2/issues/${completedChild.key}`);
     let mode: "hold" | "refuse" | "through" = "hold";
-    await page.route(`**/api/v1/issues/${pendingChild.key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${pendingChild.key}`, async (route) => {
       if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
       if (mode === "hold") return;
       await route.fulfill({
@@ -1913,8 +1913,8 @@ test("an arrow key on the merge list's trigger closes no epic, and the confirmed
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const closes = watchWrites(page, "PATCH", `/api/v1/issues/${source.key}`);
-    const moves = watchWrites(page, "PATCH", `/api/v1/issues/${child.key}`);
+    const closes = watchWrites(page, "PATCH", `/api/v2/issues/${source.key}`);
+    const moves = watchWrites(page, "PATCH", `/api/v2/issues/${child.key}`);
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Arrow source/ }) });
     await heading.getByRole("button", { name: "Epic actions" }).click();

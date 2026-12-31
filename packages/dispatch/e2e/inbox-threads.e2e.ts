@@ -191,7 +191,7 @@ test("an issue thread's Inbox drawer card can change its issue priority @phone",
   const picker = listTrigger(card, `Priority of ${issue.key}`);
   await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P0`);
   let refused = false;
-  await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
+  await page.route(`**/api/v2/issues/${issue.key}`, async (route) => {
     if (route.request().method() !== "PATCH" || refused) return route.fallback();
     refused = true;
     await route.fulfill({ status: 422, json: { error: "Priority unavailable" } });
@@ -277,7 +277,7 @@ for (const { host, lines, width } of [
     const thread = await seedCommentThread(issue.key, LONG_ROOT, LONG_REPLY_WORDS);
     const id = replyRowId(thread);
     let refused = false;
-    await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
+    await page.route(`**/api/v2/issues/${issue.key}`, async (route) => {
       if (route.request().method() !== "PATCH" || refused) return route.fallback();
       refused = true;
       await route.fulfill({ json: { error: "Priority unavailable" }, status: 422 });

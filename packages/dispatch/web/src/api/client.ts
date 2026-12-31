@@ -93,18 +93,26 @@ import type {
   DispatchUser,
   DuplicateCandidate,
   IDCandidate,
+  Issue,
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  IssueSteps,
   IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
+  PageOfStepTask,
   ParentStatusConflictIssue,
   ProjectDefaultAssignee,
+  StatusChangeAnswer,
   StatusChangeEntry,
+  StatusChangeInput,
+  StepTask,
   TargetCandidate,
+  UpdateIssueInput,
   UserIssueState,
 } from "./types";
+import { wholeList } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -562,8 +570,10 @@ function readUrl<P extends PathsOf<"get">>(pattern: P, params: PathParams<Op<P, 
   return routeUrl(pattern, params);
 }
 
-export function issuePatchRequest(key: string, input: Body<"/api/v1/issues/{key}", "patch">) {
-  return writeRequest("patch", "/api/v1/issues/{key}", { key }, input);
+const ISSUE_PATCH_PATH: PathsOf<"patch"> = "/api/v2/issues/{key}";
+
+export function issuePatchRequest(key: string, input: UpdateIssueInput): WriteRequest<Issue> {
+  return { body: input, method: "PATCH", path: routeUrl(ISSUE_PATCH_PATH, { key }) };
 }
 
 export function priorityPatchRequest(id: string, input: Body<"/api/v2/priorities/{id}", "patch">) {
@@ -572,10 +582,21 @@ export function priorityPatchRequest(id: string, input: Body<"/api/v2/priorities
 
 export function statusChangeRequest(
   key: string,
-  input: Body<"/api/v1/issues/{key}/status-change", "post">
-) {
-  return writeRequest("post", "/api/v1/issues/{key}/status-change", { key }, input);
+  input: StatusChangeInput
+): WriteRequest<StatusChangeAnswer> {
+  return { body: input, method: "PATCH", path: routeUrl(ISSUE_PATCH_PATH, { key }) };
 }
+
+const wholeStepTaskList = wholeList<PageOfStepTask, StepTask>({
+  keptChanging: "The tasks kept changing while they were read. Try again.",
+  keyOf: ({ task }) => task,
+  limit: 200,
+  rowsOf: ({ items }) => items,
+  sameRow: (before, after) =>
+    (["document", "needs"] as const).every(
+      (field) => JSON.stringify(before[field]) === JSON.stringify(after[field])
+    ),
+});
 
 const agentMessagesPath = DISPATCH_TIMING_POST_ROUTES.live;
 
@@ -1142,7 +1163,7 @@ export class DispatchApiClient {
     const stop = new AbortController();
     const asking = AbortSignal.any([request, stop.signal]);
     const everyMs = limit / 4;
-    const path = routeUrl("/api/v1/request-keys/{key}/received", { key });
+    const path = routeUrl("/api/v2/request-keys/{key}/received", { key });
     void (async () => {
       let earlier: { readonly received: number; readonly at: number } | undefined;
       for (;;) {
@@ -1161,7 +1182,7 @@ export class DispatchApiClient {
             signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
           });
           if (response.ok) {
-            const answer: Json200<Op<"/api/v1/request-keys/{key}/received", "get">> =
+            const answer: Json200<Op<"/api/v2/request-keys/{key}/received", "get">> =
               await response.json();
             received = answer.received;
           }
@@ -1581,8 +1602,8 @@ export class DispatchApiClient {
     );
   }
 
-  createIssue(input: Body<"/api/v1/issues", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/issues", {}, input, bounds);
+  createIssue(input: Body<"/api/v2/issues", "post">, bounds: WriteBounds): Promise<Issue> {
+    return this.post("/api/v2/issues", {}, input, bounds);
   }
 
   getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
@@ -1590,19 +1611,19 @@ export class DispatchApiClient {
   }
 
   getIssueMap(key: string) {
-    return this.read("/api/v1/issues/{key}/map", { key });
+    return this.read("/api/v2/issues/{key}/map", { key });
   }
 
   getIssueSummary(key: string) {
     return this.read("/api/v1/issues/{key}/summary", { key });
   }
 
-  async patchIssue(key: string, input: Body<"/api/v1/issues/{key}", "patch">, bounds: WriteBounds) {
+  async patchIssue(key: string, input: UpdateIssueInput, bounds: WriteBounds) {
     return this.send(issuePatchRequest(key, input), bounds);
   }
 
-  releaseIssueClaim(key: string, bounds: WriteBounds) {
-    return this.remove("/api/v1/issues/{key}/claim", { key }, bounds);
+  releaseIssueClaim(key: string, bounds: WriteBounds): Promise<Issue> {
+    return this.remove("/api/v2/issues/{key}/claim", { key }, bounds);
   }
 
   async getIssueEvents(
@@ -1617,7 +1638,7 @@ export class DispatchApiClient {
   }
 
   getIssueCoverage(key: string, trees = true) {
-    return this.get("/api/v1/issues/{key}/coverage", { key }, undefined, { trees });
+    return this.get("/api/v2/issues/{key}/coverage", { key }, undefined, { trees });
   }
 
   listPriorities(query: Query<"/api/v2/priorities", "get">) {
@@ -2042,8 +2063,11 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs", { key });
   }
 
-  listSteps(key: string) {
-    return this.read("/api/v1/issues/{key}/steps", { key });
+  async listSteps(key: string): Promise<IssueSteps> {
+    const { rows } = await wholeStepTaskList((page) =>
+      this.read("/api/v2/issues/{key}/step-tasks", { key }, page)
+    );
+    return { tasks: rows };
   }
 
   getHandoff(id: string) {

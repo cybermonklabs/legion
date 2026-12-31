@@ -530,7 +530,7 @@ for (const width of [2560, 1440, 1024, 390]) {
     await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`);
     const reason = "the issue holds another assignee already, so this write stands down";
     let refused = false;
-    await page.route(`**/api/v1/issues/${key}`, async (route: Route) => {
+    await page.route(`**/api/v2/issues/${key}`, async (route: Route) => {
       if (route.request().method() !== "PATCH" || refused) return route.fallback();
       refused = true;
       await route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 });
@@ -828,7 +828,7 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
         route.fulfill({ json: { code: "ISSUE_CLOSED", error: reason }, status: 409 })
       );
     } else {
-      await page.route(`**/api/v1/issues/${key}`, async (route: Route) => {
+      await page.route(`**/api/v2/issues/${key}`, async (route: Route) => {
         if (route.request().method() !== "PATCH") return route.fallback();
         await route.fulfill({ json: { code: "ISSUE_CLOSED", error: reason }, status: 409 });
       });
