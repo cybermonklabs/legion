@@ -12,6 +12,7 @@ import importlib.util
 import mmap
 import os
 import pathlib
+import platform
 import re
 import resource
 import shlex
@@ -240,6 +241,8 @@ lib = ctypes.CDLL(None)
 lib.watch_begin.argtypes = [ctypes.c_char_p]
 lib.watch_note.argtypes = [ctypes.c_char, ctypes.c_char_p]
 lib.watch_keep.argtypes = [ctypes.c_char_p]
+sys.path.append(sys.argv[3])
+from incremental_watch._library import told_look
 notes = sys.argv[1]
 answer = lib.watch_begin(notes.encode())
 if answer:
@@ -257,7 +260,7 @@ def host(
     notes = place / "host.notes"
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
     found = subprocess.run(
-        [python, "-c", HOST, str(notes), textwrap.dedent(stage)],
+        [python, "-c", HOST, str(notes), textwrap.dedent(stage), str(CRATE)],
         env=given | {"LD_PRELOAD": library, "INCREMENTAL_WATCH": ""} | variables,
         cwd=place,
         capture_output=True,
@@ -287,6 +290,21 @@ def test_watch_library_is_the_compiled_source(library: str, tmp_path: pathlib.Pa
         ["cc", *flags, "-o", tmp_path / "watch.so", "watch/watch.c"], cwd=CRATE, check=True
     )
     assert pathlib.Path(library).read_bytes() == (tmp_path / "watch.so").read_bytes()
+
+
+# In these glibc versions nobody has to load more than libc.so.6 and libdl, which has the last three there.
+OLDEST, IN_LIBDL = (2, 28), {"dladdr", "dlsym", "dlvsym"}
+
+
+@pytest.mark.skipif(not shutil.which("readelf"), reason="no readelf")
+def test_each_program_has_what_the_library_asks_for(library: str):
+    """Each program that a stage starts loads it, also where the C library is an old one."""
+    words = ["readelf", "--dyn-syms", "--wide", library]
+    said = subprocess.run(words, capture_output=True, text=True, check=True).stdout
+    asked = dict(re.findall(r" UND (\w+)@GLIBC_([\d.]+)", said))
+    assert {"dlsym", "__register_atfork"} <= asked.keys()
+    late = {name for name, at in asked.items() if tuple(map(int, at.split("."))) > OLDEST}
+    assert late - IN_LIBDL == set()
 
 
 # Each function that the library stands in for, in a started program: a file that is there.
@@ -776,6 +794,16 @@ def test_the_names_in_a_directory_for_everybody_are_not_noted(
     assert names(stage) == []
 
 
+LISTS_IN_A_HOOK = """
+import sys
+own = lib.watch_own_listing
+def hook(event, given):
+    if event == "open":
+        own(1), os.listdir("makes"), own(0)
+sys.addaudithook(hook)
+"""
+
+
 @uses("creat", "watch_note")
 def test_the_names_from_before_what_python_announces_are_not_noted(
     library: str, makes: pathlib.Path
@@ -783,7 +811,10 @@ def test_the_names_from_before_what_python_announces_are_not_noted(
     """Its own hooks look at these. A process that the stage forked tells the library."""
     for stage, noted in (
         ("open('makes/new', 'w')", False),
+        (LISTS_IN_A_HOOK + "open('makes/new', 'w')", False),
         ("ctypes.CDLL(None).creat(b'makes/new', 0o644)", True),
+        # Python announces the first and does not call the kernel for it, and says nothing of the second.
+        ("open('other', opener=lambda *_: os.dup(0)); os.mkfifo('makes/new')", True),
         ("lib.watch_note(b'w', os.path.abspath('makes/new').encode())", True),
         ("lib.watch_note(b'r', os.path.abspath('makes/new').encode())", False),
     ):
@@ -1230,8 +1261,8 @@ def test_after_watch_end_a_program_gets_no_library(library: str, programs, tmp_p
         library,
         tmp_path,
         f"""
-        import subprocess
         lib.watch_end()
+        import subprocess
         print(subprocess.run([{str(programs["start"])!r}, "posix_spawn", "/usr/bin/env"], capture_output=True, text=True).stdout)
         """,
     )
@@ -1394,22 +1425,109 @@ def test_a_cut_that_python_announces_is_left_out_and_others_are_not(
 
 
 @uses("stat", "lstat", "fstatat", "opendir")
-def test_a_look_of_python_in_the_process_of_a_stage_is_left_out(
-    library: str, tmp_path: pathlib.Path
+@pytest.mark.parametrize("is_told", [True, False])
+def test_a_look_of_python_is_left_out_where_somebody_tells_of_it(
+    is_told: bool, library: str, tmp_path: pathlib.Path
 ):
     (tmp_path / "d").mkdir()
     (tmp_path / "d/plugin.py").write_text("")
     look = """
-    import glob
-    [entry.stat() for entry in os.scandir("d")], list(os.walk("d")), glob.glob("d/*")
-    os.stat("d/plugin.py"), os.lstat("d/plugin.py"), os.path.exists("d/plugin.py")
-    here = os.open("d", os.O_RDONLY)
-    os.stat("plugin.py", dir_fd=here)
-    sys.path.insert(0, "d")
-    import plugin
+    tells, _ = told_look(lib) if TOLD else (lambda look, *given, **named: look(*given, **named), None)
+    here, entry = os.open("d", os.O_RDONLY), next(os.scandir("d"))
+    for look, *path in (
+        (os.stat, "d/plugin.py"), (os.lstat, "d/none"), (os.access, "d/none.txt", 4), (os.DirEntry.stat, entry),
+        (os.stat, b"d"), (os.lstat, "d/no"), (os.stat, "n", here),
+    ):
+        try:
+            tells(look, *path) if path[1:] != [here] else tells(look, path[0], dir_fd=here)
+        except FileNotFoundError:
+            pass
     """
-    (notes, _), _ = host(library, tmp_path, look)
-    assert [n for n in notes if n[0] in "rsl"] == []
+    (notes, _), _ = host(library, tmp_path, look.replace("TOLD", str(is_told)))
+    asked = [] if is_told else ["d", "d/n", "d/no", "d/none", "d/none.txt", "d/plugin.py"]
+    assert sorted({n[1] for n in notes if n[0] in "sl"}) == [str(tmp_path / name) for name in asked]
+
+
+@uses("access", "watch_told_look", "watch_looks")
+def test_what_c_code_asks_after_python_is_noted(library: str, tmp_path: pathlib.Path):
+    """The mark of a look that somebody tells of, or that Python announced, is for that look. The
+    interpreter's own file asks too: past `os`, and with `ctypes` where that is built into it."""
+    after = """
+    import posix
+    c, (tells, _) = ctypes.CDLL(None), told_look(lib)
+    lib.watch_looks.restype = ctypes.c_uint64
+    for who, ask in ((b"c", c.access), (b"python", posix.access)):
+        def asks(name, before=lib.watch_looks()):
+            ask(who + name, 0)
+            assert lib.watch_looks() > before
+        asks(b"-first")
+        tells(os.stat, "."), asks(b"-after-a-look")
+        tells(len, "."), asks(b"-after-no-look")
+        os.chmod(".", 0o755), asks(b"-after-a-chmod")
+        open("made", "w").close(), asks(b"-after-an-open")
+    """
+    (notes, _), _ = host(library, tmp_path, after)
+    when = ["after-a-chmod", "after-a-look", "after-an-open", "after-no-look", "first"]
+    asked = [str(tmp_path / f"{who}-{one}") for who in ("c", "python") for one in when]
+    assert sorted({n[1] for n in notes if n[0] == "s"}) == asked
+
+
+@uses("watch_begin")
+def test_an_event_of_somebody_else_that_has_a_name_of_python_s_is_none(
+    library: str, tmp_path: pathlib.Path
+):
+    events = """
+    for name in ("open", "os.listdir", "os.mkdir", "os.rename", "os.chmod"):
+        for given in ((), (1,), (None, None), (b"\\xff", object()), ("\\udcff", 2**80, 2**80)):
+            sys.audit(name, *given)
+    print("lives")
+    """
+    assert host(library, tmp_path, events)[1] == "lives\n"
+
+
+INSIDE = {
+    "tzset": ("tzset()", "TZ"),
+    "localtime": ("localtime(ctypes.byref(ctypes.c_long(9)))", "TZ"),
+    "localtime_r": ("localtime_r(ctypes.byref(ctypes.c_long(9)), room)", "TZ"),
+    "mktime": ("mktime(room)", "TZ"),
+    "setmntent": ("setmntent(os.environb[b'FILE'], b'r')", "FILE"),
+}
+
+
+@pytest.mark.parametrize("function", INSIDE)
+@pytest.mark.parametrize("name", ["there", "none"])
+def test_a_file_that_the_c_library_opens_inside_itself_is_noted(
+    name: str, function: str, library: str, tmp_path: pathlib.Path
+):
+    call, variable = INSIDE[function]
+    (tmp_path / "there").write_text("")
+    path = str(tmp_path / name)
+    stage = f"room = ctypes.create_string_buffer(256); ctypes.CDLL(None).{call}"
+    (notes, _), _ = host(library, tmp_path, stage, **{variable: path})
+    assert [n[0] for n in notes if n[1] == path] == ["r" if name == "there" else "s"]
+
+
+@uses("tzset")
+def test_a_time_zone_is_looked_for_where_a_variable_says(library: str, tmp_path: pathlib.Path):
+    (tmp_path / "Own").write_text("")
+    stage = "ctypes.CDLL(None).tzset()"
+    (notes, _), _ = host(library, tmp_path, stage, TZ=":Own", TZDIR=str(tmp_path))
+    assert [n[0] for n in notes if n[1] == str(tmp_path / "Own")] == ["r"]
+
+
+LOOKS_ITSELF = {
+    "setlocale": "setlocale(6, b'xx_XX.UTF-8')",
+    "bindtextdomain": "bindtextdomain(b'own', os.environb[b'LOCPATH'])",
+}
+
+
+@pytest.mark.parametrize("function", LOOKS_ITSELF)
+def test_where_the_c_library_looks_for_files_itself_is_said(
+    function: str, library: str, tmp_path: pathlib.Path
+):
+    stage = f"ctypes.CDLL(None).{LOOKS_ITSELF[function]}"
+    (notes, _), _ = host(library, tmp_path, stage, LOCPATH=str(tmp_path))
+    assert [n[1].partition(": ")[0] for n in notes if n[0] == "U"] == [str(tmp_path)]
 
 
 @uses("openat", "fdopendir", "mkdirat", "renameat", "linkat", "symlinkat", "unlinkat")
@@ -1635,6 +1753,8 @@ def standalone_python() -> str | None:
     given = os.environ.get("WATCH_STANDALONE_PYTHON")
     if given:
         return given
+    if "_sqlite3" in sys.builtin_module_names:
+        return sys.executable
     for found in sorted(
         pathlib.Path.home().glob(
             ".local/share/uv/python/cpython-3.1*-linux-x86_64-gnu/bin/python3.1?"
@@ -1727,6 +1847,412 @@ def test_the_functions_go_into_the_tables_of_loaded_libraries(
     assert ("r", str(tmp_path / "by-next.txt")) not in opened
     assert ("b", str(tmp_path / "data.db")) in opened
     assert ("r", str(tmp_path / "before-tables.txt")) not in opened
+
+
+NO_CHANGE = """
+import ctypes, sys
+class Step(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_ushort), ("yes", ctypes.c_ubyte), ("no", ctypes.c_ubyte), ("k", ctypes.c_uint)]
+class Steps(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_ushort), ("steps", ctypes.POINTER(Step))]
+RIGHTS, NUMBER, PROT_READ_WRITE, REFUSE, ALLOW = 32, 0, 3, 0x50000 | 13, 0x7FFF0000
+steps = [(0x20, 0, 0, NUMBER), (0x15, 0, 3, MPROTECT), (0x20, 0, 0, RIGHTS)]
+steps += [(0x15, 0, 1, PROT_READ_WRITE), (6, 0, 0, REFUSE), (6, 0, 0, ALLOW)]
+libc = ctypes.CDLL(None, use_errno=True)
+assert not libc.prctl(38, 1, 0, 0, 0)
+assert not libc.prctl(22, 2, ctypes.byref(Steps(len(steps), (Step * len(steps))(*steps)))), ctypes.get_errno()
+lib = ctypes.CDLL(sys.argv[1])
+assert not lib.watch_begin(b"late.notes")
+ctypes.CDLL("./own.so")
+lib.watch_end()
+"""
+
+
+@uses("watch_begin", "dlopen")
+def test_a_library_whose_table_cannot_be_opened_to_a_change_is_said(
+    library: str, tmp_path: pathlib.Path
+):
+    """The kernel refuses it, as in a sandbox."""
+    source = tmp_path / "own.c"
+    source.write_text(
+        "#include <fcntl.h>\nint own(void) { return open(\"words.txt\", O_RDONLY); }\n"
+    )
+    compile_c(tmp_path / "own.so", "-shared", "-fPIC", "-Wl,-z,relro,-z,now", source)
+    number = {"x86_64": 10, "aarch64": 226}[os.uname().machine]
+    given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "INCREMENTAL_WATCH"}}
+    stage = [sys.executable, "-c", f"MPROTECT = {number}\n{NO_CHANGE}", library]
+    subprocess.run(stage, cwd=tmp_path, env=given, check=True, timeout=60)
+    notes, _ = read(str(tmp_path / "late.notes"))
+    said = [n[1].replace("/./", "/") for n in notes if n[0] == "U" and "own.so" in n[1]]
+    assert f"{tmp_path}/own.so: its table of functions can't be changed" in said
+
+
+LOADS = """
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <link.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <sys/mman.h>
+#include <unistd.h>
+void *volatile got;  // so that the call does not come from the loader, which starts the library
+void ask(void) { got = dlsym(RTLD_DEFAULT, "nothing"); }
+void load_inner(void) { got = dlopen("./inner.so", RTLD_NOW); }
+static void *loaded;
+void begins(const char *name, int how) { loaded = dlopen(name, how); }
+int uses(const char *name) { return ((int (*)(const char *))dlsym(loaded, "reads"))(name); }
+#define SIGNS ((volatile int *)0x5000000000)
+void may_wait(void) {
+    int how = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+    got = mmap((void *)SIGNS, 4096, PROT_READ | PROT_WRITE, how, -1, 0);
+}
+/* As the C library loads the libraries that it needs itself: nobody hears that. */
+void begins_unheard(const char *name, int how) {
+    void *(*real)(const char *, int) = dlvsym(dlopen("libc.so.6", RTLD_LAZY), "dlopen", "GLIBC_2.34");
+    loaded = real(name, how);
+}
+static int asks(struct dl_phdr_info *info, size_t size, void *state) {
+    SIGNS[0] = 1;
+    usleep(500000);
+    got = dlsym(RTLD_DEFAULT, "nothing");
+    return 1;
+}
+void walks(void) { dl_iterate_phdr(asks, NULL); }
+int waits(void) { return SIGNS[0]; }
+void goes_on(void) { SIGNS[1] = 1; }
+static void *load(void *name) { return dlopen(name, RTLD_NOW); }
+int both(const char *first, const char *second) {
+    pthread_t one, two;
+    void *slow, *other;
+    pthread_create(&one, 0, load, (void *)first);
+    usleep(200000);
+    pthread_create(&two, 0, load, (void *)second);
+    pthread_join(one, &slow), pthread_join(two, &other);
+    return slow && other;
+}
+static void *load_many(void *first) {
+    long loaded = 0;
+    for (long i = (long)first; i < 160; i += 8) {
+        char name[32];
+        snprintf(name, sizeof name, "./many%ld.so", i);
+        void *library = dlopen(name, RTLD_NOW);
+        int (*reads)(const char *) = library ? dlsym(library, "reads") : NULL;
+        snprintf(name, sizeof name, "of-many%ld", i);
+        loaded += reads && reads(name) < 0;
+    }
+    return (void *)loaded;
+}
+int many(void) {
+    pthread_t all[8];
+    long sum = 0;
+    for (long i = 0; i < 8; i++) pthread_create(&all[i], 0, load_many, (void *)i);
+    for (int i = 0; i < 8; i++) {
+        void *loaded;
+        pthread_join(all[i], &loaded), sum += (long)loaded;
+    }
+    return sum;
+}
+"""
+# In its start `slow.so` is in the hands of the loader, which `other.so` waits for.
+SLOW = """
+#include <unistd.h>
+void ask(void);
+__attribute__((constructor)) static void start(void) { usleep(500000), ask(); }
+"""
+SLOW_LOADS = """
+#include <unistd.h>
+void load_inner(void);
+__attribute__((constructor)) static void start(void) { usleep(500000), load_inner(); }
+"""
+OTHER = """
+void load_inner(void);
+__attribute__((constructor)) static void start(void) { load_inner(); }
+"""
+INNER = """
+#include <fcntl.h>
+int reads(const char *name) { return open(name, O_RDONLY); }
+"""
+# The loader fills all of these before the table of functions.
+WIDE = INNER + "const void *more[60000] = {[0 ... 59999] = &more};"
+
+
+@pytest.fixture
+def loads(tmp_path: pathlib.Path) -> str:
+    """The start of a stage that has these libraries, and `loads` with the functions that load them."""
+    for name, text, *words in (
+        ("loads.so", LOADS, "-pthread"),
+        ("slow.so", SLOW),
+        ("slow-loads.so", SLOW_LOADS),
+        ("other.so", OTHER),
+        ("inner.so", INNER, "-Wl,-z,relro,-z,now"),
+        ("wide.so", WIDE, "-Wl,-z,relro,-z,now"),
+    ):
+        source = tmp_path / f"{name}.c"
+        source.write_text(text)
+        compile_c(tmp_path / name, "-shared", "-fPIC", source, *words)
+    return "loads = ctypes.CDLL('./loads.so', mode=ctypes.RTLD_GLOBAL)"
+
+
+@pytest.mark.parametrize("first", ["slow.so", "slow-loads.so"])
+@uses("watch_begin", "dlopen", "dlsym")
+def test_a_library_that_asks_or_loads_in_its_start_waits_for_nobody_who_loads_another(
+    first: str, library: str, loads: str, tmp_path: pathlib.Path
+):
+    """Each would wait for the other. And who loads one can load one more in its start."""
+    stage = f"""{loads}; print(loads.both(b'{first}', b"./other.so"))"""
+    _, said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    assert said == "1\n"
+
+
+@uses("watch_begin", "dlsym")
+def test_who_asks_for_a_function_in_a_walk_over_the_libraries_waits_for_no_stage(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """The loader's list is locked meanwhile, and a stage that begins or ends waits for it."""
+    stage = f"""
+        import threading
+        {loads}
+        loads.may_wait(), loads.begins(b"inner.so", os.RTLD_NOW)
+        ends, waits = lib.watch_end, loads.waits
+        thread = threading.Thread(target=loads.walks)
+        thread.start()
+        while thread.is_alive() and not waits():
+            pass
+        print(thread.is_alive())
+        ends()
+        thread.join()
+        """
+    _, said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    assert said == "True\n"
+
+
+@uses("watch_begin", "dlopen", "dlsym")
+def test_a_library_that_waits_for_one_that_is_loaded_by_its_path_is_no_stranger(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """The first is there, and all of them have been looked at, before the loader begins with the one that is loaded by its
+    name."""
+    stage = f"""
+        {loads}
+        print(loads.both(b"./slow.so", b"inner.so"))
+        loads.begins(b"inner.so", os.RTLD_NOW)
+        print(loads.uses(b"of-inner"))
+        """
+    (notes, lost), said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    assert (said, lost) == ("1\n-1\n", 0)
+    assert {("r", str(tmp_path / "inner.so")), ("r", str(tmp_path / "of-inner"))} <= {*notes}
+    assert [n for n in notes if n[0] == "U"] == []
+
+
+@uses("watch_begin", "dlopen")
+def test_threads_that_load_libraries_at_once(library: str, loads: str, tmp_path: pathlib.Path):
+    """Each of them is connected, whoever found it."""
+    for number in range(160):
+        shutil.copy(tmp_path / "inner.so", tmp_path / f"many{number}.so")
+    (notes, lost), said = host(library, tmp_path, f"{loads}; print(loads.many())")
+    assert (said, lost) == ("160\n", 0)
+    assert len([n for n in notes if n[0] == "r" and "/of-many" in n[1]]) == 160
+    assert [n for n in notes if n[0] == "U"] == []
+
+
+# From here on the kernel writes no memory for this process.
+NO_WRITES = """
+import ctypes, struct
+steps = [(0x20, 0, 0, 0), (0x15, 0, 1, {number}), (6, 0, 0, 0x50000 | 1), (6, 0, 0, 0x7FFF0000)]
+program = ctypes.create_string_buffer(b"".join(struct.pack("<HBBI", *step) for step in steps))
+steps = ctypes.create_string_buffer(struct.pack("<HxxxxxxQ", len(steps), ctypes.addressof(program)))
+assert not ctypes.CDLL(None).prctl(38, 1, 0, 0, 0) and not ctypes.CDLL(None).prctl(22, 2, steps)
+"""
+
+
+@pytest.mark.parametrize("writes", ["the kernel writes", "it refuses"])
+@pytest.mark.parametrize("name", ["./wide.so", "wide.so"])
+def test_a_stage_begins_and_ends_while_a_thread_loads_a_library(
+    name: str, writes: str, library: str, loads: str, tmp_path: pathlib.Path
+):
+    """The loader fills the tables of functions meanwhile: whoever closes them before it ends the process."""
+    number = {"x86_64": 311, "aarch64": 271}[platform.machine()]
+    refuses = NO_WRITES.format(number=number) if writes == "it refuses" else ""
+    stage = f"""
+import threading, _ctypes
+{refuses}
+def load():
+    for _ in range(60):
+        _ctypes.dlclose(_ctypes.dlopen({name!r}, os.RTLD_NOW))
+thread = threading.Thread(target=load)
+thread.start()
+while thread.is_alive():
+    lib.watch_end(), lib.watch_begin(notes.encode())
+{loads}
+loads.begins(b"./inner.so", os.RTLD_NOW)
+print(loads.uses(b"of-inner"))
+"""
+    (notes, lost), said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    assert (said, lost) == ("-1\n", 0)
+    assert ("r", str(tmp_path / "of-inner")) in notes
+
+
+def test_a_function_at_a_small_address_leaves_its_library_no_stranger(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """The table of a library that the loader still fills looks the same there."""
+    (tmp_path / "small.c").write_text("void f(void) {}")
+    compile_c(tmp_path / "small.so", "-shared", "-fPIC", tmp_path / "small.c", "-Wl,--defsym=stat=0x10")
+    source = tmp_path / "asks.c"
+    source.write_text(INNER + "int stat(); void *asks(void) { return (void *)stat; }")
+    words = ["-Wl,-z,relro,-z,now", tmp_path / "small.so", "-Wl,-rpath,$ORIGIN"]
+    compile_c(tmp_path / "asks.so", "-shared", "-fPIC", "-fno-builtin", source, *words)
+    how = "os.RTLD_NOW | os.RTLD_DEEPBIND"
+    stage = f"{loads}; loads.begins(b'./asks.so', {how}); print(loads.uses(b'of-asks'))"
+    (notes, lost), said = host(library, tmp_path, stage)
+    assert (said, lost) == ("-1\n", 0)
+    read_by_loader = [text.replace("/./", "/") for kind, text in notes if kind == "r"]
+    assert f"{tmp_path}/asks.so" in read_by_loader and f"{tmp_path}/of-asks" in read_by_loader
+    assert [n for n in notes if n[0] == "U"] == []
+
+
+# The loader asks `chosen` which function `early` is as it fills the table, and waits there until `goes_on`: before `open`
+# is in the table, after it, or before it adds the place of the library to what the table holds.
+HALF_LOADED = """
+#include <fcntl.h>
+#define SIGNS ((volatile int *)0x5000000000)
+static int one(void) { return 1; }
+static int (*chosen(void))(void) { SIGNS[0] = 1; while (!SIGNS[1]) {} return one; }
+int early(void) __attribute__((ifunc("chosen")));
+"""
+WAITS = {
+    "before": ("int reads(const char *n) { return early() ? open(n, O_RDONLY) : 0; }", "now"),
+    "after": ("int reads(const char *n) { int fd = open(n, O_RDONLY); return fd * early(); }", "now"),
+    "later": (
+        """
+        int (*volatile kept)(void) = early;
+        int reads(const char *n) { return open(n, O_RDONLY); }
+        __attribute__((constructor)) static void starts(void) { reads("nothing"); }
+        """,
+        "lazy",
+    ),
+}
+
+
+def library_of_a_thread(tmp_path: pathlib.Path, text: str, binding: str = "now") -> None:
+    (tmp_path / "half.c").write_text(HALF_LOADED + text)
+    bound = f"-Wl,-z,relro,-z,{binding}"
+    compile_c(tmp_path / "libhalf.so", "-shared", "-fPIC", tmp_path / "half.c", bound)
+
+
+def test_the_end_of_a_stage_waits_for_a_library_that_a_thread_loads(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """The library is in its start then. It would be called one that nobody could hear."""
+    starts = "__attribute__((constructor)) static void starts(void) { chosen(); }"
+    library_of_a_thread(tmp_path, starts)
+    stage = f"""
+        import threading, time
+        {loads}
+        loads.may_wait()
+        ends, waits, goes_on = lib.watch_end, loads.waits, loads.goes_on
+        thread = threading.Thread(target=loads.begins, args=(b"./libhalf.so", os.RTLD_NOW))
+        thread.start()
+        while thread.is_alive() and not waits():
+            pass
+        print(thread.is_alive())
+        threading.Timer(0.5, goes_on).start()
+        at = time.monotonic()
+        ends()
+        print(time.monotonic() - at < 8)
+        """
+    (notes, lost), said = host(library, tmp_path, stage)
+    assert (said, lost) == ("True\nTrue\n", 0)
+    assert f"{tmp_path}/libhalf.so" in [text.replace("/./", "/") for kind, text in notes if kind == "r"]
+    assert [n for n in notes if n[0] == "U"] == []
+
+
+def test_the_end_of_a_stage_waits_for_no_library_that_does_not_end(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """It can wait for what the end of the stage holds. Nobody knows what it did, and the next end does not wait."""
+    starts = "__attribute__((constructor)) static void starts(void) { chosen(); }"
+    library_of_a_thread(tmp_path, starts)
+    stage = f"""
+        import threading, time
+        {loads}
+        loads.may_wait()
+        begins, ends, waits, goes_on = lib.watch_begin, lib.watch_end, loads.waits, loads.goes_on
+        thread = threading.Thread(target=loads.begins, args=(b"./libhalf.so", os.RTLD_NOW))
+        thread.start()
+        while thread.is_alive() and not waits():
+            pass
+        at = time.monotonic()
+        ends()
+        first = time.monotonic()
+        begins(b"second.notes"), ends()
+        print(thread.is_alive(), 5 < first - at < 60, time.monotonic() - first < 5)
+        goes_on()
+        thread.join()
+        """
+    (notes, _), said = host(library, tmp_path, stage)
+    assert said == "True True True\n"
+    assert "libhalf.so" in " ".join(text for kind, text in notes if kind == "U")
+
+
+@pytest.mark.parametrize("when, begins", [*((when, "begins") for when in WAITS), ("before", "begins_unheard")])
+def test_a_library_that_is_half_loaded_is_looked_at_once_it_is_whole(
+    when: str, begins: str, library: str, loads: str, tmp_path: pathlib.Path
+):
+    """A stage ends while the loader fills its table, and one begins that uses it. `ctypes` asks the loader where a function
+    is at its first use, and the loader is busy then."""
+    library_of_a_thread(tmp_path, *WAITS[when])
+    stage = f"""
+        import threading
+        {loads}
+        loads.may_wait()
+        begins, ends, waits, goes_on = lib.watch_begin, lib.watch_end, loads.waits, loads.goes_on
+        thread = threading.Thread(target=loads.{begins}, args=(b"libhalf.so", os.RTLD_LAZY))
+        thread.start()
+        while thread.is_alive() and not waits():
+            pass
+        print(thread.is_alive())
+        ends(), begins(b"second.notes")
+        goes_on()
+        thread.join()
+        print(loads.uses(b"of-half"))
+        """
+    (first, _), said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    assert said == "True\n-1\n"
+    assert f"{tmp_path}/libhalf.so" in " ".join(text for kind, text in first if kind == "U")
+    notes, lost = read(tmp_path / "second.notes")
+    assert lost == 0
+    assert {("r", str(tmp_path / "libhalf.so")), ("r", str(tmp_path / "of-half"))} <= {*notes}
+    assert [n for n in notes if n[0] == "U"] == []
+
+
+def test_a_library_that_comes_after_the_first_look_for_it_is_no_stranger(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """A stage begins while the loader still looks for the file, which it finds in the second directory."""
+    library_of_a_thread(tmp_path, WAITS["before"][0])
+    (tmp_path / "first").mkdir()
+    os.mkfifo(tmp_path / "first" / "libhalf.so")
+    stage = f"""
+        import threading
+        {loads}
+        loads.may_wait(), loads.goes_on()
+        begins, ends = lib.watch_begin, lib.watch_end
+        thread = threading.Thread(target=loads.begins, args=(b"libhalf.so", os.RTLD_NOW))
+        thread.start()
+        first = os.open("first/libhalf.so", os.O_WRONLY)  # once the loader has it open
+        ends(), begins(b"second.notes")
+        os.write(first, b"\\x7fELF\\x01\\x01\\x01" + bytes(1000))  # of another machine
+        os.close(first)
+        thread.join()
+        print(loads.uses(b"of-half"))
+        """
+    path = f"{tmp_path}/first:{tmp_path}"
+    _, said = host(library, tmp_path, stage, LD_LIBRARY_PATH=path)
+    assert said == "-1\n"
+    notes, lost = read(tmp_path / "second.notes")
+    assert ("r", str(tmp_path / "libhalf.so")) in notes and lost == 0
+    assert [n for n in notes if n[0] == "U"] == []
 
 
 # What a program may do to a library that it does not know of.
@@ -2256,8 +2782,9 @@ def test_each_row_of_the_table_has_a_cell_and_each_cell_a_row():
 
 def test_each_function_that_the_library_stands_in_for_has_a_row():
     source = (CRATE / "watch/watch.c").read_text()
-    stood_in = set(re.findall(r"(?<!#define )STAND\((\w+),", source))
+    stood_in = set(re.findall(r"(?<!#define )STAND\((\w+)\)", source))
     assert stood_in, "no STAND( in watch.c"
+    stood_in -= INSIDE.keys() | LOOKS_ITSELF.keys()
     assert sorted(stood_in - {row.split(" ")[0].split("-")[0] for row in rows()}) == []
 
 

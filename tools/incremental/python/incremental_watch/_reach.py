@@ -32,6 +32,7 @@ from incremental_watch._things import (
     TooMuchError,
     address,
     all_in,
+    is_part,
     module_of,
     names_in,
 )
@@ -112,6 +113,7 @@ class Reach:
         self._of_project: set[object] = set()  # how they are called
         # A copy of some code is equal to it.
         self._codes: dict[tuple[types.CodeType, str], _Code] = {}
+        self._codes_in = collections.defaultdict[int, list[_Code]](list)
         self.left: list[Left] = []
         self.forget()
 
@@ -123,6 +125,7 @@ class Reach:
         self._after: Things | None = None
         # The code that ran. While it is here, nothing else gets its address.
         self._ran: dict[int, tuple[types.CodeType, _Code]] = {}
+        self._codes_in.clear()  # by the address of the module's names
         self._inner: set[int] = set()  # and the code that lies in it
         self._asked: dict[int, _Asked] = {}  # by the address of the module's names
         self._asked_in_copies: dict[int, _Asked] = {}
@@ -198,6 +201,7 @@ class Reach:
         # Of a function that another one made, and for which nobody who ran had a name.
         is_strange = bool(code.co_freevars) and address(code) not in self._inner
         self._ran[address(code)] = code, read
+        self._codes_in[address(space)].append(read)
         self._inner.update(address(one) for one in code.co_consts if type(one) is types.CodeType)
         self._find_modules()
         self._of_project.add(space.get("__name__"))
@@ -378,6 +382,27 @@ class Reach:
             self._assigned_things.discard(at)
         self._imports.append(now)
 
+    def lead_to(self, modules: Set[int], among: Set[int]) -> set[int]:
+        """Those of `among` whose code that ran leads to one of these `modules`, by whatever way:
+        what they took from there they can hold."""
+        self._find_modules()
+        found, more = set[int](), modules & among
+        ways = {
+            at: among
+            if any(read.is_all_of_all for read in self._codes_in[at])
+            else {
+                address(one)
+                for read in self._codes_in[at]
+                for tail in read.tails
+                for one in self._by_tail.get(tail, ())
+            }
+            for at in among
+        }
+        while more:
+            found |= more
+            more = {at for at, to in ways.items() if at not in found and not to.isdisjoint(more)}
+        return found
+
     def _is_unknown(self) -> bool:
         if not self._is_known or self._is_too_much:
             return True
@@ -408,15 +433,23 @@ class Reach:
             if not one.things.isdisjoint(things) or any(itertools.starmap(self._has, one.names))
         ]
 
-    def _has(self, at: int, name: str) -> bool:
+    def _has(self, at: int, name: str | None) -> bool:
         asked = self._asked.get(at)
-        return asked is not None and (asked.names is None or name in asked.names)
+        return asked is not None and (name is None or asked.names is None or name in asked.names)
+
+    def _is_part(self, at: int, name: str | None) -> bool:
+        """That a module is in its package now is no news: whoever needs it imports it."""
+        space = self._asked[at].space if at in self._asked else {}
+        value = space.get(name)
+        is_module = issubclass(type(value), types.ModuleType)
+        return is_module and is_part(value, space.get("__name__"), name)
 
     def leaves(self) -> tuple[set[Name], set[int]] | None:
         """What the stage changed for those after it. None where nobody knows that."""
         if self._is_unknown() or self._after is None:
             return None
         names, things = self._after.changed_since(self._before)
+        names = {one for one in names if not self._is_part(*one)}
         assigned = {one for one in self._assigned_names if one[0] in self._asked}
         whole = {at for at, name in assigned if name is None}
         names |= {one for one in self._before.names.keys() | self._after.names if one[0] in whole}

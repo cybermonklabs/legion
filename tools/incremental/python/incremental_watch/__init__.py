@@ -38,6 +38,10 @@ the stage is kept. `missed` or `unheard` in its record, or `explain`, names each
 - each program, and what C code read by itself, where the host gave `install` no library:
   `subprocess.run(["cat", "words.txt"])`, `pyarrow.parquet.read_table("words.parquet")`. Then
   `unheard` has the name of each package with C code that was loaded, whether it read a file or not;
+- in which files the C library finds a language or its messages, in a place that the project names:
+  `locale.bindtextdomain("tool", "messages")`;
+- all of C code and of programs, where the library that the host gave cannot be loaded, or cannot be
+  put before the C library: then each stage says so;
 - what a started program reads after it began to watch programs of its own, as a host that runs in a
   stage does.
 
@@ -65,14 +69,15 @@ Nothing names these:
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
 - the size of a file that a started program asks for and does not read:
   `subprocess.run(["test", "-s", "words.txt"])`;
-- a look past `os`, or by a name that was taken from it before `install`: `posix.stat("maybe.txt")`;
 - the rights of a file or directory, or its owner, where a look at it gives them:
   `os.stat("tool").st_mode`, when a `chmod` follows. What `os.access` says is compared;
 - that a directory on the way can be searched, where it was: `open("data/words.txt")`, when a
   `chmod a-x data` follows. The stage would fail, or do without the file;
 - the extended attributes of a file: `os.getxattr("words.txt", "user.note")`;
 - the file system that a path is on: `shutil.disk_usage("data").free`;
-- a file that Python's own `ssl` reads: `context.load_verify_locations("ca.pem")`;
+- where the host gave `install` no library: a look past `os`, or by a name that was taken from it
+  before that, `posix.stat("maybe.txt")`; and what the C code of Python itself asks, as `ctypes`,
+  `ssl` and `readline`: `context.load_verify_locations("ca.pem")`. With a library both count;
 - a database that SQLite opens beside another one, where the process was not started with the
   library: `connection.execute("attach database 'more.db' as more")`;
 - a shared library that is looked for by its name alone and is not there: `ctypes.CDLL("libx.so")`;
