@@ -227,7 +227,7 @@ func walkComment(t *testing.T, w testserver.CommandWitness, issue string, body m
 
 func walkProjectDocument(t *testing.T, w testserver.CommandWitness) string {
 	t.Helper()
-	apitest.CreateTestProject(t, w.Alice, apitest.CommandWitnessProject)
+	walkIssues(t, w, "Ferry timetable")
 	return testserver.CreateProjectDocument(t, w.Alice, apitest.CommandWitnessProject, "harbour-access.md", testserver.CommandDocumentBefore).ID
 }
 
