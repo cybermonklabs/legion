@@ -4957,6 +4957,10 @@ func (a outboxActs) Provision(ctx context.Context, request workspace.Request, to
 	return a.provision(ctx, request)
 }
 
+func (outboxActs) ProvisionTask(context.Context, string, workspace.Workspace, runtime.TaskWorktree, sync.Locker, reviewOrigin, paneuser.Lines) (string, error) {
+	return "", errors.New("the outbox fixture has no task workspace")
+}
+
 func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOrigin, paneuser.Lines) error {
 	return nil
 }

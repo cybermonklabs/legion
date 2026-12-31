@@ -193,6 +193,7 @@ go_test(
         "clear_generation_test.go",
         "clear_left_pull_request_test.go",
         "clear_newest_merge_test.go",
+        "close_requests_test.go",
         "close_rules_test.go",
         "close_unmerged_test.go",
         "close_wait_document_test.go",
