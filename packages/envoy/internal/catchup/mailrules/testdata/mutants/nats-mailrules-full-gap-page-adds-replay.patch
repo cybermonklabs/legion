@@ -1,0 +1,11 @@
+# nats-mailrules-full-gap-page-adds-replay: a gaps-alone page includes replay copies before the list can stand.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAFullRecordLetsMailMakeRoomBeforeItsListCanStand
+--- a/packages/envoy/internal/catchup/mailrules/replay_page.go
++++ b/packages/envoy/internal/catchup/mailrules/replay_page.go
+@@ -16,4 +16,4 @@
+ 	}
+-	if page.GapsFull {
++	if page.GapsFull && len(copies) == 0 {
+ 		return nil, nil
+ 	}
