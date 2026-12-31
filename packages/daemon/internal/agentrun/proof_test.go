@@ -374,6 +374,25 @@ func TestAMessageKeepsItsWriterUntilItIsSaved(t *testing.T) {
 			pass(time.Hour)
 			wantPrompts(t, r, "Go on.", "Do it.")
 		},
+		"when another client repeats it and nothing has it": func(t *testing.T, r *rig) {
+			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+				if turn.Text() == "Go on." {
+					turn.Show()
+					<-turn.Steers()
+					return turn.Hold()
+				}
+				return turn.Reply("Done.")
+			}
+			r.turn("m-1", "Go on.").next()
+			pass(time.Second)
+			r.viewAs(ana, "write").steer("m-81", "Do it.", legionacp.OutcomeInjected)
+			r.dies()
+			pass(time.Minute)
+			v := r.viewAs(ben, "write")
+			v.steer("m-81", "Do it.", "promptRequired noRunningTurn")
+			v.ended(v.prompt("m-81", "Do it."), `{"stopReason":"end_turn"}`)
+			pass(time.Minute)
+		},
 		"when another client repeats it": func(t *testing.T, r *rig) {
 			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 				if turn.Text() != "Go on." {

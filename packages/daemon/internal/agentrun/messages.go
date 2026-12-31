@@ -1,6 +1,7 @@
 package agentrun
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -33,7 +34,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 	if refusal := a.refuses(m); refusal != nil {
 		return answer, refusal
 	}
-	m.Blocks = a.taken(m.Blocks)
+	m.Actor, m.Blocks = cmp.Or(a.journal.Message(m.ID).Actor, m.Actor), a.taken(m.Blocks)
 	for {
 		in, refusal := a.wentIn(ctx, m)
 		switch {
@@ -99,7 +100,7 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 	if refusal := a.refuses(m); refusal != nil {
 		return "", refusal
 	}
-	m.Blocks = a.taken(m.Blocks)
+	m.Actor, m.Blocks = cmp.Or(a.journal.Message(m.ID).Actor, m.Actor), a.taken(m.Blocks)
 	for {
 		in, refusal := a.wentIn(ctx, m)
 		if refusal != nil {
