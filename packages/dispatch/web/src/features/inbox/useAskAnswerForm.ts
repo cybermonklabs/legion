@@ -82,7 +82,7 @@ import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
-import { emptyDraftRefusal } from "./draft-store";
+import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { readInboxAfterSend } from "./inbox-read-back";
 import {
@@ -204,6 +204,10 @@ export interface AskAnswerForm {
 
 function answerSubject(askId: string): string {
   return `answer:${askId}`;
+}
+
+function withStrandedReply(note: string, reply: string): string {
+  return note.trim() === "" ? reply : `${note}\n\n${reply}`;
 }
 
 export function useAnswerWords(words: AnswerWords): string {
@@ -630,12 +634,15 @@ export function useAskAnswerForm({
   const strandedReply = useReplyDraftSelected(ask.id, (draft) =>
     openApproval && !draft.writtenSettled ? draft.text : ""
   );
+  const strandedReplyKept = useWordsFact(
+    draftWords,
+    (note) => withStrandedReply(note, strandedReply).length <= DRAFT_KEPT_UNITS
+  );
   useLayoutEffect(() => {
-    if (strandedReply.trim() === "" || !clearReplyDraft(ask.id, strandedReply)) return;
-    setAnswerDraft(ask.id, (current) =>
-      current.trim() === "" ? strandedReply : `${current}\n\n${strandedReply}`
-    );
-  }, [ask.id, strandedReply]);
+    if (strandedReply.trim() === "" || !strandedReplyKept) return;
+    if (!clearReplyDraft(ask.id, strandedReply)) return;
+    setAnswerDraft(ask.id, (current) => withStrandedReply(current, strandedReply));
+  }, [ask.id, strandedReply, strandedReplyKept]);
   useEffect(() => {
     if (formRefusal === undefined || !takeFormRefusalReason(formRefusalKey)) return;
     const reason = formRefusal.changesReason ?? "";

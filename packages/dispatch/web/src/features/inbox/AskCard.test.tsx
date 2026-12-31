@@ -52,7 +52,13 @@ import { writesOf } from "../writes/write-store";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
-import { answerDraft, answerDraftsSignedIn, setAnswerDraft, setAnswerPick } from "./answer-drafts";
+import {
+  answerDraft,
+  answerDraftsSignedIn,
+  reloadAnswerDrafts,
+  setAnswerDraft,
+  setAnswerPick,
+} from "./answer-drafts";
 import {
   answeredAsk,
   type DrawnCard,
@@ -67,7 +73,7 @@ import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
-import { replyDraft, setReplyDraft } from "./reply-drafts";
+import { reloadReplyDrafts, replyDraft, replyDraftsSignedIn, setReplyDraft } from "./reply-drafts";
 import { ThreadBody } from "./ThreadBody";
 
 beforeAll(async () => {
@@ -2727,6 +2733,42 @@ for (const note of ["", "Looks right to me."]) {
     }
   });
 }
+
+test("a reply typed in an open approval's own reply box, too long to keep together with the note in the foot's box, stays kept over a reload and moves into the box once it has room", async () => {
+  answerDraftsSignedIn("alice");
+  replyDraftsSignedIn("alice");
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-stranded-reply-long" };
+  const note = "The note runs long. ".repeat(2_000).trim();
+  const reply = "The reply runs long. ".repeat(1_500).trim();
+  setReplyDraft(open.id, { text: reply, writtenSettled: false });
+  setAnswerDraft(open.id, note);
+  const first = renderCard(approvalNoteCard(open, () => {}));
+  try {
+    await within(first.view.container).findByRole("textbox", NOTE);
+    await afterFrameAndTasks();
+  } finally {
+    first.view.unmount();
+  }
+
+  reloadAnswerDrafts();
+  reloadReplyDrafts();
+  answerDraftsSignedIn("alice");
+  replyDraftsSignedIn("alice");
+  expect(answerDraft(open.id)).toBe(note);
+  expect(replyDraft(open.id)).toBe(reply);
+
+  const again = renderCard(approvalNoteCard(open, () => {}));
+  try {
+    const box = await within(again.view.container).findByRole("textbox", NOTE);
+    expect(box).toHaveValue(note);
+    await user.clear(box);
+    await waitFor(() => expect(box).toHaveValue(reply));
+    expect(replyDraft(open.id)).toBe("");
+  } finally {
+    again.view.unmount();
+  }
+});
 
 test("the approval's foot holds Approve while a picture pasted into the note uploads, then sends the note with it", async () => {
   const user = userEvent.setup();
