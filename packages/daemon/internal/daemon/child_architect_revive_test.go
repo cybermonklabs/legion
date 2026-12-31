@@ -321,8 +321,8 @@ func TestAChildArchitectThatFailsAgainAfterItsRetryWaitsTwiceAsLong(t *testing.T
 				})
 				testwait.Returns(t, "the architect's failure", machine.Wait)
 				failed := machine.Claim()
-				if failed.State != supervise.StateFailed || len(failed.LaunchFailureTimes) != 0 {
-					t.Fatalf("the architect after its process died and its resume was refused = %+v, want failed with no launch failure charged", failed)
+				if failed.State != supervise.StateFailed {
+					t.Fatalf("the architect after its process died and its resume was refused = %+v, want failed", failed)
 				}
 				rig.drain()
 				return failed

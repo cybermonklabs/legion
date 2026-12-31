@@ -446,21 +446,15 @@ func retireUnstartedChildArchitectLaunch(t *testing.T, ownTree bool) {
 		t.Fatalf("the refused task launch = %+v, found %t, error %v, want an open launch whose process never started", launch, found, err)
 	}
 	if ownTree {
-		if _, err := task.st.Pool().Exec(ctx, `update claims set tree = $2 where token = $1`, string(task.architect), task.member.Key); err != nil {
-			t.Fatalf("store the failed claim in the child's own tree: %v", err)
-		}
-		if machine, release, found, err := task.rig.sup.MachineOf(ctx, task.architect); err == nil && found {
-			release()
-			task.rig.sup.evict(machine)
-		}
 		machine, release, found, err := task.rig.sup.MachineOf(ctx, task.architect)
 		if err != nil || !found {
-			t.Fatalf("load the stored claim: found %t, %v", found, err)
+			t.Fatalf("load the failed claim: found %t, %v", found, err)
 		}
+		err = machine.Retree(ctx, task.member.Key)
 		tree := machine.Claim().Tree
 		release()
-		if tree != task.member.Key {
-			t.Fatalf("the loaded claim is in tree %s, want the child's own tree %s", tree, task.member.Key)
+		if err != nil || tree != task.member.Key {
+			t.Fatalf("the failed claim moved to tree %s (%v), want the child's own tree %s, as an earlier daemon wrote it", tree, err, task.member.Key)
 		}
 	}
 	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); err != nil {
