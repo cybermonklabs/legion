@@ -358,7 +358,7 @@ func TestARefusedSettledCloseTellsTheArchitectOncePerCause(t *testing.T) {
 	}
 }
 
-func TestARefusedSettledCloseQueuesForTheStoppedArchitectOfItsFinishedTree(t *testing.T) {
+func TestARefusedSettledCloseOfATreeWithNoArchitectLeftTellsTheController(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1"
 	const notJoined = issue + " stays open: the inputs of f1 and f2 are not joined."
@@ -374,28 +374,15 @@ func TestARefusedSettledCloseQueuesForTheStoppedArchitectOfItsFinishedTree(t *te
 	if err := work.tellSettledCloseRefused(t.Context(), issue, refusal); err != nil {
 		t.Fatalf("tell the refusal: %v", err)
 	}
-	rows, err := pool.Query(t.Context(), `select payload->>'reason' from outbox
-		where issue = $1 and kind = $2 and payload->>'kind' = 'close-refused' and payload->>'role' = 'architect'`,
-		issue, record.OutboxKindNotice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "CLOSE_DELIVERY_MISSING: "+notJoined) {
-		t.Fatalf("queued close refusals for %s's architect = %q, want one with Dispatch's code and cause", issue, reasons)
-	}
-	if got := controllerNoticeRows(t, pool); got != 0 {
-		t.Fatalf("queued %d notices for the controller, want none", got)
-	}
 	if err := runner.RunOnce(t.Context()); err != nil {
 		t.Fatalf("publish the notice: %v", err)
 	}
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 0 {
-		t.Fatalf("published %+v while the architect was stopped, want no notice", delivered)
+	if len(delivered) != 1 || delivered[0].topic != controllerRoleTopic {
+		t.Fatalf("published %+v, want one notice to the controller", delivered)
+	}
+	if told := delivered[0].payload.(record.Notice); !strings.Contains(told.Reason, "CLOSE_DELIVERY_MISSING: "+notJoined) {
+		t.Fatalf("the controller was told %q, want Dispatch's code and cause", told.Reason)
 	}
 }
 
