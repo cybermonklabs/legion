@@ -42,20 +42,6 @@ type Request struct {
 	Deadline func() time.Time
 }
 
-// SecondIssue is the key of the issue that an event with payload tells its owner of, and whether it tells
-// of one: a child, or the issue that recorded a result for a check of the owner. An event of a step or a
-// plan names its owner there.
-func SecondIssue(payload any) (key string, told bool) {
-	fields, _ := payload.(map[string]any)
-	for _, field := range []string{contracts.DispatchChildKeyField, "issue"} {
-		if value, has := fields[field]; has {
-			key, _ := value.(string)
-			return key, true
-		}
-	}
-	return "", false
-}
-
 // Projects lists the project of an item and the project of the second issue that it tells of, for
 // Request. Each may be empty.
 func Projects(own, secondKey string) []string {
