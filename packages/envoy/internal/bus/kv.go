@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -1072,6 +1073,27 @@ func WrongLastSequenceAtZero(err error) bool {
 }
 
 const wrongLastSequenceZero = "wrong last sequence: 0"
+
+// NamedLastSequence is the sequence of the subject's newest message that err, a write's refusal, names, or
+// 0 where it names none. A server that cannot open the storage block of that message names it only while
+// the block's list of subjects is still in its memory. Without the list, nats-server answers as for an
+// empty subject: it takes a write that expects one (nats-io/nats-server#9072), or refuses it at 0
+// (WrongLastSequenceAtZero).
+func NamedLastSequence(err error) (named uint64) {
+	var description string
+	var legacy *nats.APIError
+	var current *jetstream.APIError
+	switch {
+	case errors.As(err, &legacy) && legacy.ErrorCode == nats.JSErrCodeStreamWrongLastSequence:
+		description = legacy.Description
+	case errors.As(err, &current) && current.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence:
+		description = current.Description
+	}
+	if sequence, ok := strings.CutPrefix(description, "wrong last sequence: "); ok {
+		named, _ = strconv.ParseUint(sequence, 10, 64)
+	}
+	return named
+}
 
 // ExpectedEmptyRefusal is err for a write that expected stream's subject empty, with the refusal
 // WrongLastSequenceAtZero reads answered as ErrUnreadableSubject: never IsCASConflict, so no writer
