@@ -21,9 +21,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/going",
-        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
@@ -40,6 +38,7 @@ go_test(
     name = "question_test",
     size = "small",
     srcs = [
+        "catalogue_test.go",
         "claims_test.go",
         "counts_test.go",
         "files_test.go",
@@ -52,6 +51,7 @@ go_test(
         "noanswer_test.go",
         "outside_test.go",
         "question_test.go",
+        "refused_test.go",
         "spans_test.go",
         "thread_and_cut_test.go",
         "threads_test.go",
@@ -61,6 +61,7 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/going",
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
     ],

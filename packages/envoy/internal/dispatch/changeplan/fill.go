@@ -86,6 +86,8 @@ type filler struct {
 	optional  bool
 	known     func(collection, member string) map[string]string
 	left      []string
+	each      string
+	eachOf    []string
 }
 
 func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) (agentwire.PlanChange, string, error) {
@@ -633,8 +635,15 @@ func numbersSaid(said string, schema map[string]any) []string {
 
 func (f *filler) slotQuestion(s slot) agentloop.Question {
 	options := with(maps.Clone(s.options), none, "None of these: `request` means another "+s.noun+", or names none.")
+	if f.fansOut(s) {
+		options[eachOne] = fmt.Sprintf("Each of these: `request` asks about every %s here, as \"each\", \"every\" or \"all\" of them, so the read is made once for each.", s.noun)
+	}
 	return choice(options, "%sThe assistant is to make this call: %s Which %s does `request` mean for its %s?",
 		askedOn, summary(f.operation), s.noun, memberWords(s.name))
+}
+
+func (f *filler) fansOut(s slot) bool {
+	return f.read && !s.member && !s.query && len(s.options) > 1 && (f.each == "" || f.each == s.name)
 }
 
 func (f *filler) fieldQuestions(field field) map[string]agentloop.Question {
@@ -686,6 +695,11 @@ func (f *filler) decide(questions map[string]agentloop.Question) (answers, error
 func (f *filler) settle(s slot, found answers) {
 	answer, asked := found[s.id]
 	if !asked || answer.Choice == none || answer.Choice == "" || chosenLikelihood(answer) <= likely {
+		return
+	}
+	if answer.Choice == eachOne && f.fansOut(s) {
+		f.each, f.eachOf = s.name, slices.Sorted(maps.Keys(s.options))
+		f.path[s.name] = f.eachOf[0]
 		return
 	}
 	if _, offered := s.options[answer.Choice]; !offered {

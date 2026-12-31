@@ -43,6 +43,7 @@ go_test(
         "line_test.go",
         "operations_test.go",
         "planner_test.go",
+        "reads_test.go",
         "references_test.go",
         "requests_test.go",
         "session_test.go",
