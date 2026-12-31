@@ -100,9 +100,6 @@ import type {
   SearchResultKind,
   SessionAnswer,
   SessionAnswersResponse,
-  SpecCheckResult,
-  SpecCheckResultInput,
-  SpecCheckResults,
   SpecFormRead,
   SpecSource,
   StatusChangeAnswer,
@@ -181,6 +178,9 @@ import {
   type ResolveAskStateInput,
   type SearchResultsV2,
   type SessionAnswersV2,
+  type SpecCheckResult,
+  type SpecCheckResultInput,
+  type SpecCheckRunRead,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -2139,7 +2139,10 @@ export class DispatchClient {
   async allSessionAnswers(
     sessionID: string
   ): Promise<Pick<SessionAnswersResponse, "since" | "total" | "items">> {
-    const { first, rows } = await this.#wholeDocument<SessionAnswer, SessionAnswersV2>(
+    const { first, rows } = await this.#wholeDocument<
+      SessionAnswer,
+      Pick<SessionAnswersV2, "from"> & ListPage<SessionAnswer>
+    >(
       ["api", "v2", "agents", sessionID, "answers"],
       ({ kind, id }) => `${kind}/${id}`,
       { command_outcomes: "true" }
@@ -3558,6 +3561,19 @@ export class DispatchClient {
     return (await this.#writeAnswer<T>(method, path, row, body, options)).payload;
   }
 
+  async #rowsAsTheyArrive<T>(
+    path: readonly string[],
+    keyOf: (row: T) => string,
+    query: Readonly<Record<string, string>>
+  ): Promise<T[]> {
+    const found = new Map<string, T>();
+    for (let offset = 0; ; offset += LIST_PAGE) {
+      const page = (await this.#listPage<T>(path, query, offset)).items ?? [];
+      for (const row of page) found.set(keyOf(row), row);
+      if (page.length < LIST_PAGE) return [...found.values()];
+    }
+  }
+
   async #everySubscriber(path: readonly string[]): Promise<Subscriber[]> {
     const found = new Map<string, Subscriber>();
     let listed: number | undefined;
@@ -3586,11 +3602,20 @@ export class DispatchClient {
     project: string,
     commit: string,
     check?: string
-  ): Promise<SpecCheckResults> {
-    return this.#json("GET", ["api", "v1", "projects", project, "results"], undefined, {
-      commit,
-      check,
-    });
+  ): Promise<SpecCheckResult[]> {
+    return this.#rowsAsTheyArrive(
+      ["api", "v2", "projects", project, "spec-check-results"],
+      ({ id }) => id,
+      { commit, ...(check === undefined ? {} : { check }) }
+    );
+  }
+
+  async specCheckRunReads(project: string, commit: string): Promise<SpecCheckRunRead[]> {
+    return this.#rowsAsTheyArrive(
+      ["api", "v2", "projects", project, "spec-check-run-reads"],
+      ({ repository, run_id, attempt }) => `${repository}/${run_id}/${attempt}`,
+      { commit }
+    );
   }
 
   async recordSpecCheckResult(
@@ -3601,7 +3626,7 @@ export class DispatchClient {
     const body = { commit, check, verdict, observed };
     return this.#write(
       "POST",
-      ["api", "v1", "projects", project, "results"],
+      ["api", "v2", "projects", project, "spec-check-results"],
       WRITE_ROWS.recordSpecCheckResult,
       body
     );

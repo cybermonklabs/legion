@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  `dispatch results`, `dispatch answers` and `dispatch search --kind` without `--as-of` call
+  A present read of `dispatch results`, `dispatch answers` and `dispatch search --kind` calls
   Dispatch's `/api/v2` routes, and so does the read of the sessions that `dispatch read`, `issues`
   and `priorities` name. They print what they printed before, with these differences.
   `dispatch results --json` prints no `currency` member of a result. Read `commit_stands`,
@@ -9,6 +9,8 @@ body: |-
   `no_pull_request_or_branch`. `compared_nothing` is now the last member of its check.
   For an issue that does not exist, `dispatch results` says `ISSUE_NOT_FOUND`. Before, it said
   `NOT_FOUND`.
+  A list that the command reads whole is read once more after a full last page, so a row that joins
+  the list during the read is kept.
 time: 2026-12-31T14:00:00Z
 custom:
   Issue: INFRA-10471

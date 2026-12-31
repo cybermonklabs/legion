@@ -73,11 +73,7 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/artifacts/{id}/reviews", ["reason"]],
   ["POST", "/artifacts/{id}/versions", ["summary"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
-  [
-    "PATCH",
-    "/issues/{key}",
-    ["title", "components.reason", "labels", "labels_add", "fold_reason"],
-  ],
+  ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add", "fold_reason"]],
   [
     "PUT",
     "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
@@ -192,6 +188,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ],
   ["PUT", "/api/v2/issues/{key}/workflow/waits/{id}", "none", ["task_wait.waiting_on"]],
   ["POST", "/api/v2/projects/{key}/legion-outages", "none", ["last_error"]],
+  ["POST", "/api/v2/projects/{key}/spec-check-results", "none", ["observed"]],
   ["PUT", "/api/v2/results/{id}/state", "none", ["reason"]],
   [
     "PUT",

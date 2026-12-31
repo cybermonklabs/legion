@@ -1,4 +1,4 @@
-import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
+import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchClient } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
 import { printsJson } from "./as-of";
@@ -71,13 +71,10 @@ function specCheckRunReadLine(read: SpecCheckRunRead): string {
 function specCheckRunReadsOutput(
   project: string,
   commit: string,
-  reads: SpecCheckRunRead[] | undefined,
+  reads: SpecCheckRunRead[],
   json: boolean
 ): string {
   const at = `of ${printable(project)} at ${printable(commit)}`;
-  if (reads === undefined) {
-    return `Dispatch answered no record of its reads of CI-results runs ${at}.`;
-  }
   if (json) return printableJson(JSON.stringify(reads, null, 2));
   if (reads.length === 0) return `Dispatch shows you no read of a CI-results run ${at}.`;
   return [`Reads of CI-results runs ${at}, newest first:`, ...reads.map(specCheckRunReadLine)].join(
@@ -93,15 +90,14 @@ export async function specCheckResultsCommand(
   const commit = stringArg(args, "commit");
   const check = optionalString(args, "check");
   const json = printsJson(args);
-  const answer = await client.specCheckResults(project, commit, check);
   if (optionalBoolean(args, "reads") === true) {
-    const reads: SpecCheckRunRead[] | undefined = answer.run_reads;
+    const reads = await client.specCheckRunReads(project, commit);
     return {
       text: specCheckRunReadsOutput(project, commit, reads, json),
-      details: { project, commit, reads: reads?.length ?? 0 },
+      details: { project, commit, reads: reads.length },
     };
   }
-  const results = answer.results ?? [];
+  const results = await client.specCheckResults(project, commit, check);
   return {
     text: specCheckResultsOutput(project, commit, check, results, json),
     details: { project, commit, results: results.length },
