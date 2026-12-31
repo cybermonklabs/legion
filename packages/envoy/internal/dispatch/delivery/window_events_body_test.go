@@ -173,8 +173,8 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
-// A push to a branch sent as a marker moves its base at the push time its envelope's fields
-// carry. Where those fields carry the push's force flag, the move is known; without it, the move
+// Each push to a branch below, sent as a marker, moves its base at the push time its envelope's
+// fields carry. Where those fields carry the push's force flag, the move is known; without it, the move
 // is one the window cannot judge. A tag's push marks no base.
 func TestAPushWithoutItsBodyMarksTheBaseOfABranchAndNoneForATag(t *testing.T) {
 	t.Parallel()
