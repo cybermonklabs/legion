@@ -267,8 +267,8 @@ func TestAFirstTryBesideAnOpenDetachGoesWithTheNextPass(t *testing.T) {
 // TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded: a pass builds no graph whose first try it could
 // not record, and goes on to the others: to another project's while a write holds the project's owner
 // lock, and to the other kinds of one partition where the row of one kind alone is refused. The next
-// pass builds what the first left out. A project that becomes hidden while its row waits for that lock
-// gets no row and no graph.
+// pass builds what the first left out. A row that fails for another reason than a lock ends its pass.
+// A project that becomes hidden while its row waits for that lock gets no row and no graph.
 func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 	t.Parallel()
 	graphsOf := func(partition string) []string {
@@ -362,6 +362,26 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 		requireBuilt(t, db, "the pass whose row of "+refused+" is refused", slices.DeleteFunc(slices.Clone(all), func(name string) bool { return name == refused }))
 		otherTaskExec(t, db, "drop trigger refuse_first_try on index_build_declarations")
 		requireBuilt(t, db, "the next pass", []string{refused})
+	})
+	t.Run("the first kind's row fails for another reason", func(t *testing.T) {
+		t.Parallel()
+		db := openLabelTestStore(t)
+		if err := db.EnsureMeaningVectorPartitions(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		readyMeaningFill(t, t.Context(), db)
+		failing := MeaningGraphName("meaning_vectors_p_labl", MeaningGraphKinds[0].Key)
+		otherTaskExec(t, db, `create function fail_first_try() returns trigger language plpgsql
+			as $$ begin raise exception 'the first try fails'; end $$`)
+		otherTaskExec(t, db, `create trigger fail_first_try before insert on index_build_declarations
+			for each row when (new.index_name = '`+failing+`') execute function fail_first_try()`)
+		for range 2 {
+			if built, err := db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{}); len(built) != 0 || err == nil || !strings.Contains(err.Error(), "the first try fails") {
+				t.Fatalf("the pass whose row of %s fails built %q, %v; want it to end with that failure and no graph", failing, built, err)
+			}
+		}
+		otherTaskExec(t, db, "drop trigger fail_first_try on index_build_declarations")
+		requireBuilt(t, db, "the next pass", graphsOf("meaning_vectors_p_labl"))
 	})
 }
 

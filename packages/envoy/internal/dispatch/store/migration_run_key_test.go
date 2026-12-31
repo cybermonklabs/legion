@@ -3,8 +3,10 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -141,5 +143,100 @@ func TestABM25BuildKeepsItsTableAndTheFailedMigrationNamesIt(t *testing.T) {
 				t.Fatalf("the bm25 build answered %+v, want %+v", answer, want)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLogs) to read the run's line.
+func TestAMigrationRunGoesOnWhereItCannotHoldItsSharedKey(t *testing.T) {
+	ctx := testwait.Context(t)
+	database, _ := openStepTestStore(t)
+	free := holdKey(t, database, testMigrationRunKey, false)
+	defer free()
+	database.locking.Timeout = 200 * time.Millisecond
+	logs := captureLogs(t)
+	if err := database.MigrateSet(ctx, fstest.MapFS{"migrations/0001_t.up.sql": {Data: []byte("create table t (k integer)")}}); err != nil {
+		t.Fatalf("the run beside a session that holds its shared key: %v", err)
+	}
+	var stands bool
+	if err := database.Pool.QueryRow(ctx, "select to_regclass('t') is not null").Scan(&stands); err != nil || !stands {
+		t.Fatalf("the migration's table stands: %t, %v", stands, err)
+	}
+	if text := logs.String(); !strings.Contains(text, `level=WARN msg="dispatch: could not hold the migration run's key`) {
+		t.Errorf("the run logs no WARN line about its key:\n%s", text)
+	}
+}
+
+func TestASearchBuildAfterABM25BuildOfItsPassGivesWay(t *testing.T) {
+	t.Parallel()
+	const bm25, plain = "search_items_bm25_comment", "search_items_kind_written_at"
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	otherTaskExec(t, database, "drop index "+bm25)
+	otherTaskExec(t, database, "drop index "+plain)
+	held := make(chan func() error, 1)
+	database.searchIndexHooks.afterStatement = func(_ context.Context, statement string) error {
+		if strings.Contains(statement, bm25) && len(held) == 0 {
+			release, _ := holdSnapshot(t, database)
+			held <- release
+		}
+		return nil
+	}
+	answered := make(chan searchBuildAnswer, 1)
+	go func() {
+		built, err := database.buildSearchIndexes(ctx, []SearchIndex{searchIndexNamed(t, bm25), searchIndexNamed(t, plain)})
+		answered <- searchBuildAnswer{built, err}
+	}()
+	awaitIndexBuildPhase(t, database, plain, "waiting for old snapshots")
+	release := testwait.Receive(t, "the snapshot taken after the bm25 build", held)
+	migrateBesideOtherTask(t, database, "alter table search_items add column give_way_test integer")
+	answer := testwait.Receive(t, "the second build to give way", answered)
+	if !errors.Is(answer.err, ErrIndexBuildGaveWay) || !slices.Equal(answer.built, []SearchIndexBuildResult{{Name: bm25, Outcome: SearchIndexBuilt}}) {
+		t.Fatalf("the pass built %v (%v); want %s built and the second build given way", answer.built, answer.err, bm25)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if built, err := database.buildSearchIndexes(ctx, []SearchIndex{searchIndexNamed(t, plain)}); err != nil || len(built) != 1 {
+		t.Fatalf("the next pass built %v (%v), want %s", built, err, plain)
+	}
+}
+
+func TestTheDropOfABM25LeftoverGivesWay(t *testing.T) {
+	t.Parallel()
+	const bm25 = "search_items_bm25_comment"
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	otherTaskExec(t, database, "update pg_index set indisvalid = false where indexrelid = '"+bm25+"'::regclass")
+	holder := connectForTest(t, ctx, database)
+	otherTaskConnExec(t, holder, "begin; savepoint held; select from search_items limit 1")
+	pass := func() ([]SearchIndexBuildResult, error) {
+		return database.buildSearchIndexes(ctx, []SearchIndex{searchIndexNamed(t, bm25)})
+	}
+	answered := make(chan searchBuildAnswer, 1)
+	go func() {
+		built, err := pass()
+		answered <- searchBuildAnswer{built, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "the leftover's drop to hold its table and wait for the reader", "buildSearchIndexes", answered, func() (bool, bool) {
+		var waits bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks h join pg_locks w on w.pid = h.pid
+			where h.database = (select oid from pg_database where datname = current_database())
+			and h.relation = 'search_items'::regclass and h.granted and h.mode = 'ShareUpdateExclusiveLock'
+			and w.locktype = 'virtualxid' and not w.granted)`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits, waits
+	})
+	otherTaskConnExec(t, holder, "rollback to savepoint held")
+	migrateBesideOtherTask(t, database, "alter table search_items add column give_way_test integer")
+	if answer := testwait.Receive(t, "the drop to give way", answered); !errors.Is(answer.err, ErrIndexBuildGaveWay) || len(answer.built) != 0 {
+		t.Fatalf("the pass built %v (%v); want its drop given way", answer.built, answer.err)
+	}
+	otherTaskConnExec(t, holder, "rollback")
+	if built, err := pass(); err != nil || len(built) != 1 {
+		t.Fatalf("the next pass built %v (%v), want %s", built, err, bm25)
+	}
+	if _, valid, found := indexValidity(t, database, bm25); !found || !valid {
+		t.Fatalf("after the next pass %s stands: %t, valid: %t", bm25, found, valid)
 	}
 }
