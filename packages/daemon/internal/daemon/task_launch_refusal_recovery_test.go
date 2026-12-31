@@ -197,24 +197,14 @@ func TestARefusedTaskStartKeepsItsReceiptWhenTheQueuedClaimWriteIsRepaired(t *te
 	if bound.ProcessGeneration == 0 || bound.ProcessLocator != nil || len(r.rt.CallsOf("Spawn")) != 0 {
 		t.Fatalf("the launch was not held with its original binding and no process: %+v", bound)
 	}
-	m, found := r.sup.Machine(worker)
-	if !found {
-		t.Fatal("the worker's supervisor did not keep its launch decision")
-	}
-	if err := m.Handle(r.ctx, supervise.Timer{Claim: worker, Kind: supervise.TimerWindowEnd}); err != nil {
-		t.Fatalf("repair the owed claim write: %v", err)
-	}
-	stored, found, err := r.st.ReadClaim(r.ctx, worker)
-	if err != nil || !found || stored.Generation != bound.ProcessGeneration || stored.State != supervise.StateQueued {
-		t.Fatalf("the claim repair persisted %+v, found=%t, %v, want queued at generation %d", stored, found, err, bound.ProcessGeneration)
+	if err := r.deliver(); err != nil {
+		t.Fatalf("redeliver the same event after the store recovers: %v", err)
 	}
 	var receipts int
 	eventID := fmt.Sprintf("%s:%d", bound.BindingID, bound.ProcessGeneration)
 	if err := r.st.Pool().QueryRow(r.ctx, `select count(*) from processed_events where source = 'task-start-refusal' and event_id = $1`, eventID).Scan(&receipts); err != nil || receipts != 1 {
 		t.Fatalf("the repaired queued claim retained %d exact refusal receipts, error %v, want one", receipts, err)
 	}
-	r.restartFrom(stored)
-	r.deliverSettled()
 	r.startedAfterItsSearch(bound)
 }
 

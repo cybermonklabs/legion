@@ -211,6 +211,9 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		return st.SettleUnlocatedTaskLaunches(ctx, c.Token, c.Generation)
 	}
 	if !c.UnfinishedLaunch() {
+		if err := m.WriteOwedTaskStartRefusal(ctx, c.Generation); err != nil {
+			return true, err
+		}
 		return true, settle(ctx)
 	}
 	_, err = m.ReleaseUnfinishedTaskLaunchAt(ctx, c.Generation, settle)
