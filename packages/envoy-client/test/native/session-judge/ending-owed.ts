@@ -205,6 +205,15 @@ export function owesReceipt(facts: Facts, host: Host, until: number): boolean {
   if (pageThrough === undefined && isHeld) return false;
   if (pageThrough === undefined && facts.putOff.size === 0 && facts.reached > confirmedPlace)
     return true;
+  const isBack =
+    pageThrough === undefined &&
+    copies.some((one) => one.store !== store && host.handled.has(one.copy.message_id));
+  const isRefusalAhead =
+    facts.page?.page.more === true &&
+    [...taken].some(
+      ([id, one]) => one.store === store && host.refused.has(id) && !facts.settled.has(id)
+    );
+  if (isBack || isRefusalAhead) return true;
   if (isPlaceUnsaid(facts) || (pageThrough === undefined && isNumberAway(facts))) return true;
   const isUnheard = [...facts.open.values()].some(
     ({ id, request }) =>
