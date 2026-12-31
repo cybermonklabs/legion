@@ -322,12 +322,13 @@ The line gives only the start of each statement. Read the full statement in its 
 Ask one question for each statement: does pg_dump of a clean server show what the statement does?
   - If it does, add the kind of the statement to the list carried.
   - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
+  - If the statement makes a function that holds a REVOKE, pg_dump shows the function, but not a right that the function takes away. If no migration calls the function, add the statement to the list dumpedBlocks. If one does, a new migration on main must make the same REVOKE outside a function. Make the cut after a deploy of that migration, and add the function to the list dumpedBlocks. ` + alsoInTheTest + `
   - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
 
-If the line above says that a block can drop or rename an object, an earlier file takes a right on that object with REVOKE. Read the block:
+If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:
   - If the object still has the same name after the block, add the REVOKE to the list guards.
   - If the block drops the object, add the REVOKE to the list dumpedBlocks.
-  - If the block gives the object another name, no list can carry the REVOKE. A new migration on main must repeat it with the new name. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
+  - If the block gives the object another name or another schema, no list can carry the REVOKE. A new migration on main must repeat it with the new name. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
 ` + alsoInTheTest + `
 
 If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
@@ -386,21 +387,27 @@ func guardStatements(source []pgmigrate.Migration, cut int, declared []guard) ([
 	return statements, nil
 }
 
-func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared, roles []string) error {
+func isDeclared(declared []guard, file, statement string) bool {
+	return slices.ContainsFunc(declared, func(g guard) bool {
+		return g.file == file && slices.ContainsFunc(g.statements, func(leading string) bool { return strings.HasPrefix(statement, leading) })
+	})
+}
+
+func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared []guard, roles []string) error {
 	var refused []string
 	for _, m := range source {
 		if m.Baseline != nil || m.Version > cut {
 			continue
 		}
 		for _, statement := range pgmigrate.Statements(m.SQL) {
-			if slices.Contains(declared, statement) {
+			if isDeclared(declared, m.Name, statement) {
 				continue
 			}
 			parsed, err := pgquery.Parse(statement)
 			if err != nil && carriedUnread.MatchString(statement) {
 				continue
 			}
-			if err != nil || !carried(parsed.Stmts[0].Stmt, roles) || parsed.Stmts[0].Stmt.GetDoStmt() != nil && blockHides(statement, roles) {
+			if err != nil || revokeInFunction.MatchString(statement) || !carried(parsed.Stmts[0].Stmt, roles) || parsed.Stmts[0].Stmt.GetDoStmt() != nil && blockHides(statement, roles) {
 				start := strings.Join(strings.Fields(statement), " ")
 				refused = append(refused, m.Name+": "+start[:min(len(start), 120)])
 			}
@@ -413,6 +420,8 @@ func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared, roles [
 }
 
 var carriedUnread = regexp.MustCompile(`(?i)^(?:alter\s+table|create\s+(?:or\s+replace\s+)?function)\b`)
+
+var revokeInFunction = regexp.MustCompile(`(?is)^create\s+(?:or\s+replace\s+)?function\b.*\brevoke\b`)
 
 var (
 	columnGrant   = regexp.MustCompile(`(?i)\bgrant\s+select\s*\([^)]*\)\s+on\s+([\w."]+)\s+to\s+(\w+)\s*;`)
@@ -451,13 +460,14 @@ func carried(statement *pg_query.Node, roles []string) bool {
 			s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_TABLE && s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_FUNCTION) {
 			return false
 		}
+		ofAnyArguments := slices.ContainsFunc(s.GrantStmt.Objects, func(object *pg_query.Node) bool { return object.GetObjectWithArgs().GetArgsUnspecified() })
 		return !slices.ContainsFunc(s.GrantStmt.Grantees, func(grantee *pg_query.Node) bool {
 			unmade := grantee.GetRoleSpec().GetRoletype() != pg_query.RoleSpecType_ROLESPEC_CSTRING || !slices.Contains(roles, grantee.GetRoleSpec().GetRolename())
 			if s.GrantStmt.IsGrant {
 				return unmade || !slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE,
 					pg_query.ObjectType_OBJECT_SCHEMA, pg_query.ObjectType_OBJECT_FUNCTION}, s.GrantStmt.Objtype)
 			}
-			return unmade && !isPublic(grantee)
+			return (unmade || ofAnyArguments) && !isPublic(grantee)
 		})
 	}
 	return false

@@ -16,11 +16,11 @@ import (
 
 var (
 	mayChangeRevokes = regexp.MustCompile(`(?i)^(?:revoke|drop|alter|do)\b`)
-	mayDropInBlock   = regexp.MustCompile(`(?i)\b(?:drop|rename)\b`)
+	mayDropInBlock   = regexp.MustCompile(`(?i)\b(?:drop|rename|set\s+schema)\b`)
 	wordsOfBlock     = regexp.MustCompile(`[\w$]+`)
 )
 
-func plainRevokes(source []pgmigrate.Migration, cut int, declared, roles []string) ([]string, error) {
+func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles []string) ([]string, error) {
 	var kept []*pg_query.Node
 	files := map[*pg_query.Node]string{}
 	for _, m := range source {
@@ -28,7 +28,7 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared, roles []strin
 			continue
 		}
 		for _, statement := range pgmigrate.Statements(m.SQL) {
-			if !mayChangeRevokes.MatchString(statement) || slices.Contains(declared, statement) {
+			if !mayChangeRevokes.MatchString(statement) || isDeclared(declared, m.Name, statement) {
 				continue
 			}
 			parsed, err := pgquery.Parse(statement)
@@ -63,8 +63,9 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared, roles []strin
 				words := wordsOfBlock.FindAllString(statement, -1)
 				for _, revoke := range kept {
 					for _, object := range revoke.GetGrantStmt().Objects {
-						if name, _, _ := objectOf(object); slices.Contains(words, name[strings.LastIndex(name, ".")+1:]) {
-							return nil, undecided{fmt.Errorf("%s takes a right on %s, and a block of %s can drop or rename it: declare the revoke in guards if the object still has that name after the block, else in dumpedBlocks", files[revoke], name, m.Name)}
+						name, _, _ := objectOf(object)
+						if slices.ContainsFunc(words, func(word string) bool { return strings.EqualFold(word, name[strings.LastIndex(name, ".")+1:]) }) {
+							return nil, undecided{fmt.Errorf("%s takes a right on %s, and a block of %s can drop, rename or move it: declare the revoke in guards if the object still has that name after the block, else in dumpedBlocks", files[revoke], name, m.Name)}
 						}
 					}
 				}
@@ -184,7 +185,11 @@ func objectOf(object *pg_query.Node) (name string, types []string, anyTypes bool
 		names, anyTypes = function.Objname, function.ArgsUnspecified
 		for _, argument := range function.Objargs {
 			named := argument.GetTypeName()
-			types = append(types, fmt.Sprint(strings.TrimPrefix(dotted(named.GetNames()), "pg_catalog."), len(named.GetArrayBounds()), named.GetTypmods()))
+			ofType := strings.TrimPrefix(strings.TrimPrefix(dotted(named.GetNames()), "pg_catalog."), "public.")
+			if len(named.GetArrayBounds()) > 0 {
+				ofType += "[]"
+			}
+			types = append(types, ofType)
 		}
 		types = append(types, "()")
 	}

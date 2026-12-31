@@ -251,11 +251,14 @@ Declare a block in `dumpedBlocks` instead where the dump holds all of its work a
 A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where `guards` or `dumpedBlocks` declares it, or where it begins with `ALTER TABLE`, `CREATE FUNCTION` or `CREATE OR REPLACE FUNCTION`.
 An undeclared `GRANT` outside a block passes only in the forms `ON TABLE`, with or without that word, `ON SCHEMA` and `ON FUNCTION`, never on `schema_migrations` or `index_build_declarations`, and only to roles that the baseline makes: `pg_dump` writes no grant that gives an owner what it holds by default, and the role that the cut runs as owns every object that the files make, so such a grant to it would be lost.
 An undeclared `REVOKE` outside a block passes only on named tables, columns of tables or functions, from `PUBLIC` or roles that the baseline makes, and without `GRANT OPTION FOR` or `CASCADE`.
+One from a role on a function must also give the function's arguments, because the cut cannot follow a function by its name alone.
+The cut refuses an undeclared function whose text holds the word `REVOKE`, because a migration that calls it takes a right away unseen.
 `pg_dump` writes the rights that a role has, and never one that a file took away, so on a server whose default rights open new objects to the role, the baseline would leave the object open.
 The cut therefore repeats each such `REVOKE` after the baseline's objects and before the dumped rights, so a right that a later file gives back stays (`cmd/baseline/revokes.go`).
 It leaves `PUBLIC` out of one on a function, because the dump writes that itself.
 It follows a later rename of the object or the column, and leaves out an object that a later file drops.
-Where a `DO` block holds the name of such an object and the word `DROP` or `RENAME`, the cut refuses and asks for a decision: `guards` if the object still has that name after the block, else `dumpedBlocks`, with a new migration that repeats the `REVOKE` where the block only gave the object another name.
+Where a `DO` block holds the name of such an object, in capitals or not, and the words `DROP`, `RENAME` or `SET SCHEMA`, the cut refuses and asks for a decision: `guards` if the object still has that name after the block, else `dumpedBlocks`, with a new migration that repeats the `REVOKE` where the block only gave the object another name or schema.
+It does not follow `SET SCHEMA` or `DROP SCHEMA` outside a block, or an object that goes with another one through `CASCADE`: the first replay of the baseline then fails, or, where a later file makes an object of the same name, the baseline repeats one `REVOKE` too many.
 The proof refuses a baseline that lacks one of these statements.
 `pg_dump` writes one `GRANT` for each column; the cut writes the columns of one table with the same right and role as one statement, in the order of the dump, because each statement costs a new database blocks.
 `pg_dump` writes nothing that a file does in `information_schema`.
@@ -271,7 +274,7 @@ It looks for nothing else in a block, so before the replay it misses, among othe
 
 - a comment that a block puts on an extension or an object that belongs to one, on a role, on a database or on a built-in object;
 
-- whatever a function does that a file makes and then calls;
+- whatever a function does that a file makes and then calls, but for a `REVOKE` in its text;
 
 - a block that changes nothing and only refuses some servers;
 

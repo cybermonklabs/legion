@@ -102,11 +102,10 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	dumped, err := guardStatements(source, in.cut, in.dumped)
-	if err != nil {
+	if _, err := guardStatements(source, in.cut, in.dumped); err != nil {
 		return "", err
 	}
-	declared := slices.Concat(making, guarded, judging, dumped)
+	declared := slices.Concat(in.guards, in.dumped)
 	if err := refuseUnknownKinds(source, in.cut, declared, roles); err != nil {
 		return "", err
 	}

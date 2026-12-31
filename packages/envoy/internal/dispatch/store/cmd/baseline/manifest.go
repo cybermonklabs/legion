@@ -63,11 +63,7 @@ func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration, d
 		findings = append(findings, finding{"coverage", err.Error()})
 	}
 	_, _, _, roles := byPlace(source, cut, declared)
-	spared, err := guardStatements(source, cut, dumpedBlocks)
-	if err != nil {
-		findings = append(findings, finding{"coverage", err.Error()})
-	}
-	revokes, err := plainRevokes(source, cut, slices.Concat(repeated, spared), roles)
+	revokes, err := plainRevokes(source, cut, slices.Concat(declared, dumpedBlocks), roles)
 	if err != nil {
 		findings = append(findings, finding{"coverage", err.Error()})
 	}

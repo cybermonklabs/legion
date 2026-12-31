@@ -299,7 +299,7 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 	t.Parallel()
 	const file = "0001_statement.up.sql"
 	refusal := func(statement string, declared ...string) error {
-		return refuseUnknownKinds([]pgmigrate.Migration{{Version: 1, Name: file, SQL: statement + ";\n"}}, 1, declared, []string{"reader"})
+		return refuseUnknownKinds([]pgmigrate.Migration{{Version: 1, Name: file, SQL: statement + ";\n"}}, 1, []guard{{file: file, statements: declared}}, []string{"reader"})
 	}
 	for _, statement := range []string{
 		"alter table t add constraint c_not_null not null c not valid",
@@ -311,6 +311,7 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"grant execute on function f() to reader",
 		"create policy p on t to reader using (true)",
 		"revoke execute on function f() from public",
+		"revoke execute on function f from public",
 		"revoke execute on function f() from public, reader",
 		"revoke select on t from public",
 		"revoke select (c) on t from reader",
@@ -352,6 +353,9 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"grant execute on all functions in schema public to reader",
 		"grant usage on type ty to public",
 		"revoke usage on type ty from public",
+		"revoke execute on function f from reader",
+		"create function close_t() returns void language plpgsql as $$ begin revoke all on t from reader; end $$",
+		"create or replace function close_t() returns void language sql as 'revoke all on t from reader'",
 		"revoke select on t from other",
 		"revoke select on t from current_user",
 		"revoke select on t from public, other",
@@ -427,8 +431,7 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 			t.Errorf("%s declares a statement and this test does not list it", g.file)
 		}
 	}
-	statements, err := guardStatements(held, math.MaxInt, declared)
-	if err != nil {
+	if _, err := guardStatements(held, math.MaxInt, declared); err != nil {
 		t.Fatal(err)
 	}
 	_, _, last, roles := byPlace(held, math.MaxInt, guards)
@@ -437,21 +440,18 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 			t.Errorf("no baseline repeats the block of %s after its rights", judge)
 		}
 	}
-	if err := refuseUnknownKinds(held, math.MaxInt, statements, roles); err != nil {
+	if err := refuseUnknownKinds(held, math.MaxInt, declared, roles); err != nil {
 		t.Errorf("the cut refuses a file whose statements are declared: %v", err)
 	}
-	for _, g := range declared {
+	for i, g := range declared {
 		if g.file == databaseGuard {
 			continue
 		}
-		own, err := guardStatements(held, math.MaxInt, []guard{g})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, statement := range own {
-			others := slices.DeleteFunc(slices.Clone(statements), func(s string) bool { return s == statement })
+		for j, leading := range g.statements {
+			others := slices.Clone(declared)
+			others[i].statements = slices.Delete(slices.Clone(g.statements), j, j+1)
 			if err := refuseUnknownKinds(held, math.MaxInt, others, roles); err == nil || !strings.Contains(err.Error(), g.file) {
-				t.Errorf("without the declaration of %q, the cut answers %v; want a refusal that names %s", statement[:min(len(statement), 80)], err, g.file)
+				t.Errorf("without the declaration of %q, the cut answers %v; want a refusal that names %s", leading, err, g.file)
 			}
 		}
 	}

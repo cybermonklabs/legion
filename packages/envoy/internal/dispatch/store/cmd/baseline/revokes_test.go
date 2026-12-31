@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ func TestAPlainRevokeFollowsItsObject(t *testing.T) {
 		}},
 		{"a right of PUBLIC on a function, which the dump writes", []string{"revoke all on function f() from public;\nrevoke all on function g() from public, reader;"}, []string{"REVOKE ALL ON FUNCTION g() FROM reader"}},
 		{"a revoke that a guard declares, and one on all tables", []string{"revoke insert on t from reader;\nrevoke all on all tables in schema public from reader;"}, nil},
+		{"a revoke that a guard declares, and one with its text after the table is made again", []string{"revoke insert on t from reader;", "drop table t;\ncreate table t (c text);\nrevoke insert on t from reader;"}, []string{"REVOKE insert ON t FROM reader"}},
 		{"one revoke in two files", []string{"revoke all on t from reader;", "revoke all on t from reader;"}, []string{"REVOKE ALL ON t FROM reader"}},
 		{"a later grant", []string{"revoke all on t from reader;", "grant select on t to reader;"}, []string{"REVOKE ALL ON t FROM reader"}},
 		{"objects that a later file drops", []string{"revoke all on t, u from reader;\nrevoke all on v from reader;\nrevoke all on function f(int), f(text), g(int) from reader;", "drop table if exists public.t cascade;\ndrop view v;\ndrop function public.f(integer), g;"},
@@ -30,6 +32,8 @@ func TestAPlainRevokeFollowsItsObject(t *testing.T) {
 		{"objects with a later name", []string{"revoke select (c, d) on t from reader;\nrevoke all on function f(int) from reader;\nrevoke all on function f(text) from reader;",
 			"alter table t rename column c to e;\nalter table public.t rename to s;\nalter function f(int) rename to g;\nalter table t2 rename to t3;\nalter table s rename constraint d to d2;"},
 			[]string{"REVOKE select (e, d) ON s FROM reader", "REVOKE ALL ON FUNCTION g(int) FROM reader", "REVOKE ALL ON FUNCTION f(text) FROM reader"}},
+		{"a type with another spelling", []string{"revoke all on function f(public.ty) from reader;\nrevoke all on function f(varchar, int[]) from reader;", "alter function f(ty) rename to g;\nalter function f(varchar(10), int[][]) rename to h;"},
+			[]string{"REVOKE ALL ON FUNCTION g(public.ty) FROM reader", "REVOKE ALL ON FUNCTION h(varchar, int[]) FROM reader"}},
 		{"a table and a function with one name", []string{"revoke all on t from reader;\nrevoke all on function u() from reader;", "drop function t;\ndrop table u;\nalter function t rename to s;\nalter table u rename to v;"},
 			[]string{"REVOKE ALL ON t FROM reader", "REVOKE ALL ON FUNCTION u() FROM reader"}},
 		{"columns that a later file drops", []string{"revoke select (c, d), insert (c) on t from reader;\nrevoke select (c) on t from reader;\nrevoke select (c) on u from reader;", "alter table public.t drop column if exists c, add column c text;"},
@@ -43,9 +47,9 @@ func TestAPlainRevokeFollowsItsObject(t *testing.T) {
 			t.Parallel()
 			var source []pgmigrate.Migration
 			for i, text := range row.files {
-				source = append(source, pgmigrate.Migration{Version: i + 1, SQL: text})
+				source = append(source, pgmigrate.Migration{Version: i + 1, Name: fmt.Sprintf("%04d_file.up.sql", i+1), SQL: text})
 			}
-			got, err := plainRevokes(source, 2, []string{"revoke insert on t from reader"}, []string{"reader"})
+			got, err := plainRevokes(source, 2, []guard{{file: "0001_file.up.sql", statements: []string{"revoke insert on t from reader"}}}, []string{"reader"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,12 +65,14 @@ func TestTheCutAsksAboutARevokeWhoseObjectABlockCanDrop(t *testing.T) {
 	const revoke = "revoke all on t from reader"
 	for _, row := range []struct {
 		name, block string
-		declared    []string
+		declared    []guard
 		asks        bool
 	}{
 		{"a block drops the table", "do $$ begin execute 'drop table public.t'; execute 'create table public.t (c text)'; end $$", nil, true},
 		{"a block renames the table", "do $$ begin alter table t rename to s; end $$", nil, true},
-		{"the declared revoke", "do $$ begin drop table t; end $$", []string{revoke}, false},
+		{"a block names the table in capitals", "do $$ begin DROP TABLE T; end $$", nil, true},
+		{"a block moves the table to another schema", "do $$ begin alter table t set schema older; end $$", nil, true},
+		{"the declared revoke", "do $$ begin drop table t; end $$", []guard{{file: "0001_revoke.up.sql", statements: []string{revoke}}}, false},
 		{"a block drops another table", "do $$ begin drop table public.t_older; end $$", nil, false},
 		{"a block that drops nothing", "do $$ begin update t set c = 'x'; end $$", nil, false},
 	} {
