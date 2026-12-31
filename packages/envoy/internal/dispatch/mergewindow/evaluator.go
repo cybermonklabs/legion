@@ -82,6 +82,7 @@ type Evaluator struct {
 	Events              *events.Broker
 	leaseMu             sync.Mutex
 	RunningHolderLimits RunningHolderLimits
+	ProductionProbeCase string
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -289,7 +290,9 @@ func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (S
 	s = e.QueueCaps.Apply(s)
 	s = e.RunningHolderLimits.Apply(s, now)
 	if e.Bot != nil {
+		started := time.Now()
 		facts, err := e.Bot.Facts(ctx, s)
+		e.log().Info("production read elapsed", "case", e.ProductionProbeCase, "phase", "bot-facts", "pulls", len(s.PullRequests), "elapsed", time.Since(started))
 		if err != nil {
 			e.log().Error("dispatch: merge window: read the merge bot's facts", "repository", repo, "error", err)
 			facts = &BotFacts{Unread: "the merge bot's groups, exclusions and issue results of " + repo}
@@ -582,7 +585,10 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		w = newWindow(s)
 	}
 	resultsUnread := false
-	if takes := e.botTakes(workerCtx, s, w); takes != nil {
+	started = time.Now()
+	takes := e.botTakes(workerCtx, s, w)
+	log.Info("production read elapsed", "case", e.ProductionProbeCase, "phase", "bot-takes", "pulls", len(s.PullRequests), "elapsed", time.Since(started))
+	if takes != nil {
 		for _, take := range takes {
 			resultsUnread = resultsUnread || take.ResultsUnread
 		}
@@ -591,7 +597,9 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		s.Bot = &bot
 		w = newWindow(s)
 	}
+	started = time.Now()
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
+	log.Info("production read elapsed", "case", e.ProductionProbeCase, "phase", "ask", "pulls", len(s.PullRequests), "elapsed", time.Since(started), "questions", m.cost.questions, "answered", m.cost.answered, "failed", m.cost.failed)
 	cancel()
 	evaluation := w.evaluate(answers)
 	decisionAt := e.clock().Now()
