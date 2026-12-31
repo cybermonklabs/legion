@@ -56,6 +56,7 @@
 ["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300
 ["TestASearchAtACutReadsALowercaseOrAsAWord"]	300
 ["TestASearchAtACutReadsEachItemAsItStoodThen"]	300
+["TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail"]	300
 ["TestASearchAtACutTheFillHasNotReachedIsRefused"]	300
 ["TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWithinItsBound"]	300
 ["TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree"]	300
