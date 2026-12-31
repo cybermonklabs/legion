@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1071,4 +1072,236 @@ func generatedRoleSlots(workflow workflowstore.TaskWorkflow, authored ...string)
 		}
 	}
 	return slots
+}
+
+type recordedAttempt struct {
+	task, kind, role, agent, session, model, result, start, end string
+	pull, rating                                                int
+	reason                                                      string
+}
+
+type recordsIssue struct {
+	testserver.TaskSettlementFixture
+	plan  report.StepPlanDocument
+	trace map[string]recordedAttempt
+}
+
+func newRecordsIssue(t *testing.T, heads map[int]string, tasks ...map[string]any) *recordsIssue {
+	t.Helper()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.HoldSettlementRepository(t)
+	text := ""
+	for _, task := range tasks {
+		text += fmt.Sprintf(":::plan_task{#%s}\nDo %[1]s.\n:::\n\n", task["id"])
+	}
+	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", text)
+	apitest.WantStatus(t, "select the architect's plan", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1, "tasks": tasks,
+	}), http.StatusOK)
+	r := &recordsIssue{TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString(),
+		Settler: api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})},
+		plan: report.StepPlanDocument{ArtifactID: doc.ID, Version: 1}, trace: map[string]recordedAttempt{}}
+	if _, err := r.Database.Pool.Exec(t.Context(), `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
+		t.Fatal(err)
+	}
+	for number, head := range heads {
+		if number != apitest.SettlementPull {
+			rig.ServeTaskPullIdentity(apitest.SettlementRepo, number)
+		}
+		r.openPull(t, number, head)
+	}
+	return r
+}
+
+func (r *recordsIssue) openPull(t *testing.T, number int, head string) {
+	t.Helper()
+	apitest.WriteHead(t, r.Database, apitest.SettlementRepo, number, head, "open", r.Issue.Key)
+	if _, err := r.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, number, r.Issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	apitest.VerifyFixturePullRepository(t, r.Database, apitest.SettlementRepo, number)
+}
+
+func (r *recordsIssue) launch(t *testing.T, attempt, task, kind, role string, pull int, head string) (testserver.TourCaller, string) {
+	t.Helper()
+	worker := r.Worker(t, "session-records-"+uuid.NewString())
+	binding := uuid.NewString()
+	body := map[string]any{"team_run": r.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+		"repository": apitest.SettlementRepo, "readiness_revision": r.LaunchRevision(t, attempt)}
+	if pull != 0 {
+		body["pull_request"], body["revision"] = pull, head
+	}
+	apitest.WantStatus(t, "launch "+task, r.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, r.Daemon, body), http.StatusOK)
+	ran := "model-of-" + task
+	apitest.WantStatus(t, "record the model that ran "+task, r.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1/execution", r.Daemon,
+		map[string]any{"team_run": r.Team, "binding_id": binding, "execution_model": ran}), http.StatusOK)
+	r.trace[attempt] = recordedAttempt{task: task, kind: kind, role: role, agent: worker.Token, session: worker.Token, model: ran, start: head, pull: pull}
+	return worker, binding
+}
+
+func (r *recordsIssue) finish(t *testing.T, attempt, binding string, worker testserver.TourCaller, facts report.Facts) {
+	t.Helper()
+	r.ReportFor(t, attempt, binding, worker, facts)
+	traced := r.trace[attempt]
+	traced.result, traced.end = "passed", facts.Commit
+	if facts.PullRequest != nil {
+		traced.pull = facts.PullRequest.Number
+	}
+	if facts.Rating != nil {
+		traced.rating, traced.reason = *facts.Rating, *facts.RatingReason
+	}
+	r.trace[attempt] = traced
+}
+
+func (r *recordsIssue) take(t *testing.T, task string) string {
+	t.Helper()
+	return testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), task))
+}
+
+func (r *recordsIssue) deliver(t *testing.T, source, review string, pull int, head, merge string, rated *report.Facts) {
+	t.Helper()
+	reported := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull}
+	work := r.take(t, source)
+	worker, binding := r.launch(t, work, source, "step", "implementer", pull, head)
+	r.finish(t, work, binding, worker, report.Facts{Summary: "Work ready", Commit: head, Body: "{}", PullRequest: reported})
+	reviewed := r.take(t, review)
+	worker, binding = r.launch(t, reviewed, review, "step", "reviewer", pull, head)
+	r.finish(t, reviewed, binding, worker, report.Facts{Summary: "Review pass", Verdict: "pass", Commit: head, Body: "{}"})
+	r.merge(t, source, pull, head, merge, rated)
+}
+
+func (r *recordsIssue) merge(t *testing.T, source string, pull int, head, merge string, rated *report.Facts) {
+	t.Helper()
+	workflow := r.Workflow(t)
+	served := apitest.TaskSlotIn(t, workflow, source).Key
+	var merger, retro workflowstore.TaskSlot
+	for _, slot := range workflow.Tasks {
+		if slot.Serves == nil || *slot.Serves != served || slot.Cancelled {
+			continue
+		}
+		switch slot.Role {
+		case "merger":
+			merger = slot
+		case "retro":
+			retro = slot
+		}
+	}
+	if !merger.Ready || !retro.Ready {
+		t.Fatalf("the passing review of %s made ready merger %+v and retro %+v, want both", source, merger, retro)
+	}
+	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, merger)
+	worker, binding := r.launch(t, attempt, merger.ID, "merge", "merger", pull, head)
+	now := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), r.Database.Pool, api.ServerDepsForTest(r.Served).Events, apitest.WithTestPullIDs(delivery.PullRequestHead{
+		Repo: apitest.SettlementRepo, Number: pull, HeadSHA: head, HeadRef: "legion/" + r.Issue.Key + "-" + source,
+		BaseRef: "main", IssueKey: &r.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+		State: "merged", MergeCommitSHA: merge, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+		VerifiedHeadRepository: apitest.SettlementRepo,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	r.finish(t, attempt, binding, worker, report.Facts{Summary: "Merged", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull, MergeCommit: merge}})
+	attempt = testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, retro)
+	worker, binding = r.launch(t, attempt, retro.ID, "retro", "retro", 0, "")
+	traced := r.trace[attempt]
+	traced.pull, traced.start = pull, head
+	r.trace[attempt] = traced
+	facts := report.Facts{Summary: "Looked back at the plan"}
+	if rated != nil {
+		facts.Rating, facts.RatingReason = rated.Rating, rated.RatingReason
+	}
+	r.finish(t, attempt, binding, worker, facts)
+}
+
+func (r *recordsIssue) requireRead(t *testing.T) {
+	t.Helper()
+	request := r.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet,
+		Pattern: "/api/v1/issues/" + r.Issue.Key + "/steps"}}), testserver.TourRequest{As: testserver.TourPerson("alice")}, "")
+	read := apitest.DecodeBody[model.IssueSteps](t, apitest.WantStatus(t, "read the issue", r.Serve(request), http.StatusOK))
+	listed := map[string]bool{}
+	for _, task := range read.Tasks {
+		for _, step := range task.Steps {
+			listed[step.ID] = true
+			want, launched := r.trace[step.ID]
+			if !launched {
+				t.Errorf("the read lists %s, which no launch of the trace made: %s", step.ID, apitest.AsJSON(t, step))
+				continue
+			}
+			got := recordedAttempt{task: step.Task, kind: step.Kind, role: step.Role, agent: step.Agent, session: step.Session,
+				model: step.Model, result: step.Result, start: recordedValue(step.StartCommit), end: recordedValue(step.EndCommit),
+				pull: recordedValue(step.PullRequest), rating: recordedValue(step.Rating), reason: recordedValue(step.RatingReason)}
+			if got.pull != 0 && recordedValue(step.Repo) != apitest.SettlementRepo {
+				got.pull = -got.pull
+			}
+			if got != want {
+				t.Errorf("the read gives attempt %s as %+v, want %+v from its launch and report", step.ID, got, want)
+			}
+			if step.PlanDocument == nil || *step.PlanDocument != r.plan || step.StartedAt == nil || step.EndedAt == nil || step.EndedAt.Before(*step.StartedAt) {
+				t.Errorf("the read gives attempt %s plan %+v from %v to %v, want version %+v and an end after its start",
+					step.ID, step.PlanDocument, step.StartedAt, step.EndedAt, r.plan)
+			}
+		}
+	}
+	for attempt, want := range r.trace {
+		if !listed[attempt] {
+			t.Errorf("the read omits attempt %s, %+v", attempt, want)
+		}
+	}
+}
+
+func recordedValue[T any](value *T) T {
+	var none T
+	if value == nil {
+		return none
+	}
+	return *value
+}
+
+func TestTheIssueReadTakesEachAttemptFromItsLaunchAndItsReport(t *testing.T) {
+	t.Parallel()
+	const launched, pushed, merge = apitest.TaskWorkflowHead, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	pull := apitest.SettlementPull
+	r := newRecordsIssue(t, map[int]string{pull: launched},
+		map[string]any{"id": "work", "role": "implementer", "merges": true},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	work := r.take(t, "work")
+	worker, binding := r.launch(t, work, "work", "step", "implementer", pull, launched)
+	r.finish(t, work, binding, worker, report.Facts{Summary: "Work ready", Commit: pushed, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull}})
+	r.openPull(t, pull, pushed)
+
+	test := r.take(t, "test")
+	worker, binding = r.launch(t, test, "test", "step", "tester", pull, pushed)
+	r.PublishAt(t, pushed, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1}))
+	tested := report.Facts{Summary: "Tests pass", Verdict: "pass", Commit: pushed, Body: "{}"}
+	rated := tested
+	rated.Rating, rated.RatingReason = new(2), new("The tests came late.")
+	apitest.WantStatus(t, "refuse a rating from the tester", r.Submit(t, test, binding, worker, rated), http.StatusBadRequest)
+	r.finish(t, test, binding, worker, tested)
+
+	review := r.take(t, "review")
+	worker, binding = r.launch(t, review, "review", "step", "reviewer", pull, pushed)
+	r.finish(t, review, binding, worker, report.Facts{Summary: "Review pass", Verdict: "pass", Commit: pushed, Body: "{}"})
+	r.merge(t, "work", pull, pushed, merge, &report.Facts{Rating: new(5), RatingReason: new("The plan fit the work.")})
+	r.requireRead(t)
+}
+
+func TestTheIssueReadKeepsBothDeliveriesAndEachRetrosOwnRating(t *testing.T) {
+	t.Parallel()
+	first, second := apitest.SettlementPull, apitest.SettlementPull+1
+	const firstHead, secondHead = apitest.TaskWorkflowHead, "fedcba9876543210fedcba9876543210fedcba98"
+	r := newRecordsIssue(t, map[int]string{first: firstHead, second: secondHead},
+		map[string]any{"id": "left", "role": "implementer", "merges": true},
+		map[string]any{"id": "right", "role": "implementer", "merges": true},
+		map[string]any{"id": "left-review", "role": "reviewer", "attests": []string{"left"}},
+		map[string]any{"id": "right-review", "role": "reviewer", "attests": []string{"right"}})
+	r.deliver(t, "left", "left-review", first, firstHead, strings.Repeat("a", 40),
+		&report.Facts{Rating: new(4), RatingReason: new("The split kept each merge small.")})
+	r.deliver(t, "right", "right-review", second, secondHead, strings.Repeat("c", 40), nil)
+	r.requireRead(t)
 }
