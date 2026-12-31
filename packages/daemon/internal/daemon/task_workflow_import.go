@@ -187,15 +187,24 @@ func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue str
 var errReleasedImportWaits = errors.New("the task import waits for the end of a released claim's process")
 
 // releaseEnd reads what the project releases after the launch of the claim's captured process, at generation, say of
-// that process's end: whether a release that started after the launch lists the claim on its session, and, where the
-// first such release recorded the claim stopped or recorded no end, when a boot ended that release or a later one an
-// operator ran after it left the issue's Sandbox, after it deleted the Sandbox. The stop line may lack its end when the
-// release was interrupted or could not read its claims; the deleted Sandbox still ended the process.
-// store.CapturedClaim.Custody decides from it.
+// that process's end: the end the first release that started after the launch and lists the claim on its session
+// recorded for it, and, where that release stopped the claim (its own stop, no recorded end, or the daemon's stop of
+// a Sandbox it left), when a boot ended that release or a later one after it deleted the issue's Sandbox. The stop
+// line may lack its end when the release was interrupted or could not read its claims; the deleted Sandbox still
+// ended the process. A later release's deletion speaks for the Sandbox the first one left only where no role of the
+// issue started after the first release: such a start may have made a Sandbox of the issue on another cluster, and
+// the later release may have deleted that one. store.CapturedClaim.Custody decides from it.
 func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, generation uint64) (store.ReleaseEnd, error) {
 	return store.ReadOnly(ctx, w.pool, "read end evidence for the released task process", func(ctx context.Context, tx pgx.Tx) (store.ReleaseEnd, error) {
 		var end store.ReleaseEnd
-		rows, err := tx.Query(ctx, `select r.id, coalesce(r.ended_by = $2 and r.ended_at is not null, false),
+		type release struct {
+			id      int64
+			started time.Time
+			ended   bool
+			at      *time.Time
+			raw     []byte
+		}
+		rows, err := tx.Query(ctx, `select r.id, r.started_at, coalesce(r.ended_by = $2 and r.ended_at is not null, false),
 				coalesce(r.finished_at, r.ended_at), r.result
 			from project_releases r
 			join processed_events l on l.source = $3 and l.event_id = $4 and l.processed_at <= r.started_at
@@ -204,44 +213,59 @@ func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, gen
 		if err != nil {
 			return end, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var (
-				id     int64
-				ended  bool
-				at     *time.Time
-				raw    []byte
-				result api.ProjectReleaseResult
-			)
-			if err := rows.Scan(&id, &ended, &at, &raw); err != nil {
-				return end, err
-			}
-			if len(raw) > 0 {
-				if err := json.Unmarshal(raw, &result); err != nil {
-					return end, fmt.Errorf("read the result of project release %d: %w", id, err)
+		releases, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (release, error) {
+			var r release
+			return r, row.Scan(&r.id, &r.started, &r.ended, &r.at, &r.raw)
+		})
+		if err != nil {
+			return end, err
+		}
+		var listing release
+		for _, r := range releases {
+			var result api.ProjectReleaseResult
+			if len(r.raw) > 0 {
+				if err := json.Unmarshal(r.raw, &result); err != nil {
+					return end, fmt.Errorf("read the result of project release %d: %w", r.id, err)
 				}
 			}
-			if !end.Listed {
+			if end.Stop == store.ReleaseStopNone {
 				held := slices.IndexFunc(result.Claims, func(held api.ReleasedClaim) bool {
 					return held.Token == c.Token && held.Issue == c.Issue && held.Role == c.Role && held.Session == c.Session
 				})
 				if held < 0 {
 					continue
 				}
-				end.Listed = true
-				if stop := result.Claims[held].Ended; stop != "" && stop != api.ReleasedClaimStopped {
+				end.Stop, listing = releaseStopOf(result.Claims[held].Ended), r
+				if end.Stop == store.ReleaseStopOther {
 					return end, nil
 				}
 			}
-			if ended && at != nil && slices.ContainsFunc(result.Sandboxes, func(pod api.ReleasedSandbox) bool {
+			if !r.ended || r.at == nil || !slices.ContainsFunc(result.Sandboxes, func(pod api.ReleasedSandbox) bool {
 				return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == c.Issue && pod.Deleted()
 			}) {
-				end.At = at
-				return end, nil
+				continue
 			}
+			if r.id != listing.id {
+				started, err := store.IssueStartedAfterTx(ctx, tx, c.Issue, terminalSource, listing.started)
+				if err != nil || started {
+					return end, err
+				}
+			}
+			end.At = r.at
+			return end, nil
 		}
-		return end, rows.Err()
+		return end, nil
 	})
+}
+
+func releaseStopOf(ended api.ReleasedClaimEnd) store.ReleaseStop {
+	switch ended {
+	case "", api.ReleasedClaimStopped:
+		return store.ReleaseStopRelease
+	case api.ReleasedClaimEnd(supervise.StateQueued):
+		return store.ReleaseStopQueued
+	}
+	return store.ReleaseStopOther
 }
 
 // pendingArchitectTaskImport says an unsettled task import captured a process the tree architect's claim still answers
