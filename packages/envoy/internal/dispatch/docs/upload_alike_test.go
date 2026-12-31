@@ -277,6 +277,39 @@ func TestAnUploadLeavesPastedWordsOfOneBlockUnmarked(t *testing.T) {
 	}
 }
 
+func TestAnUploadThatRepeatsTheWordsOfOneBlockKeepsTheMarkWhereTheyStood(t *testing.T) {
+	t.Parallel()
+	const live = "[no]|separator:separator|own:[yes]"
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, upload, want string }{
+			{"behind them", "yes, but yes to all", "[yes], but yes to all"},
+			{"before them", "a yes and yes", "a yes and [yes]"},
+			{"at both ends", "yes and yes", "yes and yes"},
+			{"in the middle alone", "a yes or yes now", "a yes or yes now"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				requireUploadMarks(t, kind, live, live, "no|separator|"+row.upload, "[no]|separator|"+row.want)
+			})
+		}
+	}
+}
+
+func TestAnUploadOfTheOlderTextOfOneBlockKeepsTheMarkOnItsStoredWords(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, live, upload, want string }{
+			{"typed in the last block", "[azure sky]|separator:separator|own:the [green NEW sea]", "azure sky|separator|that green sea", "[azure sky]|separator|that [green sea]"},
+			{"typed in the first block", "[azure NEW sky]|separator:separator|own:the [green sea]", "an azure sky|separator|the green sea", "an [azure sky]|separator|the [green sea]"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				requireUploadMarks(t, kind, "[azure sky]|separator:separator|own:the [green sea]", row.live, row.upload, row.want)
+			})
+		}
+	}
+}
+
 func TestAnAnchorInPiecesWhoseBlockReadsThemIsAnOrphanAtTheFirstSettlement(t *testing.T) {
 	t.Parallel()
 	for _, kind := range placesOpen {
@@ -297,13 +330,13 @@ func TestAnAnchorInPiecesWhoseBlockReadsThemIsAnOrphanAtTheFirstSettlement(t *te
 
 func requireUploadMarks(t *testing.T, kind placesKind, settled, live, upload, want string) {
 	t.Helper()
-	document := newPlacesDocument(t, kind, true)
-	if kind.name == placesInsertion.name {
-		document.mark.Attrs = testInsertMarkAttrs(placesMarkID, "user:alice")
-	}
 	first := "own:"
 	if strings.Contains(settled, "|own:") {
 		first = "red:"
+	}
+	document := newPlacesDocument(t, kind, first == "own:")
+	if kind.name == placesInsertion.name {
+		document.mark.Attrs = testInsertMarkAttrs(placesMarkID, "user:alice")
 	}
 	document.settles(first + settled + "|tail:tail")
 	if live != settled {
