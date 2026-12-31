@@ -334,6 +334,10 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = p.store.Rollback(txCtx) }()
+	if err := p.holdAccess(txCtx, session.Decided); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
 	if err := p.store.LockDelegationActor(txCtx, p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))); err != nil {
 		if errors.Is(err, oauth2.ErrNotFound) {
 			err = delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor's own Legion daemon token is no longer live.")
