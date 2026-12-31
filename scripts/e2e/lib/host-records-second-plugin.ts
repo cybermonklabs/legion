@@ -12,7 +12,8 @@ export const SECOND_PLUGIN = "second-plugin";
 const moduleOf = (url: string): string => `
 const url = ${JSON.stringify(`${url}/second-plugin`)};
 let known = "";
-let state = { refusesLines: [], keepsPrompts: [], keepsLines: [], keepsTurns: [], failsSteps: null };
+let state = { refusesLines: [], keepsPrompts: [], keepsLines: [], keepsTurns: [], looksAtTurnEnds: false, failsSteps: null };
+const passed = [];
 const failed = new Map();
 let isFollowing = false;
 const kept = [];
@@ -57,9 +58,34 @@ export function register(on) {
       }
       const isRefused = names(state.refusesLines, text);
       said.push({ kind: "line", door, uuid: e.uuid, text, isRefused });
-      return isRefused ? { deny: "another plugin refused this line" } : await next(e);
+      if (isRefused) return { deny: "another plugin refused this line" };
+      const line = { door, uuid: e.uuid, text: text.slice(0, 160) };
+      passed.push(line);
+      const stored = await next(e);
+      if (stored.uuid !== undefined) line.stored = stored.uuid;
+      if (stored.deny !== undefined) said.push({ kind: "denied-line", door, uuid: e.uuid, text, deny: stored.deny });
+      return stored;
     });
   }
+  on("session.append", { door: "response" }, async (_, e, next) => {
+    passed.push({ door: "response", uuid: e.uuid, text: textOf(e.message.content).slice(0, 160) });
+    return await next(e);
+  });
+  on("turn.complete", async ($, e, next) => {
+    if (state.looksAtTurnEnds) {
+      const rows = [];
+      for (const line of passed.slice(-8)) {
+        try {
+          const below = await $.session.messages({ after: line.stored ?? line.uuid });
+          rows.push({ ...line, isList: Array.isArray(below), below: Array.isArray(below) ? below.length : String(below) });
+        } catch (error) {
+          rows.push({ ...line, error: String(error) });
+        }
+      }
+      said.push({ kind: "turn-end-rows", turnId: e.turnId, reason: e.reason, rows });
+    }
+    return await next(e);
+  });
   const waitsAt = async (at, turnId) => {
     if (!names(state.keepsTurns, at)) return;
     said.push({ kind: "kept-turn", place: at, turnId });

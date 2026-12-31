@@ -535,12 +535,16 @@ export async function unsubscribeRefusedAtTheKill(
     from = (await host.points()).length;
     const ids = points.flatMap(({ recordIds }) => (recordIds ?? []) as string[]);
     const records = (await host.records()).filter(({ id }) => ids.includes(id));
+    const known = new Set(records.map(({ id }) => id as string));
+    besideTheRefusal = ids.filter((id) => !known.has(id)).map(() => "no host record");
     saved.push(...records.map(({ kind, payload }) => ({ kind, state: payload?.state })));
     isRefusalSaved = saved.some(({ kind, state }) => kind === "removal" && state === "refused");
     if (isRefusalSaved)
-      besideTheRefusal = records
-        .map(({ kind }) => kind as string)
-        .filter((kind) => kind !== "removal" && kind !== "relay-position");
+      besideTheRefusal.push(
+        ...records
+          .map(({ kind }) => kind as string)
+          .filter((kind) => kind !== "removal" && kind !== "relay-position")
+      );
     else await host.hold("append");
   }
   await host.leave();

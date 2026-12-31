@@ -24,6 +24,8 @@ export class Model {
   readonly keepsLines = new Set<string>();
   /** The places of a turn at which that plugin keeps each turn: `its-start` and `its-first-step`. */
   readonly keepsTurns = new Set<string>();
+  /** That plugin asks at each turn's end what stands below each of the last lines. */
+  looksAtTurnEnds = false;
   /** The second plugin throws in this many steps of the agent. */
   failsSteps: { readonly name: string; readonly times: number } | null = null;
   /** What that plugin has told of the lines and prompts that passed it. */
@@ -264,6 +266,7 @@ export class Model {
       keepsPrompts: [...this.keepsPrompts],
       keepsLines: [...this.keepsLines],
       keepsTurns: [...this.keepsTurns],
+      looksAtTurnEnds: this.looksAtTurnEnds,
       failsSteps: this.failsSteps,
     });
   }
