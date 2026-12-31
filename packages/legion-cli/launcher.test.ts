@@ -1,11 +1,82 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-const platform = `${process.platform}-${process.arch}`;
-const packageName = `@sjawhar/legion-cli-${platform}`;
+const source = join(import.meta.dir, "..", "..");
+let platform: string;
+let packageName: string;
+
+beforeAll(async () => {
+  const repo = await mkdtemp(join(tmpdir(), "legion-cli-producer-"));
+  try {
+    const list = JSON.parse(await readFile(join(source, ".github/legion-cli.json"), "utf8"));
+    list.binaries = {
+      envoy: {
+        package: "packages/fixture/cmd/envoy",
+        stamp: "main.version",
+        plugins: [],
+        image: false,
+        floating: false,
+      },
+    };
+    await mkdir(join(repo, ".github"));
+    await writeFile(join(repo, ".github/legion-cli.json"), JSON.stringify(list));
+    await mkdir(join(repo, "packages/fixture/cmd/envoy"), { recursive: true });
+    await writeFile(
+      join(repo, "packages/fixture/go.mod"),
+      "module example.com/fixture\n\ngo 1.22\n"
+    );
+    await writeFile(
+      join(repo, "packages/fixture/cmd/envoy/main.go"),
+      "package main\n\nfunc main() {}\n"
+    );
+    await copyFile(join(source, "LICENSE"), join(repo, "LICENSE"));
+    await mkdir(join(repo, "bin"));
+    await copyFile(join(source, ".github/scripts/testdata/legion-cli/go"), join(repo, "bin/go"));
+    await chmod(join(repo, "bin/go"), 0o755);
+    const build = Bun.spawnSync(
+      [
+        "bash",
+        join(source, ".github/scripts/release-build-legion-cli.sh"),
+        "--version",
+        "",
+        "--out",
+        "out",
+        "--no-notices",
+        "--no-pack",
+      ],
+      { cwd: repo, env: { ...process.env, PATH: `${join(repo, "bin")}:${process.env.PATH ?? ""}` } }
+    );
+    expect(build.stderr.toString()).not.toContain("release-build-legion-cli.sh:");
+    expect(build.exitCode).toBe(0);
+    const names: string[] = [];
+    for (const directory of await readdir(join(repo, "out/npm"))) {
+      const manifest = JSON.parse(
+        await readFile(join(repo, "out/npm", directory, "package.json"), "utf8")
+      );
+      if (manifest.os.includes(process.platform) && manifest.cpu.includes(process.arch))
+        names.push(manifest.name);
+    }
+    expect(names).toHaveLength(1);
+    packageName = names[0];
+    platform = packageName.replace("@sjawhar/legion-cli-", "");
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
 const version = "0.0.0-test";
 const base = join(import.meta.dir, "launcher.js");
 let scratch: string;
