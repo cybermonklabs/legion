@@ -37,6 +37,9 @@ type StoredOne struct {
 //
 // A text counts as ended only once the leader has said twice, a second apart, that its number holds none, since one that
 // has just taken over can lack it for a moment.
+//
+// All calls of ReadOne on c read one text at a time, since each such read can hold a thread with which a NATS server
+// answers every call of its stores. Their turn is not that of the pages, so no event waits behind a wide search.
 func (c *Calls) ReadOne(ctx context.Context, conn *nats.Conn, caller Caller, asked native.SessionReadOne) (StoredOne, error) {
 	store, err := stores.New(conn, c.settings.Places, stores.TopicRead)
 	if err != nil {
@@ -80,7 +83,7 @@ func (o *oneCall) try(ctx context.Context) (*native.SessionMailCopy, string, err
 	if err != nil {
 		return nil, "", err
 	}
-	if !stands || owed == "" && !follows(own.State, stored.Subject) {
+	if !stands || owed == "" && !follows(own.State, stored.Subject, o.settings.Renames.CanonicalTopic(stored.Subject)) {
 		return nil, nothing, nil
 	}
 	found, is, err := o.referenceIn(stored.Subject, stored.Data)
@@ -128,9 +131,9 @@ func (o *oneCall) owed(ctx context.Context, own lists.State, viewer copies.Viewe
 	return reference.eventID, false, nil
 }
 
-func follows(own lists.State, subject string) bool {
+func follows(own lists.State, names ...string) bool {
 	return !own.NoList && slices.ContainsFunc(own.NewestList.Topics, func(topic string) bool {
-		return contracts.NamesGithubNamedOnlyKind(topic) && bus.SubjectContains(topic, subject)
+		return contracts.NamesGithubNamedOnlyKind(topic) && slices.ContainsFunc(names, func(name string) bool { return bus.SubjectContains(topic, name) })
 	})
 }
 
@@ -148,15 +151,21 @@ func (o *oneCall) inLog(ctx context.Context, log stores.Identity) (bus.StreamVal
 }
 
 func (o *oneCall) twice(ctx context.Context, unread string, read func() (bus.StreamValue, error)) (bus.StreamValue, bool, error) {
-	timed := func() (bus.StreamValue, error) {
+	inTurn := func() (bus.StreamValue, error) {
+		select {
+		case o.oneTurn <- struct{}{}:
+			defer func() { <-o.oneTurn }()
+		case <-ctx.Done():
+			return bus.StreamValue{}, ctx.Err()
+		}
 		began := o.settings.Clock.Now()
 		defer func() { o.texts = append(o.texts, o.settings.Clock.Now().Sub(began)) }()
 		return read()
 	}
-	value, err := timed()
+	value, err := inTurn()
 	if bus.NothingStored(err) {
 		if err = o.settings.Clock.Sleep(ctx, goneAgain); err == nil {
-			value, err = timed()
+			value, err = inTurn()
 		}
 	}
 	switch {

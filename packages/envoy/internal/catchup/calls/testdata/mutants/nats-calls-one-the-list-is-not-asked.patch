@@ -3,11 +3,11 @@
 # must fail: TestWhoMayReadACIEventByItsNumber
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -80,7 +80,7 @@
+@@ -83,7 +83,7 @@
  	if err != nil {
  		return nil, "", err
  	}
--	if !stands || owed == "" && !follows(own.State, stored.Subject) {
+-	if !stands || owed == "" && !follows(own.State, stored.Subject, o.settings.Renames.CanonicalTopic(stored.Subject)) {
 +	if !stands || owed == "-" {
  		return nil, nothing, nil
  	}

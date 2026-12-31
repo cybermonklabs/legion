@@ -3,7 +3,7 @@
 # must fail: TestWhoMayReadACIEventByItsNumber
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -219,7 +219,6 @@
+@@ -228,7 +228,6 @@
  	if !stands || !is {
  		return nil, native.SessionReadOneStatusEnded, nil
  	}

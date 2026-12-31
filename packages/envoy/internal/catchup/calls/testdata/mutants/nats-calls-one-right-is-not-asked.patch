@@ -3,7 +3,7 @@
 # must fail: TestWhoMayReadACIEventByItsNumber
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -207,7 +207,7 @@
+@@ -216,7 +216,7 @@
  	case visible.NotNow:
  		return nil, &lists.TryAgain{Why: "the right to a CI event is unread", Err: verdict.Err}
  	}

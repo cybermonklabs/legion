@@ -5,10 +5,12 @@ package calls
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -16,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -187,9 +191,15 @@ func TestWhatIsLeftOfACIEvent(t *testing.T) {
 	_, err = s.one(s.replica, owed, former)
 	require.ErrorAs(t, err, &again)
 	require.Equal(t, "the settings do not know the former name of a repository", again.Why)
+	s.says("not_for_you", follower, byList(former))
 	s.calls.settings.Renames, err = ghrename.Parse("acme/old-widgets=acme/widgets")
 	require.NoError(t, err)
 	require.Equal(t, "notifications.github.acme.old-widgets.ci.workflow_job.completed", s.says("message", owed, former).OriginSubject)
+	const formerFollower = "ses_o"
+	s.follows(formerFollower, "notifications.github.acme.old-widgets.ci.>")
+	for _, session := range []string{follower, formerFollower} {
+		require.Equal(t, former.LogSeq, s.says("message", session, byList(former)).LogSeq)
+	}
 
 	kept := s.holds(owed, nil)
 	require.NoError(t, s.js.PurgeStream(native.MailboxStream, &nats.StreamPurgeRequest{Sequence: kept.Seq}))
@@ -198,4 +208,35 @@ func TestWhatIsLeftOfACIEvent(t *testing.T) {
 	require.Equal(t, "the copy that names the event is unread", again.Why)
 	s.advance(endedAfter + time.Second)
 	s.says("ended", owed, former)
+}
+
+func TestManyCallsForCIEventsHaveOneTextUnderWay(t *testing.T) {
+	s := startCIRig(t)
+	const follower, many = "ses_b", 8
+	s.follows(follower, "notifications.github.acme.widgets.ci.>")
+	_, _, reference := s.stores("delivery-1", "one")
+	text, err := json.Marshal(reference)
+	require.NoError(t, err)
+	asked := native.SessionReadOne{SessionLogPlace: native.SessionLogPlace{LogID: logIdentity, LogSeq: s.put(reference.Topic, text)}}
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "$JS.API.STREAM.MSG.GET."+ciStore)
+	p := s.equips(s.startReplica(relay.URL()))
+	forFullMembers(p.calls)
+	ctx, caller, release := s.context(), callerOf(t, follower, fullScope), make(chan struct{})
+	relay.HoldNext(release)
+
+	var calls sync.WaitGroup
+	for range many {
+		calls.Go(func() {
+			got, err := p.calls.ReadOne(ctx, p.conn, caller, asked)
+			assert.NoError(t, err)
+			assert.Equal(t, "message", got.Result.Status)
+		})
+	}
+	testwait.Until(t, "the first text of an event", func() (int, bool) { return relay.Sent(), relay.Sent() != 0 })
+	testwait.Pause(time.Second)
+	underWay := relay.Sent()
+	close(release)
+	calls.Wait()
+	require.Equal(t, 1, underWay, "a second text was asked for before the first had its answer")
+	require.Equal(t, many, relay.Sent())
 }

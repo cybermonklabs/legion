@@ -1,0 +1,14 @@
+# nats-calls-one-follows-by-the-stored-name-alone: a session that follows a renamed repository gets no event from before the rename.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatIsLeftOfACIEvent
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -83,7 +83,7 @@
+ 	if err != nil {
+ 		return nil, "", err
+ 	}
+-	if !stands || owed == "" && !follows(own.State, stored.Subject, o.settings.Renames.CanonicalTopic(stored.Subject)) {
++	if !stands || owed == "" && !follows(own.State, stored.Subject) {
+ 		return nil, nothing, nil
+ 	}
+ 	found, is, err := o.referenceIn(stored.Subject, stored.Data)

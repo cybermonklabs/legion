@@ -3,12 +3,12 @@
 # must fail: TestATextHasEndedOnlyAfterTwoAnswers/the_leader_has_it_a_second_later
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -154,7 +154,7 @@
+@@ -163,7 +163,7 @@
  		return read()
  	}
- 	value, err := timed()
+ 	value, err := inTurn()
 -	if bus.NothingStored(err) {
 +	if errors.Is(err, lists.ErrChanged) {
  		if err = o.settings.Clock.Sleep(ctx, goneAgain); err == nil {
- 			value, err = timed()
+ 			value, err = inTurn()
  		}

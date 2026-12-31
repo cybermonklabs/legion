@@ -3,7 +3,7 @@
 # must fail: TestWhatIsLeftOfACIEvent
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -193,7 +193,7 @@
+@@ -202,7 +202,7 @@
  	owner, name, _ := strings.Cut(receipt.Repository.FullName, "/")
  	envelope.Topic = contracts.GithubSubject(owner, name, strings.SplitN(present, ".", 5)[4])
  	if _, is := contracts.DecodeGitHubCICopyReference(envelope.Topic, envelope); is {

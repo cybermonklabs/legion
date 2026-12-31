@@ -82,10 +82,12 @@ type Calls struct {
 	mu        sync.Mutex
 	taken     map[takenEntry]int64
 	searching map[string]bool
+
+	oneTurn chan struct{}
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, moves: readMove, member: visible.LimitedMember, taken: map[takenEntry]int64{}, searching: map[string]bool{}}
+	return &Calls{settings: s, moves: readMove, member: visible.LimitedMember, taken: map[takenEntry]int64{}, searching: map[string]bool{}, oneTurn: make(chan struct{}, 1)}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.

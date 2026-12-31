@@ -1,12 +1,17 @@
 package calls
 
 import (
+	"context"
 	"errors"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
@@ -52,4 +57,62 @@ func TestATextHasEndedOnlyAfterTwoAnswers(t *testing.T) {
 			require.Equal(t, row.stands, value.Seq == 7)
 		})
 	}
+}
+
+func TestTheTextsOfCIEventsAreReadOneAtATime(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		calls := New(Settings{Clock: clock.Real()})
+		began := time.Now()
+		var done sync.WaitGroup
+		for range 20 {
+			done.Go(func() {
+				o := &oneCall{Calls: calls}
+				_, stands, err := o.twice(t.Context(), "the text is unread", func() (bus.StreamValue, error) {
+					time.Sleep(10 * time.Millisecond)
+					return bus.StreamValue{}, nil
+				})
+				assert.NoError(t, err)
+				assert.True(t, stands)
+				assert.Equal(t, []time.Duration{10 * time.Millisecond}, o.texts, "the wait for the turn is no part of the read")
+			})
+		}
+		done.Wait()
+		require.Equal(t, 200*time.Millisecond, time.Since(began))
+	})
+}
+
+func TestNoTextWaitsForACallThatSleeps(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		calls := New(Settings{Clock: clock.Real()})
+		go func() {
+			sleeper := &oneCall{Calls: calls}
+			_, _, _ = sleeper.twice(t.Context(), "the text is unread", func() (bus.StreamValue, error) { return bus.StreamValue{}, bus.ErrNoMessage })
+		}()
+		synctest.Wait()
+		began := time.Now()
+		o := &oneCall{Calls: calls}
+		_, stands, err := o.twice(t.Context(), "the text is unread", func() (bus.StreamValue, error) { return bus.StreamValue{}, nil })
+		require.NoError(t, err)
+		require.True(t, stands)
+		require.Zero(t, time.Since(began))
+	})
+}
+
+func TestACallThatEndsBeforeItsTurnReadsNothing(t *testing.T) {
+	t.Parallel()
+	calls := New(Settings{Clock: clock.Real()})
+	calls.oneTurn <- struct{}{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	o := &oneCall{Calls: calls}
+	_, _, err := o.twice(ctx, "the text is unread", func() (bus.StreamValue, error) {
+		t.Error("a text was read out of turn")
+		return bus.StreamValue{}, nil
+	})
+	var again *lists.TryAgain
+	require.ErrorAs(t, err, &again)
+	require.Equal(t, "the text is unread", again.Why)
+	require.Empty(t, o.texts)
 }

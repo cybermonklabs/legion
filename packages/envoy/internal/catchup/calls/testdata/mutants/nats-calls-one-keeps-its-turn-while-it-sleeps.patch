@@ -1,0 +1,19 @@
+# nats-calls-one-keeps-its-turn-while-it-sleeps: a call that waits to ask a second time holds up the texts of all others.
+# package: ./internal/catchup/calls/
+# must fail: TestNoTextWaitsForACallThatSleeps
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -154,7 +154,12 @@
+ 	inTurn := func() (bus.StreamValue, error) {
+ 		select {
+ 		case o.oneTurn <- struct{}{}:
+-			defer func() { <-o.oneTurn }()
++			defer func() {
++				go func() {
++					_ = o.settings.Clock.Sleep(ctx, goneAgain)
++					<-o.oneTurn
++				}()
++			}()
+ 		case <-ctx.Done():
+ 			return bus.StreamValue{}, ctx.Err()
+ 		}

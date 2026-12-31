@@ -195,6 +195,7 @@ By its number a session gets one CI event, where one of its copies names it or i
 | Searches over all replicas | 12, one for each name of a reader |
 | Searches of one session in a replica | 1 |
 | Texts that a replica reads by their numbers for its pages | 1 |
+| Texts that a replica reads for single CI events | 1, beside that of the pages |
 | Calls of `read` in a replica | 256 |
 
 Where no reader or place is free the call is `unavailable`, is counted as `busy`, and the session asks again.
@@ -367,5 +368,6 @@ On a build without the hub's patches a long search can stop the writes to the lo
 So the order is:
 
 1. Every NATS server of the hub runs the patched build.
-2. A release of this service lists that build in the rule, with a hold that names `catch-up` and `fan-out` together. From then on each call on any other build is `unavailable` and `/readyz` answers 503, so this release must not come before the first step.
-3. Only then is a library released that sends `mail` or `read`.
+2. The hub stands at the login level that lets `catchup-store` make the readers `catchup-topic-1` to `catchup-topic-12` ([how to raise it](../../infra/docs/nats-hub.md#the-login-level)). Below that level the replica can be signed in without this right. No search can begin then, and each page of `read` is `unavailable`.
+3. A release of this service lists that build in the rule, with a hold that names `catch-up` and `fan-out` together. From then on each call on any other build is `unavailable` and `/readyz` answers 503, so this release must not come before the first step.
+4. Only then is a library released that sends `mail` or `read`.
