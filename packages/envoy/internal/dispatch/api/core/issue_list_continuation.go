@@ -502,6 +502,9 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	if end := place + len(page.items); end < page.total {
 		link = continuedPageLink(r, continuation.Token{ID: token.ID, Place: uint32(end), Expires: page.expires})
 	}
+	if r.URL.Query().Has("q") && len(page.items) > 1 {
+		page.items = page.items[1:]
+	}
 	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(page.items, page.total, PageQuery{Limit: filters.Limit, Offset: place}),
 		billingOwner && !steps, link)
 }
