@@ -48,6 +48,7 @@ type droppingDispatch struct {
 	rowReads map[string]int
 	links    map[string][]dispatch.IssueLink
 	rowErrs  map[string]error
+	logDelay time.Duration
 	onLog    func(key string)
 }
 
@@ -101,9 +102,10 @@ func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int6
 			events = append(events, raw)
 		}
 	}
-	hook := d.onLog
+	delay, hook := d.logDelay, d.onLog
 	d.onLog = nil
 	d.mu.Unlock()
+	time.Sleep(delay)
 	if hook != nil {
 		hook(key)
 	}
@@ -860,32 +862,21 @@ func TestALostSessionBacklogTakesTheIssueOutAsItsEventDoes(t *testing.T) {
 	rig.client.assertNoWrite(t)
 }
 
-// slowLogDispatch answers each page of an issue's event log after delay.
-type slowLogDispatch struct {
-	*backlogStopDispatch
-	delay time.Duration
-}
-
-func (d slowLogDispatch) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
-	time.Sleep(d.delay)
-	return d.backlogStopDispatch.EventsPage(ctx, key, after)
-}
-
 func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 	t.Parallel()
-	rig := newBacklogStopRig(t, true)
+	rig := newIssueReconcileRig(t)
 	bounds := productionAppCalls()
 	bounds.attempt = 50 * time.Millisecond
 	rig.w.appCalls = &bounds
-	rig.w.dispatch = slowLogDispatch{backlogStopDispatch: rig.client, delay: 3 * bounds.attempt}
-	rig.client.move(t, backlogStopRoot, "status", aPerson, func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+	rig.client.logDelay = 3 * bounds.attempt
+	rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
 
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
 
-	if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); got.DispatchStatus != "backlog" || got.LastDispatchSeq != 2 || got.StoppedBy != backlogStopRoot || got.Slot {
-		t.Fatalf("%s after a pass whose log read outlasted the attempt bound = %+v, want Dispatch's backlog applied", backlogStopRoot, got)
+	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "backlog" || got.Slot {
+		t.Fatalf("%s after a pass whose log read outlasted the attempt bound = %+v, want Dispatch's backlog applied", reconcileRunning, got)
 	}
-	rig.client.noWrites(t)
+	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
 }
 
 func TestRepositoryLiveReadDoesNotBlockIssueReconciliation(t *testing.T) {
