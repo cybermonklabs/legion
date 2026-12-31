@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -71,6 +73,17 @@ func plainArchitectStart(generation uint64) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: reviveRoot, Role: claim.RoleArchitect, Generation: generation}
 }
 
+func childArchitectRetry(generation, launch uint64) record.SuperviseRequest {
+	start := plainArchitectStart(generation)
+	start.RetryFailedLaunch = &launch
+	return start
+}
+
+func recordChildArchitectFailure(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	applyFacts(t, pool, engine)("child-architect-failed", intake.ClaimFailed{Issue: key, Role: claim.RoleArchitect, Launch: 1})
+}
+
 type reviveMove struct {
 	name     string
 	from, to phase.Phase
@@ -123,7 +136,7 @@ var reviewerApproves = reviveMove{
 	},
 }
 
-func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
+func TestAChildsPhaseStartDoesNotDuplicateItsFailedArchitectRetry(t *testing.T) {
 	t.Parallel()
 	for _, move := range []reviveMove{plannerCompletes, reviewerApproves} {
 		for _, tc := range []struct {
@@ -146,13 +159,18 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 					seedIssuesArchitect(t, pool, reviveChild, tc.state)
 				}
 
-				move.moved(t, pool, testEngine(config.DesignGateRootIssues, nil), reviveChild)
+				engine := testEngine(config.DesignGateRootIssues, nil)
+				if tc.state == supervise.StateFailed {
+					recordChildArchitectFailure(t, pool, engine, reviveChild)
+				}
+				before := architectStartsOf(t, pool, reviveChild)
+				move.moved(t, pool, engine, reviveChild)
 				got := architectStartsOf(t, pool, reviveChild)
-				if len(got) != tc.starts {
-					t.Fatalf("the child's architect starts after %s = %#v; want %d", move.name, got, tc.starts)
+				if len(got) != tc.starts || !reflect.DeepEqual(got, before) {
+					t.Fatalf("the child's architect starts after %s = %#v; want its %d existing starts, %#v", move.name, got, tc.starts, before)
 				}
 				for _, start := range got {
-					if want := plainArchitectStart(1); !reflect.DeepEqual(start, want) {
+					if want := childArchitectRetry(1, 1); !reflect.DeepEqual(start, want) {
 						t.Fatalf("the child's architect start = %#v; want the plain start %#v, with no phase, task, entry or slot mark", start, want)
 					}
 				}
@@ -175,13 +193,14 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		}
 	})
 
-	t.Run("a second phase start while the first's architect start is queued", func(t *testing.T) {
+	t.Run("two phase starts while the architect's retry is queued", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviveTree(t, pool, phase.Implementing)
 		seedAt(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)), phase.Planning)
 		plannerCompletes.seed(t, pool, reviveChild)
 		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed)
 		engine := testEngine(config.DesignGateRootIssues, nil)
+		recordChildArchitectFailure(t, pool, engine, reviveChild)
 
 		plannerCompletes.moved(t, pool, engine, reviveChild)
 		if got := architectStartsOf(t, pool, reviveChild); len(got) != 1 {
@@ -194,7 +213,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		if got := phaseOf(t, pool, reviveChild); got != phase.Planning {
 			t.Fatalf("the child = %s after the implementer's move back, want planning", got)
 		}
-		if got, want := architectStartsOf(t, pool, reviveChild), []record.SuperviseRequest{plainArchitectStart(1)}; !reflect.DeepEqual(got, want) {
+		if got, want := architectStartsOf(t, pool, reviveChild), []record.SuperviseRequest{childArchitectRetry(1, 1)}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the child's architect starts after its second phase start = %#v; want the one queued start %#v", got, want)
 		}
 	})
@@ -211,6 +230,40 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		}
 		if got, want := architectStartsOf(t, pool, reviveChild), []record.SuperviseRequest{plainArchitectStart(4)}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the child's architect starts after its first phase start = %#v; want the one start %#v", got, want)
+		}
+	})
+
+	t.Run("a retained return from children", func(t *testing.T) {
+		pool := migratedPool(t)
+		seedReviveTree(t, pool, phase.Implementing)
+		cwSeedParent(t, pool, reviveChild, phase.AwaitingChildren, 42, func(issue *record.Issue) {
+			issue.Tree, issue.Parent, issue.Status = reviveRoot, new(reviveRoot), "in_progress"
+			issue.ChildrenWait = &record.ChildrenWait{
+				Start: phase.Accepting, Task: "Review the implementation.", Reason: "a child is open", Since: cwAt,
+			}
+			issue.ChildrenWaitedAt = new(cwAt)
+		})
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: reviveChild, Repo: "sjawhar/legion", Number: 42,
+			Branch: "legion/" + reviveChild, HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
+		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed)
+		engine := stepEngine(nil)
+		recordChildArchitectFailure(t, pool, engine, reviveChild)
+		want := []record.SuperviseRequest{childArchitectRetry(1, 1)}
+		if before := architectStartsOf(t, pool, reviveChild); !reflect.DeepEqual(before, want) {
+			t.Fatalf("the waiting child's architect starts after failure = %#v, want %#v", before, want)
+		}
+		child := storedIssue(t, pool, reviveChild)
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.ReturnFromChildren(ctx, tx, child)
+		})
+		if got := issueAt(t, pool, reviveChild); got != phase.Accepting {
+			t.Fatalf("the child after its return = %s, want accepting", got)
+		}
+		if got := ownerSteps(t, pool, reviveChild); len(got) != 1 || got[0].OwnerStep == nil {
+			t.Fatalf("the return queued owner steps %+v, want the retained acceptance", got)
+		}
+		if got := architectStartsOf(t, pool, reviveChild); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the waiting child's architect starts after returning = %#v, want the existing retry %#v", got, want)
 		}
 	})
 }

@@ -26,10 +26,14 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
 		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
-	apply := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, cause supervise.FailureCause) string {
+	apply := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, cause supervise.FailureCause) record.Notice {
 		t.Helper()
 		failed := intake.ClaimFailed{Issue: child.Key, Role: role, Cause: cause, Reason: cyberPolicyFailure,
 			Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
+		if role == claim.RoleArchitect {
+			seedIssuesArchitect(t, pool, child.Key, supervise.StateFailed)
+			failed.Launch = 1
+		}
 		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "worker-died-"+string(role), failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the %s's failed claim: %v", role, err)
 		}
@@ -37,37 +41,42 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		if len(notices) != 1 {
 			t.Fatalf("worker-died notices = %+v, want one", notices)
 		}
-		return notices[0].Reason
+		return notices[0]
 	}
 	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseDied} {
 		for _, tc := range []struct {
 			name string
 			role claim.Role
-			want string
 		}{
-			{"a child's own architect", claim.RoleArchitect, "the daemon starts it again at LEGION-209's next phase start"},
-			{"a role outside its issue's phase", claim.RoleReviewer, "the reviewer does not work LEGION-209's phase testing; nothing is held"},
-			{"the phase's worker", claim.RoleTester, ""},
+			{"a child's own architect", claim.RoleArchitect},
+			{"a role outside its issue's phase", claim.RoleReviewer},
+			{"the phase's worker", claim.RoleTester},
 		} {
 			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
 				pool := migratedPool(t)
 				seedAt(t, pool, liveRoot, liveRoot.Phase)
 				seedAt(t, pool, child, child.Phase)
-				reason := apply(t, pool, tc.role, cause)
-				if strings.Contains(reason, "does not start again by itself") {
-					t.Errorf("the worker-died says %q, which denies the start of the daemon's own that comes", reason)
+				notice := apply(t, pool, tc.role, cause)
+				if notice.Role != tc.role || notice.Failure == nil || notice.Failure.Cause != string(cause) {
+					t.Fatalf("the failed %s's notice is %+v, want the failure with cause %s", tc.role, notice, cause)
 				}
-				if tc.want == "" {
-					if reason != "" {
-						t.Errorf("the phase worker's worker-died says %q, want nothing beyond what any failure's says", reason)
-					}
-					if got := storedIssue(t, pool, child.Key); got.Phase != phase.Testing || got.Hold != nil {
-						t.Errorf("the child stands in %s with hold %+v, want testing with no hold: a failed worker holds nothing", got.Phase, got.Hold)
-					}
-					return
+				if strings.Contains(notice.Reason, "does not start again by itself") {
+					t.Errorf("the worker-died says %q, which denies the start of the daemon's own that comes", notice.Reason)
 				}
-				if !strings.Contains(reason, tc.want) {
-					t.Fatalf("the worker-died says %q, want %q", reason, tc.want)
+				if tc.role == claim.RoleTester && notice.Reason != "" {
+					t.Errorf("the phase worker has a separate reason %q beside the recorded failure", notice.Reason)
+				}
+				if got := storedIssue(t, pool, child.Key); got.Phase != phase.Testing || got.Hold != nil {
+					t.Errorf("the child stands in %s with hold %+v, want testing with no hold", got.Phase, got.Hold)
+				}
+				starts := architectStartsOf(t, pool, child.Key)
+				if tc.role == claim.RoleArchitect {
+					if len(starts) != 1 || starts[0].RetryFailedLaunch == nil || *starts[0].RetryFailedLaunch != 1 ||
+						notice.ChildArchitectFailure == nil || notice.ChildArchitectFailure.Launch != 1 {
+						t.Fatalf("starts %+v and notice %+v, want one retry and notice of the architect's failed launch", starts, notice)
+					}
+				} else if len(starts) != 0 || notice.ChildArchitectFailure != nil {
+					t.Fatalf("the %s's failure produced starts %+v and notice %+v, want only its worker notice", tc.role, starts, notice)
 				}
 			})
 		}
@@ -88,7 +97,8 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, lingering, lingering.Phase)
 			seedAt(t, pool, child, child.Phase)
-			failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Cause: cause, Reason: cyberPolicyFailure,
+			seedIssuesArchitect(t, pool, child.Key, supervise.StateFailed)
+			failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Launch: 1, Cause: cause, Reason: cyberPolicyFailure,
 				Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "worker-died-architect", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the architect's failed claim: %v", err)

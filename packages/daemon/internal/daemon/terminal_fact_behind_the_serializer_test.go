@@ -75,7 +75,8 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetIsApplied(t *testing.T) {
 	if unapplied, alerted := jsonLines(t, logged, terminalUnappliedLine), jsonLines(t, logged, alertline.Message); len(unapplied) != 0 || len(alerted) != 0 {
 		t.Fatalf("a failure fact that waited on the serializer was left unapplied (%+v) and alerted (%+v), want it applied", unapplied, alerted)
 	}
-	want := intake.ClaimFailed{Issue: failed.Issue, Role: failed.Role, Reason: failed.Failure, Cause: failed.FailureCause, Budgets: failed.Budgets, Limits: replayLimits}
+	want := intake.ClaimFailed{Issue: failed.Issue, Role: failed.Role, Reason: failed.Failure, Cause: failed.FailureCause,
+		Budgets: failed.Budgets, Limits: replayLimits, Launch: failed.Generation}
 	if facts := handler.facts(); len(facts) != 1 || facts[0] != want {
 		t.Fatalf("facts applied = %#v, want the one failure once the serializer was free", facts)
 	}

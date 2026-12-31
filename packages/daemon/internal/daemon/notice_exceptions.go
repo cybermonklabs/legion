@@ -50,6 +50,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		notice = sent
 	}
+	notice.ChildArchitectFailure = payload.ChildArchitectFailure
 	var notDelivered notify.ErrNotDelivered
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
@@ -83,6 +84,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			row.Issue, architect, notify.StateUnresponsive, published)
 	case !errors.Is(published, notify.ErrNoHolder):
 		return fmt.Errorf("publish notice for %s to its architect %s: %w", row.Issue, architect, published)
+	}
+	if payload.ChildArchitectFailure != nil {
+		return wait.Routine(fmt.Errorf("%w: the child architect's failure waits for %s: %w", errNoticeWaits, architect, published))
 	}
 	if payload.Kind == record.RefreshHeldNotice && record.InWorkflow(tree.root) && !tree.root.Lingers() {
 		return wait.Routine(fmt.Errorf("%w: the held refresh of %s waits for architect %s to return: %w",
@@ -243,6 +247,11 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	}
 	notice.Resends++
 	notice.ResendOf = source
+	if notice.ChildArchitectFailure != nil {
+		failure := *notice.ChildArchitectFailure
+		failure.PreviousParent = reported.architect
+		notice.ChildArchitectFailure = &failure
+	}
 	row, err := record.NewOutboxRow(issue, notice, due)
 	if err != nil {
 		return fmt.Errorf("the copy is a notice the outbox refuses: %w", err)

@@ -39,6 +39,8 @@ type StartWork struct {
 	PlanTask   string
 	Agent      plan.AgentID
 	Obligation StartObligation
+
+	childArchitectRetry bool
 }
 
 func (start StartWork) kept() StartWork {
@@ -49,6 +51,9 @@ func (start StartWork) kept() StartWork {
 var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")
 
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
+	if start.childArchitectRetry && m.deps.ChildArchitectRetryHolds != nil {
+		return m.deps.ChildArchitectRetryHolds(ctx, m.claim, start.Generation)
+	}
 	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
 	if err != nil {
 		return err

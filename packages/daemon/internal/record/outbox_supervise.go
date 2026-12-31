@@ -64,6 +64,8 @@ type SuperviseRequest struct {
 	WakeDetail           string         `json:"wakeDetail,omitempty"`
 	AfterSignOff         bool           `json:"afterSignOff,omitempty"`
 	FirstMessage         bool           `json:"firstMessage,omitempty"`
+
+	RetryFailedLaunch *uint64 `json:"retryFailedLaunch,omitempty"`
 }
 
 func (r SuperviseRequest) validateObligation() error {

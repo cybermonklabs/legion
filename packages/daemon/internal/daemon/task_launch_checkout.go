@@ -18,8 +18,8 @@ func (w *workflowRuntime) endTaskCheckoutMismatch(ctx context.Context, launch st
 	return client.EndTaskCheckoutMismatch(ctx, launch.TaskLaunch, launch.TaskLaunchProof)
 }
 
-func (w *workflowRuntime) retireSelectedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) (report.Retirement, error) {
-	if launch.ProcessGeneration == 0 {
+func (w *workflowRuntime) retireSelectedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch, unstarted bool) (report.Retirement, error) {
+	if launch.ProcessGeneration == 0 && !unstarted {
 		return w.endTaskCheckoutMismatch(ctx, launch)
 	}
 	client, ok := w.dispatch.(dispatch.RunReports)

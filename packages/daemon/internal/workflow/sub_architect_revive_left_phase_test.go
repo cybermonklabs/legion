@@ -1,7 +1,7 @@
 package workflow
 
 import (
-	"slices"
+	"reflect"
 	"testing"
 	"time"
 
@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestAChildsNextPhaseStartRevivesItsFailedArchitectPastAStartOfAPhaseItLeft(t *testing.T) {
+func TestAChildArchitectFailureQueuesItsRetryBesideAnEarlierPhaseStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviveTree(t, pool, phase.Implementing)
@@ -28,10 +28,14 @@ func TestAChildsNextPhaseStartRevivesItsFailedArchitectPastAStartOfAPhaseItLeft(
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().Enqueue(t.Context(), tx, row) })
 
-	plannerCompletes.moved(t, pool, testEngine(config.DesignGateRootIssues, nil), reviveChild)
-	got := architectStartsOf(t, pool, reviveChild)
-	if !slices.Contains(got, plainArchitectStart(1)) {
-		t.Fatalf("the child's architect starts after the planner's completion = %#v; want the plain start %#v beside the waiting start of planning, which the outbox finishes without acting once the child stands in implementing",
-			got, plainArchitectStart(1))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	want := []record.SuperviseRequest{left, childArchitectRetry(1, 1)}
+	recordChildArchitectFailure(t, pool, engine, reviveChild)
+	if got := architectStartsOf(t, pool, reviveChild); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the child's architect starts after failure = %#v, want the original phase start and the separate retry %#v", got, want)
+	}
+	plannerCompletes.moved(t, pool, engine, reviveChild)
+	if got := architectStartsOf(t, pool, reviveChild); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the child's architect starts after the planner's completion = %#v, want %#v", got, want)
 	}
 }

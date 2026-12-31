@@ -1,9 +1,14 @@
 package daemon
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -84,6 +89,113 @@ func TestAWakeAboutAnArchitectReachesTheArchitectAboveIt(t *testing.T) {
 			})
 			if want := mustClaimToken(t, tc.owner, claim.RoleArchitect); err != nil || got != want {
 				t.Fatalf("owner = %s, %v; want %s", got, err, want)
+			}
+		})
+	}
+}
+
+func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
+	t.Parallel()
+	const root, parent, otherParent, child = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4"
+	legacyFailure := &record.NoticeFailure{Cause: string(supervise.CauseLaunchRefused), Detail: "the launch was repeatedly refused",
+		LaunchFailures: record.FailureBudget{Count: 3, Limit: 3}}
+	claimFailedEarlier := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted, Failure: legacyFailure,
+		Reason: child + "'s own architect failed; its notices come to you until it runs again, and the daemon starts it again at " + child + "'s next phase start"}
+	taskLaunchFailedEarlier := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Failure: legacyFailure,
+		Reason: "Task plan, attempt earlier-attempt, launch 3."}
+	for _, tc := range []struct {
+		name          string
+		parentState   supervise.ClaimState
+		newParent     string
+		childRecovers bool
+		queuedEarlier *record.Notice
+		want          string
+		mayWait       bool
+		keptFirst     bool
+	}{
+		{name: "the available parent", parentState: supervise.StateReady, want: parent},
+		{name: "the unavailable parent", parentState: supervise.StateFailed, want: parent, mayWait: true},
+		{name: "the new parent", parentState: supervise.StateReady, newParent: otherParent, want: otherParent},
+		{name: "the new parent after the first publish was kept", parentState: supervise.StateReady, newParent: otherParent, keptFirst: true, want: otherParent},
+		{name: "the child recovered", parentState: supervise.StateReady, childRecovers: true},
+		{name: "a claim failure an earlier daemon queued", parentState: supervise.StateReady, queuedEarlier: &claimFailedEarlier, want: parent},
+		{name: "a task launch failure an earlier daemon queued", parentState: supervise.StateReady, queuedEarlier: &taskLaunchFailedEarlier, want: parent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			issue := func(key string, parent *string) record.Issue {
+				return record.Issue{Key: key, Tree: root, Parent: parent, Phase: phase.Admitted,
+					Generation: 1, Status: "in_progress", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "V"}
+			}
+			rig := newTodoMoveRig(t, issue(root, nil), issue(parent, new(root)), issue(otherParent, new(root)), issue(child, new(parent)))
+			architectClaimOn(t, rig.sup, root, supervise.StateReady, "ses_grandparent")
+			architectClaimOn(t, rig.sup, parent, tc.parentState, "ses_parent")
+			architectClaimOn(t, rig.sup, otherParent, supervise.StateReady, "ses_other_parent")
+			st := openOutboxStore(t, rig.pool)
+			rig.sup.store = st
+			failed := supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Role: claim.RoleArchitect,
+				Issue: child, Tree: root, Project: "legion", State: supervise.StateFailed, Generation: 7,
+				Failure: "the launch was repeatedly refused", FailureCause: supervise.CauseLaunchRefused, FailedAt: time.Now()}
+			if _, err := st.PutClaim(ctx, failed); err != nil {
+				t.Fatal(err)
+			}
+			if tc.queuedEarlier != nil {
+				enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, child, *tc.queuedEarlier, time.Now()))
+			} else {
+				applyFact(t, rig.pool, "supervise", terminalEventID(failed, failed.State),
+					intake.ClaimFailedOf(failed, rig.sup.deps.Limits), rig.engine)
+			}
+			if n := len(queuedNotices(t, rig.pool)); n != 1 {
+				t.Fatalf("the failed child queued %d notices, want one failure notice", n)
+			}
+			var source int64
+			var queuedAt time.Time
+			if err := rig.pool.QueryRow(ctx, `select id, created_at from outbox where kind = 'notice' and issue = $1`, child).Scan(&source, &queuedAt); err != nil {
+				t.Fatal(err)
+			}
+			if tc.keptFirst {
+				first, err := json.Marshal(record.FirstPublish{Message: "m", Payload: `{}`, DedupeKey: record.OutboxPublishKey(source, queuedAt),
+					Topic: architectTopic(t, parent)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rig.pool.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, source, string(first)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.newParent != "" {
+				if _, err := rig.pool.Exec(ctx, `update issues set parent = $2 where key = $1`, child, tc.newParent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.childRecovers {
+				recovered := failed
+				recovered.State, recovered.Generation = supervise.StateReady, failed.Generation+1
+				recovered.Failure, recovered.FailureCause, recovered.FailedAt = "", "", time.Time{}
+				if _, err := st.PutClaim(ctx, recovered); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			publisher := &outboxPublisher{}
+			rig.runner.notices = publisher
+			if drained, _ := rig.runner.drain(ctx, child, record.LaneKinds(record.LaneBoard)); !drained {
+				t.Fatal("the child's notice lane did not drain")
+			}
+			var want []string
+			if tc.want != "" {
+				want = []string{architectTopic(t, tc.want)}
+			}
+			if got := publisher.topics(); !slices.Equal(got, want) && !(tc.mayWait && len(got) == 0) {
+				t.Fatalf("the failure notice was sent to %v, want %v", got, want)
+			}
+			if tc.keptFirst {
+				id, at, _, ok := record.ParseOutboxKey(publisher.publish[0].key)
+				if !ok || id == source || !at.Equal(queuedAt) {
+					t.Fatalf("the rerouted notice was sent under key %q, want a fresh row that keeps the failure's time %v (row %d)",
+						publisher.publish[0].key, queuedAt, source)
+				}
 			}
 		})
 	}

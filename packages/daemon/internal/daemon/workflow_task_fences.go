@@ -12,8 +12,45 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func childArchitectRetryHolds(ctx context.Context, st *store.Store, c supervise.Claim, generation uint64) error {
+	records := record.NewStore()
+	wanted, err := store.ReadOnly(ctx, st.Pool(), "read whether the child still wants its architect", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		child, err := records.Issue(ctx, tx, c.Issue)
+		if err != nil || child == nil || child.Tree != c.Tree || child.Generation != generation || !record.WantsChildArchitect(*child) {
+			return false, err
+		}
+		root, err := records.Issue(ctx, tx, child.Tree)
+		if err != nil || root == nil || root.StoppedBy != "" {
+			return false, err
+		}
+		if root.Lingers() {
+			return false, wait.Routine(wait.Errorf("the child architect's retry waits for the tree of %s to run again", root.Key))
+		}
+		if record.Stopped(*root) {
+			return false, nil
+		}
+		run, err := records.RoleRun(ctx, tx, c.Token, *child, claim.RoleArchitect)
+		return workflow.ActingStop(run, *root) == 0, err
+	})
+	if err != nil {
+		return err
+	}
+	if !wanted {
+		return supervise.ErrStartLeft
+	}
+	if (c.Locator != nil && c.ProcessEndedAt().IsZero()) || (c.Pending != nil && c.Pending.TaskLaunch != nil) {
+		return wait.Routine(wait.New("the child architect's retry waits for its previous process and task delivery to end"))
+	}
+	active, err := st.TaskClaimLaunches(ctx, c.Token)
+	if err == nil && len(active) != 0 {
+		return wait.Routine(wait.New("the child architect's retry waits for its task launch custody to end"))
+	}
+	return err
+}
 
 func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	stands := true

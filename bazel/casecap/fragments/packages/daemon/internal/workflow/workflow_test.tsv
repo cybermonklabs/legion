@@ -33,6 +33,7 @@
 ["TestACheckRoleFailureBetweenLooksIsRetriedAtTheNextLook"]	300
 ["TestACheckRoleFailureDoublesTheNextLookInterval"]	300
 ["TestAChecksClaimFollowsItsRecordedGeneration"]	300
+["TestAChildArchitectFailureQueuesItsRetryBesideAnEarlierPhaseStart"]	300
 ["TestAChildHeldRestartDisclosesItsCarriedDefect"]	300
 ["TestAChildHoldsTheStartOfTheStepOfItsOwnTask"]	300
 ["TestAChildIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch"]	300
@@ -43,9 +44,8 @@
 ["TestAChildWaitReusesStoredEntryTextByStepType"]	300
 ["TestAChildsArchitectThatFailsInALingeringTreeTellsNobody"]	300
 ["TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner"]	300
-["TestAChildsNextPhaseStartRestartsItsFailedArchitect"]	300
-["TestAChildsNextPhaseStartRevivesItsFailedArchitectPastAStartOfAPhaseItLeft"]	300
 ["TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain"]	300
+["TestAChildsPhaseStartDoesNotDuplicateItsFailedArchitectRetry"]	300
 ["TestAChildsPlanIsNamedByItsOwnKey"]	300
 ["TestAClaimWhoseRunNamesARemovedTaskAppliesItsReadyAndItsFailure"]	300
 ["TestAClearForgetsTheKeptDecisionsAStartForgets"]	300

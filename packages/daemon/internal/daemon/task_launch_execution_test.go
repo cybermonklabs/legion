@@ -13,17 +13,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const taskExecutionKind = record.OutboxKind("task_launch_execution")
@@ -274,6 +278,217 @@ func assertExecutionCount(t *testing.T, st *store.Store, want int) {
 	if err != nil || count != want || local != want {
 		t.Fatalf("durable observations = %d, %d routed to executing team, err %v; want %d", count, local, err, want)
 	}
+}
+
+type localOwnerAloneTask struct {
+	st        *store.Store
+	rig       *issueRig
+	member    record.Issue
+	work      *workflowRuntime
+	client    *localOwnerAloneLaunchClient
+	slot      dispatch.WorkflowTaskSlot
+	attempt   dispatch.WorkflowAttempt
+	architect claim.Token
+	team      string
+}
+
+func newLocalOwnerAloneTask(t *testing.T, client *localOwnerAloneLaunchClient) localOwnerAloneTask {
+	t.Helper()
+	ctx := t.Context()
+	const project, root, child, repository = "LEGION", "LEGION-208", custodyTestIssue, "acme/widgets"
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	rig := newIssueRig(t)
+	records := record.NewStore()
+	parent := record.Issue{Key: root, Project: project, Tree: root, Title: "Parent work",
+		Repo: repository, DefaultBranch: "main", GitHubRepo: repository, HandedOver: true,
+		Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", LastDispatchSeq: 1}
+	member := parent
+	member.Key, member.Parent, member.Title, member.Rank = child, &parent.Key, "Child work", "B"
+	putOutboxIssue(t, st.Pool(), records, parent)
+	putOutboxIssue(t, st.Pool(), records, member)
+	holdSlot(t, st.Pool(), root, child)
+	openTree(t, st.Pool(), rig.project, root)
+
+	engine := workflow.New(records, workflow.Config{Project: project}, quietLogger(), workflowtest.Core)
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := records.PutAssignments(ctx, tx, child, []record.Assignment{{
+			Experiment: "planning", Unit: "issue", Variant: "c", Mode: "on", Plan: "owner-alone",
+		}}); err != nil {
+			return err
+		}
+		return engine.StartAdmittedChildArchitect(ctx, tx, member)
+	}); err != nil {
+		t.Fatalf("queue the child architect's first start and record the child's assignment: %v", err)
+	}
+	architect := mustClaimToken(t, child, claim.RoleArchitect)
+	if _, found, err := st.ReadClaim(ctx, architect); err != nil || found {
+		t.Fatalf("the first architect row must still await creation of %s: found %t, error %v", architect, found, err)
+	}
+
+	client.snapshot = dispatch.WorkflowSnapshot{
+		Issue: child, Project: project, Revision: 2, Open: true, Status: member.Status, Labeled: true, Repository: new(repository),
+		Parent: &dispatch.WorkflowTaskReference{Issue: root}, Admission: dispatch.WorkflowAdmission{Eligible: true},
+		Approval: dispatch.WorkflowApprovalBasis{Approved: true},
+	}
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, dispatch: client, dispatchProject: project,
+		projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, engine: engine, log: quietLogger(),
+		taskIssues: &taskIssueQueue{client: client}}
+	rig.sup.store, rig.sup.deps.Store = st, st
+	rig.sup.deps.CheckProcessStart = work.checkArchitectProcessStart
+	rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	if err := work.selectDefaultTaskPlan(ctx, client, client.snapshot, member.Generation, nil); err != nil {
+		t.Fatalf("select the child's default plan before its architect holds a claim: %v", err)
+	}
+	plan := client.snapshot.Plan
+	if plan == nil || plan.Group != "owner-alone" || len(plan.Tasks) == 0 {
+		t.Fatalf("the child has no selected owner-alone work: %+v", plan)
+	}
+	definition := plan.Tasks[0]
+	const taskKey, readiness = "default/implementer", 3
+	take, err := st.ReserveTaskTake(ctx, child, taskKey, readiness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client.team, client.acceptedRevision = take.TeamRun, readiness
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: definition.ID, TaskKey: taskKey,
+		TeamRun: take.TeamRun, TeamProject: project, Current: true, PlanID: plan.ID, Definition: definition}
+	slot := dispatch.WorkflowTaskSlot{ID: definition.ID, Key: taskKey, Role: definition.Role,
+		Attempt: attempt.ID, TeamRun: take.TeamRun, LaunchReady: true, ReadinessRevision: readiness}
+	client.snapshot.Attempts = []dispatch.WorkflowAttempt{attempt}
+	client.snapshot.Tasks = []dispatch.WorkflowTaskSlot{slot}
+	return localOwnerAloneTask{st: st, rig: rig, member: member, work: work, client: client, slot: slot, attempt: attempt,
+		architect: architect, team: take.TeamRun}
+}
+
+func TestFirstLocalOwnerAloneTaskStartsTheChildArchitectInItsParentTree(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	task := newLocalOwnerAloneTask(t, &localOwnerAloneLaunchClient{})
+	st, rig, member, client, slot, attempt, architect := task.st, task.rig, task.member, task.client, task.slot, task.attempt, task.architect
+	if err := task.work.launchSelectedTask(ctx, client.snapshot, slot); err != nil {
+		t.Fatalf("launch the accepted local task through the native custody checks: %v", err)
+	}
+	launch, found, err := st.LatestTaskLaunch(ctx, member.Key, slot.Key, attempt.ID)
+	if err != nil || !found || launch.Claim != architect || launch.TeamRun != task.team ||
+		launch.BindingID == "" || launch.ProcessGeneration == 0 || launch.EndedAt != nil {
+		t.Fatalf("the accepted task did not bind a process to the child's canonical architect %s: %+v, found %t, error %v", architect, launch, found, err)
+	}
+	worker, found, err := st.ReadClaim(ctx, architect)
+	if err != nil || !found || worker.Issue != member.Key || worker.Role != claim.RoleArchitect || worker.Locator == nil ||
+		worker.Generation != launch.ProcessGeneration {
+		t.Fatalf("read the bound canonical child architect: %+v, found %t, error %v", worker, found, err)
+	}
+	if held, err := st.TaskProcessHeld(ctx, worker); err != nil || !held {
+		t.Fatalf("the child architect's started process lacks exact task custody: held %t, error %v", held, err)
+	}
+	spawns := rig.rt.CallsOf("Spawn")
+	if len(spawns) != 1 || spawns[0].Spec.Claim != architect || spawns[0].Spec.Generation != worker.Generation {
+		t.Fatalf("the accepted task did not start exactly the recorded child architect process: %+v", spawns)
+	}
+	if worker.Tree != member.Tree || spawns[0].Spec.Tree != member.Tree {
+		t.Fatalf("child architect %s uses tree %s in its claim and %s at process start, want its issue's tree %s",
+			architect, worker.Tree, spawns[0].Spec.Tree, member.Tree)
+	}
+}
+
+type unstartedOwnerLaunchClient struct {
+	localOwnerAloneLaunchClient
+	dispatch.RunReports
+	retired    []uint64
+	mismatched []uint64
+}
+
+func (c *unstartedOwnerLaunchClient) RetireReportLaunch(_ context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if issue != c.snapshot.Issue || attempt != custodyTestAttempt {
+		return report.Retirement{}, fmt.Errorf("unexpected retirement of %s attempt %s launch %d", issue, attempt, number)
+	}
+	c.retired = append(c.retired, number)
+	return report.Retirement{}, nil
+}
+
+func (c *unstartedOwnerLaunchClient) EndTaskCheckoutMismatch(_ context.Context, launch claim.TaskLaunch, _ claim.TaskLaunchProof) (report.Retirement, error) {
+	c.mismatched = append(c.mismatched, launch.Launch)
+	return report.Retirement{}, nil
+}
+
+func TestAFailedChildArchitectsUnstartedTaskLaunchIsRetiredAsAnEndedLaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		ownTree bool
+	}{{name: "the parent's tree"}, {name: "the child's own tree, as an earlier daemon wrote it", ownTree: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			retireUnstartedChildArchitectLaunch(t, tc.ownTree)
+		})
+	}
+}
+
+func retireUnstartedChildArchitectLaunch(t *testing.T, ownTree bool) {
+	ctx := t.Context()
+	client := &unstartedOwnerLaunchClient{}
+	task := newLocalOwnerAloneTask(t, &client.localOwnerAloneLaunchClient)
+	task.work.dispatch, task.work.taskIssues = client, &taskIssueQueue{client: client}
+	task.rig.sup.deps.Limits.LaunchFailures = 1
+	task.rig.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("the pod did not start")})
+	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); err == nil {
+		t.Fatal("the refused launch of the child architect's task answered nil, want the refusal")
+	}
+	failed, found, err := task.st.ReadClaim(ctx, task.architect)
+	if err != nil || !found || failed.State != supervise.StateFailed || failed.Locator != nil {
+		t.Fatalf("the child architect after its refused launch = %+v, found %t, error %v, want failed with no process", failed, found, err)
+	}
+	launch, found, err := task.st.LatestTaskLaunch(ctx, task.member.Key, task.slot.Key, task.attempt.ID)
+	if err != nil || !found || launch.EndedAt != nil || launch.ProcessLocator != nil || launch.Session != "" {
+		t.Fatalf("the refused task launch = %+v, found %t, error %v, want an open launch whose process never started", launch, found, err)
+	}
+	if ownTree {
+		machine, release, found, err := task.rig.sup.MachineOf(ctx, task.architect)
+		if err != nil || !found {
+			t.Fatalf("load the failed claim: found %t, %v", found, err)
+		}
+		err = machine.Retree(ctx, task.member.Key)
+		tree := machine.Claim().Tree
+		release()
+		if err != nil || tree != task.member.Key {
+			t.Fatalf("the failed claim moved to tree %s (%v), want the child's own tree %s, as an earlier daemon wrote it", tree, err, task.member.Key)
+		}
+	}
+	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); err != nil {
+		t.Fatalf("the roster pass over the failed child architect's task: %v", err)
+	}
+	if !slices.Equal(client.retired, []uint64{launch.Launch}) || len(client.mismatched) != 0 {
+		t.Fatalf("Dispatch was told retirements %v and checkout mismatches %v, want launch %d retired as an ended launch and no checkout mismatch",
+			client.retired, client.mismatched, launch.Launch)
+	}
+}
+
+type localOwnerAloneLaunchClient struct {
+	taskConfirmationTestClient
+	snapshot dispatch.WorkflowSnapshot
+}
+
+func (c *localOwnerAloneLaunchClient) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if issue != c.snapshot.Issue {
+		return c.taskConfirmationTestClient.WorkflowSnapshot(ctx, issue)
+	}
+	return c.snapshot, nil
+}
+
+func (c *localOwnerAloneLaunchClient) PutTaskPlan(_ context.Context, issue, id string, plan dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	if issue != c.snapshot.Issue || plan.PlanAttempt != "" || plan.ArchitectSession != "" {
+		return dispatch.WorkflowPlan{}, fmt.Errorf("unexpected default plan authority for %s: plan attempt %q, architect session %q", issue, plan.PlanAttempt, plan.ArchitectSession)
+	}
+	selected := dispatch.WorkflowPlan{ID: id, Generation: int64(plan.Generation), Source: plan.Source, Group: plan.Group, Tasks: plan.Tasks}
+	c.snapshot.Plan = &selected
+	return selected, nil
+}
+
+func (*localOwnerAloneLaunchClient) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, errors.New("unexpected outside task grant read for the local task")
 }
 
 func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *testing.T) {
