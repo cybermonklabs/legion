@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
@@ -396,7 +397,7 @@ func TestStagingSingleJobSharesBazelBEPValidation(t *testing.T) {
 		{"aborted build", oneJobAbortedBEP, "incomplete Bazel invocation evidence", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			invocation, err := runner.ReadBazelBEP(strings.NewReader(tc.stream))
+			invocation, err := mergebot.ReadBazelFailureStream(strings.NewReader(tc.stream))
 			if tc.code == 0 {
 				if err != nil || invocation.Command != "test" || invocation.ExitCode != 0 {
 					t.Fatalf("complete Bazel invocation = %+v, error = %v", invocation, err)
