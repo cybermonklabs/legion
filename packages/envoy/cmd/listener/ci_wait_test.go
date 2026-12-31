@@ -307,7 +307,7 @@ func TestCIWaitChecksTheExactRepositoryNameAtTheEdge(t *testing.T) {
 
 func TestCIWaitReportsADeniedConsumerGrant(t *testing.T) {
 	t.Parallel()
-	server, adminURL, deniedURL, allowedURL := grantedHub(t)
+	server, adminURL, deniedURL, _, allowedURL := grantedHub(t)
 	publisher := setupPublishTestClientOn(t, adminURL)
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	const subject = "notifications.github.example.repo.pr.42.checks"
