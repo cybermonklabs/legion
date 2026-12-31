@@ -70,6 +70,8 @@ def plan(packages):
             return ['programs', 'vets', 'other']
         if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'other']
+        if {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/accesslog', ENVOY + '/internal/dispatch/auth'} <= packages:
+            return ['programs', 'vets', 'other']
         if plugins and {'', 'scripts', CLIENT, BUS} <= packages:
             return ['plugins', 'other']
         if (CLIENT not in packages and not touches(INFRA) and
@@ -109,7 +111,7 @@ def plan(packages):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')
-    if server and ENVOY in packages:
+    if ENVOY in packages and (server or (plugins and parts == ['layout', 'web', 'client'])):
         parts.append('vets')
     return parts + ['other'] if parts else []
 
