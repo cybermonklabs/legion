@@ -3315,7 +3315,7 @@ walks found: by lane, each copy that they read, and for each walk the stretch th
 message that it runs to and the leader that it reads from. A drain takes the first copy on its lane past
 its cursor from there, at any moment of a walk (`nextKeptCopyOn`). Where none is listed, it looks for a
 later copy from where the walks that join its cursor got to, while the stream holds the message that they
-run to. A walk can join the cursor only through a stretch that the drain searched for itself. Such a walk
+run to. Some walks join the cursor only through a stretch that the drain searched for itself. Such a walk
 counts only while the stream also holds the message that this search rests on: after the stream lost its
 newest messages, others can stand in that stretch.
 
