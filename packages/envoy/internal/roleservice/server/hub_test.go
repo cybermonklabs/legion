@@ -75,7 +75,7 @@ func newHubRig(t *testing.T, hub func(context.Context, *nats.Conn) error) *hubRi
 			defer r.asked.Add(1)
 			return hub(ctx, conn)
 		},
-		Open: func(context.Context, *nats.Conn, *rolestore.Seen, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
+		Open: func(context.Context, *nats.Conn, *nats.Conn, *rolestore.Seen, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
 			r.open.Add(1)
 			return storetest.Around(r.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 				if call.Writes() {

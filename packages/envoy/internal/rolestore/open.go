@@ -17,19 +17,20 @@ import (
 
 // Open opens every store of the role service over a connection, and starts to follow the leases until the
 // returned function is called. The connection must never connect again: a write under an old revision could
-// then land in a store that was made again. seen belongs to the process and outlives its connections.
+// then land in a store that was made again. A push to a session leaves on calls, since the login of the stores has
+// no right to send one. seen belongs to the process and outlives its connections.
 //
 // It makes no store. It is an error if one is missing, if one would drop a message or an outcome before
 // its time, if one could not put back a value that was spoiled, or if nobody could delete what has to end there.
-func Open(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-	stores, end, err := open(ctx, conn, seen, signals, logger)
+func Open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+	stores, end, err := open(ctx, conn, calls, seen, signals, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, fmt.Errorf("open the stores of the role service: %w", err)
 	}
 	return stores, end, nil
 }
 
-func open(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
@@ -91,6 +92,6 @@ func open(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roleservice
 		Groups:    groups{buckets[bus.RoleGroupsBucket], seen},
 		Presence:  presences{buckets[native.PresenceBucket], js, logger},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
-		Notices:   notices{js},
+		Notices:   notices{js, calls},
 	}, held.end, nil
 }
