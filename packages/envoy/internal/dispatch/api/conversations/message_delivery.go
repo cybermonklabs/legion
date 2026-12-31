@@ -71,6 +71,11 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemMessage))
 		return
 	}
+	withheld, err := core.AttemptsWithheld(r.Context(), s.Deps.Store.Pool, message.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var attempt model.MessageDelivery
 	var committed retriedIntent
 	if err := s.recordPendingMessageDelivery(r.Context(), message, actor, delivery,
@@ -83,7 +88,12 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.AwaitRelayOutcome(r.Context(), committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
+	awaited := intentsOfRetry(committed)
+	if withheld {
+		core.WithholdWriteRecipients(r.Context())
+		attempt, awaited = core.AttemptsAsCommitted([]model.MessageDelivery{attempt})[0], nil
+	}
+	s.AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
 		settled, err := core.LoadMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
 		if err != nil {
 			return false, err

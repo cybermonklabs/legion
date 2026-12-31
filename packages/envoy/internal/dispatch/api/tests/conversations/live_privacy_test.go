@@ -183,6 +183,23 @@ func (database *silentDatabase) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 
 func (*silentDatabase) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+type sightQuestions struct{ answered atomic.Int32 }
+
+type sightQuestion struct{}
+
+func (*sightQuestions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(query.SQL, "SessionContentClause") {
+		return context.WithValue(ctx, sightQuestion{}, true)
+	}
+	return ctx
+}
+
+func (questions *sightQuestions) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(sightQuestion{}) != nil {
+		questions.answered.Add(1)
+	}
+}
+
 func issueMark(login string) model.Event {
 	project := "OPEN"
 	return model.Event{ProjectKey: &project, Type: model.UserStateUpdatedEventType, Payload: model.UserStateEventPayload{Login: login, Changed: []string{"pinned"}}}
@@ -430,12 +447,30 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 		}
 		return id
 	}
+	became := func(what, message, to string, may ...string) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, "write what became of "+what, `
+			insert into events (seq, type, actor, payload, notify)
+			select seq, became.type, actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw', 'state', 'sent',
+				'session_id', $2::text, 'target', 'session:' || $2::text, 'accepted_as', 'user_turn', 'turn_id', 'turn'), false
+			from events cross join (values ('message.delivery'), ('message.accepted'), ('message.withdrawn')) became(type)
+			where events.type = 'message.created' and events.payload->>'id' = $1`, message, to)
+		for event, kind := range rig.messageEvents(t, message) {
+			if kind != model.MessageCreated.Type() {
+				names[event], readers[event] = "the "+kind+" of "+what, may
+			}
+		}
+	}
 	asked := post("a person's message to the visible agent", personCaller("alice"), openAgent, "", bob, carol, openAgent)
 	begun := post("the hidden agent's first message", hidden, openAgent, "", bob, openAgent)
 	post("a reply to the hidden agent's first message", personCaller(bob), openAgent, begun, bob, openAgent)
-	post("the hidden agent's message in the visible agent's conversation", hidden, openAgent, asked, bob, openAgent)
+	joined := post("the hidden agent's message in the visible agent's conversation", hidden, openAgent, asked, bob, openAgent)
 	question := post("the visible agent's message to the hidden agent", visible, vaultAgent, "", bob, openAgent)
 	post("the hidden agent's answer to the visible agent", hidden, vaultAgent, question, bob)
+	became("a person's message to the visible agent", asked, openAgent, bob, carol, openAgent)
+	became("the hidden agent's first message", begun, openAgent, bob, openAgent)
+	became("the hidden agent's message in the visible agent's conversation", joined, openAgent, bob, openAgent)
+	became("the visible agent's message to the hidden agent", question, vaultAgent, bob)
 	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 	for reader, page := range pages {
 		got := page.through(t, last)
@@ -781,7 +816,7 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 	for _, tc := range []struct {
 		name, login, agent string
 		change             func(*testing.T, *privacyRig)
-		keeps              bool
+		public, keeps      bool
 	}{
 		{name: "the reader is taken off the project", login: bob, agent: vaultAgent,
 			change: func(t *testing.T, rig *privacyRig) { rig.unlist(t, access.PrincipalPerson, bob) }},
@@ -789,11 +824,20 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 			change: func(t *testing.T, rig *privacyRig) { rig.hideOpenAgent(t) }},
 		{name: "the agent begins to work on a project of the reader", login: bob, agent: openAgent, keeps: true,
 			change: func(t *testing.T, rig *privacyRig) { rig.hideOpenAgent(t) }},
+		{name: "the agent's project becomes private", login: carol, agent: vaultAgent, public: true,
+			change: func(t *testing.T, rig *privacyRig) { rig.hideVault(t) }},
+		{name: "the agent's project becomes private and lists the reader", login: bob, agent: vaultAgent, public: true, keeps: true,
+			change: func(t *testing.T, rig *privacyRig) { rig.hideVault(t) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			const first = `{"kind":"status","n":1}`
-			rig := newPrivacyRig(t, nil, false)
+			const first, last = `{"kind":"status","n":1}`, `{"kind":"status","n":2}`
+			questions := &sightQuestions{}
+			rig := newPublicRig(t, questions, false)
+			rig.list(t, access.PrincipalPerson, bob)
+			if !tc.public {
+				rig.hideVault(t)
+			}
 			client := rig.DialBuild(t, "dev", apitest.AsUser(tc.login))
 			rig.openAgentView(t, client, tc.agent)
 			if response := rig.history(t, tc.login, "/api/v2", tc.agent, "cursor"); response.Code != http.StatusOK {
@@ -803,8 +847,13 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 			rig.source.Publish(tc.agent, agentstream.Frame(first))
 			rig.source.Publish(tc.agent, agentstream.Frame(vaultFrame))
 			rig.awaitQueued(t, 1)
+			answered := questions.answered.Load()
 			rig.changeAccess(t, tc.change)
-			if !tc.keeps {
+			if tc.keeps {
+				apitest.WaitUntil(t, "the view to ask again whether its reader sees the agent", func() bool { return questions.answered.Load() > answered })
+				rig.source.Publish(tc.agent, agentstream.Frame(last))
+				rig.awaitQueued(t, 2)
+			} else {
 				apitest.WaitUntil(t, "the view to leave the agent's frames", func() bool { return rig.source.Viewers(tc.agent) == 0 })
 			}
 			asked, watches := rig.asked.Load(), rig.source.Watches(tc.agent)
@@ -813,8 +862,10 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 				t.Fatalf("the frame that was being written = %s, want %s", got, first)
 			}
 			if tc.keeps {
-				if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); got != vaultFrame {
-					t.Fatalf("the queued frame = %s, want %s", got, vaultFrame)
+				for _, want := range []string{vaultFrame, last} {
+					if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); got != want {
+						t.Fatalf("the next frame = %s, want %s", got, want)
+					}
 				}
 				return
 			}

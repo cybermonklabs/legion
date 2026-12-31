@@ -17,6 +17,18 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# keep
+go_binary(
+    name = "role-service_test_plain",
+    basename = "role-service",
+    embed = [":role-service_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+    ],
+)
+
 go_test(
     name = "role-service_test",
     size = "small",

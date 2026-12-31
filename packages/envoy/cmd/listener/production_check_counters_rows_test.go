@@ -188,9 +188,11 @@ func counterClaim(t *testing.T, r *termWeightRig, id, role string) {
 	r.request(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, id, role))
 }
 
+var counterProjects = []string{"COUNTER"}
+
 func counterPrune(t *testing.T, r *termWeightRig, id string) {
 	t.Helper()
-	r.deps.consumers.admissions.admit(id, []string{"COUNTER"})
+	r.deps.consumers.admissions.admitUnstored(id, counterProjects)()
 	r.deps.repositories = &edgeRepositories{
 		now: r.stamp.Now, logger: logging.NewWithWriter("test", io.Discard),
 		answers:   map[string]repositoryAnswer{"COUNTER": {readAt: r.stamp.Now()}},
@@ -255,6 +257,14 @@ func runRecordCounterRows(t *testing.T) {
 				}
 				recordFollowedTopics(testwait.Context(t), r.deps, id, nil, logging.NewWithWriter("test", io.Discard))
 				kvchunktest.HeadLayout(t, r.interests, id)
+				entry, err := r.deps.sessions.Get(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry.Projects = counterProjects
+				if err := r.deps.sessions.Put(id, entry); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if row.name == "role takeover chunked" || row.name == "takeover empties former row" {
 				growCounterRecords(t, r, "ses_counter_former")
