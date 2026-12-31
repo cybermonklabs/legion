@@ -336,6 +336,48 @@ test("a conversation continued from History shows its earlier turns, and a follo
   }
 });
 
+test("the panel shows the level beside its box, and a follow-up runs at the level picked there", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    const level = within(within(panel()).getByRole("group", { name: "Level" }));
+    expect(level.getByRole("button", { name: "Standard" }).getAttribute("aria-pressed")).toBe(
+      "true"
+    );
+    await shell.user.click(level.getByRole("button", { name: "Deep" }));
+    await shell.user.click(panelBox());
+    await shell.user.paste("and which waits longest");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect((runsStarted(shell).at(-1) as { level?: string }).level).toBe("deep");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the panel's box grows with its words where the browser cannot size it to its text", async () => {
+  const shell = openShell();
+  const css = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+  Object.defineProperty(globalThis, "CSS", {
+    configurable: true,
+    value: { supports: () => false },
+    writable: true,
+  });
+  try {
+    await askAtTheSide();
+    const box = panelBox();
+    Object.defineProperty(box, "scrollHeight", { configurable: true, get: () => 96 });
+    await shell.user.click(box);
+    await shell.user.keyboard("one{Shift>}{Enter}{/Shift}two{Shift>}{Enter}{/Shift}three");
+    expect(box.style.height).toBe("98px");
+  } finally {
+    if (css === undefined) Reflect.deleteProperty(globalThis, "CSS");
+    else Object.defineProperty(globalThis, "CSS", css);
+    shell.restore();
+  }
+});
+
 test("the panel's head links to History", async () => {
   const shell = openShell();
   try {
