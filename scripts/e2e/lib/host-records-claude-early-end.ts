@@ -3405,6 +3405,8 @@ async function savedByNoServerWhenIdle(scenarios: Scenarios, dir: string): Promi
     await orRefuse("The server does not hand the message over", async () => (await handOvers()).length > 0);
     await Bun.sleep(CARD_AFTER_MS);
     if (isRead() || linesOf(scenarios, words, 0).length > 0) throw new Refusal("Claude Code had the message before it was handed over");
+    // In a running turn the message would go another way into Claude Code.
+    if (await isBusy(host)) throw new Refusal("The session is not idle when the message is handed over");
     steer("mod-before-next", "hold");
     await orRefuse("The plugin did not ask for the record of the prompt's line", async () =>
       (await events("mod-before-next")).some(({ dispatchMessageId }) => dispatchMessageId === sent.messageId)
@@ -3419,6 +3421,7 @@ async function savedByNoServerWhenIdle(scenarios: Scenarios, dir: string): Promi
     await orRefuse("Claude Code started no new server while the line waited", () => serversOf(host).length > 0);
     const awayMs = Date.now() - killedAt;
     await orRefuse("The new server was not asked to save the line", async () => (await events("unknown-line")).length > 0);
+    const foundAfterMs = (await events("unknown-line"))[0]!.at - killedAt;
     await orRefuse("The new server did not hand the message over again", async () => (await handOvers()).length > before.length);
     await Bun.sleep(SETTLE_MS);
     await host.capture("the-line-waits");
@@ -3443,6 +3446,7 @@ async function savedByNoServerWhenIdle(scenarios: Scenarios, dir: string): Promi
     await Bun.sleep(QUIET_MS);
     const seen = {
       awayMs,
+      foundAfterMs,
       whileItWaited,
       formsAtTheEnd: (await handOvers()).map(({ recordIds }) => String(recordIds)),
       copies: copies(),
@@ -3462,10 +3466,13 @@ async function savedByNoServerWhenIdle(scenarios: Scenarios, dir: string): Promi
     const said = JSON.stringify(seen);
     if (whileItWaited.wasRead || !whileItWaited.isByTheNewServer || whileItWaited.copies < 2 || whileItWaited.handedOverAgainAfterMs < CARD_AFTER_MS)
       throw new Refusal(`The message did not come again while its line waited: ${said}`);
+    // The plugin in Claude Code gives a line up by itself once it has looked for its server this long.
+    if (foundAfterMs > 30_000) throw new Refusal(`The new server came too late for the line: ${said}`);
     if (next.didThePromptCarryIt || next.wasInComposer) throw new Refusal(`The composer or the driver's prompt held the message: ${said}`);
     assert(seen.mostInOneRequest.itself <= 1 && seen.mostInOneRequest.quotes <= 1, `The agent reads the person's message twice: ${said}`);
     assert(isReadByItself, `The agent does not get the person's message by itself: ${said}`);
     assert(isDoneByItself, `The agent read the message, and it does not count as done: ${said}`);
+    assert(seen.doneAfterMs >= Math.min(...seen.requests) - SAME_MOMENT_MS, `The message counted as done before the agent read it: ${said}`);
   } finally {
     letGo();
     model.release(words);

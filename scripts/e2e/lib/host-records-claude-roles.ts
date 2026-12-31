@@ -134,16 +134,17 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
     beside.pluginData = host.pluginData;
     beside.listener = gate.url;
     await beside.start(true, rig.plugin, false);
-    const open = openSession(scenarios, host);
-    const roles = new Roles<MovingSession>({ ...open, relay, gate, dir, asksFor: open.takes, requests: () => model.requests });
-    const role = `a-role-beside-a-clear-${randomUUID().slice(0, 8)}`;
-    await roles.startsWith(role);
-    const claimed = await answerOf(`/v1/roles/${role}`);
     // Each terminal registers the session at its own heartbeats, so the listener has it from the one that came last.
     const isBesides = async (): Promise<boolean> => {
       const now = await processOf(host.id);
       return now !== null && now !== first;
     };
+    await soon(isBesides, MOVES_MS);
+    const open = openSession(scenarios, host);
+    const roles = new Roles<MovingSession>({ ...open, relay, gate, dir, asksFor: open.takes, requests: () => model.requests });
+    const role = `a-role-beside-a-clear-${randomUUID().slice(0, 8)}`;
+    await roles.startsWith(role);
+    const claimed = await answerOf(`/v1/roles/${role}`);
     const wasBesides = await soon(isBesides, MOVES_MS);
     const second = await processOf(host.id);
     const from = gate.roleCalls.length;
@@ -193,12 +194,14 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
     const said = JSON.stringify(seen);
     if (seen.claimedBy !== first) throw new Refusal(`The first terminal did not make the claim: ${said}`);
     if (!wasBesides) throw new Refusal(`The listener never had the session from the second terminal: ${said}`);
+    const claim = seen.claims.find(({ session }) => session === next.id);
+    if (claim?.status !== 409) throw new Refusal(`The listener did not refuse the first claim after the /clear, so the second terminal's session was not there: ${said}`);
     if (seen.registeredBy === null) throw new Refusal(`The second terminal does not keep the session registered: ${said}`);
     assert(seen.holderAtTheEnd === host.id, `The role does not stay with the session that the second terminal has: ${said}`);
     for (const [when, rows] of Object.entries(seen.posts))
       assert.deepEqual(rows, { beside: 1, next: 0 }, `A post to the role did not come once to the session that has it (${when}): ${said}`);
     assert(
-      seen.told.length === 1 && seen.told[0] === JSON.stringify({ of: role, holder: host.id }),
+      seen.told.length === 1 && notices().every(({ role: of, holder }) => String(of).endsWith(role) && holder === host.id),
       `The agent after the /clear does not hear once which session has the role: ${said}`
     );
     assert(seen.mostInOneRequest <= 1, `The agent after the /clear hears twice that it lost the role: ${said}`);
