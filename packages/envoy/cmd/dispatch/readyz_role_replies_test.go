@@ -135,7 +135,8 @@ func (p *dispatchProcess) requireReadyz(t *testing.T, status int, missing ...str
 
 func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 	t.Parallel()
-	missingLine := []string{"level=ERROR", `msg="dispatch: NATS access is missing"`, "access=" + roleServiceReplies, "Permissions Violation for Subscription"}
+	anyMissing := logLine("dispatch: NATS access is missing")
+	missingLine := anyMissing.with("access", roleServiceReplies).holding("error", "Permissions Violation for Subscription").at("ERROR")
 	t.Run("refused at the start", func(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 2)
@@ -153,7 +154,7 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		worker := hub.startDispatch(t, "worker")
 		worker.requireReadyz(t, http.StatusServiceUnavailable, roleServiceReplies)
 		worker.awaitRoleReplies(t, "refused")
-		worker.awaitLog(t, missingLine...)
+		worker.awaitLoggedLine(t, missingLine)
 		if count := hub.roleConnections(t); count != 1 {
 			t.Errorf("the control: a worker has %d connections for role messages, want 1", count)
 		}
@@ -167,13 +168,13 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		hub := startRightHub(t)
 		worker := hub.startDispatch(t, "worker")
 		worker.awaitRoleReplies(t, "confirmed")
-		if worker.logged(missingLine[1]) {
+		if worker.loggedLine(anyMissing) {
 			t.Fatalf("a right that is in place is named as missing:\n%s", worker.Output)
 		}
 
 		hub.giveOnNewConnections(t, false)
 		worker.awaitRoleReplies(t, "refused")
-		worker.awaitLog(t, missingLine...)
+		worker.awaitLoggedLine(t, missingLine)
 		worker.requireReadyz(t, http.StatusOK)
 
 		hub.giveOnNewConnections(t, true)
