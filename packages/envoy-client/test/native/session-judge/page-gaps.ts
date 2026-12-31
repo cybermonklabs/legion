@@ -1,7 +1,9 @@
 import type { SessionMailPage } from "@legion/contracts/envoy-native";
 import { isToldByList } from "./answer-gaps";
+import { SESSION } from "./context";
 import type { Facts } from "./facts";
 import { gapName } from "./host";
+import type { MailRequest } from "./types";
 
 const receiptsOf = ({ open }: Pick<Facts, "open">) =>
   [...open].flatMap(([call, { again, request }]) =>
@@ -36,4 +38,15 @@ export function gapDemands(facts: Facts): readonly string[] {
   return [...facts.gaps].some(([name, isOver]) => !isOver && !isToldByList(facts, name))
     ? ["receipts: a gap that the host has saved does not go at once"]
     : [];
+}
+
+/** @internal Whether no gap of the own record is left behind this page. A copy that is given again shows nothing of that. */
+export function isPastGaps(
+  { copies, more, retry_after_ms: wait, through }: SessionMailPage,
+  { after }: MailRequest
+): boolean {
+  const end = through.get(SESSION)?.seq;
+  const from = after.get(SESSION);
+  if (end === undefined) return false;
+  return copies.length > 0 || (from !== undefined && end > from) || !(more || wait !== undefined);
 }
