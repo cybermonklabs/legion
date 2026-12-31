@@ -16,21 +16,17 @@ import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import type { EndAction } from "../run-states";
+import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
 import {
-  type KeptRun,
-  notMadeSentence,
+  approveHeld,
+  type Choices,
+  type NotKept,
   PLAN_TICK_ATTRIBUTE,
-  READING_AGAIN,
-  type RunModel,
-  type RunPhase,
-  type RunViewProps,
-  resultWords,
-  TurnView,
-  undoneWords,
-} from "./PlanCard";
-import { approveHeld, type Choices, type NotKept, rowsAnew } from "./plan-review";
+  rowsAnew,
+} from "./plan-review";
 import { partsText, planCount, rowView } from "./plan-rows";
 import { type Asked, heardOf, NO_FACTS, runOf, type TurnFacts } from "./plan-turns";
+import { notMadeSentence, READING_AGAIN, resultWords, undoneWords } from "./result-words";
 import {
   type ChangePlan,
   type RunContext,
@@ -55,6 +51,7 @@ import {
   subscribeKeptRuns,
   takeBarDraft,
 } from "./run-store";
+import { loadRunView, runViewLoaded, useRunView } from "./run-view-store";
 import {
   errorWords,
   failureKept,
@@ -591,6 +588,7 @@ function EarlierTurn({
   readonly toBox: () => void;
 }): ReactNode {
   const live = useRun(id, login);
+  const view = useRunView();
   const undoOpen = undoOpenOf(live);
   const pressed = useRef(false);
   const undone = live.local.undo !== undefined;
@@ -602,13 +600,13 @@ function EarlierTurn({
     pressed.current = false;
     document.querySelector<HTMLElement>(`[data-plan-earlier="${id}"]`)?.focus();
   }, [id, undone]);
-  if (live.gone || live.run === undefined) return null;
+  if (live.gone || live.run === undefined || view === undefined) return null;
   const undoRun = () => {
     pressed.current = true;
     onUndo();
     live.undoRun();
   };
-  return <TurnView model={{ ...restingModel(live, login, toBox, said), undoRun }} turn={id} />;
+  return <view.TurnView model={{ ...restingModel(live, login, toBox, said), undoRun }} turn={id} />;
 }
 
 export function usePlanBar(input: PlanBarInput): PlanBar {
@@ -644,6 +642,24 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const mayGo = (ticket: Ticket) => mounted.current && !ticket.cancelled && !ticket.held;
   const loginNow = useRef(input.login);
   loginNow.current = input.login;
+  const drawWaits = useRef(false);
+  const whenDrawn = (go: () => void) => {
+    if (runViewLoaded()) {
+      go();
+      return;
+    }
+    if (drawWaits.current) return;
+    drawWaits.current = true;
+    loadRunView().then(
+      () => {
+        drawWaits.current = false;
+        if (mounted.current) go();
+      },
+      () => {
+        drawWaits.current = false;
+      }
+    );
+  };
 
   useEffect(() => {
     mounted.current = true;
@@ -1026,7 +1042,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setShown((current) => (current?.ticket === ticket ? { ...current, stopped: true } : current));
   };
 
-  const open = (kept: StoredRun) => {
+  const openKept = (kept: StoredRun) => {
     const known = kept.facts ?? freshFacts();
     begin(known);
     setShown({
@@ -1059,6 +1075,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     toBox();
   };
 
+  const open = (kept: StoredRun) => whenDrawn(() => openKept(kept));
+
   const askedOpen = useSyncExternalStore(subscribeOpenAsk, openRunAsked);
   const toOpen = askedOpen === undefined ? undefined : mine.find((kept) => kept.id === askedOpen);
   const openWanted = useRef<StoredRun | undefined>(undefined);
@@ -1081,11 +1099,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           kind: "offer",
           label: `${line === "ask" ? "Ask" : "Do"}: ${words}`,
           line,
-          select: () => {
-            setDraft("");
-            begin(freshFacts());
-            start({ continues: undefined, earlier: [], line, typed: input.typed, words });
-          },
+          select: () =>
+            whenDrawn(() => {
+              setDraft("");
+              begin(freshFacts());
+              start({ continues: undefined, earlier: [], line, typed: input.typed, words });
+            }),
           step: { verb: line === "ask" ? "Ask" : "Do", words },
           words,
         }

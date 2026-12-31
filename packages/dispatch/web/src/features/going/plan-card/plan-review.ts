@@ -2,6 +2,8 @@ import type { ChangePlan, PlanReview, PlanRow } from "./run-api";
 
 export type Ticks = Readonly<Record<number, boolean>>;
 
+export const PLAN_TICK_ATTRIBUTE = "data-plan-tick";
+
 export function isTicked(ticks: Ticks, row: number): boolean {
   return ticks[row] !== false;
 }

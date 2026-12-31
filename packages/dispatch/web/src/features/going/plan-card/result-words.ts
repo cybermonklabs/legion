@@ -1,0 +1,87 @@
+import { partsText, rowView } from "./plan-rows";
+import type { ChangePlan, PlanRow, UndoAnswer } from "./run-api";
+
+export const READING_AGAIN = "Dispatch is reading the plan again.";
+
+export type Reversal = "kept" | "part" | "undone" | "unknown" | undefined;
+
+export function reversalOf(row: PlanRow, plan: ChangePlan, undo: UndoAnswer | undefined): Reversal {
+  if (undo === undefined || row.state !== "done") return undefined;
+  if (row.class === "send") return "kept";
+  const line = (undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row);
+  const fields = line?.fields ?? [];
+  if (fields.length === 0) return "unknown";
+  const undone = fields.filter((field) => field.ok).length;
+  if (undone === fields.length) return "undone";
+  return undone === 0 ? "kept" : "part";
+}
+
+export type UndoState = "all" | "part" | "none" | "unread";
+
+export function undoStateOf(
+  rows: readonly PlanRow[],
+  plan: ChangePlan,
+  undo: UndoAnswer
+): UndoState {
+  const reversals = rows
+    .filter((row) => row.state === "done")
+    .map((row) => reversalOf(row, plan, undo));
+  const undone = reversals.filter((reversal) => reversal === "undone").length;
+  if (undone > 0 || reversals.includes("part")) {
+    return undone === reversals.length ? "all" : "part";
+  }
+  return reversals.some((reversal) => reversal === "kept") ? "none" : "unread";
+}
+
+export function madeCounts(rows: readonly PlanRow[]): {
+  readonly asked: number;
+  readonly made: number;
+} {
+  return {
+    asked: rows.filter(
+      (row) => row.state !== "waiting" && (row.state !== "skipped" || row.reason !== undefined)
+    ).length,
+    made: rows.filter((row) => row.state === "done").length,
+  };
+}
+
+function madeWords(rows: readonly PlanRow[]): string {
+  const { asked, made } = madeCounts(rows);
+  const noun = asked === 1 ? "change" : "changes";
+  return made === asked ? `Made ${made} ${noun}` : `Made ${made} of ${asked} ${noun}`;
+}
+
+export function resultWords(plan: ChangePlan): string {
+  return madeWords(plan.rows ?? []);
+}
+
+export function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: UndoAnswer): string {
+  switch (undoStateOf(rows, plan, undo)) {
+    case "all":
+      return "Undone";
+    case "none":
+      return "Nothing undone";
+    case "unread":
+      return "Undo sent. Dispatch did not say what it reversed.";
+    case "part": {
+      const reversals = rows
+        .filter((row) => row.state === "done")
+        .map((row) => reversalOf(row, plan, undo));
+      const whole = reversals.filter((reversal) => reversal === "undone").length;
+      const some = reversals.filter((reversal) => reversal === "part").length;
+      const all = reversals.length;
+      if (some === 0) return `Undone ${whole} of ${all} ${all === 1 ? "change" : "changes"}`;
+      if (whole === 0)
+        return some === all ? "Undone in part" : `Undone ${some} of ${all} changes in part`;
+      return `Undone ${whole} of ${all} changes, and ${some} more in part`;
+    }
+  }
+}
+
+export function notMadeSentence(rows: readonly PlanRow[], plan: ChangePlan): string | undefined {
+  const failed = rows.filter((row) => row.state === "failed");
+  if (failed.length === 0) return undefined;
+  const named = failed.map((row) => partsText(rowView(row, plan, {}).sentence));
+  if (failed.length === 1) return `Not made: ${named[0]}. Ask for it again to try it.`;
+  return `Not made, ${failed.length} changes: ${named.join("; ")}. Ask for them again to try them.`;
+}

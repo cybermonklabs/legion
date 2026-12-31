@@ -253,10 +253,10 @@ async function keptLeadAfter(shape: Partial<ChangeRun>): Promise<string | undefi
 test("a kept line says Failed for a run that failed, and Stopped for one that stopped", async () => {
   expect(
     await keptLeadAfter({ state: "failed", stop_reason: "AGENT_KILLED: the agent process ended" })
-  ).toBe(`Failed: “${ASKED}”Open`);
+  ).toBe(`Failed: “${ASKED}”OpenHide`);
   expect(
     await keptLeadAfter({ state: "stopped", stop_reason: "TIME_BUDGET: the run used its time" })
-  ).toBe(`Stopped: “${ASKED}”Open`);
+  ).toBe(`Stopped: “${ASKED}”OpenHide`);
 });
 
 test("a kept line says Answered for a question Dispatch answered, and A question for you for a question Dispatch asks", async () => {
