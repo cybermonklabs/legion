@@ -149,6 +149,7 @@ go_test(
         "metadata_printed_test.go",
         "ownkey_test.go",
         "pool_printed_test.go",
+        "pool_redirect_test.go",
         "pool_test.go",
         "printed_test.go",
         "projected_test.go",
