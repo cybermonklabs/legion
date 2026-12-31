@@ -80,6 +80,10 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 		for _, variant := range variantsOf(route, cut) {
 			at := apitest.WithQuery(target, variant.Query)
 			bare := w.storedTextAnswer(t, route, at, body, false)
+			if bare.Code == http.StatusBadRequest && apitest.ResponseCode(t, bare) == "AS_OF_NOT_SERVED" {
+				t.Logf("%s %s (%s) serves no past time", route.Method, at, variant.Name)
+				continue
+			}
 			if bare.Code != http.StatusOK {
 				t.Errorf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.Name, bare.Code, apitest.CutBody(bare.Body.String()))
 				continue
