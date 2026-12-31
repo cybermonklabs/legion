@@ -163,11 +163,11 @@ func testCrossRankBesideAnEarlierCreate(t *testing.T) {
 // testCrossRankWritesFinishUnderContention sends creates and board moves of two projects at once to one
 // build. A create that finds its project's board rank key held, and a move that holds a rank key and
 // finds an owner lock of a project whose order it publishes held, lets go of everything, waits for that
-// lock alone and starts again. Each write of the wave must answer within bound of the wave's start. The
-// limit on one write's back-offs, the number of other writes in the wave (29), is a ceiling measured on
-// this wave and not a proof: a write that backed off can take the lock again before a write that waits,
-// so one write can lose to the same other write more than once. Waves at the change that added this
-// test reached 18, always a move between equal neighbours, which tries the key of each of its projects.
+// lock alone and starts again. Each write of the wave must answer within bound of the wave's start, with
+// its own success status: a write that backs off more than the server allows (lockBackOffs) answers 503
+// WRITE_CONFLICT, which that check catches. The test logs each write's back-offs. Waves at the change
+// that added this test reached 18, always a move between equal neighbours, which tries the key of each
+// of its projects.
 func testCrossRankWritesFinishUnderContention(t *testing.T) {
 	const creates, bound = 24, 60 * time.Second
 	r := testserver.NewCrossRankRig(t, nil)
@@ -233,9 +233,6 @@ func testCrossRankWritesFinishUnderContention(t *testing.T) {
 		}
 		t.Logf("%s started again %d times", w.name, backOffs)
 		most = max(most, backOffs)
-		if backOffs > len(writes)-1 {
-			t.Errorf("%s started again %d times, more than the %d other writes of the wave", w.name, backOffs, len(writes)-1)
-		}
 	}
 	t.Logf("the most back-offs of one write: %d", most)
 	for _, m := range moves {

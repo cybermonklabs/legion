@@ -30,7 +30,7 @@ The graph counts that take as its row's at either end of an edge (`NewGraph`), s
 A key that its transaction made is no proof that no other transaction waits for the same lock: an issue's key can be guessed, and two keys can hash to one value.
 
 A try never waits, so it adds no edge into what it took.
-So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
+So a create, which tries its project's `issue-rank` key after the project's `owner-lock/project`, and a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (both `boardrank.TryRankKeys`), add no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
 A class that a try took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.
