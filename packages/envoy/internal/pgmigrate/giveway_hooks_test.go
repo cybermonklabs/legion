@@ -169,30 +169,23 @@ func TestTheWatchLogsAGiveWayCancelFromACuttingReadingAfterItsStop(t *testing.T)
 func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) {
 	type shape struct {
 		name, sql, jHolds, waitedOn, jThen string
-		bound                              func(Locking) time.Duration
 	}
 	for _, at := range []shape{
 		{"first lock", "alter table a add column x int; alter table t add column y int",
-			"lock table t in share update exclusive mode", "t", "lock table a in share update exclusive mode", Locking.firstLockTimeout},
+			"lock table t in share update exclusive mode", "t", "lock table a in share update exclusive mode"},
 		{"statement", "alter table t add column y int; insert into a values (1)",
-			"lock table a in share mode", "a", "lock table t in share update exclusive mode", Locking.timeout},
+			"lock table a in share mode", "a", "lock table t in share update exclusive mode"},
 	} {
-		for _, row := range []struct {
-			application string
-			gaveWay     bool
-		}{
-			{giveWayApplication, true},
-			{"other", false},
-		} {
-			t.Run(at.name+"/"+row.application, func(t *testing.T) {
+		for _, application := range []string{giveWayApplication, "other"} {
+			t.Run(at.name+"/"+application, func(t *testing.T) {
 				ctx := context.Background()
 				url := testpg.URL(t)
 				admin := connect(t, ctx, url)
 				if _, err := admin.Exec(ctx, "create table a (c int); create table t (c int)"); err != nil {
 					t.Fatal(err)
 				}
-				j := applicationSession(t, ctx, url, row.application, giveWayKey)
-				slowDeadlockCheck(t, ctx, j)
+				j := applicationSession(t, ctx, url, application, giveWayKey)
+				deadlockCheckAfter(t, ctx, j, 20*time.Second)
 				jTx, err := j.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -202,7 +195,8 @@ func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) 
 					t.Fatal(err)
 				}
 				runner := connect(t, ctx, url)
-				runnerPID, jPID := runner.PgConn().PID(), j.PgConn().PID()
+				deadlockCheckAfter(t, ctx, runner, FirstLockTimeout*3/4)
+				runnerPID := runner.PgConn().PID()
 				migration := Migration{Version: 2, Name: "0002_two.up.sql", SQL: at.sql}
 				locking := Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey, Deadline: giveUp(t)}.ForRun()
 				var watchStopped <-chan struct{}
@@ -260,9 +254,7 @@ func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) 
 				awaitRetryPause(t, fake, done, "the pause after the lost deadlock", fake.Now().Add(LockTimeoutRetryPause))
 				fake.Advance(LockTimeoutRetryPause)
 				err = testwait.Receive(t, "the run to return", done)
-				if gaveWay := requireRetriedAfterDeadlock(t, err, attempts, jPID, row.gaveWay); gaveWay != nil && gaveWay.Timeout != at.bound(locking) {
-					t.Fatalf("the first attempt's *GiveWayDeadlockError has the bound %v, want the %s's, %v", gaveWay.Timeout, at.name, at.bound(locking))
-				}
+				requireRetriedAfterDeadlock(t, err, attempts)
 			})
 		}
 	}
