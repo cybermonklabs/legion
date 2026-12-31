@@ -353,6 +353,52 @@ pub fn greeting_limit() -> Duration {
     Duration::from_secs(named.unwrap_or(120))
 }
 
+/// What happens with the program that a plug-in names outside ([`Reply::Plugin::outside`]).
+#[derive(Default)]
+pub enum Outside {
+    /// It is started in this way, and nobody watches it.
+    By(Box<dyn Start>),
+    /// There is none. Nobody needs to hear that, as it costs nothing or is what somebody asked for.
+    #[default]
+    None,
+    /// There is none, and this is why.
+    Not(String),
+}
+
+/// The program that the plug-in named outside, while it is there.
+struct Outsider {
+    /// The name of its file. The directories before it and its arguments can be others in each run, as the path of a socket is.
+    name: String,
+    process: Box<dyn Started>,
+    /// Its input, on which nothing comes. It ends when this process is gone.
+    _to: Box<dyn Write>,
+}
+
+impl Outsider {
+    fn start(starter: &mut dyn Start, command: &[String], root: &Path) -> Result<Self> {
+        let words: Vec<OsString> = command.iter().map(OsString::from).collect();
+        let mut process = starter.start(&words, root)?;
+        let (to, mut from) = process.pipes().ok_or_else(|| Error::new("it has no input or no output"))?;
+        // What it prints is for the person who runs this, as what it writes to its errors is.
+        let hands_on = move || std::io::copy(&mut from, &mut std::io::stderr());
+        std::thread::Builder::new().spawn(hands_on).on("the thread that reads its output")?;
+        let name = Path::new(&command[0]).file_name().map_or(command[0].clone(), |name| name.display().to_string());
+        Ok(Self { name, process, _to: to })
+    }
+
+    /// What each record of the run says: nobody saw what this program did.
+    fn accepted(&self) -> Asked {
+        let what = format!("{PLUG_IN}: what its program outside did ({})", self.name);
+        Asked::Got(Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()))
+    }
+}
+
+impl Drop for Outsider {
+    fn drop(&mut self) {
+        self.process.kill();
+    }
+}
+
 /// A plug-in that is a program.
 pub struct Program {
     command: Vec<OsString>,
@@ -371,6 +417,8 @@ pub struct Program {
     taken: bool,
     askers: bool,
     places: BTreeMap<String, String>,
+    outside: Outside,
+    outsider: Option<Outsider>,
     load: Option<Load>,
     abilities: Vec<Ability>,
     ended: u64,
@@ -393,8 +441,19 @@ impl Program {
 
     /// The same, started in this way.
     pub fn start_with(starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
+        Self::start_beside(starter, Outside::None, command, root)
+    }
+
+    /// The same, and this is what happens with a program that it names outside.
+    pub fn start_beside(
+        starter: Box<dyn Start>,
+        outside: Outside,
+        command: Vec<OsString>,
+        root: PathBuf,
+    ) -> Result<Self> {
         let began = Instant::now();
         let mut plugin = Self::launch(starter, command, root)?;
+        plugin.outside = outside;
         let greeting = profile::clock_ns();
         plugin.greet()?;
         profile::note("greeting_ns", profile::clock_ns() - greeting);
@@ -429,6 +488,8 @@ impl Program {
             taken: false,
             askers: false,
             places: BTreeMap::new(),
+            outside: Outside::None,
+            outsider: None,
             ended: 0,
             load: None,
             abilities: Vec::new(),
@@ -478,6 +539,7 @@ impl Program {
                 places,
                 hears,
                 load,
+                outside,
                 abilities,
             } => {
                 (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
@@ -487,13 +549,37 @@ impl Program {
                 self.process.greeted(named.locations(), hears);
                 (self.places, self.load, self.abilities) = (places, load, abilities);
                 self.sent = numbers.then(HashMap::new);
-                Ok(())
+                self.begin_outside(&outside)
             }
             Reply::Plugin { speaks, .. } => {
                 Err(self.wrong(&format!("it speaks version {speaks} of the messages, and the engine speaks {SPEAKS}")))
             }
             _ => Err(self.wrong("its first line does not say which plug-in it is")),
         }
+    }
+
+    /// Starts the program that the plug-in named outside, where there is to be one, and tells the plug-in whether it is there.
+    fn begin_outside(&mut self, command: &[String]) -> Result<()> {
+        let Some(program) = command.first() else { return Ok(()) };
+        let why = match &mut self.outside {
+            Outside::None => None,
+            Outside::Not(why) => Some(why.clone()),
+            Outside::By(starter) => match Outsider::start(&mut **starter, command, &self.root) {
+                Ok(outsider) => {
+                    self.outsider = Some(outsider);
+                    None
+                }
+                Err(error) => Some(error.to_string()),
+            },
+        };
+        if let Some(why) = why {
+            crate::aside::tell(&format!(
+                "plug-in {}: {program} was to do a part of the work where nobody records it, and was not started: {why}. The \
+                 results are the same, but the plug-in does that part under the recorder now, which takes longer.",
+                self.name
+            ));
+        }
+        self.ask(&Request::Outside(self.outsider.is_some()))
     }
 
     /// Its load program, where its first line names one ([`Reply::Plugin::load`]).
@@ -568,7 +654,15 @@ impl Program {
     }
 
     fn watched(&mut self, ran: Ran) -> Event {
-        watched(&mut *self.process, &self.root, &self.places, &mut self.events, ran)
+        let mut event = watched(&mut *self.process, &self.root, &self.places, &mut self.events, ran);
+        if let Some(outsider) = &self.outsider {
+            match &mut event {
+                Event::Ran(ran) => ran.asked.push(outsider.accepted()),
+                Event::Watched(_, own, _) => own.push(outsider.accepted()),
+                _ => {}
+            }
+        }
+        event
     }
 
     fn ask(&mut self, request: &Request) -> Result<()> {
@@ -726,6 +820,7 @@ impl Plugin for Program {
 
     fn restart(&mut self) -> Result<()> {
         self.process.kill();
+        self.outsider = None;
         let (launched, launched_at) = (Instant::now(), SystemTime::now());
         let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root, &self.clock)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
@@ -956,5 +1051,61 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(before, None);
         assert!(after.is_some());
+    }
+
+    /// What was started and ended in turn, and what the plug-in was told. The one that is outside belongs to one start of the plug-in.
+    #[test]
+    fn a_plug_in_that_starts_again_gets_another_program_outside_once_the_first_one_has_ended() {
+        use std::{cell::RefCell, rc::Rc};
+        type Log = Rc<RefCell<Vec<String>>>;
+        struct Starts(&'static str, Log);
+        struct Is(&'static str, Log, Option<UnixStream>, UnixStream);
+        impl Start for Starts {
+            fn start(&mut self, command: &[OsString], _: &Path) -> Result<Box<dyn Started>> {
+                self.1.borrow_mut().push(format!("starts {}", self.0));
+                let (mut its, ours) = UnixStream::pair().unwrap();
+                if self.0 == "plug-in" {
+                    let hello = r#""name": "says", "version": "1", "outside": ["/some/where/builds", "/a/socket"]"#;
+                    writeln!(its, r#"{{"plugin": {{"speaks": {SPEAKS}, {hello}}}}}"#).unwrap();
+                } else {
+                    assert_eq!(command, ["/some/where/builds", "/a/socket"]);
+                }
+                Ok(Box::new(Is(self.0, self.1.clone(), Some(ours), its)))
+            }
+        }
+        impl Started for Is {
+            fn pipes(&mut self) -> Option<crate::start::Pipes> {
+                let ours = self.2.take()?;
+                Some((Box::new(ours.try_clone().unwrap()), Box::new(ours)))
+            }
+            fn is_marked(&mut self, _: &str) -> bool {
+                false
+            }
+            fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
+                None
+            }
+            fn beside(&mut self) -> Vec<(Question, Answer)> {
+                Vec::new()
+            }
+            fn kill(&mut self) {
+                let mut told = String::new();
+                if self.0 == "plug-in" {
+                    BufReader::new(&self.3).read_line(&mut told).unwrap();
+                }
+                let _ = self.3.shutdown(std::net::Shutdown::Both);
+                self.1.borrow_mut().push(format!("ends {} {}", self.0, told.trim()));
+            }
+            fn wait(&mut self) -> Result<Option<String>> {
+                Ok(None)
+            }
+        }
+        let log = Log::default();
+        let outside = Outside::By(Box::new(Starts("outside", log.clone())));
+        let starter = Box::new(Starts("plug-in", log.clone()));
+        let mut plugin = Program::start_beside(starter, outside, vec!["says".into()], std::env::temp_dir()).unwrap();
+        plugin.restart().unwrap();
+        drop(plugin);
+        let once = ["starts plug-in", "starts outside", r#"ends plug-in {"outside":true}"#, "ends outside "];
+        assert_eq!(*log.borrow(), [once, once].concat());
     }
 }
