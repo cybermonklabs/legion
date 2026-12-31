@@ -164,6 +164,7 @@ function storedWith(
   return {
     ...saved,
     edit: undefined,
+    putBack: undefined,
     failed: onlyClashes({ ...line, ...saved }) ? TREE_WORDS.notes.textChanged : undefined,
   };
 }
@@ -380,7 +381,12 @@ function createStore(login: string, issueKey: string): HeldStore {
       request: built,
       ...(resumed ? {} : { readAt: page()?.readAt }),
     };
-    patch(line.key, { clashed: stillClashed(line), edit, refused: undefined });
+    patch(line.key, {
+      clashed: stillClashed(line),
+      edit,
+      putBack: undefined,
+      refused: undefined,
+    });
     return edit;
   };
 
@@ -524,7 +530,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (line?.stored === undefined || line.text.trim() !== "") return;
     const text = line.savedText ?? "";
     const more = saysMore(line, { negative: line.savedNegative, text: "" });
-    const { refused } = line;
+    const { edit, refused } = line;
     patch(key, {
       text,
       ...(more
@@ -534,6 +540,7 @@ function createStore(login: string, issueKey: string): HeldStore {
             edit: undefined,
             failed: undefined,
             negative: line.savedNegative,
+            putBack: edit?.key,
             refused: undefined,
           }),
     });
@@ -619,7 +626,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const line = lineOf(key);
     const edit = creating ? undefined : line?.edit;
     const held = creating ? (line?.stored === undefined ? line?.create : undefined) : edit;
-    const isPutBack = !creating && held === undefined && line?.stored !== undefined;
+    const isPutBack = !creating && line?.putBack === frozen.key;
     if (held?.key !== frozen.key && !isPutBack) return;
     if ("error" in answer) {
       if (isNotTheirSignIn(answer.error)) {
