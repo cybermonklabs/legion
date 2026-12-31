@@ -134,9 +134,11 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 		name         string
 		unidentified bool
 		stopped      bool
+		cancelled    bool
 	}{
 		{name: "receipt accepted before attribution"},
 		{name: "stop while the event is missing", stopped: true},
+		{name: "cancelled in a new plan while the event is missing", cancelled: true},
 		{name: "missing original identity", unidentified: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,7 +167,7 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 			if !tc.unidentified {
 				facts.PullRequest.RepositoryID, facts.PullRequest.PullID = repositoryID, pullID
 			}
-			if tc.unidentified || tc.stopped {
+			if tc.unidentified || tc.stopped || tc.cancelled {
 				apitest.RequireRefused(t, f.Submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				if apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Report != nil {
 					t.Fatal("unproved identity left an accepted receipt")
@@ -181,9 +183,18 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				}
 				return
 			}
-			if tc.stopped {
-				apitest.WantStatus(t, "retire the launch while the pull event is missing",
-					f.Call(t, http.MethodDelete, "/runs/"+attempt+"/launches/1?cancel=true", f.Daemon, nil), http.StatusOK)
+			if tc.stopped || tc.cancelled {
+				if tc.cancelled {
+					apitest.WantStatus(t, "cancel the task in a new plan version while the pull event is missing",
+						f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+							"source": "default", "generation": 2,
+							"tasks":         []map[string]any{{"id": "dependent", "role": "implementer"}},
+							"cancellations": []map[string]string{{"task": "source", "reason": "Nobody can confirm its pull request."}},
+						}), http.StatusOK)
+				} else {
+					apitest.WantStatus(t, "retire the launch while the pull event is missing",
+						f.Call(t, http.MethodDelete, "/runs/"+attempt+"/launches/1?cancel=true", f.Daemon, nil), http.StatusOK)
+				}
 				history := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "replay a stopped launch as history",
 					f.Submit(t, attempt, binding, worker, facts), http.StatusOK))
 				if history.Status != report.Historical || !reflect.DeepEqual(history.Facts, facts) {
