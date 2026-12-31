@@ -6,9 +6,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime/pprof"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -219,8 +223,15 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	held := make(chan struct{})
 	release := make(chan struct{})
 	cut := make(chan struct{})
+	beside, besideCut := make(chan struct{}), make(chan struct{})
 	var holding atomic.Bool
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/beside" {
+			close(beside)
+			<-r.Context().Done()
+			close(besideCut)
+			return true
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" || !holding.CompareAndSwap(false, true) {
 			return false
 		}
@@ -240,8 +251,12 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	})
 	lifetime, shutDown := context.WithCancel(t.Context())
 	defer shutDown()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Lifetime: lifetime, Clock: clocktest.Held(), Relay: true,
+	var handler http.Handler
+	var database *store.Store
+	pprof.Do(t.Context(), pprof.Labels("dispatch_test_listener", listener.URL), func(context.Context) {
+		handler, database, _ = testserver.NewTestServer(t, testserver.TestServerOptions{
+			EnvoyURL: listener.URL, Lifetime: lifetime, Clock: clocktest.Held(), Relay: true,
+		})
 	})
 	const body = "Ship it once the checks are green."
 	send := func() *httptest.ResponseRecorder {
@@ -251,13 +266,41 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- send() }()
 	testwait.Receive(t, "the send to reach the listener", held)
+	cutWithTheLifetime, err := http.NewRequestWithContext(lifetime, http.MethodGet, listener.URL+"/beside", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		response, err := listener.Client().Do(cutWithTheLifetime)
+		if err == nil {
+			err = response.Body.Close()
+		}
+		ended <- err
+	}()
+	testwait.Receive(t, "the request beside the send to reach the listener", beside)
 	shutDown()
-	testwait.Quiet(t, "the listener's report that Dispatch gave up the held send", cut, 500*time.Millisecond,
-		"a send the signal cut off ends at the listener only when Dispatch's HTTP client closes the "+
-			"connection and the stand-in's server reads that close, both on net/http's own goroutines: "+
-			"Dispatch records nothing of a send while the listener holds it, the call is real network "+
-			"I/O, which synctest cannot hold, and no later request is ordered behind that close, so "+
-			"the row holds the answer back for a span a close on loopback crosses many times over")
+	if err := testwait.Receive(t, "the request beside the send to end with the lifetime", ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the request beside the send ended with %v, want it cut by the signal", err)
+	}
+	testwait.Receive(t, "the listener's report that the signal cut the request beside the send", besideCut)
+	testwait.Until(t, "the server's relay to wait for the listener's answer of the send in flight at shutdown", func() (string, bool) {
+		select {
+		case <-cut:
+			t.Fatal("the signal cut the send that the listener still held")
+		case early := <-answered:
+			t.Fatalf("the send answered %d %s at the signal, while the listener still held it", early.Code, early.Body)
+		default:
+		}
+		var sending string
+		for _, trace := range goroutinetest.Traces() {
+			header, frames, _ := strings.Cut(trace, "\n")
+			if strings.Contains(header, strconv.Quote(listener.URL)) && strings.Contains(frames, "envoy.(*Client).Send(") {
+				sending = trace
+			}
+		}
+		return sending, strings.Contains(sending, " [select") && strings.Contains(sending, "(*persistConn).roundTrip(")
+	})
 	close(release)
 	created := testwait.Receive(t, "the answer of the send in flight at shutdown", answered)
 

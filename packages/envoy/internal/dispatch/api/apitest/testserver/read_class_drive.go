@@ -387,7 +387,7 @@ func (w *DriveWorld) Calibrate(t *testing.T) {
 	t.Helper()
 	w.Tracer.Settle(t, "before the calibration row")
 	var response *httptest.ResponseRecorder
-	statements := w.Tracer.Window(t, "the calibration row", apitest.DriveCalibrationWindow, func() {
+	statements := w.Tracer.Window(t, "the calibration row", func() {
 		request := drivenRequest(httptest.NewRequest(http.MethodGet, "/api/v1/limits", nil))
 		request.Header.Set("Authorization", "Bearer agent-token")
 		response = w.Rig.Serve(request)
@@ -408,7 +408,7 @@ func (w *DriveWorld) Precheck(t *testing.T) {
 		t.Helper()
 		w.Tracer.Settle(t, "before "+what)
 		var response *httptest.ResponseRecorder
-		statements := w.Tracer.Window(t, what, 0, func() { response = w.Rig.Serve(sender.Request(t, w.Fill(t, target))) })
+		statements := w.Tracer.Window(t, what, func() { response = w.Rig.Serve(sender.Request(t, w.Fill(t, target))) })
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s answered %d %s", what, target, response.Code, response.Body.String())
 		}
@@ -501,7 +501,7 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 			w.startPersonalPair(t)
 		}
 		var answer *httptest.ResponseRecorder
-		statements := w.Tracer.Window(t, what, 0, func() { answer = w.Rig.Serve(readOnly.Request(t, target)) })
+		statements := w.Tracer.Window(t, what, func() { answer = w.Rig.Serve(readOnly.Request(t, target)) })
 		tally.Windows++
 		tally.Statements += len(statements)
 		for _, write := range apitest.RequireReadsWrites(t, row, what, statements) {
@@ -548,7 +548,7 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 			}
 			var answered *httptest.ResponseRecorder
 			what := writer.Who + " on " + target
-			statements := w.Tracer.Window(t, what, 0, func() { answered = w.Rig.Serve(writer.Request(t, target)) })
+			statements := w.Tracer.Window(t, what, func() { answered = w.Rig.Serve(writer.Request(t, target)) })
 			apitest.RequireReadsWrites(t, row, what, statements)
 			for _, query := range []*regexp.Regexp{apitest.ProofInsert, drive.Statement} {
 				if !apitest.HoldsStatement(statements, query) {
@@ -597,7 +597,7 @@ func (w *DriveWorld) driveExpiredLink(t *testing.T, target string, drive apitest
 	w.expireLinkedAccount(t)
 	request := drivenRequest(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, apitest.DrivePerson))
 	var answer *httptest.ResponseRecorder
-	statements := w.Tracer.Window(t, what, 0, func() { answer = w.Rig.Serve(request) })
+	statements := w.Tracer.Window(t, what, func() { answer = w.Rig.Serve(request) })
 	apitest.RequireReadsWrites(t, "", what, statements)
 	for _, want := range []*regexp.Regexp{drive.Statement, apitest.RefreshClaim, apitest.RefreshedPair} {
 		if want != nil && !apitest.HoldsStatement(statements, want) {

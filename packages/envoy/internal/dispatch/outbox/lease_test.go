@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"runtime"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -378,7 +380,7 @@ func waitForPublished(t *testing.T, database *store.Store, counter *sendCounter,
 // land after the reading. Under one lock a wait that runs before the connection is reported is
 // refused by the flag, and one that runs while that wake is still queued is refused by the queue.
 // A wait after the wake's own scan finds the queue empty and records a rest.
-func restReading(t *testing.T, outbox *Outbox) func(what string) {
+func restReading(t testing.TB, outbox *Outbox) func(what string) {
 	var restMu sync.Mutex
 	listening := false
 	var restingAt atomic.Int64
@@ -407,6 +409,69 @@ func restReading(t *testing.T, outbox *Outbox) func(what string) {
 	}
 }
 
+func requireNoScanWhileIdle(t *testing.T, database *store.Store) {
+	t.Helper()
+	testwait.Bubble(t, func(t testing.TB) {
+		outbox := New(Deps{
+			Store: storetest.SecondProcess(t, database), Publisher: &recordingPublisher{}, Broker: events.NewBroker(), Listen: dialSilentListen,
+		})
+		atRest := restReading(t, outbox)
+		t.Cleanup(runOn(t, outbox))
+		waitFor(t, "the outbox taking the publisher hold", outbox.Publishing)
+		atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
+		idleFrom := outbox.claims.Load()
+		testwait.Idle(t, 2*time.Minute, "every periodic timer of the outbox, its hold, its pool and its LISTEN connection; the client is a stand-in, as a client wakes the outbox only when its connection changes")
+		if claims := outbox.claims.Load() - idleFrom; claims != 0 {
+			t.Fatalf("an idle outbox ran %d claims in two minutes, want 0", claims)
+		}
+		outbox.signal()
+		waitFor(t, "a wake to claim", func() bool { return outbox.claims.Load() != idleFrom })
+	})
+}
+
+func dialSilentListen(ctx context.Context) (*pgx.Conn, error) {
+	config, err := pgx.ParseConfig("host=127.0.0.1 user=outbox database=dispatch sslmode=disable")
+	if err != nil {
+		return nil, err
+	}
+	config.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go serveSilentListen(server)
+		return client, nil
+	}
+	return pgx.ConnectConfig(ctx, config)
+}
+
+func serveSilentListen(conn net.Conn) {
+	defer conn.Close()
+	backend := pgproto3.NewBackend(conn, conn)
+	if _, err := backend.ReceiveStartupMessage(); err != nil {
+		return
+	}
+	backend.Send(&pgproto3.AuthenticationOk{})
+	for {
+		backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		if err := backend.Flush(); err != nil {
+			return
+		}
+		message, err := backend.Receive()
+		if err != nil {
+			return
+		}
+		query, ok := message.(*pgproto3.Query)
+		if !ok {
+			return
+		}
+		listens := strings.Count(query.String, "listen ")
+		for range listens {
+			backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("LISTEN")})
+		}
+		if listens == 0 {
+			backend.Send(&pgproto3.EmptyQueryResponse{})
+		}
+	}
+}
+
 // An idle outbox scans nothing: no claim runs while no event is written and no retry falls due.
 // An event another process commits - which reaches this one only through the database, not its
 // broker - is claimed at once by the LISTEN on dispatch_events, and a back-off is claimed when it
@@ -418,6 +483,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	database := storetest.Open(t)
 	other := storetest.SecondProcess(t, database)
 	seedIssue(t, database, "T-1", nil)
+	requireNoScanWhileIdle(t, database)
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
@@ -455,10 +521,6 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	// that they are over rather than allowing them a span of time.
 	atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
 	idleFrom := outbox.claims.Load()
-	testwait.Span(t, 12*time.Second, "a periodic scan could use a wall-clock timer that no outbox state exposes; there is no later action whose effect proves it did not run")
-	if claims := outbox.claims.Load() - idleFrom; claims != 0 {
-		t.Fatalf("an idle outbox ran %d claims in 12 s, want 0", claims)
-	}
 	if armed := timers.Armed(); len(armed) != 0 {
 		t.Fatalf("the idle outbox armed timers for %v, want none", armed)
 	}
@@ -468,8 +530,6 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "fresh", IssueKey: new("T-1"), Body: "fresh"}},
 	})
-	// The 12 s window above showed this outbox scans on nothing periodic, so a claim at all after
-	// this commit is the notification's.
 	waitFor(t, "the event another process committed claimed", func() bool {
 		return outbox.claims.Load() != idleFrom
 	})

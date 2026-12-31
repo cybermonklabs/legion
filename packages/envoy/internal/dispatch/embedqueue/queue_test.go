@@ -143,7 +143,7 @@ func forceEligible(t *testing.T, database *store.Store, kind, id string) {
 	}
 }
 
-func databaseNow(t *testing.T, database *store.Store) time.Time {
+func databaseNow(t testing.TB, database *store.Store) time.Time {
 	t.Helper()
 	var now time.Time
 	if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
@@ -152,7 +152,7 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 	return now
 }
 
-func newQueueClock(t *testing.T, database *store.Store) *clocktest.Fake {
+func newQueueClock(t testing.TB, database *store.Store) *clocktest.Fake {
 	t.Helper()
 	return clocktest.New(databaseNow(t, database))
 }
@@ -1217,7 +1217,7 @@ func runQueue(t *testing.T, deps Deps) (stop func()) {
 	return runQueueUntil(t, ctx, cancel, deps)
 }
 
-func runQueueUntil(t *testing.T, ctx context.Context, cancel context.CancelFunc, deps Deps) (stop func()) {
+func runQueueUntil(t testing.TB, ctx context.Context, cancel context.CancelFunc, deps Deps) (stop func()) {
 	t.Helper()
 	if deps.Embedder != nil {
 		deps = legacyQueueDeps(t, deps)
@@ -1265,7 +1265,7 @@ func newScanLoop(fake *clocktest.Fake) *scanLoop {
 	return &scanLoop{fake: fake, enqueued: make(chan struct{}, 1), waits: make(chan scanWait), resume: make(chan struct{}, 1)}
 }
 
-func (l *scanLoop) start(t *testing.T, ctx context.Context, deps Deps) (stop func()) {
+func (l *scanLoop) start(t testing.TB, ctx context.Context, deps Deps) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	l.ended = ctx.Done()
@@ -1289,7 +1289,7 @@ func (l *scanLoop) waiting(at time.Time, armed bool) {
 	}
 }
 
-func (l *scanLoop) next(t *testing.T, what string) scanWait {
+func (l *scanLoop) next(t testing.TB, what string) scanWait {
 	t.Helper()
 	return testwait.Receive(t, what, l.waits)
 }
@@ -1344,7 +1344,7 @@ func (l *scanLoop) until(t *testing.T, what string, read func() (string, bool)) 
 	})
 }
 
-func requireRecheck(t *testing.T, at, began time.Time) {
+func requireRecheck(t testing.TB, at, began time.Time) {
 	t.Helper()
 	low, high := began.Add(identityRecheckInterval), began.Add(identityRecheckInterval+identityRecheckInterval/10)
 	if at.Before(low) || !at.Before(high) {
@@ -1353,7 +1353,7 @@ func requireRecheck(t *testing.T, at, began time.Time) {
 	}
 }
 
-func armedRecheck(t *testing.T, fake *clocktest.Fake, began time.Time) time.Time {
+func armedRecheck(t testing.TB, fake *clocktest.Fake, began time.Time) time.Time {
 	t.Helper()
 	armed := fake.Armed()
 	if len(armed) != 1 {
@@ -1503,90 +1503,92 @@ func insertCommentWithWindow(t *testing.T, q querier, issueKey, body string) {
 		jsonb_build_array(jsonb_build_object('suffix', 'b1', 'text', $2::text, 'covers', array['b1'])))`, "comment/"+comment, body)
 }
 
-//nolint:paralleltest // it holds a span of real time, 7 s in which Run must make no statement (storetest.RequireNoStatementsBecause below, which says what no state or later action reaches).
 func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "IDLE", "IDLE-1", "Enqueued by its trigger")
 	insertCommentWithWindow(t, database.Pool, "IDLE-1", "A comment its indexer windowed")
-	counter := &storetest.StatementCounter{}
-	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	fake := newQueueClock(t, database)
-	booted := fake.Now()
-	loop := newScanLoop(fake)
-	parked := make(chan struct{})
-	settle := closeOnceSettled(parked)
-	var idleReports, parkReports atomic.Int64
-	var asking atomic.Bool
-	idles := make(chan chan struct{})
-	answered := make(chan struct{})
-	answer := sync.OnceFunc(func() { close(answered) })
-	loop.start(t, context.Background(), Deps{
-		Store:    counted,
-		Embedder: newSyncEmbedder(configuredIdentity),
-		Leases:   storetest.RawLeases(t, database.Pool),
-		coverageParked: func(awaitingAnswer bool) {
-			parkReports.Add(1)
-			settle(awaitingAnswer)
-		},
-		idle: func() {
-			idleReports.Add(1)
-			if !asking.Load() {
-				return
-			}
-			release := make(chan struct{})
-			select {
-			case idles <- release:
-				<-release
-			case <-answered:
-			}
-		},
-	})
-	t.Cleanup(answer)
-	testwait.Receive(t, "Run's coverage loop to report itself parked", parked)
-	asking.Store(true)
-	loop.wake()
-	settled := false
-	testwait.Until(t, "Run's scan loop to report itself idle with the test's signal taken (the signals waiting in its wake channel)", func() (int, bool) {
-		select {
-		case release := <-idles:
-			if settled = len(loop.enqueued) == 0; settled {
-				answer()
-			}
-			close(release)
-		case wait := <-loop.waits:
-			if wait.armed {
-				armed := fake.Armed()
-				if len(armed) != 2 || !armed[0].Equal(wait.at) {
-					t.Fatalf("the queue's clock holds %d timers (%v) while Run's scan loop waits with %v, want that timer and the coverage loop's next recheck after it, and no other: the coverage loop is parked and the scan loop holds in its report, so no pass or call of Run's is in flight to arm one", len(armed), armed, wait)
+	testwait.Bubble(t, func(t testing.TB) {
+		pool := storetest.SecondProcess(t, database)
+		counter := &storetest.StatementCounter{}
+		counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+		fake := newQueueClock(t, pool)
+		booted := fake.Now()
+		loop := newScanLoop(fake)
+		parked := make(chan struct{})
+		settle := closeOnceSettled(parked)
+		var idleReports, parkReports atomic.Int64
+		var asking atomic.Bool
+		idles := make(chan chan struct{})
+		answered := make(chan struct{})
+		answer := sync.OnceFunc(func() { close(answered) })
+		loop.start(t, context.Background(), Deps{
+			Store:    counted,
+			Embedder: newSyncEmbedder(configuredIdentity),
+			Leases:   storetest.RawLeases(t, pool.Pool),
+			coverageParked: func(awaitingAnswer bool) {
+				parkReports.Add(1)
+				settle(awaitingAnswer)
+			},
+			idle: func() {
+				idleReports.Add(1)
+				if !asking.Load() {
+					return
 				}
-				requireRecheck(t, armed[1], booted)
+				release := make(chan struct{})
+				select {
+				case idles <- release:
+					<-release
+				case <-answered:
+				}
+			},
+		})
+		t.Cleanup(answer)
+		testwait.Receive(t, "Run's coverage loop to report itself parked", parked)
+		asking.Store(true)
+		loop.wake()
+		settled := false
+		testwait.Until(t, "Run's scan loop to report itself idle with the test's signal taken (the signals waiting in its wake channel)", func() (int, bool) {
+			select {
+			case release := <-idles:
+				if settled = len(loop.enqueued) == 0; settled {
+					answer()
+				}
+				close(release)
+			case wait := <-loop.waits:
+				if wait.armed {
+					armed := fake.Armed()
+					if len(armed) != 2 || !armed[0].Equal(wait.at) {
+						t.Fatalf("the queue's clock holds %d timers (%v) while Run's scan loop waits with %v, want that timer and the coverage loop's next recheck after it, and no other: the coverage loop is parked and the scan loop holds in its report, so no pass or call of Run's is in flight to arm one", len(armed), armed, wait)
+					}
+					requireRecheck(t, armed[1], booted)
+				}
+				loop.letOn(wait)
+			default:
 			}
-			loop.letOn(wait)
-		default:
+			return len(loop.enqueued), settled
+		})
+		if rest := loop.next(t, "Run's scan loop to rest after its idle report"); rest.armed {
+			t.Fatalf("after its idle report Run's scan loop armed its timer for %v, want a rest", rest.at)
 		}
-		return len(loop.enqueued), settled
-	})
-	if rest := loop.next(t, "Run's scan loop to rest after its idle report"); rest.armed {
-		t.Fatalf("after its idle report Run's scan loop armed its timer for %v, want a rest", rest.at)
-	}
-	loop.release()
-	items, current, _, _, _ := coverage(t, database, configuredIdentity)
-	if items != 2 || current != 2 {
-		t.Fatalf("coverage = %d items, %d current; want both items embedded once Run is idle", items, current)
-	}
-	recheck := armedRecheck(t, fake, booted)
+		loop.release()
+		items, current, _, _, _ := coverage(t, pool, configuredIdentity)
+		if items != 2 || current != 2 {
+			t.Fatalf("coverage = %d items, %d current; want both items embedded once Run is idle", items, current)
+		}
+		recheck := armedRecheck(t, fake, booted)
 
-	reports := func() [3]int64 { return [3]int64{loop.calls.Load(), idleReports.Load(), parkReports.Load()} }
-	statements, reported := counter.Count(), reports()
-	fake.Set(recheck.Add(-time.Nanosecond))
-	storetest.RequireNoStatementsBecause(t, counter, 7*time.Second, "Run with nothing pending and nothing changing",
-		"the reports and the queue's clock account for every timer of Run's on Deps.Clock: the coverage loop parked, the scan loop at rest with no wake waiting, the recheck the one timer armed, and that clock moved to just before it. Neither that state nor that later action reaches a statement from code on no clock of the test, a timer of Run's on the wall clock rather than Deps.Clock or work no state reports, and synctest.Wait cannot hold Run's real Postgres connections; 7 s is retryInterval and 2 s more, so a scan held to the loop's gap on the wall clock falls inside it")
-	if made := counter.Count() - statements; made != 0 {
-		t.Errorf("Run made %d statements once its clock moved to just before the recheck (%v), want none", made, recheck)
-	}
-	if now := reports(); now != reported {
-		t.Errorf("Run's loops reported again once its clock moved to just before the recheck: the scan loop's waits, its idle reports and the coverage loop's parks went from %v to %v, want no new report", reported, now)
-	}
+		reports := func() [3]int64 { return [3]int64{loop.calls.Load(), idleReports.Load(), parkReports.Load()} }
+		statements, reported := counter.Count(), reports()
+		fake.Set(recheck.Add(-time.Nanosecond))
+		testwait.Idle(t, time.Minute, "every timer of Run's on the wall clock rather than Deps.Clock: a scan held to the loop's own gap there falls due at retryInterval")
+		if made := counter.Count() - statements; made != 0 {
+			t.Errorf("Run with nothing pending and nothing changing made %d statements in a minute once its clock moved to just before the recheck (%v), want none", made, recheck)
+		}
+		if now := reports(); now != reported {
+			t.Errorf("Run's loops reported again once its clock moved to just before the recheck: the scan loop's waits, its idle reports and the coverage loop's parks went from %v to %v, want no new report", reported, now)
+		}
+	})
 }
 
 func TestAWriteIsEmbeddedOnItsNotification(t *testing.T) {

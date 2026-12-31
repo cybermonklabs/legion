@@ -10,15 +10,18 @@ import (
 	"maps"
 	"net/http/httptest"
 	"regexp"
+	"runtime/pprof"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -99,10 +102,10 @@ func (p *PoolStatements) auditGap(t *testing.T, what string) {
 	}
 	statements := p.Since(p.Checked)
 	p.Checked += len(statements)
-	RequireReadsWrites(t, "", "between windows "+what, NonOracleStatements(statements))
+	RequireReadsWrites(t, "", "between windows "+what, nonOracleStatements(statements))
 }
 
-func NonOracleStatements(statements []DrivenStatement) []DrivenStatement {
+func nonOracleStatements(statements []DrivenStatement) []DrivenStatement {
 	checked := statements[:0]
 	for _, statement := range statements {
 		if !statement.oracle {
@@ -112,27 +115,42 @@ func NonOracleStatements(statements []DrivenStatement) []DrivenStatement {
 	return checked
 }
 
-const DriveCalibrationWindow = 2 * time.Second
+const driveWindowLabel = "dispatch_drive_window"
 
-const driveObservationWhy = "a background writer the server does not register is outside every completion barrier waitWork joins: no state of the server or the store shows that it is still to write, no later action's effect is ordered after its write, and synctest cannot hold a server that runs real Postgres statements, so the observation is the span in which such a writer is caught"
+var driveWindows atomic.Uint64
 
-func (p *PoolStatements) Window(t *testing.T, what string, observation time.Duration, send func()) []DrivenStatement {
+func (p *PoolStatements) Window(t *testing.T, what string, send func()) []DrivenStatement {
 	t.Helper()
 	p.auditGap(t, "before "+what)
 	from := p.Count()
 	if p.CheckGaps {
 		from = p.Checked
 	}
-	send()
+	window := fmt.Sprintf("window %d", driveWindows.Add(1))
+	pprof.Do(t.Context(), pprof.Labels(driveWindowLabel, window), func(context.Context) {
+		if goroutinesOfWindow(window) == "" {
+			t.Fatalf("the goroutine traces do not show the label of the goroutine that sends %s, so they would show none that it starts", what)
+		}
+		send()
+	})
 	p.Finish(t, what, from)
-	if observation > 0 {
-		testwait.Span(t, observation, driveObservationWhy)
-	}
+	testwait.Until(t, "each goroutine that "+what+" started to end", func() (string, bool) {
+		running := goroutinesOfWindow(window)
+		return running, running == ""
+	})
 	statements := p.Since(from)
 	if p.CheckGaps {
 		p.Checked = from + len(statements)
 	}
 	return statements
+}
+
+func goroutinesOfWindow(window string) string {
+	label := driveWindowLabel + ": " + strconv.Quote(window)
+	return strings.Join(slices.DeleteFunc(goroutinetest.Traces(), func(trace string) bool {
+		header, frames, _ := strings.Cut(trace, "\n")
+		return !strings.Contains(header, label) || !strings.Contains(frames, "github.com/sjawhar/envoy/")
+	}), "\n\n")
 }
 
 func (p *PoolStatements) Settle(t *testing.T, what string) {

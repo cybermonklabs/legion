@@ -396,7 +396,7 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 		owned := apitest.WantStatus(t, "the owner's Define of the private document",
 			define(path, rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
 		id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
-		apitest.PollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
+		apitest.WaitUntil(t, "the owner's Define completes before the next privacy check", func() bool {
 			read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)
 			return read.Code == http.StatusOK && apitest.DecodeBody[core.DefinitionReadForTest](t, read).State != core.DefinitionDefiningForTest
 		})

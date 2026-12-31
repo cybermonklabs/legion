@@ -88,7 +88,7 @@ func TestAClosesEventCarriesTheRowsFinalClosedAt(t *testing.T) {
 	settle()
 
 	cut := apitest.DatabaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "todo"}, "alice")
 	settle()
 	if present, _ := readAsAlice[model.Issue](t, handler, "/api/v1/issues/"+issue.Key); present.ClosedAt != nil {

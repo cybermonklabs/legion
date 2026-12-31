@@ -739,7 +739,7 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 				if !rig.runUntil(func() bool {
 					info := rig.consumerInfo()
 					return info.AckFloor.Stream >= uint64(streamSeq) && info.NumAckPending == 0 && info.NumPending == 0
-				}, 2*ReadRetryAfter, 20*time.Second) {
+				}, 2*ReadRetryAfter) {
 					t.Fatalf("the messages returned to NATS were not handled by the later generation: %+v", rig.consumerInfo())
 				}
 				then = owed{}

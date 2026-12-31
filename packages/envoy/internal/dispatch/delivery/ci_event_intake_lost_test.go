@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -420,10 +421,25 @@ func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	r.awaitBound()
 	release, reached := r.blockCommits(nil)
 	t.Cleanup(release)
-	r.publishDelivery(ciTestKind, "blocked", `{}`)
+	blocked := r.publishDelivery(ciTestKind, "blocked", `{}`)
 	testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
 	watched := r.watches.Load()
-	testwait.Span(t, 2*time.Second, "expiration with no fetch")
+	testwait.Until(t, "the blocked message to expire", func() (error, bool) {
+		_, err := r.js.GetMsg(testnatsstream.NotificationsStream, blocked)
+		return err, errors.Is(err, natsgo.ErrMsgNotFound)
+	})
+	var expired time.Time
+	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&expired); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	testwait.Until(t, "the intake to renew its hold a second after the message expired", func() (time.Time, bool) {
+		var until time.Time
+		if err := r.pool.QueryRow(t.Context(), `select expires_at from duty_holds where name = $1`,
+			intakeHoldName(bus.DispatchCIDurable)).Scan(&until); err != nil {
+			t.Fatalf("read the intake's hold: %v", err)
+		}
+		return until, until.Add(-intakeHoldTTL).After(expired.Add(time.Second))
+	})
 	if gaps := r.gapRows(); len(gaps) != 0 || r.watches.Load() != watched {
 		t.Fatalf("checks while blocked: %d; gaps %+v", r.watches.Load()-watched, gaps)
 	}

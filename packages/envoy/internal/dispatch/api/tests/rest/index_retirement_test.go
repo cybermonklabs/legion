@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,6 +29,38 @@ func recordedMessages(recorder *logtest.Recorder, level slog.Level) []string {
 		}
 	}
 	return messages
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
+func TestTheIndexRetirementTriesNothingUntilTheProcessServes(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	testwait.Bubble(t, func(t testing.TB) {
+		serving, done := make(chan struct{}), make(chan struct{})
+		tries := 0
+		retire := func(context.Context) ([]string, error) {
+			tries++
+			return nil, nil
+		}
+		go func() {
+			defer close(done)
+			api.RunIndexRetirementOnForTest(context.Background(), clock.Real(), retire, time.Minute, serving)
+		}()
+		testwait.Idle(t, 24*time.Hour, "the task's own retry is a minute, so a timer of its that could start it before the process serves fires within the day")
+		if logged := len(records.Records()); tries != 0 || logged != 0 {
+			t.Fatalf("in the day before the process served the task tried %d times and logged %d lines, want no try at all", tries, logged)
+		}
+		close(serving)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Error("the task still runs after the process served, want it ended by its first try")
+		}
+		if tries != 1 {
+			t.Errorf("the task tried %d times once the process served, want once", tries)
+		}
+	})
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.

@@ -429,7 +429,9 @@ func (w simWriter) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest,
 		close(w.preparation.reads)
 	}
 	if w.preparation != nil && w.preparation.requests {
-		_, _ = testwait.Within(w.preparation.places, 250*time.Millisecond)
+		if _, err := testwait.ReceiveInHelper("simWriter.ReadRequests", "the placement refresh to start beside the read listing", w.preparation.places); err != nil {
+			return nil, err
+		}
 	}
 	reads, err := w.Writer.ReadRequests(context.WithValue(ctx, simReadListing{}, true))
 	now := w.answers.clock.Now()

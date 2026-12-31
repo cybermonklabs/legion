@@ -750,7 +750,7 @@ func declaredRewriteRecord(t *testing.T) {
 			apitest.StoreDeclaredVersion(t, rig.Database, artifactID, newest, v)
 			row := rig.Question(id)
 			rig.Rewrite(id)
-			apitest.PollUntil(t, 20*time.Second, "the stand-in's rewrite request", func() bool { return len(rig.RewriteRequests()) > 0 })
+			apitest.WaitUntil(t, "the stand-in's rewrite request", func() bool { return len(rig.RewriteRequests()) > 0 })
 			read := decisionBlockText(rig.RewriteRequests()[0].Text)
 			if markdown := strings.Contains(read, declaredBlockLink); markdown == v.Newer || (v.Newer && !strings.Contains(read, row)) {
 				t.Errorf("the record of the Rewrite (blockQuestion) over %s shows the block as %q, want the link's markdown %q in it %t, and else the ask row's wording %q",

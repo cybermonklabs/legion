@@ -715,6 +715,7 @@ func newHeldCancelRig(t *testing.T, options testserver.TestServerOptions) *clien
 
 type heldCancels struct {
 	held    atomic.Int64
+	dialed  sync.Map
 	let     chan struct{}
 	letting sync.Once
 }
@@ -812,6 +813,27 @@ func (c *heldCancels) dialThroughHold(config *pgxpool.Config) {
 		}
 		return &cancelHoldingConn{Conn: conn, cancels: c}, nil
 	}
+	connected := config.AfterConnect
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		c.dialed.Store(conn.PgConn().PID(), conn.PgConn())
+		if connected == nil {
+			return nil
+		}
+		return connected(ctx, conn)
+	}
+}
+
+func (c *heldCancels) cleanedUp(pid uint32) bool {
+	conn, dialed := c.dialed.Load(pid)
+	if !dialed {
+		return false
+	}
+	select {
+	case <-conn.(*pgconn.PgConn).CleanupDone():
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *heldCancels) letGo() { c.letting.Do(func() { close(c.let) }) }
@@ -840,6 +862,23 @@ func (rig *clientCloseRig) hold(t *testing.T, lock string, args ...any) pgx.Tx {
 		t.Fatalf("take %q: %v", lock, err)
 	}
 	return holder
+}
+
+func (rig *clientCloseRig) awaitConnectionsAtRest(t *testing.T, held *heldRequest) {
+	t.Helper()
+	testserver.AwaitBackgroundWrites(t, rig.served)
+	testwait.Until(t, "each connection of the closed request to answer a ping from the pool or to end its cleanup, which pgconn does only after the cancel it sends (the backends of those that did neither)", func() ([]uint32, bool) {
+		backends := held.backends()
+		var answers []uint32
+		for _, conn := range rig.database.Pool.AcquireAllIdle(context.Background()) {
+			if pid := conn.Conn().PgConn().PID(); slices.Contains(backends, pid) && conn.Conn().Ping(context.Background()) == nil {
+				answers = append(answers, pid)
+			}
+			conn.Release()
+		}
+		moving := slices.DeleteFunc(backends, func(pid uint32) bool { return slices.Contains(answers, pid) || rig.cancels.cleanedUp(pid) })
+		return moving, len(moving) == 0
+	})
 }
 
 func (rig *clientCloseRig) release(t *testing.T, holder pgx.Tx) {
@@ -913,9 +952,9 @@ func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, meth
 	if held := rig.cancels.held.Load(); held != 1 {
 		t.Errorf("%s %s, closed by its client mid-statement, held %d of the server's cancels, want 1", method, route, held)
 	}
-	testwait.Span(t, time.Second, "pgconn sends the cancel of a connection whose write fails (asyncClose) on a goroutine of its own")
+	rig.awaitConnectionsAtRest(t, held)
 	if held := rig.cancels.held.Load(); held != 1 {
-		t.Errorf("%s %s, closed by its client mid-statement, sent %d cancels a second after its answer, want only the server's one: a later write on the connection it did not keep sent another", method, route, held)
+		t.Errorf("%s %s, closed by its client mid-statement, had sent %d cancels once its connections were at rest, want only the server's one: a later write on the connection it did not keep sent another", method, route, held)
 	}
 	present := func() bool {
 		var present bool
@@ -932,7 +971,7 @@ func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, meth
 			return here, !here
 		})
 	} else if !present() {
-		t.Errorf("backend %d has left a second after its request's answer, want its connection kept: its statement ended and the server took its cancel within the bound", closed)
+		t.Errorf("backend %d has left after its request's answer, want its connection kept: its statement ended and the server took its cancel within the bound", closed)
 	}
 	requireClosedLine(t, rig.logged.String()[from:], method, route)
 	if lockGoes {

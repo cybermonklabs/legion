@@ -165,12 +165,14 @@ func TestAnIssuesLegionLiveView(t *testing.T) {
 
 func legionLiveViewRows(t *testing.T) {
 	var blind atomic.Bool
+	var refused atomic.Int64
 	var dials relaytest.ListenerDials
 	handlerA, databaseA, depsA := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	rig := testserver.HubOn(t, handlerA, databaseA, depsA, testserver.NewStillHubClock(), func(hub *core.DeliveryHubForTest) {
 		dial := (*core.DeliveryHubDialForTest(hub))
 		(*core.DeliveryHubDialForTest(hub)) = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
 			if blind.Load() {
+				refused.Add(1)
 				return nil, context.DeadlineExceeded
 			}
 			return dial(ctx)
@@ -446,14 +448,19 @@ func legionLiveViewRows(t *testing.T) {
 	apitest.TerminateListener(t, rig.Database, &dials)
 	state.phase, state.since = "testing", tick()
 	observe("LIVE", "LIVE-1", legion.FieldPhase, `"testing"`, state.since)
-	testwait.Quiet(t, "the frames of "+pages[0].what()+" while hub A's listener is down", pages[0].conn.Frames, core.ViewMaxWaitForTest,
-		"L-13: no state of the hub tells a phase it cannot hear from one it hears some other way, and the only later "+
-			"action whose effect would, the listener's reconnection, is what makes it hear the phase; the span is "+
-			"viewMaxWait from the store, the latest a hub that marked the view by then would begin its recompute")
-	pages[0].requireNoRecomputeSince(t, start, "L-13, while hub A's listener is down")
+	sinceStored := refused.Load()
+	testwait.Until(t, "L-13: hub A's listener to finish a refused redial after the phase was stored (its redials since)", func() (int64, bool) {
+		redials := refused.Load() - sinceStored
+		return redials, redials >= 2
+	})
+	rig.Settle(t)
+	rig.Clock.Advance(core.ViewMaxWaitForTest)
+	rig.Settle(t)
 	if owed := rig.OwesView(pages[0].view); owed != "" {
 		t.Fatalf("L-13: while hub A's listener is down, it owes %s's view (%s) %s, want nothing", pages[0].what(), pages[0].view, owed)
 	}
+	pages[0].conn.Empty(t, "L-13, while hub A's listener is down, at "+pages[0].what())
+	pages[0].requireNoRecomputeSince(t, start, "L-13, while hub A's listener is down")
 	blind.Store(false)
 	rig.WaitFor(t, start, "L-13, hub A's listener's reconnection", testserver.ListenerConnected)
 	heard := time.Now()

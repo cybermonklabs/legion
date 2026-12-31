@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -168,9 +169,46 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	sweep := startOutcomeSweep(t, "OIDLE", 0)
 	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
 	sweep.runWokenPass(t, "the pass the hub's LISTEN earned, after the seed").RequireRest(t, sweep.clock)
-	storetest.RequireNoStatementsBecause(t, &sweep.counter.StatementCounter, 3*time.Second,
-		"the sweep pool with no events", "the loop's rest report covers its own work only; "+
-			"it cannot establish that a separate goroutine using the counted pool makes no statements")
+	counter := &storetest.StatementCounter{}
+	counted := storetest.Traced(t, sweep.database.Pool, counter, nil)
+	conn, err := counted.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("open the counted connection before the bubble: %v", err)
+	}
+	conn.Release()
+	before := counter.Count()
+	testwait.Bubble(t, func(t testing.TB) {
+		schedule := api.SuggestionOutcomeScheduleForTest
+		(*api.SuggestionScheduleSettleForTest(&schedule)) = 0
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		wake, ended := make(chan struct{}, 1), make(chan struct{})
+		go func() {
+			defer close(ended)
+			api.RunSuggestionOutcomeSweepForTest(ctx, counted, events.NewHorizon(sweep.database.Pool), wake, schedule)
+		}()
+		const pastEveryGap = "the sweep holds a pass back by its minimum gap at most, a minute, so a pass that is owed has run"
+		rest := 10 * api.SuggestionScheduleMinGapForTest(&schedule)
+		testwait.Idle(t, rest, pastEveryGap)
+		booted := counter.Count()
+		wake <- struct{}{}
+		testwait.Idle(t, rest, pastEveryGap)
+		woken := counter.Count()
+		if booted == before || woken == booted {
+			t.Fatalf("the sweep made %d statements at its boot and %d on a wake, want both passes counted", booted-before, woken-booted)
+		}
+		testwait.Idle(t, time.Hour, "the hour holds sixty of the sweep's minimum gaps, so a timer or a goroutine beside the loop that swept with no wake shows its statements")
+		if made := counter.Count() - woken; made != 0 {
+			t.Errorf("the sweep pool with no events: %d statements in an hour, want none", made)
+		}
+		stop()
+		synctest.Wait()
+		select {
+		case <-ended:
+		default:
+			t.Error("the sweep still runs once its context ended")
+		}
+	})
 	if row := readSuggestionOutcome(t, sweep.server, sweep.source, sweep.target); row.Outcome != "ignored" {
 		t.Fatalf("outcome = %+v with no event written; want ignored", row)
 	}

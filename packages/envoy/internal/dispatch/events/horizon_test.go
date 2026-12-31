@@ -507,8 +507,8 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonStaysBelowAnOpenLowerWrite(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -574,8 +574,8 @@ func TestHorizonProvesItsOwnObservationWithNoEventWriteOpen(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonDoesNotProveItsOwnObservationWhileAnEventWriteIsOpen(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -601,8 +601,8 @@ func TestHorizonDoesNotProveItsOwnObservationWhileAnEventWriteIsOpen(t *testing.
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonIsHeldByASessionOnlyOnceItWritesAnEvent(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -665,8 +665,8 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -1593,10 +1593,34 @@ func requireHorizonBelow(ctx context.Context, t *testing.T, horizon *Horizon, id
 	if horizon.Gap() == GapNone {
 		t.Fatalf("no gap open while a committed id above the open write's %d is observed", id)
 	}
-	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel()
-	if safe, err := horizon.Await(short); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Await while the write holding id %d is open = %d, %v; want it to wait", id, safe, err)
+	recorded := func() uint64 {
+		horizon.mu.Lock()
+		defer horizon.mu.Unlock()
+		return horizon.recorded
+	}
+	before := recorded()
+	awaiting, leave := context.WithCancel(ctx)
+	defer leave()
+	answered := make(chan observationAnswer, 1)
+	go func() {
+		safe, err := horizon.Await(awaiting)
+		answered <- observationAnswer{safe, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "five observations of its own", fmt.Sprintf("Await while the write holding id %d is open", id), answered, func() (uint64, bool) {
+		if fake, held := horizon.clock.(*clocktest.Fake); held {
+			fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 || armed[0].Sub(now) > horizonBackoffMax {
+					return now, false
+				}
+				return armed[0], true
+			})
+		}
+		made := recorded() - before
+		return made, made >= 5
+	})
+	leave()
+	if got := testwait.Receive(t, "Await to return once its context ended", answered); !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("Await while the write holding id %d is open = %d, %v; want it to wait", id, got.safe, got.err)
 	}
 }
 

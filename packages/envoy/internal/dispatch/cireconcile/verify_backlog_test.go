@@ -412,25 +412,26 @@ func (w *gatedVerifyPreparation) VerifyPlaces(ctx context.Context, requests []co
 	return w.Writer.VerifyPlaces(ctx, requests)
 }
 
-func holdVerifyPreparation(t *testing.T, h *harness, control *gatedVerifyPreparation, returned <-chan struct{}) map[string]*verifyPreparationCall {
+func holdVerifyPreparation(t *testing.T, control *gatedVerifyPreparation, returned <-chan struct{}) map[string]*verifyPreparationCall {
 	t.Helper()
 	first := testwait.Receive(t, "the first leased preparation call", control.calls)
-	second, overlapped := testwait.Within(control.calls, time.Second)
-	if !overlapped {
+	defer func() {
+		if !t.Failed() {
+			return
+		}
 		close(first.release)
-		for {
+		for giveUp := time.After(testwait.CleanupShare()); ; {
 			select {
 			case call := <-control.calls:
 				close(call.release)
 			case <-returned:
-				t.Fatal("the read listing and placement refresh did not overlap under the verify lease")
-				return nil
-			case <-h.giveUp.Done():
-				t.Fatal("the serial preparation control did not return after releasing its calls")
-				return nil
+				return
+			case <-giveUp:
+				return
 			}
 		}
-	}
+	}()
+	second := testwait.Receive(t, "the other preparation call to start under the verify lease while the first is held", control.calls)
 	if first.kind == second.kind {
 		t.Fatalf("preparation entered %q twice, want one read listing and one placement refresh", first.kind)
 	}
@@ -467,7 +468,7 @@ func TestVerifyPreparationKeepsTheOtherBatchWhenOneFails(t *testing.T) {
 				defer close(passed)
 				h.reconciler.Verify(h.ctx)
 			}()
-			calls := holdVerifyPreparation(t, h, control, passed)
+			calls := holdVerifyPreparation(t, control, passed)
 			close(calls[failed].release)
 			testwait.Receive(t, "the failed preparation call", calls[failed].returned)
 			other := "reads"
@@ -540,7 +541,7 @@ func TestCancelledVerifyPreparationJoinsBothCallsBeforeReleasingTheLease(t *test
 		defer close(passed)
 		h.reconciler.Verify(ctx)
 	}()
-	calls := holdVerifyPreparation(t, h, control, passed)
+	calls := holdVerifyPreparation(t, control, passed)
 	cancel()
 	seen := map[string]bool{}
 	for range 2 {

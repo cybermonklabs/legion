@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -448,8 +450,11 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 			last, _ := rig.state(t)
 			return last, last == 50
 		})
-		// The 51st publish is refused at once; the publisher's next try is a second after it.
-		testwait.Span(t, 300*time.Millisecond, "the publisher's refused try leaves no state on the stream to wait for; the limit must lift between that try and the next")
+		testwait.UntilBeforeAnswer(t, "it paused after the refused publish", "PublishRead", done, func() (struct{}, bool) {
+			return struct{}{}, slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+				return strings.Contains(trace, "clock.realClock.Sleep(") && strings.Contains(trace, "lanerepair.(*Publisher).PublishIDs(")
+			})
+		})
 		config := ciEventsConfig(t)
 		config.MaxMsgs, config.Discard = -1, nats.DiscardNew
 		if _, err := rig.js.UpdateStream(&config, testnats.MaxWait(t)); err != nil {

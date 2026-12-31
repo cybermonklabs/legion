@@ -51,7 +51,7 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 	for _, project := range projects {
 		rig.publish(project, change(12, project+"-1", moved("phase", "testing")))
 	}
-	rig.waitFor(30*time.Second, func() bool {
+	rig.waitFor(func() bool {
 		return !slices.ContainsFunc(daemons, func(daemon *fakeDaemon) bool { return daemon.served() < 2 })
 	}, func() string { return "a slow project's gap read never began" })
 	for _, project := range projects {
@@ -69,11 +69,13 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 
 	published := time.Now()
 	rig.publish("QUICK", change(11, "QUICK-1", moved("phase", "implementing")))
-	if !testwait.Holds(usual, 25*time.Millisecond, func() bool { return lastSeqOf(t, rig, "QUICK") >= 11 }) {
-		t.Errorf("QUICK's message was not applied within %s of its publish while fifteen projects were in slow reads: the window is full: %+v",
-			usual, rig.consumerInfo())
+	rig.waitFor(func() bool { return lastSeqOf(t, rig, "QUICK") >= 11 }, func() string {
+		return fmt.Sprintf("QUICK's message was not applied while fifteen projects were in slow reads: the window is full: %+v", rig.consumerInfo())
+	})
+	if took := time.Since(published); took > usual {
+		t.Errorf("QUICK's message was applied %s after its publish while fifteen projects were in slow reads, want within %s", took, usual)
 	} else {
-		t.Logf("QUICK's message was applied %s after its publish", time.Since(published).Round(time.Millisecond))
+		t.Logf("QUICK's message was applied %s after its publish", took.Round(time.Millisecond))
 	}
 	testwait.Until(t, fmt.Sprintf("the slow projects to hold %d messages of the window, %d waiting on each runner and one held each (the last read is the count held)",
 		window, stateMaxWaiting), func() (int, bool) {
@@ -124,7 +126,7 @@ func startGoodReadPastTheCap(t *testing.T) *goodReadPastTheCap {
 	release := daemon.holds(t)
 	daemon.serves(daemonState("INFRA", 30, inPhase("implementing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
-	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
+	rig.waitFor(func() bool { return daemon.served() >= 2 }, func() string {
 		return "INFRA's gap read never began"
 	})
 	minuteEnds := lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter)
@@ -152,7 +154,7 @@ func (g *goodReadPastTheCap) window() (string, bool) {
 func (g *goodReadPastTheCap) awaitWindow() {
 	g.t.Helper()
 	var read string
-	g.rig.waitFor(20*time.Second, func() bool {
+	g.rig.waitFor(func() bool {
 		var wanted bool
 		read, wanted = g.window()
 		return wanted
@@ -174,7 +176,7 @@ func (g *goodReadPastTheCap) finish() {
 	read := time.Now()
 	if !rig.runUntil(func() bool {
 		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
-	}, pastTheCapLeft, pastTheCapLeft+15*time.Second) {
+	}, pastTheCapLeft) {
 		t.Fatalf("%s after the read at 30, with INFRA quiet, INFRA-1's phase is %s and INFRA's cursor is %s: the events past the cap were never read",
 			time.Since(read).Round(time.Second), currentValues(t, rig.database, "INFRA")["INFRA-1/phase"], cursorOf(t, rig.database, "INFRA"))
 	}
@@ -210,7 +212,7 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 	}
 
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 1 }, func() string {
+	rig.waitFor(func() bool { return daemon.served() >= 1 }, func() string {
 		return "INFRA's first message never made the starting read"
 	})
 	daemon.serves(daemonState("INFRA", 33, inPhase("reviewing")))
@@ -246,7 +248,7 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 	release()
 	if !rig.runUntil(func() bool {
 		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
-	}, left, left+15*time.Second) {
+	}, left) {
 		t.Fatalf("after the starting read at 30 INFRA-1's phase is %s and INFRA's cursor is %s: the events past the cap were never read",
 			currentValues(t, rig.database, "INFRA")["INFRA-1/phase"], cursorOf(t, rig.database, "INFRA"))
 	}
@@ -284,7 +286,7 @@ func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *tes
 	if start := rig.consumerInfo().Config.OptStartSeq; start != backlog {
 		t.Fatalf("control: the take-over's durable starts at %d, want %d, the message at 12 the stopped intake never delivered", start, backlog)
 	}
-	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
+	rig.waitFor(func() bool { return daemon.served() >= 2 }, func() string {
 		return "control: the gap read of the message at 12 never began"
 	})
 
@@ -299,16 +301,11 @@ func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *tes
 	if held := rig.awaitLogRecords(heldLine, 1)[0]; held["seq"] != float64(31) || held["reason"] != ReadReasonGap || held["handBack"] != float64(1) {
 		t.Errorf("the first message sent back = %v, want 31, the first message past the cap, holding the gap read once: the message the take-over delivered at once is counted among no messages waiting on INFRA's runner", held)
 	}
-	var window int
-	var delivered, stored uint64
-	if !testwait.Holds(3*time.Second, 25*time.Millisecond, func() bool {
-		info := rig.consumerInfo()
-		window, delivered, stored = info.NumAckPending, info.Delivered.Stream, rig.storedSeq()
-		return info.NumPending == 0 && delivered >= stored && window == stateMaxWaiting+1
-	}) {
-		t.Errorf("INFRA holds %d messages of the window while 31 holds the gap read, with the durable delivered through stream sequence %d of %d stored, want %d, every message delivered: %d waiting on its runner and 31",
-			window, delivered, stored, stateMaxWaiting+1, stateMaxWaiting)
-	}
+	testwait.Until(t, fmt.Sprintf("every message to be delivered and INFRA to hold %d of the window while 31 holds the gap read: %d waiting on its runner and 31", stateMaxWaiting+1, stateMaxWaiting), func() (string, bool) {
+		info, stored := rig.consumerInfo(), rig.storedSeq()
+		return fmt.Sprintf("%d held of the window, the durable delivered through stream sequence %d of %d stored", info.NumAckPending, info.Delivered.Stream, stored),
+			info.NumPending == 0 && info.Delivered.Stream >= stored && info.NumAckPending == stateMaxWaiting+1
+	})
 	if served := daemon.served(); served != 2 {
 		t.Errorf("INFRA's daemon served %d reads while its gap read was held, want the starting read and that read alone", served)
 	}
@@ -316,7 +313,7 @@ func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *tes
 	release()
 	if !rig.runUntil(func() bool {
 		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
-	}, left, left+15*time.Second) {
+	}, left) {
 		t.Fatalf("after the gap read at 30 INFRA-1's phase is %s and INFRA's cursor is %s: the events past the cap were never read",
 			currentValues(t, rig.database, "INFRA")["INFRA-1/phase"], cursorOf(t, rig.database, "INFRA"))
 	}
@@ -372,7 +369,7 @@ func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T)
 			for seq := 6; seq < 6+stateMaxWaiting; seq++ {
 				rig.publishIn("INFRA", cRun, cStore, at, false, change(seq, "INFRA-1", moved("phase", "implementing")))
 			}
-			rig.waitFor(20*time.Second, func() bool {
+			rig.waitFor(func() bool {
 				info := rig.consumerInfo()
 				return info.NumPending == 0 && info.NumAckPending >= stateMaxWaiting
 			}, func() string {
@@ -380,11 +377,11 @@ func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T)
 			})
 			rig.publishIn("INFRA", bootRun, tc.store, at, false, booted(41, stateSchema, 2))
 			boot := rig.lastStreamSeq()
-			rig.waitFor(20*time.Second, func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
+			rig.waitFor(func() bool { return rig.consumerInfo().NumPending == 0 }, func() string {
 				return fmt.Sprintf("control: the boot past the cap was not delivered: %+v", rig.consumerInfo())
 			})
 			var held map[string]any
-			rig.waitFor(20*time.Second, func() bool {
+			rig.waitFor(func() bool {
 				for _, record := range rig.logRecords(heldLine) {
 					if record["streamSeq"] == float64(boot) && record["reason"] == ReadReasonStore {
 						held = record
@@ -408,8 +405,8 @@ func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T)
 			if !rig.runUntil(func() bool {
 				cur := cursorOf(t, rig.database, "INFRA")
 				return cur.stateID != nil && *cur.stateID == tc.store && cur.lastSeq != nil && *cur.lastSeq == 41
-			}, ReadRetryAfter, 75*time.Second) {
-				t.Errorf("75 s after the boot of %s past the cap, with no read in flight, INFRA's cursor is %s and C's URL served %d reads: the store read the boot held never found the daemon behind the setting's URL in that store",
+			}, ReadRetryAfter) {
+				t.Errorf("a minute of the rig's clock after the boot of %s past the cap, with no read in flight, INFRA's cursor is %s and C's URL served %d reads: the store read the boot held never found the daemon behind the setting's URL in that store",
 					tc.store, cursorOf(t, rig.database, "INFRA"), c.served())
 			}
 		})
@@ -424,7 +421,7 @@ func TestAMessagePastTheCapWhoseStoreHoldsU0000IsFinished(t *testing.T) {
 	daemon.holds(t)
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 1 }, func() string {
+	rig.waitFor(func() bool { return daemon.served() >= 1 }, func() string {
 		return "control: INFRA's first message never made the starting read"
 	})
 	for seq := 12; seq < 12+stateMaxWaiting-1; seq++ {
@@ -436,7 +433,7 @@ func TestAMessagePastTheCapWhoseStoreHoldsU0000IsFinished(t *testing.T) {
 	rig.publishIn("INFRA", rig.run, rigStateID+"\x00", time.Now().UTC().Truncate(time.Microsecond), false,
 		change(32, "INFRA-1", moved("phase", "merging")))
 	last := rig.lastStreamSeq()
-	rig.waitFor(20*time.Second, func() bool {
+	rig.waitFor(func() bool {
 		info := rig.consumerInfo()
 		return info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == stateMaxWaiting+1
 	}, func() string {
@@ -461,7 +458,7 @@ func TestABurstWhoseProjectHoldsU0000IsFinished(t *testing.T) {
 	}
 	last := rig.lastStreamSeq()
 	rig.start()
-	rig.waitFor(20*time.Second, func() bool {
+	rig.waitFor(func() bool {
 		info := rig.consumerInfo()
 		return info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
 	}, func() string {
@@ -522,7 +519,7 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 	}
 
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 1 && readsLockWaiters(t, rig) > 0 }, func() string {
+	rig.waitFor(func() bool { return daemon.served() >= 1 && readsLockWaiters(t, rig) > 0 }, func() string {
 		return fmt.Sprintf("control: the starting read's record does not wait on legion_reads: INFRA's daemon served %d reads", daemon.served())
 	})
 	minuteEnds := lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter)
@@ -534,7 +531,7 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 	for seq, past := range []string{"testing", "merging", "reviewing"} {
 		rig.publish("INFRA", change(31+seq, "INFRA-1", moved("phase", past)))
 	}
-	rig.waitFor(20*time.Second, func() bool {
+	rig.waitFor(func() bool {
 		info := rig.consumerInfo()
 		return info.NumPending == 0 && info.NumAckPending > stateMaxWaiting
 	}, func() string {
@@ -549,7 +546,7 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 	}
 	if !rig.runUntil(func() bool {
 		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
-	}, left, left+15*time.Second) {
+	}, left) {
 		t.Fatalf("after the starting read at 30, INFRA-1's phase is %s, INFRA's cursor is %s and its daemon served %d reads: the events past the cap were never read",
 			currentValues(t, rig.database, "INFRA")["INFRA-1/phase"], cursorOf(t, rig.database, "INFRA"), daemon.served())
 	}

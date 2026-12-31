@@ -147,7 +147,7 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	}
 	rig.AnswerSideQuestion(question, apitest.AgentAnswer)
 
-	apitest.PollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
+	apitest.WaitUntil(t, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
 	if got := rig.Question(id); got != apitest.RefinedBody {
 		t.Fatalf("the refined ask asks %q, want %q", got, apitest.RefinedBody)
 	}
@@ -443,12 +443,12 @@ func TestARunThatANewerRunReplacedDoesNotWriteItsWords(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
 	first := rig.RunRow(id).Run
-	apitest.PollUntil(t, 20*time.Second, "the first run's model call", func() bool { return len(rig.RewriteRequests()) == 1 })
-	apitest.PollUntil(t, 20*time.Second, "a press that starts a second run", func() bool {
+	apitest.WaitUntil(t, "the first run's model call", func() bool { return len(rig.RewriteRequests()) == 1 })
+	apitest.WaitUntil(t, "a press that starts a second run", func() bool {
 		rig.AgeHeartbeat(id, askrows.RewriteHeartbeatLapse+time.Second)
 		return rig.Rewrite(id).Started
 	})
-	apitest.PollUntil(t, 20*time.Second, "the second run's model call", func() bool { return len(rig.RewriteRequests()) == 2 })
+	apitest.WaitUntil(t, "the second run's model call", func() bool { return len(rig.RewriteRequests()) == 2 })
 
 	releaseFirst()
 	if record := apitest.AwaitRunRecord(t, logged, first); record["outcome"] != "not_applied" {
@@ -608,7 +608,7 @@ func TestARefineOfAChangedAskWritesNothingAndFailsNothing(t *testing.T) {
 				question, run := rig.SideQuestionOf(id), rig.RunRow(id).Run
 				if duringCall {
 					rig.AnswerSideQuestion(question, apitest.AgentAnswer)
-					apitest.PollUntil(t, 20*time.Second, "the refine's model call", func() bool { return len(rig.RewriteRequests()) == 2 })
+					apitest.WaitUntil(t, "the refine's model call", func() bool { return len(rig.RewriteRequests()) == 2 })
 					change.change(t, rig, id)
 					release()
 				} else {
@@ -651,7 +651,7 @@ func TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine(t *testing.T) {
 	rig.WaitRewrite(id, model.RewriteRewritten)
 	read := rig.EditedAt(id)
 	rig.AnswerSideQuestion(rig.SideQuestionOf(id), apitest.AgentAnswer)
-	apitest.PollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
+	apitest.WaitUntil(t, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
 	refined := rig.EditedAt(id)
 	if refined == nil || read == nil || *refined == *read {
 		t.Fatalf("the ask's revision is %v after the refine and was %v after the rewrite, want a new one", refined, read)
@@ -683,7 +683,7 @@ func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	rig.WaitRewrite(id, model.RewriteRewritten)
 	question := rig.SideQuestionOf(id)
 	rig.AnswerSideQuestion(question, apitest.AgentAnswer)
-	apitest.PollUntil(t, 20*time.Second, "the first run's refine", func() bool { return rig.RunRow(id).RefinedAt != nil })
+	apitest.WaitUntil(t, "the first run's refine", func() bool { return rig.RunRow(id).RefinedAt != nil })
 	first := rig.RunRow(id)
 	if first.FinishedAt == nil || first.FirstTextAt == nil || first.QuestionMessage == nil || first.Calls == "[]" {
 		t.Fatalf("the first run's row is %+v, want each of its values written", first)
@@ -711,7 +711,7 @@ func TestARewriteCallsTheModelWhileItsListenerLookupIsOut(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	held, release := rig.Listener.HoldLookups(t)
 	rig.Rewrite(id)
-	apitest.PollUntil(t, 20*time.Second, "the rewrite's model call while the lookup is held", func() bool {
+	apitest.WaitUntil(t, "the rewrite's model call while the lookup is held", func() bool {
 		return held() > 0 && len(rig.RewriteRequests()) == 1
 	})
 	release()
@@ -1001,7 +1001,7 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 		return slices.Clone(waits)
 	}
 	rig.Rewrite(rig.Ask(apitest.RewriteQuestion))
-	apitest.PollUntil(t, 20*time.Second, "the rewrite's model call", func() bool { return len(rig.RewriteRequests()) == 1 })
+	apitest.WaitUntil(t, "the rewrite's model call", func() bool { return len(rig.RewriteRequests()) == 1 })
 	if got := recorded(); len(got) != 0 {
 		t.Fatalf("the first call of the group waited %v, want no wait", got)
 	}
@@ -1287,7 +1287,7 @@ func TestARewriteOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	before := versions()
 	rig.Rewrite(id)
 	rig.WaitRewrite(id, model.RewriteRewritten)
-	apitest.PollUntil(t, 20*time.Second, "a new version of the document holding the rewrite", func() bool {
+	apitest.WaitUntil(t, "a new version of the document holding the rewrite", func() bool {
 		var markdown string
 		err := rig.Database.Pool.QueryRow(context.Background(), `
 			select coalesce(v.markdown, '') from artifact_versions v join artifacts a on a.id = v.artifact_id
@@ -1318,7 +1318,7 @@ func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	rig.Rewrite(id)
 	rig.WaitRewrite(id, model.RewriteRewritten)
 	rig.AnswerSideQuestion(rig.SideQuestionOf(id), apitest.AgentAnswer)
-	apitest.PollUntil(t, 20*time.Second, "a new version of the document holding the refine", func() bool {
+	apitest.WaitUntil(t, "a new version of the document holding the refine", func() bool {
 		var markdown string
 		err := rig.Database.Pool.QueryRow(context.Background(), `
 			select coalesce(v.markdown, '') from artifact_versions v join artifacts a on a.id = v.artifact_id
@@ -1382,7 +1382,7 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 				return
 			}
 			var markdown string
-			apitest.PollUntil(t, 20*time.Second, "a new version of the document holding the rewrite", func() bool {
+			apitest.WaitUntil(t, "a new version of the document holding the rewrite", func() bool {
 				err := rig.Database.Pool.QueryRow(context.Background(), `
 					select coalesce(v.markdown, '') from artifact_versions v join artifacts a on a.id = v.artifact_id
 					where a.name = 'rollout.md' order by v.number desc limit 1`).Scan(&markdown)
@@ -1481,7 +1481,7 @@ func TestARewriteIsNotAppliedOverTheAgentsEdit(t *testing.T) {
 	})
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
-	apitest.PollUntil(t, 10*time.Second, "the rewrite's model call", func() bool { return len(rig.RewriteRequests()) > 0 })
+	apitest.WaitUntil(t, "the rewrite's model call", func() bool { return len(rig.RewriteRequests()) > 0 })
 	agentsEdit := "Ship the reviewer?\nThe node is the test runner, and its first call fails."
 	edit := apitest.AgentRequest(t, rig.Handler, http.MethodPatch, "/api/v1/asks/"+id, map[string]any{
 		"question": agentsEdit, "actor": map[string]any{"kind": "session", "id": apitest.AskWriter},
@@ -1601,7 +1601,7 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 		calls := len(rig.RewriteRequests())
 		original := rig.Question(subject.Ask)
 		rig.Rewrite(subject.Ask)
-		apitest.PollUntil(t, 10*time.Second, "the model call of the Rewrite of "+subject.Name, func() bool { return len(rig.RewriteRequests()) > calls })
+		apitest.WaitUntil(t, "the model call of the Rewrite of "+subject.Name, func() bool { return len(rig.RewriteRequests()) > calls })
 		apitest.MarkDeleted(t, rig.Database, subject.Document, 1)
 		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+subject.Document, nil, "alice")
 		apitest.RequireDeletedAnswer(t, "the read of the document of "+subject.Name, read)
@@ -1807,7 +1807,7 @@ func TestADefineAnswersBeforeItsModelCall(t *testing.T) {
 		response <- apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions",
 			map[string]any{"ask_id": id, "words": []string{"store"}}, "alice")
 	}()
-	apitest.PollUntil(t, 10*time.Second, "the model receives the Define", func() bool {
+	apitest.WaitUntil(t, "the model receives the Define", func() bool {
 		return len(rig.Stand.Requests()) == 1
 	})
 	select {
@@ -1846,7 +1846,7 @@ func TestADefineStoppedDuringTheModelCallIsRecoveredByItsKey(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("the first process answered %d %s, want 201", created.Code, created.Body)
 	}
-	apitest.PollUntil(t, 10*time.Second, "the first process calls the held model", func() bool { return rig.DefineCalls() == 1 })
+	apitest.WaitUntil(t, "the first process calls the held model", func() bool { return rig.DefineCalls() == 1 })
 	id := apitest.DecodeBody[core.DefinitionReadForTest](t, created).ID
 	if _, err := rig.Database.Pool.Exec(t.Context(),
 		`update definitions set heartbeat_at = now() - interval '20 seconds',
@@ -1862,7 +1862,7 @@ func TestADefineStoppedDuringTheModelCallIsRecoveredByItsKey(t *testing.T) {
 	if resent.Code != http.StatusCreated || !apitest.Replayed(resent) || apitest.DecodeBody[core.DefinitionReadForTest](t, resent).ID != id {
 		t.Fatalf("the successor answered %d %s, want the same definition %s", resent.Code, resent.Body, id)
 	}
-	apitest.PollUntil(t, 10*time.Second, "the successor saves the definition", func() bool {
+	apitest.WaitUntil(t, "the successor saves the definition", func() bool {
 		read := apitest.DispatchRequest(t, mux, http.MethodGet, route+"/"+id, nil, "alice")
 		return read.Code == http.StatusOK && len(apitest.DecodeBody[core.DefinitionReadForTest](t, read).Definitions) == 1
 	})
@@ -2705,7 +2705,7 @@ func TestADefineAtAPastVersionTakesThatVersionsWords(t *testing.T) {
 	}, "agent-token"); response.Code != http.StatusOK {
 		t.Fatalf("the writer's edit of the block: %d %s", response.Code, response.Body.String())
 	}
-	apitest.PollUntil(t, 20*time.Second, "a new version of the document holding the edit", func() bool {
+	apitest.WaitUntil(t, "a new version of the document holding the edit", func() bool {
 		var (
 			newest   int
 			markdown string
@@ -2784,7 +2784,7 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 		t.Fatalf("the writer's edit of the block: %d %s", response.Code, response.Body.String())
 	}
 	var newest int
-	apitest.PollUntil(t, 20*time.Second, "a new version of the document holding the edit", func() bool {
+	apitest.WaitUntil(t, "a new version of the document holding the edit", func() bool {
 		var markdown string
 		err := rig.Database.Pool.QueryRow(context.Background(), `
 			select number, coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid order by number desc limit 1`,
@@ -3118,7 +3118,7 @@ func TestAnAnswerAfterAnAgentsEditIsStillRefused(t *testing.T) {
 		rig.WaitRewrite(id, model.RewriteRewritten)
 		read := rig.EditedAt(id)
 		rig.AnswerSideQuestion(rig.SideQuestionOf(id), apitest.AgentAnswer)
-		apitest.PollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
+		apitest.WaitUntil(t, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
 		refined := rig.EditedAt(id)
 		agentEdits(t, rig, id)
 		for name, revision := range map[string]*string{"the rewrite": read, "the refine": refined} {
