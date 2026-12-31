@@ -93,7 +93,7 @@ func TestOpenGivesTheRolesTextEachTime(t *testing.T) {
 				t.Fatal(err)
 			}
 			if opened.Cwd != settings.Directory || opened.Prompt.Mode != "append" || len(opened.Prompt.Content) != 1 ||
-				opened.Prompt.Content[0].Text == nil || opened.Prompt.Content[0].Text.Text != "You are the implementer." {
+				opened.Prompt.Content[0].Text == nil || !strings.HasPrefix(opened.Prompt.Content[0].Text.Text, "You are the implementer.\n\nWhen a person stops your work, the conversation shows \"<turn_aborted>\".") {
 				t.Errorf("the program got %s", requests[1].Params)
 			}
 		})

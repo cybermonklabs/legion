@@ -1,0 +1,17 @@
+{"program":"Codex 0.180.0","adapter":"codex-acp 2.18.0 with Legion's message IDs","model":"gpt-6-luna","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":59.7,"row":{"at":18.0,"type":"session_meta","payload":{}}}
+{"ms":97.8,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
+{"ms":123.9,"row":{"at":121.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p1","client_id":"p1","content":[{"type":"text","text":"p1"}]}}}}
+{"ms":153.2,"launcher":"steer","id":"p2"}
+{"ms":171.3,"adapter":"answers","id":"p2","result":"injected"}
+{"ms":191.3,"launcher":"cancel"}
+{"ms":205.6,"row":{"at":204.0,"type":"event_msg","payload":{"type":"turn_aborted"}}}
+{"ms":211.6,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
+{"ms":211.8,"adapter":"answers","id":"p1","result":"cancelled"}
+{"ms":5214.8,"launcher":"prompt","id":"p3"}
+{"ms":5271.8,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
+{"ms":5303.2,"row":{"at":5276.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p3","client_id":"p3","content":[{"type":"text","text":"p3"}]}}}}
+{"ms":5952.4,"row":{"at":5951.0,"type":"token_usage_record","payload":{}}}
+{"ms":5978.9,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
+{"ms":5983.3,"adapter":"answers","id":"p3","result":"end_turn"}

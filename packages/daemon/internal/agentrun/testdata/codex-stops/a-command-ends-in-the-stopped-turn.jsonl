@@ -1,0 +1,24 @@
+{"program":"Codex 0.180.0","adapter":"codex-acp 2.18.0 with Legion's message IDs","model":"gpt-6-luna","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":58.9,"row":{"at":22.0,"type":"session_meta","payload":{}}}
+{"ms":110.7,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
+{"ms":133.0,"row":{"at":131.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p1","client_id":"p1","content":[{"type":"text","text":"p1"}]}}}}
+{"ms":2492.8,"row":{"at":2486.0,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-1","name":"exec","input":"const r = await tools.exec_command({cmd:\"sleep 3; echo W5CE932\",yield_time_ms:1000}); text(r.output);\n"}}}
+{"ms":2514.4,"row":{"at":2507.0,"type":"token_usage_record","payload":{}}}
+{"ms":2723.9,"update":{"sessionUpdate":"tool_call","toolCallId":"call-2","name":"exec_command","kind":"execute","status":"in_progress","title":"sleep 3; echo W5CE932","_meta":{"terminal_info":{}}}}
+{"ms":3736.6,"row":{"at":3729.0,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-1","output":[{"type":"input_text","text":"Script completed\nWall time 1.2 seconds\nOutput:\n"},{"type":"input_text","text":""}]}}}
+{"ms":3762.7,"row":{"at":3761.0,"type":"world_state","payload":{"full":false,"state":{"command_sessions":{"sessions":{"56129":{"status":"Running"}}}}}}}
+{"ms":8012.3,"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","_meta":{"terminal_output_delta":{"data":"W5CE932\n"}}}}
+{"ms":8033.9,"row":{"at":8033.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"call-2","process_id":"56129","status":"completed","aggregated_output":"W5CE932\n","exit_code":0},"started_at_ms":2717.0,"completed_at_ms":8033.0}}}
+{"ms":8047.5,"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","status":"completed","_meta":{"terminal_exit":{"exit_code":0,"signal":null}}}}
+{"ms":8048.4,"launcher":"cancel"}
+{"ms":8068.9,"row":{"at":8069.0,"type":"event_msg","payload":{"type":"turn_aborted"}}}
+{"ms":8073.1,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
+{"ms":8076.3,"adapter":"answers","id":"p1","result":"cancelled"}
+{"ms":14082.7,"launcher":"prompt","id":"p2"}
+{"ms":14129.6,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
+{"ms":14137.3,"row":{"at":14135.0,"type":"world_state","payload":{"full":false,"state":{"command_sessions":{"sessions":{"56129":{"status":"Exited"}}}}}}}
+{"ms":14147.9,"row":{"at":14146.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p2","client_id":"p2","content":[{"type":"text","text":"p2"}]}}}}
+{"ms":16628.6,"row":{"at":16626.0,"type":"token_usage_record","payload":{}}}
+{"ms":16648.4,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
+{"ms":16648.5,"adapter":"answers","id":"p2","result":"end_turn"}

@@ -652,6 +652,26 @@ func TestASubagentThatAStopEndsIsAQuietJob(t *testing.T) {
 	}
 }
 
+// The rows are what codex-acp 2.18.0 sent on 2026-12-31, with Codex 0.180.0. It says failed of the command when the turn of
+// the subagent ends, and says the true end 15 seconds later. Only the conversation of the subagent has the output.
+func TestTheCommandThatASubagentLeftGivesItsTrueEnd(t *testing.T) {
+	t.Parallel()
+	program, settings := prepare(t)
+	recorded := rows(t, "subagent-leaves-a-command.jsonl")
+	last := len(recorded) - 1
+	for _, job := range ended(program, recorded[:last]) {
+		if strings.HasPrefix(job.Name, "command") {
+			t.Errorf("the command runs, and the agent hears of its end: %q", text(job.Blocks))
+		}
+	}
+	if got := program.Background(); len(got) != 1 || !strings.HasPrefix(got[0].Name, "command `sleep 15; echo W02AED0` of the subagent ") {
+		t.Fatalf("the jobs that run are %+v, want the command", got)
+	}
+	keep(t, settings, "rollout-2026-12-30T05-36-53-01a2c651-0368-7912-9598-5511a953b97f.jsonl",
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"exec-5eababe3-bdd1-475a-aa2c-e8490f07a67a","process_id":"55368","status":"completed","aggregated_output":"W02AED0\n","exit_code":0}}}`)
+	check(t, ended(program, recorded[last:]), []want{{"job:exec-5eababe3-bdd1-475a-aa2c-e8490f07a67a", []string{"with exit code 0", "Its output:\n\nW02AED0"}}})
+}
+
 // Codex does not wake a subagent for its own job, so nobody would hear of one that outlives its turn.
 func TestWhatASubagentLeavesRunningIsAJobOfTheAgent(t *testing.T) {
 	t.Parallel()

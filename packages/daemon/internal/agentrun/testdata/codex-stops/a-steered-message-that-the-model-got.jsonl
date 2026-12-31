@@ -1,0 +1,24 @@
+{"program":"Codex 0.180.0","adapter":"codex-acp 2.18.0 with Legion's message IDs","model":"gpt-6-luna","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":73.0,"row":{"at":31.0,"type":"session_meta","payload":{}}}
+{"ms":109.5,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
+{"ms":140.0,"row":{"at":138.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p1","client_id":"p1","content":[{"type":"text","text":"p1"}]}}}}
+{"ms":928.4,"row":{"at":926.0,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-1","name":"exec","input":"const r = await tools.exec_command({cmd:\"sleep 40\", yield_time_ms:30000});\ntext(r);\n"}}}
+{"ms":1159.4,"update":{"sessionUpdate":"tool_call","toolCallId":"call-2","name":"exec_command","kind":"execute","status":"in_progress","title":"sleep 40","_meta":{"terminal_info":{}}}}
+{"ms":1190.2,"row":{"at":1188.0,"type":"token_usage_record","payload":{}}}
+{"ms":2179.2,"launcher":"steer","id":"p2"}
+{"ms":2194.3,"adapter":"answers","id":"p2","result":"injected"}
+{"ms":2196.1,"row":{"at":2195.0,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-1","output":"Script running with cell ID 1\nWall time 1.2 seconds\nOutput:\n"}}}
+{"ms":2213.1,"row":{"at":2209.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p2","client_id":"p2","content":[{"type":"text","text":"p2"}]}}}}
+{"ms":2706.2,"launcher":"cancel"}
+{"ms":2754.4,"row":{"at":2751.0,"type":"event_msg","payload":{"type":"turn_aborted"}}}
+{"ms":2764.0,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
+{"ms":2765.3,"adapter":"answers","id":"p1","result":"cancelled"}
+{"ms":12768.8,"launcher":"prompt","id":"p3"}
+{"ms":12802.1,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
+{"ms":12805.8,"row":{"at":12805.0,"type":"world_state","payload":{"full":false,"state":{"command_sessions":{"sessions":{"15797":{"status":"Running"}}}}}}}
+{"ms":12817.1,"row":{"at":12816.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p3","client_id":"p3","content":[{"type":"text","text":"p3"}]}}}}
+{"ms":14084.6,"row":{"at":14083.0,"type":"token_usage_record","payload":{}}}
+{"ms":14117.3,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
+{"ms":14121.5,"adapter":"answers","id":"p3","result":"end_turn"}
+{"ms":14138.3,"row":{"at":14136.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"call-2","process_id":"15797","status":"failed","aggregated_output":"","exit_code":-1},"started_at_ms":1151.0,"completed_at_ms":14136.0}}}

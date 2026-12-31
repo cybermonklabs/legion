@@ -24,6 +24,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 )
 
+// stopText goes behind the role text. Codex keeps a request that a person stopped in the conversation. gpt-6-luna then went on
+// with it in 13 of 20 measured rounds with Codex 0.180.0 when a result came in later, and in 19 of 20 when a person wrote only
+// "Thanks.". With this text it did so in 2 of 20 and in none of 10.
+const stopText = `
+
+When a person stops your work, the conversation shows "<turn_aborted>". The request before that line is over. Do not go on with it, also not when a background job ends later and you hear of it. Say what the job gave, and wait for the next message.`
+
 // Settings are what a start of Codex needs. Each path is absolute, as the program sees it.
 //
 // Adapter is the command of the ACP adapter, and Codex the binary of Codex. Environment is the
@@ -61,7 +68,7 @@ func Prepare(settings Settings) (*Codex, error) {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
 	c := &Codex{settings: settings, roleText: string(text), disk: rows.Disk{Sync: rows.Sync}}
-	c.jobs.knows, c.jobs.heard = c.knows, c.heard
+	c.jobs.knows, c.jobs.heard, c.jobs.wrote = c.knows, c.heard, c.wrote
 	return c, nil
 }
 
@@ -124,7 +131,7 @@ func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acp
 	if servers == nil {
 		servers = []acp.McpServer{}
 	}
-	role := &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock(c.roleText)}}
+	role := &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock(c.roleText + stopText)}}
 	if id == "" {
 		return conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers, SystemPrompt: role})
 	}

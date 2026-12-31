@@ -16,14 +16,18 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// A recorded line is one that passed between a launcher, the adapter and Claude Code around a person's stop. The files
-// are in testdata/claude-code-stops. The first line of each names the programs and the day. Files in its directory
-// not-seen are written by hand, in the same form: no run has shown these orders.
+// A recorded line is one that passed between a launcher, the adapter and the program around a person's stop, or a row that
+// Codex wrote into its own files. From is the thread of the subagent that such a line belongs to. The files are in
+// testdata/claude-code-stops and testdata/codex-stops. The first line of each names the programs and the day. Files in
+// the directory not-seen are written by hand, in the same form: no run has shown these orders.
 type recorded struct {
 	At       float64        `json:"ms"`
 	Launcher string         `json:"launcher"` // prompt, steer or cancel
 	Adapter  string         `json:"adapter"`  // answers
 	Claude   map[string]any `json:"claude"`
+	Update   map[string]any `json:"update"`
+	Row      map[string]any `json:"row"`
+	From     string         `json:"from"`
 	ID       string         `json:"id"`
 	Result   string         `json:"result"`
 }
@@ -34,7 +38,7 @@ func (l recorded) says(kind string) bool {
 
 func readRecorded(t *testing.T, name string) (lines []recorded) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "claude-code-stops", name+".jsonl"))
+	data, err := os.ReadFile(filepath.Join("testdata", name+".jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,17 +53,24 @@ func readRecorded(t *testing.T, name string) (lines []recorded) {
 }
 
 // play lets the launcher send and stop where the recorded one did, and gives it each line of the adapter and of Claude
-// Code at its time, with this launcher's IDs. It returns the launcher with the viewer that sent the messages.
-func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string)) (*rig, *viewer) {
+// Code at its time, with this launcher's IDs. It returns the viewer that sent the messages.
+// The stand-in answers a turn that the launcher starts by itself at once.
+func (r *rig) play(lines []recorded, cancel func(r *rig, turn string)) *viewer {
+	t := r.t
 	t.Helper()
-	r := newRig(t)
 	r.agent.Steering = true
 	r.launch()
 	r.turn("m-0", "Hello.").next() // A restart opens only a conversation that has something in it.
 	pass(time.Second)
 	var asked string
 	ids, answers := make(map[string]string), make(map[string]func(string))
-	r.agent.Aside = func(id string, answer func(string)) { ids[asked], answers[asked] = id, answer }
+	r.agent.Aside = func(id string, answer func(string)) {
+		if asked == "" {
+			go answer("end_turn")
+			return
+		}
+		ids[asked], answers[asked] = id, answer
+	}
 	v, start := r.view("write"), time.Now()
 	for _, line := range lines {
 		pass(time.Until(start.Add(time.Duration(line.At * float64(time.Millisecond)))))
@@ -77,9 +88,14 @@ func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string)) (*ri
 			if ids[line.ID] == "" {
 				t.Fatalf("the launcher did not send %s", line.ID)
 			}
+			asked = ""
 		case line.Adapter != "":
 			answers[line.ID](line.Result)
 			synctest.Wait()
+		case line.Update != nil:
+			r.codexSays(line)
+		case line.Row != nil:
+			r.codexWrites(line, start, ids)
 		default:
 			said := make(map[string]any)
 			for key, value := range line.Claude {
@@ -103,7 +119,7 @@ func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string)) (*ri
 		}
 	}
 	r.agent.Aside = nil
-	return r, v
+	return v
 }
 
 func byAPerson(r *rig, turn string) { r.stopTurn(turn) }
@@ -173,8 +189,8 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 			t.Run(name+" by "+by, func(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
-					lines := readRecorded(t, name)
-					r, v := play(t, lines, cancel)
+					lines, r := readRecorded(t, filepath.Join("claude-code-stops", name)), newRig(t)
+					v := r.play(lines, cancel)
 					pass(time.Hour)
 					sent := 1 + len(slices.DeleteFunc(slices.Clone(lines), func(l recorded) bool { return l.Launcher != "prompt" }))
 					if got := r.prompts(); len(got) != sent {
@@ -205,7 +221,7 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 	}
 	for _, file := range append(seen, unseen...) {
 		name := strings.TrimSuffix(strings.TrimPrefix(file, directory+string(filepath.Separator)), ".jsonl")
-		lines := readRecorded(t, name)
+		lines := readRecorded(t, filepath.Join("claude-code-stops", name))
 		stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
 		goesOn := false
 		for at := stop; at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
@@ -226,18 +242,25 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 				t.Parallel()
 				t.Logf("the launcher dies after %s", said)
 				synctest.Test(t, func(t *testing.T) {
-					r, _ := play(t, lines[:at+1], byAPerson)
+					r := newRig(t)
+					r.play(lines[:at+1], byAPerson)
 					sent := len(r.prompts())
 					r.dies()
 					pass(time.Hour)
-					for i, said := range r.prompts()[sent:] {
-						if i > 0 || !strings.Contains(said, "background jobs of yours") || !strings.Contains(said, "Do not go on with it.") || strings.Contains(said, "Then go on") {
-							t.Fatalf("after its restart the launcher sent %q", said)
-						}
-					}
+					r.wantOnlyJobsNamed(sent)
 					r.worksOn()
 				})
 			})
+		}
+	}
+}
+
+// wantOnlyJobsNamed wants that after this many prompts at most one came, which names the jobs of a death after a stop.
+func (r *rig) wantOnlyJobsNamed(sent int) {
+	r.t.Helper()
+	for i, said := range r.prompts()[sent:] {
+		if i > 0 || !strings.Contains(said, "background jobs of yours") || !strings.Contains(said, "Do not go on with it.") || strings.Contains(said, "Then go on") {
+			r.t.Fatalf("after its restart the launcher sent %q", said)
 		}
 	}
 }

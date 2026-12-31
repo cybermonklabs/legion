@@ -287,6 +287,28 @@ func (c *Codex) heard(agent string, jobs []agentrun.Job) map[string]bool {
 	return heard
 }
 
+// wrote gives the output of a command from the row of its end.
+func (c *Codex) wrote(agent, call string) (output string) {
+	type ending struct {
+		Payload struct {
+			Item struct {
+				ID     string `json:"id"`
+				Output string `json:"aggregated_output"`
+			} `json:"item"`
+		} `json:"payload"`
+	}
+	files, err := c.files(agent)
+	for i := 0; i < len(files) && err == nil; i++ {
+		_, err = rows.Read(files[i], 0, []string{`"type":"CommandExecution"`}, func(line ending) bool {
+			if line.Payload.Item.ID == call {
+				output = line.Payload.Item.Output
+			}
+			return true
+		})
+	}
+	return output
+}
+
 // end is the end of a command. By is the call that started it: one of its own, or else the last script that began
 // before it. It is empty when a script that can have started it answered while it ran, because scripts can run side
 // by side, and that one may have left it running. Output is flat, and last is its end.

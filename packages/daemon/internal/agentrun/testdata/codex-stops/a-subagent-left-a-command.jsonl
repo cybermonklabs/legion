@@ -1,0 +1,33 @@
+{"program":"Codex 0.180.0","adapter":"codex-acp 2.18.0 with Legion's message IDs","model":"gpt-6-luna","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":43.0,"row":{"at":22.0,"type":"session_meta","payload":{}}}
+{"ms":118.9,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
+{"ms":139.9,"row":{"at":139.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p1","client_id":"p1","content":[{"type":"text","text":"p1"}]}}}}
+{"ms":1822.2,"row":{"at":1787.0,"type":"response_item","payload":{"type":"function_call","call_id":"call-1","name":"spawn_agent","arguments":"{\"task_name\":\"requested_subagent\",\"fork_turns\":\"all\",\"message\":\"(encrypted)\"}"}}}
+{"ms":1824.0,"row":{"at":1800.0,"type":"session_meta","payload":{"agent_path":"/root/requested_subagent"}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":1829.7,"row":{"at":1800.0,"type":"session_meta","payload":{}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":1834.0,"row":{"at":1802.0,"type":"response_item","payload":{"type":"function_call","call_id":"call-1","name":"spawn_agent","arguments":"{\"task_name\":\"requested_subagent\",\"fork_turns\":\"all\",\"message\":\"(encrypted)\"}"}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":1834.0,"row":{"at":1802.0,"type":"event_msg","payload":{"type":"turn_aborted"}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":1849.9,"row":{"at":1850.0,"type":"token_usage_record","payload":{}}}
+{"ms":1854.0,"row":{"at":1853.0,"type":"response_item","payload":{"type":"function_call_output","call_id":"call-1","output":"{\"task_name\":\"/root/requested_subagent\"}"}}}
+{"ms":1876.5,"row":{"at":1876.0,"type":"response_item","payload":{"type":"agent_message","id":"call-2","author":"/root","content":[{"type":"input_text","text":"Message Type: NEW_TASK\nTask name: /root/requested_subagent\nSender: /root\nPayload:\n"},{"type":"encrypted_content","encrypted_content":"(encrypted)"}]}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":1892.7,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001","title":"Requested subagent"}}
+{"ms":1907.8,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001"}}
+{"ms":1908.3,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001","state":{"state":"running"}}}
+{"ms":1908.3,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001","state":{"state":"running"}}}
+{"ms":1911.4,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001"}}
+{"ms":2735.8,"row":{"at":2735.0,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-3","name":"exec","input":"const r = await tools.exec_command({cmd:\"sleep 15; echo W02AED0\",yield_time_ms:1000});\ntext(JSON.stringify(r));\n"}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":2753.0,"row":{"at":2751.0,"type":"token_usage_record","payload":{}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":3017.6,"update":{"sessionUpdate":"tool_call","toolCallId":"call-4","name":"exec_command","kind":"execute","status":"in_progress","title":"sleep 15; echo W02AED0","_meta":{"terminal_info":{}}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":3996.0,"row":{"at":3996.0,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-3","output":[{"type":"input_text","text":"Script completed\nWall time 1.2 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"7f4e6f\",\"wall_time_seconds\":1.001036638,\"session_id\":55368,\"original_token_count\":0,\"output\":\"\"}"}]}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":4021.9,"row":{"at":4021.0,"type":"world_state","payload":{"full":false,"state":{"command_sessions":{"sessions":{"55368":{"status":"Running"}}}}}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":4483.7,"row":{"at":4484.0,"type":"token_usage_record","payload":{}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":4500.4,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001"}}
+{"ms":4502.8,"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-4","status":"failed","_meta":{"terminal_exit":{"exit_code":null,"signal":null}}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":4505.6,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001","state":{"state":"idle","stopReason":"end_turn"}}}
+{"ms":6019.8,"launcher":"cancel"}
+{"ms":6044.2,"row":{"at":6043.0,"type":"event_msg","payload":{"type":"turn_aborted"}}}
+{"ms":6047.7,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
+{"ms":6055.5,"adapter":"answers","id":"p1","result":"cancelled"}
+{"ms":20025.9,"row":{"at":20019.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"call-4","process_id":"55368","status":"completed","aggregated_output":"W02AED0\n","exit_code":0},"started_at_ms":2988.0,"completed_at_ms":20019.0}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":20057.8,"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-4","status":"completed","_meta":{"terminal_exit":{"exit_code":0,"signal":null}}},"from":"00000000-0000-7000-8000-000000000001"}

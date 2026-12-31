@@ -57,6 +57,8 @@ type jobs struct {
 	// inside are the ends of jobs in the turn that runs, which started them, for the agent and for each subagent.
 	inside map[acp.SessionId][]agentrun.Job
 	heard  func(agent string, ended []agentrun.Job) map[string]bool
+	// wrote gives the output of a command of a subagent, which codex-acp does not send once the turn of that one is over.
+	wrote func(agent, call string) string
 	// ended are the ends that the next Update says. Died is set when Codex died, until Update has said so, and
 	// lost are the jobs that ran then.
 	ended []agentrun.Job
@@ -162,9 +164,8 @@ func (j *jobs) run(counts func(*command) bool) []agentrun.Job {
 	return all
 }
 
-// over moves the ends of which the model did not hear to ended, now that the turn of this session is over. When Codex
-// died, an end that is not in the conversation is only what codex-acp said of a command that still ran.
-func (j *jobs) over(session acp.SessionId, died bool) {
+// over moves the ends of which the model did not hear to ended, now that the turn of this session is over.
+func (j *jobs) over(session acp.SessionId) {
 	inside := j.inside[session]
 	delete(j.inside, session)
 	if len(inside) == 0 {
@@ -172,16 +173,12 @@ func (j *jobs) over(session acp.SessionId, died bool) {
 	}
 	heard := j.heard(thread(session), inside)
 	for _, job := range inside {
-		known, kept := heard[job.ID]
+		known := heard[job.ID]
 		if job.Untold != nil {
 			job.Blocks, job.Untold = job.Untold(), nil
-			known, kept = job.Blocks == nil, true
+			known = job.Blocks == nil
 		}
-		switch {
-		case died && !kept:
-			job.Blocks = nil
-			j.lost = append(j.lost, job)
-		case !known:
+		if !known {
 			j.ended = append(j.ended, job)
 		}
 	}
@@ -191,7 +188,7 @@ func (j *jobs) over(session acp.SessionId, died bool) {
 // turn that ran is one of these jobs, because nothing says whether the model waited for it.
 func (j *jobs) die() {
 	for _, session := range slices.Sorted(maps.Keys(j.inside)) {
-		j.over(session, true)
+		j.over(session)
 	}
 	j.lost = append(j.lost, j.run(func(*command) bool { return true })...)
 	j.died, j.commands = true, nil
@@ -281,7 +278,7 @@ func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 				j.turns++
 			}
 			if j.active = kind == "active"; !j.active {
-				j.over(update.SessionID, false)
+				j.over(update.SessionID)
 			}
 		}
 	case "tool_call":
@@ -311,6 +308,11 @@ func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 			c.output.add(piece)
 			return nil
 		}
+		// This says only that codex-acp follows the call no more: when the turn of a subagent ends, or when Codex dies. If the
+		// command runs on, its end comes later.
+		if u.Status == "failed" && end.Code == nil && end.Signal == nil && end.status == "" {
+			return nil
+		}
 		// An end with output has the whole of it.
 		if whole = cmp.Or(whole, piece, text(u.Content)); whole != "" {
 			c.output = output{}
@@ -322,6 +324,12 @@ func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 			return nil
 		}
 		job := c.job(u.Call)
+		if c.owner != "" {
+			if wrote := j.wrote(thread(c.owner), string(u.Call)); wrote != "" {
+				c.output = output{}
+				c.output.add(wrote)
+			}
+		}
 		job.Blocks = said(c.result(*end))
 		if j.outlasts(c) {
 			return []agentrun.Job{job}
@@ -368,7 +376,7 @@ func (j *jobs) subagent(agent, owner, session acp.SessionId, title string, state
 		j.die()
 	case c.running:
 		c.running = false
-		j.over(session, false)
+		j.over(session)
 		job := c.job(session)
 		if state.StopReason == "cancelled" {
 			if j.works(owner) {
