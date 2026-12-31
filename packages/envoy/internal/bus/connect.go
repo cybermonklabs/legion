@@ -192,22 +192,6 @@ func (c *firstTryConn) bounded(t time.Time) time.Time {
 	return t
 }
 
-func hearAttempts(next *nats.Options, attempted func(*nats.Conn, error)) {
-	connected, reconnected, failed := next.ConnectedCB, next.ReconnectedCB, next.ReconnectErrCB
-	next.ConnectedCB = func(nc *nats.Conn) {
-		attempted(nc, nil)
-		connected(nc)
-	}
-	next.ReconnectedCB = func(nc *nats.Conn) {
-		attempted(nc, nil)
-		reconnected(nc)
-	}
-	next.ReconnectErrCB = func(nc *nats.Conn, err error) {
-		failed(nc, err)
-		attempted(nc, err)
-	}
-}
-
 func connectionChanges(changed func(up bool, err error)) nats.Option {
 	down := func(then nats.ConnErrHandler) nats.ConnErrHandler {
 		return func(nc *nats.Conn, err error) {
@@ -412,7 +396,6 @@ func peerClosedWrite(err error) bool {
 }
 
 type connectCallbacks struct {
-	attempted    func(*nats.Conn, error)
 	reconnected  func(*nats.Conn)
 	disconnected func(*nats.Conn)
 	closed       func(*nats.Conn, <-chan struct{})
@@ -576,9 +559,6 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			next.IgnoreDiscoveredServers = true
 		}
 		dial, endFirstRound := boundFirstRound(&next, callbacks, urls, dialClock, dial)
-		if callbacks.attempted != nil {
-			hearAttempts(&next, callbacks.attempted)
-		}
 		attempt := newSeverableDialer(natsconn.WithHandshakeDeadline(dial, next.Timeout))
 		next.CustomDialer = attempt
 		next.SkipHostLookup = true

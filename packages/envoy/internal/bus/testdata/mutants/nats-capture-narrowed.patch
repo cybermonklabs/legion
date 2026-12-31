@@ -3,7 +3,7 @@
 # must fail: TestStreamCarriedSubjectsAreMainsList
 --- a/packages/envoy/internal/bus/stream.go
 +++ b/packages/envoy/internal/bus/stream.go
-@@ -750,7 +750,7 @@
+@@ -709,7 +709,7 @@
  }
  
  var listenerOwnStreamLanes = []string{

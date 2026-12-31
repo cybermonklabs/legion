@@ -3,7 +3,7 @@
 # must fail: TestSubjectsOverlapIsTheServersRelation/contains
 --- a/packages/envoy/internal/bus/filter_subject.go
 +++ b/packages/envoy/internal/bus/filter_subject.go
-@@ -41,7 +41,7 @@
+@@ -60,7 +60,7 @@
  			return false
  		}
  		subjectToken := subjectTokens[index]

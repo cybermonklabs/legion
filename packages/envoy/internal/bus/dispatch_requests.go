@@ -466,7 +466,6 @@ func (r *RoleServiceRequester) requestOnItsReply(ctx context.Context, watch conn
 	defer stopWatching()
 	send := r.sends.begin()
 	sent := unowned.publishConfirmedOn(ctx, requestCtx, watch, request)
-	releasePlace(sent)
 	denied, unconfirmed := errors.Is(sent, ErrPublishDenied), errors.Is(sent, ErrPublishUnconfirmed)
 	if denied || unconfirmed {
 		doubt.Store(&sent)

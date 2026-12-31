@@ -3,7 +3,7 @@
 # must fail: TestAConnectionRedialsEachServerByTheSchemeOfItsFirstDial
 --- a/packages/envoy/internal/bus/connect.go
 +++ b/packages/envoy/internal/bus/connect.go
-@@ -595,7 +595,7 @@
+@@ -390,7 +390,7 @@
  		select {
  		case connected := <-result:
  			if connected.err == nil && oneByOne {

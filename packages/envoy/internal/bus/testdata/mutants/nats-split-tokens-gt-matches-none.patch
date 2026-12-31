@@ -3,7 +3,7 @@
 # must fail: TestTheOverlapOfSplitPatternsIsThatOfTheirText
 --- a/packages/envoy/internal/bus/filter_subject.go
 +++ b/packages/envoy/internal/bus/filter_subject.go
-@@ -219,9 +219,6 @@
+@@ -142,9 +142,6 @@
  func TokensOverlap(aTokens, bTokens []string) bool {
  	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
  		aToken, bToken := aTokens[index], bTokens[index]
