@@ -30,29 +30,40 @@
 -- the table names. So each actor that a live row names must be gone before the table is dropped. Stop
 -- the rollback if, for any live row, you are not sure which actor the row owns, that the actor's work
 -- is saved, or that the actor is gone.
--- 1. Stop every daemon that shares the database.
+-- 1. Stop every daemon that shares the database. Note the time when the last one stopped.
 -- 2. Wait at least 10 minutes after the last daemon stopped. A CreateActor that a daemon sent before
 --    it stopped can still make its actor after the daemon stopped, until Agent Substrate ends the
---    call, and Agent Substrate ends each call after 10 minutes. Read Agent Substrate only after this
---    wait.
--- 3. List the live rows:
+--    call, and Agent Substrate ends each call after 10 minutes (maxRPCDeadline, sjawhar/substrate
+--    7da0180f cmd/ateapi/internal/server/server.go:56).
+-- 3. Confirm that each such create has settled. The end of the call does not stop the create at
+--    once: CreateActor writes the actor with one insert into actors (atepg/actor.go:48 at the same
+--    commit), and the driver sends the database's cancel of that insert asynchronously, so an insert
+--    that waits on a lock can still commit after the wait. So confirm on Agent Substrate's database
+--    that no transaction that began before the last daemon stopped is still open. As a role that can
+--    read every session of pg_stat_activity (pg_read_all_stats), with <stop> the time of step 1, this
+--    read must return no row:
+--      select pid, state, xact_start, left(query, 120) from pg_stat_activity where datname = current_database() and xact_start <= '<stop>';
+--    If it returns a row, wait for that transaction to end and read again. If you cannot run the
+--    read, keep each row with no actor_uid open and stop the rollback. Read Agent Substrate's actors
+--    only after this confirmation.
+-- 4. List the live rows:
 --      select project, owner_kind, owner_key, atespace, actor_name, actor_uid, template, created_at from actor_owners where deleted_at is null;
--- 4. For each live row, save the actor's work first: push it, or copy it to a rescue copy. Then check
+-- 5. For each live row, save the actor's work first: push it, or copy it to a rescue copy. Then check
 --    the files themselves, not only a record that says the work is saved: the pushed commit on the
 --    remote, or the files in the rescue copy. Do not delete the actor before this check passes.
--- 5. Get the actor's UID. A row with an actor_uid holds it. For a row with no actor_uid, CreateActor
+-- 6. Get the actor's UID. A row with an actor_uid holds it. For a row with no actor_uid, CreateActor
 --    can have made the actor before the daemon recorded its UID: call GetActor with the row's atespace
 --    and actor_name, and check that the actor it returns is the one that this row reserved: it has the
 --    row's template, and it was made after the row's created_at. Delete the actor through Agent
 --    Substrate with that UID as the guard. Never delete an actor by its name alone.
--- 6. Confirm that the actor is gone, and then close its row. For an actor that you deleted:
+-- 7. Confirm that the actor is gone, and then close its row. For an actor that you deleted:
 --      update actor_owners set actor_uid = '<uid>', intended_state = 'deleted', delete_reason = case delete_reason when '' then 'rescued' else delete_reason end, deleted_at = clock_timestamp() where atespace = '<atespace>' and actor_name = '<actor_name>' and coalesce(actor_uid, '<uid>') = '<uid>' and deleted_at is null;
---    For a row with no actor_uid where GetActor, read after the wait of step 2, finds no actor,
---    CreateActor never made the actor:
+--    For a row with no actor_uid where GetActor, read after the confirmation of step 3, finds no
+--    actor, CreateActor never made the actor:
 --      update actor_owners set intended_state = 'deleted', delete_reason = 'unbound', deleted_at = clock_timestamp() where atespace = '<atespace>' and actor_name = '<actor_name>' and actor_uid is null and deleted_at is null;
---    If the outcome of a create of the row's actor is still unknown after that wait, keep the row
---    open and stop the rollback. Each update must change one row.
--- 7. Run the way back. It refuses while a live row stands. It also drops each row's transition, timer
+--    If the outcome of a create of the row's actor is still unknown, keep the row open and stop the
+--    rollback. Each update must change one row.
+-- 8. Run the way back. It refuses while a live row stands. It also drops each row's transition, timer
 --    and suspended time.
 --
 -- begin;
