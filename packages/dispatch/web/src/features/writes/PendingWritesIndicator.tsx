@@ -23,10 +23,11 @@ import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { focusOnDocument } from "../shell/roving";
-import { conflictWords } from "./conflicts";
+import { conflictWords, isConflict } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
   endedWithoutVerdict,
+  notConfirmedRowAnswer,
   notConfirmedRowNote,
   notSentRowNote,
   SendInterruptedError,
@@ -59,6 +60,12 @@ function checkFailure(refusal: Error): string {
 function refusedLine(row: Write, refusal: Error): string {
   if (refusal instanceof SendInterruptedError) return notSentRowNote(row, refusal);
   const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+  const conflict = conflictWords(refusal);
+  if (conflict !== undefined) {
+    return endedWithoutVerdict(refusal)
+      ? notConfirmedRowAnswer({ ...row, lastAnswer: why })
+      : `${conflict}: ${row.label}`;
+  }
   if (endedWithoutVerdict(refusal)) {
     const words = retryWords(row);
     const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
@@ -255,7 +262,6 @@ export function PendingWritesIndicator(): ReactNode {
           <ul className="space-y-1">
             {named.map((row) => {
               const uploaded = uploadedPercent(row);
-              const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
               const checking = checkingEdit(row);
               const notHeld =
                 checking !== undefined &&
@@ -275,12 +281,10 @@ export function PendingWritesIndicator(): ReactNode {
                           ? notHeld
                             ? KEPT_EDIT_WORDS.notHeldInPending
                             : checkFailure(row.refusal)
-                          : conflict === undefined
-                            ? refusedLine(row, row.refusal)
-                            : `${conflict}: ${row.label}`}
+                          : refusedLine(row, row.refusal)}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld ? (
+                      {!isConflict(row.refusal) && !notHeld ? (
                         <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>

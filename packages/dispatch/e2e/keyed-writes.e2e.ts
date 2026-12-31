@@ -25,9 +25,11 @@ import {
   requestApproval,
   slowWrites,
   userHeaders,
+  withOpenedAsk,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
+import { askControls } from "./inbox-pane";
 import {
   cutFirstAnswerBody,
   dropFirstAnswer,
@@ -470,7 +472,7 @@ test("an answer whose request reached Dispatch before a reload says it may have 
 for (const way of ["its Retry", "a reload"] as const) {
   // SLOW(>=2s): an issue page load with its document, a second one in the reload's row, and between
   // them a real edit of the document, which Dispatch must have saved before the review goes again.
-  test(`an Approve that never reached Dispatch, sent again by ${way} once a newer version was saved, approves nothing and names the version to read`, async ({
+  test(`an Approve that never reached Dispatch, sent again by ${way} once a newer version was saved, approves nothing and says so until a later review is recorded`, async ({
     browser,
   }) => {
     await createProject({ key: "KW", name: "Keyed writes" });
@@ -507,31 +509,132 @@ for (const way of ["its Retry", "a reload"] as const) {
         network.end();
       }
       const answer = await refused;
+      const reread = page.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === `/api/v1/issues/${issue.key}`
+      );
       expect(answer.url()).toContain(`/artifacts/${spec}/versions/1/reviews`);
       expect(answer.status()).toBe(409);
-      if (way === "its Retry") {
-        await expect(title.getByRole("alert")).toHaveText(
-          "Nothing was recorded: the review would record version 2 of spec.md, not version 1: read version 2 and review it"
-        );
-        await expect(pendingWrites(page)).toHaveCount(0);
-      } else {
-        await expect(pendingWrites(page)).toContainText(
-          "Not saved because a newer version of the document was saved: Approval on spec.md"
-        );
-      }
+      await expect(title.getByRole("alert")).toHaveText(
+        "Nothing was recorded, because a newer version of spec.md was saved. Read it, then review again."
+      );
+      await expect(pendingWrites(page)).toContainText(
+        "Not saved because a newer version of the document was saved: Approval on spec.md"
+      );
       expect((await getArtifact(spec)).approval).toMatchObject({
         latest_version: 2,
         state: "awaiting",
       });
 
+      await (await reread).finished();
       await approve.click();
       await expect
         .poll(async () => (await getArtifact(spec)).approval)
         .toMatchObject({ state: "approved", version: 2 });
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expect(title.getByRole("alert")).toHaveCount(0);
     } finally {
       await alice.close();
     }
   });
+}
+
+const REVIEW_REASON = "Name the rollback step.";
+
+for (const { label, press, recorded, refusal, stopped } of [
+  {
+    label: "Approval of spec.md",
+    press: "Approve",
+    recorded: "approved",
+    refusal: "Nothing was approved: a document of this request changed after it was drawn here.",
+    stopped: "Dispatch has not confirmed your approval",
+  },
+  {
+    label: "Answer to",
+    press: "Send request for changes",
+    recorded: "changes_requested",
+    refusal: "Your answer was not saved, because the question changed.",
+    stopped: "Dispatch has not confirmed your answer",
+  },
+] as const) {
+  for (const way of ["its Retry", "a reload"] as const) {
+    // SLOW(>=2s): an Inbox load with its card, a second one in the reload's row, and between them
+    // a real edit of the document, which Dispatch must have saved before the answer goes again.
+    test(`${press} on the Inbox card that never reached Dispatch, sent again by ${way} once a newer version was saved, records nothing for the old version`, async ({
+      browser,
+    }) => {
+      await createProject({ key: "KW", name: "Keyed writes" });
+      const issue = await createIssue({
+        project: "KW",
+        spec: "The plan.\n",
+        title: "A new version",
+      });
+      const spec = issue.primary_artifact_id;
+      const { ask } = withOpenedAsk(await requestApproval(spec, {}, agent));
+      const alice = await asUser(browser, "alice");
+      try {
+        const page = await alice.newPage();
+        page.on("dialog", (dialog) => void dialog.accept());
+        await page.setViewportSize({ height: 900, width: 1440 });
+        const path = `/api/v1/asks/${ask.id}/answer`;
+        const network = await outage(page, `**${path}`, "POST");
+        await page.clock.install();
+        await page.goto("/");
+        const card = await askControls(page, ask.id);
+        await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+        if (press !== "Approve") {
+          await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+          await card
+            .getByRole("textbox", { exact: true, name: "Reason (required)" })
+            .fill(REVIEW_REASON);
+        }
+        await card.getByRole("button", { exact: true, name: press }).click();
+        await expect(pendingWrites(page)).toBeVisible();
+        if (way === "its Retry") {
+          await page.clock.fastForward(SEND_DEADLINE_MS);
+          await stopTrying(page, label).click();
+          await expect(card).toContainText(stopped);
+        }
+
+        await editArtifact(spec, { ops: [{ find: "plan", op: "replace", with: "second plan" }] });
+        await expect
+          .poll(async () =>
+            (await getAsk(ask.id)).ask.approval?.documents?.map(({ version }) => version)
+          )
+          .toEqual([2]);
+        const refused = page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" && new URL(response.url()).pathname === path
+        );
+        if (way === "its Retry") {
+          network.end();
+          await card.getByRole("button", { exact: true, name: "Retry" }).click();
+        } else {
+          await page.reload();
+          network.end();
+        }
+        const answer = await refused;
+        expect(answer.status()).toBe(409);
+        expect(await answer.json()).toMatchObject({ code: "ASK_EDITED" });
+        if (way === "its Retry") await expect(card).toContainText(refusal);
+        else await expect(pendingWrites(page)).toContainText(`Not saved: ${label}`);
+        await expect(card.getByRole("combobox", { name: "Version 2" })).toBeVisible();
+        expect((await getArtifact(spec)).approval).toMatchObject({
+          latest_version: 2,
+          state: "awaiting",
+        });
+        expect((await getAsk(ask.id)).ask.state).toBe("open");
+
+        await card.getByRole("button", { exact: true, name: press }).click();
+        await expect
+          .poll(async () => (await getArtifact(spec)).approval)
+          .toMatchObject({ state: recorded, version: 2 });
+      } finally {
+        await alice.close();
+      }
+    });
+  }
 }
 
 // SLOW(>=2s): The first attempt waits inside Dispatch on a Postgres row lock, which is real time

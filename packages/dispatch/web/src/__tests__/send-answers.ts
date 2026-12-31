@@ -207,9 +207,12 @@ export const answerArtifactReviews = () => {
   const answer = mock(
     async (_id: string, _input: ReviewBody, _bounds: WriteBounds) => undefined as never
   ) as Mock<(id: string, input: ReviewBody, bounds: WriteBounds) => Promise<ArtifactReview>>;
-  answerVersionReviews().mockImplementation((id, _version, input, bounds) =>
-    answer(id, input, bounds)
-  );
+  answerVersionReviews().mockImplementation((id, version, input, bounds) => {
+    if (!/^[1-9]\d*$/u.test(version)) {
+      return Promise.reject(new Error(`a review of ${id} names version ${version}`));
+    }
+    return answer(id, input, bounds);
+  });
   return answer;
 };
 

@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   apiErrorMessage,
@@ -60,15 +60,9 @@ import { useDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
-import {
-  keptNote,
-  type LateWrite,
-  stoppedNote,
-  useDrawn,
-  useKeyedWrite,
-} from "../writes/useKeyedWrite";
-import { ofKind, pressStillReaders } from "../writes/write-store";
-import { stillSendingText } from "../writes/write-words";
+import { keptNote, type LateWrite, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { pressStillReaders, useWriteSelection } from "../writes/write-store";
+import { notConfirmedText, stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
   type FormRefusalPress,
@@ -81,26 +75,28 @@ import {
   useRefusalSurface,
 } from "./form-refusals";
 import { reviewReadKeys } from "./review-reads";
-import { reviewWrite } from "./review-write";
+import { refusedReviews, reviewWrite } from "./review-write";
 
 const REVIEW_WORDS = Object.freeze({
   failed: "Could not record your review.",
   late: stillSendingText("review", "made"),
   made: "made",
-  moved: "Nothing was recorded",
-  reading: "Reading the document…",
+  read_then_request:
+    "Close this dialog and read it, then request changes again. Your reason is kept.",
+  read_then_review: "Read it, then review again.",
   request_changes_anew: "Request changes sends a new review.",
   what: "your review",
 } as const);
 
-function reviewFailure(error: Error, failed: string): string {
-  if (isCapExceeded(error)) return error.message;
-  if (!isReviewVersionMoved(error)) return failed;
-  return endedWithoutVerdict(error) ? error.message : `${REVIEW_WORDS.moved}: ${error.message}`;
-}
-
 function reviewSubject(artifactId: string): string {
   return `review:${artifactId}`;
+}
+
+function movedText(refusal: Error, name: string, next: string): string {
+  const lead = endedWithoutVerdict(refusal)
+    ? `${notConfirmedText(REVIEW_WORDS.what, REVIEW_WORDS.made)} A newer version of ${name} was saved.`
+    : `Nothing was recorded, because a newer version of ${name} was saved.`;
+  return `${lead} ${next}`;
 }
 
 const ON_PAGE = {
@@ -119,6 +115,13 @@ const ON_PAGE = {
 
 export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
+}
+
+export function documentVersion(approval: ArtifactApproval, artifactId: string): number {
+  return (
+    approval.documents?.find(({ artifact_id }) => artifact_id === artifactId)?.version ??
+    approval.latest_version
+  );
 }
 
 export const APPROVAL_NOT_REQUESTED_LABEL = "Not requested";
@@ -247,6 +250,7 @@ export function ReviewsDialog({
 }
 
 function RequestChangesDialog({
+  documentName,
   error,
   initialReason = "",
   issueKey,
@@ -255,9 +259,9 @@ function RequestChangesDialog({
   onStop,
   onSubmit,
   project,
-  reading,
   saving,
 }: {
+  documentName: string;
   error: Error | null;
   initialReason?: string;
   issueKey?: string;
@@ -266,7 +270,6 @@ function RequestChangesDialog({
   onStop?: () => void;
   onSubmit: (reason: string) => void;
   project: string;
-  reading: boolean;
   saving: boolean;
 }): ReactNode {
   const [reason, setReason] = useState(initialReason);
@@ -310,7 +313,7 @@ function RequestChangesDialog({
             onKeyDown={(event) =>
               submitOnModifiedEnter(event, {
                 onFormlessSubmit: () => {
-                  if (refusal === null && !saving && !reading) {
+                  if (refusal === null && !saving) {
                     onSubmit(trimmed);
                   }
                 },
@@ -332,12 +335,16 @@ function RequestChangesDialog({
           {error === null ? null : (
             <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`} role="alert">
               {}
-              {error instanceof SendStoppedError
-                ? stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
-                    anew: REVIEW_WORDS.request_changes_anew,
-                    stopped: error,
-                  })
-                : reviewFailure(error, "Could not request changes. Try again.")}
+              {isReviewVersionMoved(error)
+                ? movedText(error, documentName, REVIEW_WORDS.read_then_request)
+                : isCapExceeded(error)
+                  ? error.message
+                  : error instanceof SendStoppedError
+                    ? stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
+                        anew: REVIEW_WORDS.request_changes_anew,
+                        stopped: error,
+                      })
+                    : "Could not request changes. Try again."}
             </p>
           )}
           {refusal === null ? null : (
@@ -357,7 +364,7 @@ function RequestChangesDialog({
               {page !== null && saving ? page.CONTROL_LABELS.close : "Cancel"}
             </button>
             <RefusableButton
-              busy={saving ? "Submitting…" : reading ? REVIEW_WORDS.reading : undefined}
+              busy={saving ? "Submitting…" : undefined}
               onPress={() => onSubmit(trimmed)}
               refusal={refusal}
               refusalShownBy={refusalId}
@@ -386,6 +393,7 @@ function ActionsGroup({
 }
 
 export interface ApprovalChipProps {
+  pageVersion?: number | undefined;
   actionsDocument?: string;
   approve?: boolean;
   artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
@@ -411,6 +419,7 @@ export function ApprovalChip({
   keepActionsTogether = false,
   layout = "inline",
   onReviewed,
+  pageVersion,
   size = "default",
   variant = "list",
   showActions = variant === "header",
@@ -421,10 +430,9 @@ export function ApprovalChip({
   const [keptRefusal, setKeptRefusal] = useState<{
     readonly artifactId: string;
     readonly error: Error;
-    readonly reason: string | undefined;
   } | null>(null);
   const changesFor = useRef<number | undefined>(undefined);
-  const drawn = useDrawn(artifact.id);
+  const oldVersionId = useId();
   const drawsActions =
     approval !== undefined && approval.state !== "draft" && variant === "header" && showActions;
   const { key: formRefusalKey, versions: formRefusalVersions } = approvalRefusalRead(artifact);
@@ -436,26 +444,10 @@ export function ApprovalChip({
   const tooltips = useTooltips();
   const page = usePageWords();
 
-  const [rereading, setRereading] = useState<{ readonly artifactId: string } | null>(null);
-  const reading = rereading?.artifactId === artifact.id;
-  const rereadMoved = (reviewed: DocumentReview["artifact"]) => {
-    changesFor.current = undefined;
-    const reread = { artifactId: reviewed.id };
-    setRereading(reread);
-    const reads = reviewReadKeys(reviewed).map((queryKey) =>
-      queryClient.invalidateQueries({ queryKey })
-    );
-    void readWithinBound(Promise.all(reads)).then(() =>
-      notifyManager.schedule(() => setRereading((last) => (last === reread ? null : last)))
-    );
-  };
   const review = useKeyedWrite({
     drawnFor: drawsActions ? reviewSubject(artifact.id) : undefined,
     detail: ({ input }) => ({ reason: input.reason ?? undefined }),
-    inline: ({ artifact: reviewed, input }, refusal) =>
-      isReviewVersionMoved(refusal)
-        ? submitGuard.held() && drawn.current === reviewed.id
-        : input.state === "approved" && isSpecFormRefusal(refusal),
+    inline: ({ input }, refusal) => input.state === "approved" && isSpecFormRefusal(refusal),
     kind: reviewWrite,
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
@@ -465,14 +457,8 @@ export function ApprovalChip({
       createArtifactReviewRequest(reviewed.id, input),
     subject: ({ artifact: reviewed }: DocumentReview) => reviewSubject(reviewed.id),
     target: () => undefined,
-    onError: (error, { artifact: reviewed, at, input, refusalKey }) => {
-      if (isReviewVersionMoved(error)) {
-        settlePress(at);
-        rereadMoved(reviewed);
-        if (drawn.current === reviewed.id) {
-          setKeptRefusal({ artifactId: reviewed.id, error, reason: input.reason ?? undefined });
-        }
-      }
+    onError: (error, { at, input, refusalKey }) => {
+      if (isReviewVersionMoved(error)) settlePress(at);
       if (input.state === "approved" && isSpecFormRefusal(error) && at !== undefined) {
         setFormRefusal(refusalKey, {
           error,
@@ -487,12 +473,7 @@ export function ApprovalChip({
         return;
       }
       settlePress(at);
-      if (isReviewVersionMoved(error)) rereadMoved(artifact);
-      setKeptRefusal({
-        artifactId: artifact.id,
-        error,
-        reason: ofKind(write, reviewWrite)?.detail.reason,
-      });
+      if (!isReviewVersionMoved(error)) setKeptRefusal({ artifactId: artifact.id, error });
     },
     onKeptSuccess: (_result, write) => {
       settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions));
@@ -517,6 +498,11 @@ export function ApprovalChip({
     },
   });
   const pending = review.isPending || review.keptPending;
+  const [answeredRefusal, keptReason] = useWriteSelection(
+    `refused:${artifact.id}`,
+    [{ subject: reviewSubject(artifact.id) }],
+    refusedReviews
+  );
 
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
   const sentWatch = useLeavingWatch();
@@ -585,13 +571,20 @@ export function ApprovalChip({
     return null;
   }
 
-  const shownVersion =
-    approval.documents?.find(({ artifact_id }) => artifact_id === artifact.id)?.version ??
-    approval.latest_version;
+  const shownVersion = documentVersion(approval, artifact.id);
+  const oldVersion =
+    pageVersion === undefined || pageVersion === shownVersion
+      ? undefined
+      : `This page shows version ${pageVersion}. Open the current version to review it.`;
+  const refusedPress =
+    oldVersion === undefined
+      ? {}
+      : { "aria-describedby": oldVersionId, title: tooltips ? oldVersion : undefined };
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
   const isChangeRequest = review.variables?.input.state === "changes_requested";
   const changeRequestRefused = isChangeRequest && review.isError;
+  const answeredSince = review.error instanceof SendStoppedError && answeredRefusal !== undefined;
   const clearChangeRequestRefusal = () => {
     if (changeRequestRefused && !submitGuard.held()) review.reset();
   };
@@ -607,28 +600,32 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const requestChangesPress = heldPress(pending || reading, () => {
+  const requestChangesPress = heldPress(pending || oldVersion !== undefined, () => {
     settledAction.current = null;
     sentWatch.take();
-    if (page === null) clearChangeRequestRefusal();
+    if (page === null || isReviewVersionMoved(review.error)) clearChangeRequestRefusal();
     changesFor.current = shownVersion;
     setRequestChangesOpen(true);
   });
 
-  const shownRefusal = keptRefusal?.artifactId === artifact.id ? keptRefusal : undefined;
+  const refusalLine = (words: string): ReactNode => (
+    <p
+      className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
+      role="alert"
+    >
+      {words}
+    </p>
+  );
+  const shownRefusal = keptRefusal?.artifactId === artifact.id ? keptRefusal.error : undefined;
   const reviewNotice = (): ReactNode => {
-    if (formRefusal !== undefined) {
-      return (
-        <p
-          className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
-          role="alert"
-        >
-          {formRefusal.message}
-        </p>
-      );
+    if (formRefusal !== undefined) return refusalLine(formRefusal.message);
+    if (shownRefusal === undefined && isReviewVersionMoved(answeredRefusal)) {
+      return pending || requestChangesOpen
+        ? null
+        : refusalLine(movedText(answeredRefusal, artifact.name, REVIEW_WORDS.read_then_review));
     }
     const stopped =
-      review.variables?.input.state === "approved"
+      review.variables?.input.state === "approved" && !answeredSince
         ? stoppedNote(review, REVIEW_WORDS.what, REVIEW_WORDS.made)
         : undefined;
     if (stopped !== undefined) {
@@ -661,17 +658,11 @@ export function ApprovalChip({
         />
       );
     }
-    if (shownRefusal === undefined || requestChangesOpen) return null;
-    return (
-      <p
-        className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
-        role="alert"
-      >
-        {reviewFailure(
-          shownRefusal.error,
-          apiErrorMessage(shownRefusal.error, REVIEW_WORDS.failed)
-        )}
-      </p>
+    if (shownRefusal === undefined) return null;
+    return refusalLine(
+      isCapExceeded(shownRefusal)
+        ? shownRefusal.message
+        : apiErrorMessage(shownRefusal, REVIEW_WORDS.failed)
     );
   };
 
@@ -708,7 +699,8 @@ export function ApprovalChip({
                   ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
                   : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
               }
-              {...heldPress(pending || reading, () =>
+              {...refusedPress}
+              {...heldPress(pending || oldVersion !== undefined, () =>
                 submitGuard.guard(() => {
                   settledAction.current = null;
                   setKeptRefusal(null);
@@ -740,6 +732,7 @@ export function ApprovalChip({
                 ? pageHeaderControl
                 : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
             }
+            {...refusedPress}
             aria-disabled={requestChangesPress["aria-disabled"]}
             onClick={(event) => {
               if (event.detail > 0 && !pending) event.currentTarget.focus();
@@ -763,6 +756,14 @@ export function ApprovalChip({
           tone={page === null ? textSecondaryOnSurface : ON_PAGE.reason}
         />
       ) : null}
+      {drawsActions && oldVersion !== undefined ? (
+        <p
+          className={`basis-full min-w-0 text-sm [overflow-wrap:anywhere] ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
+          id={oldVersionId}
+        >
+          {oldVersion}
+        </p>
+      ) : null}
       {drawsActions ? reviewNotice() : null}
       {reviewsOpen ? (
         <ReviewsDialog
@@ -773,8 +774,9 @@ export function ApprovalChip({
       ) : null}
       {requestChangesOpen ? (
         <RequestChangesDialog
-          error={changeRequestRefused ? review.error : null}
-          initialReason={shownRefusal?.reason ?? formRefusal?.changesReason}
+          documentName={artifact.name}
+          error={changeRequestRefused && !answeredSince ? review.error : null}
+          initialReason={keptReason ?? formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
           late={review.late}
           onClose={() => {
@@ -803,7 +805,6 @@ export function ApprovalChip({
             })
           }
           project={artifact.project}
-          reading={reading}
           saving={pending}
         />
       ) : null}

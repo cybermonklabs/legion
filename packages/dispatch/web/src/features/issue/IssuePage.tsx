@@ -580,6 +580,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     >
       <IssueHeader
         documentArtifact={spec}
+        documentPageVersion={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
         isClosed={isClosed}
         issue={issue.data}
         priorityWrite={priorityWrite}

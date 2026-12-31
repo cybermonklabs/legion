@@ -3,7 +3,6 @@ import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerRoute, answerVersionReviews } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds } from "../../api/client";
@@ -29,7 +28,9 @@ afterEach(() => {
 const REASON = "Name the rollback path.";
 const MOVED =
   "the review would record version 4 of Design notes, not version 3: read version 4 and review it";
-const NOTHING_RECORDED = `Nothing was recorded: ${MOVED}`;
+const NOTHING_RECORDED = "Nothing was recorded, because a newer version of Design notes was saved.";
+const READ_THEN_REVIEW = `${NOTHING_RECORDED} Read it, then review again.`;
+const READ_THEN_REQUEST = `${NOTHING_RECORDED} Close this dialog and read it, then request changes again. Your reason is kept.`;
 const CORNER_MOVED = "Not saved because a newer version of the document was saved";
 
 type Documents = NonNullable<Artifact["approval"]>["documents"];
@@ -44,8 +45,9 @@ function dispatch(documents?: Documents) {
   const recorded: { reason?: string | null; state: string; version: number }[] = [];
   const sent: Sent[] = [];
   const served = {
-    answers: "none" as "none" | "stopped" | "all",
-    latest: 3,
+    answers: "none" as "all" | "forbidden" | "held" | "none" | "recorded" | "stopped",
+    held: [] as ReturnType<typeof Promise.withResolvers<void>>[],
+    latest: documents?.find(({ artifact_id }) => artifact_id === "artifact-1")?.version ?? 3,
     read: undefined as Promise<void> | undefined,
     recorded,
     sent,
@@ -71,15 +73,24 @@ function dispatch(documents?: Documents) {
       versions: [],
     }),
   };
-  const review = (version: number | undefined, input: Body, bounds: WriteBounds) => {
+  const review = async (version: number | undefined, input: Body, bounds: WriteBounds) => {
     sent.push({ key: bounds.key, version });
     if (served.answers === "none") return new Promise<ArtifactReview>(() => {});
-    if (served.answers === "stopped") return Promise.reject(new SendStoppedError());
+    if (served.answers === "stopped") throw new SendStoppedError();
+    if (served.answers === "forbidden") {
+      throw new ApiError(403, { code: "FORBIDDEN", error: "only a member reviews this" });
+    }
+    if (served.answers === "recorded") return {} as ArtifactReview;
+    if (served.answers === "held") {
+      const answer = Promise.withResolvers<void>();
+      served.held.push(answer);
+      await answer.promise;
+    }
     if (version !== undefined && version !== served.latest) {
-      return Promise.reject(new ApiError(409, { code: "REVIEW_VERSION_MOVED", error: MOVED }));
+      throw new ApiError(409, { code: "REVIEW_VERSION_MOVED", error: MOVED });
     }
     recorded.push({ ...input, version: served.latest });
-    return Promise.resolve({} as ArtifactReview);
+    return {} as ArtifactReview;
   };
   answerVersionReviews().mockImplementation((_id, version, input, bounds) =>
     review(Number(version), input, bounds)
@@ -104,7 +115,7 @@ function Page({ served }: { readonly served: Dispatch }): ReactNode {
   return (
     <>
       <PendingWritesIndicator />
-      <div data-testid="title">
+      <div data-latest={data?.approval?.latest_version} data-testid="title">
         {data === undefined ? null : <ApprovalChip artifact={data} variant="header" />}
       </div>
     </>
@@ -127,6 +138,11 @@ async function save(served: Dispatch, client: QueryClient): Promise<void> {
   await act(() => client.invalidateQueries({ queryKey: ["artifact", "artifact-1"] }));
 }
 
+const pageShows = (version: number) =>
+  waitFor(() =>
+    expect(screen.getByTestId("title")).toHaveAttribute("data-latest", String(version))
+  );
+
 const title = () => within(screen.getByTestId("title"));
 const corner = () => within(screen.getByTestId("pending-writes"));
 const dialog = () => within(screen.getByRole("dialog", { name: "Request changes" }));
@@ -140,193 +156,86 @@ async function requestChanges(user: UserEvent, reason: string): Promise<void> {
 const submitChanges = (user: UserEvent) =>
   user.click(dialog().getByRole("button", { name: "Request changes" }));
 
-async function reloaded(served: Dispatch, press: () => Promise<void>, issuePage = false) {
-  const before = open(served, undefined, issuePage);
-  await press();
-  await waitFor(() => expect(served.sent).toHaveLength(1));
-  const key = served.sent[0]?.key ?? "";
-  const kept = keptWriteOf(key);
+const approve = async (user: UserEvent) =>
+  user.click(await title().findByRole("button", { name: "Approve" }));
+
+const retry = async (user: UserEvent, at: typeof title) =>
+  user.click(await at().findByRole("button", { name: "Retry" }));
+
+function reload(
+  served: Dispatch,
+  before: ReturnType<typeof open>,
+  key: string,
+  kept = keptWriteOf(key)
+) {
   before.view.unmount();
   writesOf(before.client).clear();
-  served.answers = "all";
-  served.latest = 4;
-  const { client } = reloadWith(key, kept);
-  open(served, client, issuePage);
-  return { client, key };
+  return open(served, reloadWith(key, kept).client);
+}
+
+async function unanswered(served: Dispatch, press: () => Promise<void>) {
+  const before = open(served);
+  await press();
+  await waitFor(() => expect(served.sent).toHaveLength(1));
+  return { before, key: served.sent[0]?.key ?? "" };
+}
+
+async function saidInBothPlaces(row: string): Promise<void> {
+  expect((await title().findByRole("alert")).textContent).toBe(READ_THEN_REVIEW);
+  expect(title().queryByRole("button", { name: "Retry" })).toBeNull();
+  corner().getByText(`${CORNER_MOVED}: ${row} on Design notes`);
+  expect(corner().getAllByRole("listitem")).toHaveLength(1);
+  expect(corner().queryByRole("button", { name: "Retry" })).toBeNull();
 }
 
 for (const from of ["the title", "Pending changes"] as const) {
-  for (const reload of [false, true]) {
-    test(`a Retry of an unanswered Approve from ${from}${reload ? " after a reload" : ""} names the version that was approved, and once a newer one is saved it approves nothing and says so`, async () => {
+  for (const reloads of [false, true]) {
+    test(`a Retry of an unanswered Approve from ${from}${reloads ? " after a reload" : ""} names the version that was approved, and once a newer one is saved it approves nothing and says so until a later review is recorded`, async () => {
       const user = userEvent.setup();
       const served = dispatch();
-      const approve = async () =>
-        user.click(await title().findByRole("button", { name: "Approve" }));
-      let key: string | undefined;
-      if (reload) {
-        ({ key } = await reloaded(served, approve));
-      } else {
-        served.answers = "stopped";
-        const { client } = open(served);
-        await approve();
-        await title().findByRole("button", { name: "Retry" });
-        key = served.sent[0]?.key;
-        served.answers = "all";
-        await save(served, client);
-      }
+      if (!reloads) served.answers = "stopped";
+      const { before, key } = await unanswered(served, () => approve(user));
+      served.latest = 4;
+      served.answers = "all";
+      if (reloads) reload(served, before, key);
+      else await act(() => before.client.invalidateQueries());
+      await pageShows(4);
 
-      const at = from === "the title" ? title : corner;
-      await user.click(await at().findByRole("button", { name: "Retry" }));
-      if (from === "the title") {
-        expect((await title().findByRole("alert")).textContent).toBe(NOTHING_RECORDED);
-        expect(screen.queryByTestId("pending-writes")).toBeNull();
-      } else {
-        await corner().findByText(`${CORNER_MOVED}: Approval on Design notes`);
-        expect(corner().queryByRole("button", { name: "Retry" })).toBeNull();
-      }
+      await retry(user, from === "the title" ? title : corner);
+      await waitFor(() => expect(served.sent).toHaveLength(2));
+      await saidInBothPlaces("Approval");
       expect(served.sent).toEqual([
         { key, version: 3 },
         { key, version: 3 },
       ]);
       expect(served.recorded).toEqual([]);
 
-      await waitFor(() =>
-        expect(title().getByRole("button", { name: "Approve" })).not.toHaveAttribute(
-          "aria-disabled"
-        )
-      );
-      await approve();
+      await approve(user);
       await title().findByRole("button", { name: "Approved v4" });
       expect(served.recorded).toEqual([{ state: "approved", version: 4 }]);
       expect(title().queryByRole("alert")).toBeNull();
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
     });
   }
-}
 
-test("Approve on a page that has not drawn a newer version yet approves nothing, reads the document again and approves the new version on the next press", async () => {
-  const user = userEvent.setup();
-  const served = dispatch();
-  served.answers = "all";
-  open(served);
-  const approve = await title().findByRole("button", { name: "Approve" });
-  served.latest = 4;
-  await user.click(approve);
-  expect((await title().findByRole("alert")).textContent).toBe(NOTHING_RECORDED);
-  expect(served.recorded).toEqual([]);
-  expect(screen.queryByTestId("pending-writes")).toBeNull();
-
-  await user.click(title().getByRole("button", { name: "Approve" }));
-  await title().findByRole("button", { name: "Approved v4" });
-  expect(served.sent.map(({ version }) => version)).toEqual([3, 4]);
-});
-
-test.each(["Approve", "Request changes"] as const)(
-  "after a newer version refused it, %s waits until that version is on the page",
-  async (action) => {
-    const user = userEvent.setup();
-    const served = dispatch();
-    served.answers = "all";
-    open(served);
-    await title().findByRole("button", { name: "Approve" });
-    const press = async () => {
-      if (action === "Approve") await user.click(title().getByRole("button", { name: action }));
-      else await submitChanges(user);
-    };
-    if (action === "Request changes") await requestChanges(user, REASON);
-    served.latest = 4;
-    const read = Promise.withResolvers<void>();
-    served.read = read.promise;
-    await press();
-
-    const place = action === "Approve" ? title : dialog;
-    expect((await place().findByRole("alert")).textContent).toBe(NOTHING_RECORDED);
-    const busy = action === "Approve" ? "Approve" : "Reading the document…";
-    const waits = () => {
-      expect(place().getByRole("button", { name: busy })).toHaveAttribute("aria-disabled", "true");
-    };
-    waits();
-    if (action === "Request changes") {
-      expect(dialog().getByLabelText("Reason")).not.toHaveAttribute("readonly");
-    }
-    await user.click(place().getByRole("button", { name: busy }));
-    expect(served.sent.map(({ version }) => version)).toEqual([3]);
-
-    let notifications: HeldNotifications | undefined;
-    try {
-      notifications = holdNotifications();
-      await act(async () => read.resolve());
-      expect(notifications.held()).toBeGreaterThan(0);
-      waits();
-    } finally {
-      notifications?.tell();
-    }
-    await press();
-    await waitFor(() =>
-      expect(served.recorded.map(({ state, version }) => ({ state, version }))).toEqual([
-        { state: action === "Approve" ? "approved" : "changes_requested", version: 4 },
-      ])
-    );
-  }
-);
-
-test("a request for changes names the version its dialog was opened on, and once a newer one is saved it keeps the reason for the next press", async () => {
-  const user = userEvent.setup();
-  const served = dispatch();
-  served.answers = "all";
-  const { client } = open(served);
-  await requestChanges(user, REASON);
-  await save(served, client);
-  await submitChanges(user);
-  expect((await dialog().findByRole("alert")).textContent).toBe(NOTHING_RECORDED);
-  expect(title().getAllByRole("alert")).toHaveLength(1);
-  expect(dialog().getByLabelText("Reason")).toHaveValue(REASON);
-  expect(served.recorded).toEqual([]);
-
-  await submitChanges(user);
-  await waitFor(() =>
-    expect(served.recorded).toEqual([{ reason: REASON, state: "changes_requested", version: 4 }])
-  );
-  expect(served.sent.map(({ version }) => version)).toEqual([3, 4]);
-});
-
-test("a request for changes whose dialog was closed before a newer version refused it says so by the title and gives its reason back", async () => {
-  const user = userEvent.setup();
-  const served = dispatch();
-  const { client } = open(served, undefined, true);
-  await requestChanges(user, REASON);
-  const refusal = Promise.withResolvers<ArtifactReview>();
-  answerVersionReviews().mockImplementation(() => refusal.promise);
-  await submitChanges(user);
-  await user.click(dialog().getByRole("button", { name: "Close" }));
-  await save(served, client);
-  await act(async () =>
-    refusal.reject(new ApiError(409, { code: "REVIEW_VERSION_MOVED", error: MOVED }))
-  );
-  expect((await title().findByRole("alert")).textContent).toBe(NOTHING_RECORDED);
-  expect(screen.queryByTestId("pending-writes")).toBeNull();
-  await user.click(title().getByRole("button", { name: "Request changes" }));
-  expect(dialog().getByLabelText("Reason")).toHaveValue(REASON);
-});
-
-for (const from of ["the title", "Pending changes"] as const) {
   test(`a Retry of an unanswered request for changes from ${from} after a reload names the version it was made on, and keeps its reason when a newer one refuses it`, async () => {
     const user = userEvent.setup();
     const served = dispatch();
-    const { key } = await reloaded(served, async () => {
+    const { before, key } = await unanswered(served, async () => {
       await requestChanges(user, REASON);
       await submitChanges(user);
     });
-    const at = from === "the title" ? title : corner;
-    await user.click(await at().findByRole("button", { name: "Retry" }));
-    if (from === "the title") {
-      expect((await title().findByRole("alert")).textContent).toBe(NOTHING_RECORDED);
-      await user.click(title().getByRole("button", { name: "Request changes" }));
-      expect(dialog().getByLabelText("Reason")).toHaveValue(REASON);
-    } else {
-      await corner().findByText(`${CORNER_MOVED}: Change request on Design notes`);
-      expect(corner().getByRole("note", { name: "Your text:" }).textContent).toBe(REASON);
-      expect(corner().queryByRole("button", { name: "Retry" })).toBeNull();
-    }
+    served.latest = 4;
+    served.answers = "all";
+    reload(served, before, key);
+    await pageShows(4);
+
+    await retry(user, from === "the title" ? title : corner);
+    await waitFor(() => expect(served.sent).toHaveLength(2));
+    await saidInBothPlaces("Change request");
+    expect(corner().getByRole("note", { name: "Your text:" }).textContent).toBe(REASON);
+    await user.click(title().getByRole("button", { name: "Request changes" }));
+    expect(dialog().getByLabelText("Reason")).toHaveValue(REASON);
     expect(served.sent).toEqual([
       { key, version: 3 },
       { key, version: 3 },
@@ -335,21 +244,174 @@ for (const from of ["the title", "Pending changes"] as const) {
   });
 }
 
+test("Approve on a page that has not drawn a newer version yet approves nothing, also when it is pressed again too early, and reads the document again", async () => {
+  const user = userEvent.setup();
+  const served = dispatch();
+  served.answers = "all";
+  open(served);
+  await pageShows(3);
+  served.latest = 4;
+  const read = Promise.withResolvers<void>();
+  served.read = read.promise;
+  await approve(user);
+  await saidInBothPlaces("Approval");
+  await approve(user);
+  await waitFor(() => expect(served.sent.map(({ version }) => version)).toEqual([3, 3]));
+  await saidInBothPlaces("Approval");
+  expect(served.recorded).toEqual([]);
+
+  await act(async () => read.resolve());
+  await pageShows(4);
+  await approve(user);
+  await title().findByRole("button", { name: "Approved v4" });
+  expect(served.sent.map(({ version }) => version)).toEqual([3, 3, 4]);
+});
+
+test("a request for changes names the version its dialog was opened on until the dialog is opened again, and a newer version keeps its reason", async () => {
+  const user = userEvent.setup();
+  const served = dispatch();
+  served.answers = "all";
+  const { client } = open(served);
+  await requestChanges(user, REASON);
+  await save(served, client);
+  for (const sent of [[3], [3, 3]]) {
+    await submitChanges(user);
+    await waitFor(() => expect(served.sent.map(({ version }) => version)).toEqual(sent));
+    expect((await dialog().findByRole("alert")).textContent).toBe(READ_THEN_REQUEST);
+    expect(title().getAllByRole("alert")).toHaveLength(1);
+    expect(dialog().getByLabelText("Reason")).toHaveValue(REASON);
+  }
+  expect(served.recorded).toEqual([]);
+
+  await user.click(dialog().getByRole("button", { name: "Cancel" }));
+  await saidInBothPlaces("Change request");
+  await user.click(title().getByRole("button", { name: "Request changes" }));
+  expect(dialog().getByLabelText("Reason")).toHaveValue(REASON);
+  expect(dialog().queryByRole("alert")).toBeNull();
+  await submitChanges(user);
+  await waitFor(() =>
+    expect(served.recorded).toEqual([{ reason: REASON, state: "changes_requested", version: 4 }])
+  );
+  expect(served.sent.map(({ version }) => version)).toEqual([3, 3, 4]);
+  await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+  expect(title().queryByRole("alert")).toBeNull();
+});
+
+test("a request for changes whose dialog was closed before a newer version refused it says so by the title and gives its reason back", async () => {
+  const user = userEvent.setup();
+  const served = dispatch();
+  served.answers = "held";
+  const { client } = open(served, undefined, true);
+  await requestChanges(user, REASON);
+  await submitChanges(user);
+  await user.click(dialog().getByRole("button", { name: "Close" }));
+  await save(served, client);
+  await act(async () => served.held[0]?.resolve());
+  await saidInBothPlaces("Change request");
+  await user.click(title().getByRole("button", { name: "Request changes" }));
+  expect(dialog().getByLabelText("Reason")).toHaveValue(REASON);
+  expect(dialog().queryByRole("alert")).toBeNull();
+});
+
+test("the written reason of a refused request for changes outlasts an Approve that is out when its Retry is refused, and goes once that Approve is recorded", async () => {
+  const user = userEvent.setup();
+  const served = dispatch();
+  served.answers = "stopped";
+  const { client } = open(served);
+  await requestChanges(user, REASON);
+  await submitChanges(user);
+  await dialog().findByRole("alert");
+  await user.click(dialog().getByRole("button", { name: "Cancel" }));
+  await save(served, client);
+  served.answers = "held";
+  await retry(user, corner);
+  await waitFor(() => expect(served.held).toHaveLength(1));
+  await approve(user);
+  await waitFor(() => expect(served.held).toHaveLength(2));
+  expect(served.sent.map(({ version }) => version)).toEqual([3, 3, 4]);
+
+  await act(async () => served.held[0]?.resolve());
+  await corner().findByText(`${CORNER_MOVED}: Change request on Design notes`);
+  expect(corner().getByRole("note", { name: "Your text:" }).textContent).toBe(REASON);
+
+  await act(async () => served.held[1]?.resolve());
+  await title().findByRole("button", { name: "Approved v4" });
+  expect(screen.queryByTestId("pending-writes")).toBeNull();
+});
+
+test("the written reason of a refused request for changes is still there after a reload, and Discard ends it by the title too", async () => {
+  const user = userEvent.setup();
+  const served = dispatch();
+  served.answers = "all";
+  const before = open(served);
+  await requestChanges(user, REASON);
+  await save(served, before.client);
+  await submitChanges(user);
+  await dialog().findByRole("alert");
+  reload(served, before, served.sent[0]?.key ?? "");
+  await pageShows(4);
+
+  await saidInBothPlaces("Change request");
+  expect(corner().getByRole("note", { name: "Your text:" }).textContent).toBe(REASON);
+  await user.click(title().getByRole("button", { name: "Request changes" }));
+  expect(dialog().getByLabelText("Reason")).toHaveValue(REASON);
+  await user.click(dialog().getByRole("button", { name: "Cancel" }));
+
+  await user.click(corner().getByRole("button", { name: "Discard" }));
+  expect(screen.queryByTestId("pending-writes")).toBeNull();
+  expect(title().queryByRole("alert")).toBeNull();
+  await user.click(title().getByRole("button", { name: "Request changes" }));
+  expect(dialog().getByLabelText("Reason")).toHaveValue("");
+});
+
+test("an earlier review that Dispatch confirms later leaves the reason of a refused request for changes in Pending changes", async () => {
+  const user = userEvent.setup();
+  const served = dispatch();
+  served.answers = "stopped";
+  open(served);
+  await approve(user);
+  await corner().findByRole("button", { name: "Retry" });
+  served.answers = "all";
+  served.latest = 4;
+  await requestChanges(user, REASON);
+  await submitChanges(user);
+  await dialog().findByRole("alert");
+  await user.click(dialog().getByRole("button", { name: "Cancel" }));
+
+  served.answers = "recorded";
+  await retry(user, corner);
+  await waitFor(() => expect(corner().getAllByRole("listitem")).toHaveLength(1));
+  expect(corner().getByRole("note", { name: "Your text:" }).textContent).toBe(REASON);
+});
+
+test("a Retry from Pending changes that Dispatch refuses for another reason takes the title's word that the review is not confirmed away", async () => {
+  const user = userEvent.setup();
+  const served = dispatch();
+  served.answers = "stopped";
+  open(served);
+  await approve(user);
+  await title().findByText(/^Dispatch has not confirmed your review/u);
+  served.answers = "forbidden";
+  await retry(user, corner);
+  await corner().findByText(/^Not saved: Approval on Design notes/u);
+  expect(title().queryByText(/^Dispatch has not confirmed your review/u)).toBeNull();
+});
+
 test("a refusal that a newer version caused does not say that nothing was recorded when an earlier try may have been", async () => {
   const user = userEvent.setup();
   const served = dispatch();
-  const before = open(served);
-  await user.click(await title().findByRole("button", { name: "Approve" }));
-  await waitFor(() => expect(served.sent).toHaveLength(1));
-  const key = served.sent[0]?.key ?? "";
-  const kept = { ...keptWriteOf(key), unseen: "elsewhere" };
-  before.view.unmount();
-  writesOf(before.client).clear();
+  const { before, key } = await unanswered(served, () => approve(user));
   served.answers = "all";
   served.latest = 4;
-  open(served, reloadWith(key, kept).client);
-  await user.click(await title().findByRole("button", { name: "Retry" }));
-  expect((await title().findByRole("alert")).textContent).toBe(MOVED);
+  reload(served, before, key, { ...keptWriteOf(key), unseen: "elsewhere" });
+  await retry(user, title);
+  expect((await title().findByRole("alert")).textContent).toBe(
+    "Dispatch has not confirmed your review: it may have been made. A newer version of Design notes was saved. Read it, then review again."
+  );
+  corner().getByText(
+    `Not confirmed: Approval on Design notes — it may have been made. Dispatch's last answer: "${MOVED}".`
+  );
+  expect(corner().queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
 test("a review of one of the documents of a request names the version the request names for it", async () => {
@@ -358,19 +420,19 @@ test("a review of one of the documents of a request names the version the reques
     { artifact_id: "artifact-0", name: "spec.md", requested_version: 7, version: 7 },
     { artifact_id: "artifact-1", name: "Design notes", requested_version: 2, version: 2 },
   ]);
+  served.answers = "all";
   open(served);
-  await user.click(await title().findByRole("button", { name: "Approve" }));
-  await waitFor(() => expect(served.sent.map(({ version }) => version)).toEqual([2]));
+  await approve(user);
+  await title().findByRole("button", { name: "Approved v2" });
+  expect(served.recorded).toEqual([{ state: "approved", version: 2 }]);
 });
 
 test("a review that an older build kept without a version goes out as that build made it, under its key", async () => {
   const user = userEvent.setup();
   const served = dispatch();
-  const before = open(served);
-  await user.click(await title().findByRole("button", { name: "Approve" }));
-  await waitFor(() => expect(served.sent).toHaveLength(1));
-  const key = served.sent[0]?.key ?? "";
-  const kept = {
+  const { before, key } = await unanswered(served, () => approve(user));
+  served.answers = "all";
+  reload(served, before, key, {
     ...keptWriteOf(key),
     detail: null,
     kind: "write",
@@ -379,12 +441,8 @@ test("a review that an older build kept without a version goes out as that build
       method: "POST",
       path: "/api/v1/artifacts/artifact-1/reviews",
     },
-  };
-  before.view.unmount();
-  writesOf(before.client).clear();
-  served.answers = "all";
-  open(served, reloadWith(key, kept).client);
-  await user.click(await title().findByRole("button", { name: "Retry" }));
+  });
+  await retry(user, title);
   await title().findByRole("button", { name: "Approved v3" });
   expect(served.sent.at(-1)).toEqual({ key, version: undefined });
 });

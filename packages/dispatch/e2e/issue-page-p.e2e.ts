@@ -81,6 +81,7 @@ import {
 } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { modKey } from "./keyboard-palette";
+import { pendingWrites } from "./keyed-writes";
 import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -3061,6 +3062,59 @@ test("a key typed into Request changes in its first frame presses no Approve beh
     ).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(dialog, "Escape left Request changes open").toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): an issue page load after an approval request, a real edit that Dispatch must have saved
+// while the review is held, and the page loaded again.
+test("a written review refused for a newer version keeps its reason in Pending changes when that version takes the header's actions away", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const spec = seeded.specArtifactId;
+    const reason = "Name the width that the header fits.";
+    await requestApproval(spec, { summary: "Read it." });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    const header = issueHeader(page);
+    await header.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await dialog.getByRole("textbox", { name: "Reason" }).fill(reason);
+    const review = await holdPosts(page, `**/api/v1/artifacts/${spec}/versions/*/reviews`);
+    const refused = answeredPost(page, `/api/v1/artifacts/${spec}/versions/1/reviews`, 409);
+    await dialog.getByRole("button", { exact: true, name: "Request changes" }).click();
+    await expect.poll(() => review.posts()).toBe(1);
+    await dialog.getByRole("button", { exact: true, name: "Close" }).click();
+
+    await editArtifact(
+      spec,
+      { ops: [{ find: "header fits", op: "replace", with: "header fits every width" }] },
+      asAgent
+    );
+    await expect(
+      reviewActions(header),
+      "the header still draws an action once the newer version is the agent's to answer for"
+    ).toHaveCount(0);
+    review.release();
+    await refused;
+
+    const row = pendingWrites(page).getByRole("listitem");
+    for (const loaded of ["", ", loaded again"]) {
+      await expect(row, `the page${loaded} says nothing of the refused review`).toContainText(
+        "Not saved because a newer version of the document was saved: Change request on spec.md"
+      );
+      await expect(
+        row.getByRole("note", { name: "Your text:" }),
+        `the page${loaded} lost the written reason`
+      ).toHaveText(reason);
+      if (loaded === "") await page.reload();
+    }
+    expect((await getArtifact(spec)).approval).toMatchObject({
+      latest_version: 2,
+      state: "awaiting",
+    });
   });
 });
 

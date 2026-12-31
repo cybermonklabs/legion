@@ -105,12 +105,14 @@ const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
 
 export function IssueHeader({
   documentArtifact,
+  documentPageVersion,
   isClosed,
   issue,
   priorityWrite,
   state,
 }: {
   documentArtifact: Artifact | undefined;
+  documentPageVersion?: number | undefined;
   isClosed: boolean;
   issue: IssueDetails;
   priorityWrite: IssuePriorityWrite;
@@ -610,12 +612,17 @@ export function IssueHeader({
               <ApprovalChip
                 artifact={documentArtifact}
                 layout="contents"
+                pageVersion={documentPageVersion}
                 showActions={showApprovalActions}
                 variant="header"
               />
             )}
             {entries.length === 0 ? null : (
-              <ApprovalSteps entries={entries} primaryArtifactId={issue.primary_artifact_id} />
+              <ApprovalSteps
+                entries={entries}
+                primaryArtifactId={issue.primary_artifact_id}
+                primaryPageVersion={documentPageVersion}
+              />
             )}
           </div>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the group took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the group (`armOnPress`), so the group needs no role of its own. */}

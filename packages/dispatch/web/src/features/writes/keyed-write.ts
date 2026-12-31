@@ -208,12 +208,18 @@ export interface RowWrite {
   readonly words?: RetryWords | undefined;
 }
 
-export function notConfirmedRowNote(
-  { keyed, label, lastAnswer, made, words }: RowWrite,
-  ending: Error
-): string {
+export function notConfirmedRowAnswer({
+  label,
+  lastAnswer,
+  made,
+}: Pick<RowWrite, "label" | "lastAnswer" | "made">): string {
   const last = lastAnswer === undefined ? "" : ` Dispatch's last answer: "${lastAnswer}".`;
-  return `${notConfirmedRowText(label, made)}${last} ${retryNote(keyed, ending, made, words)}`;
+  return `${notConfirmedRowText(label, made)}${last}`;
+}
+
+export function notConfirmedRowNote(row: RowWrite, ending: Error): string {
+  const { keyed, made, words } = row;
+  return `${notConfirmedRowAnswer(row)} ${retryNote(keyed, ending, made, words)}`;
 }
 
 export function notSentRowNote(

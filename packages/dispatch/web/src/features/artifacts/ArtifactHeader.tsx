@@ -161,7 +161,12 @@ export function ArtifactHeader({
           {artifact.approval === undefined ? null : (
             <div className="mt-1">
               {}
-              <ApprovalChip artifact={artifact} key={artifact.id} variant="header" />
+              <ApprovalChip
+                artifact={artifact}
+                key={artifact.id}
+                pageVersion={version}
+                variant="header"
+              />
             </div>
           )}
         </div>

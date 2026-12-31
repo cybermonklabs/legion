@@ -576,8 +576,10 @@ export function useAskAnswerForm({
   });
 
   const threadAsk = threadQuery.data?.ask;
+  const drawsRequest = findingsSend !== undefined;
+  const readsThread = askChanged && !drawsRequest;
   const displayedAsk =
-    threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
+    threadAsk !== undefined && (readsThread || threadAsk.state !== "open") ? threadAsk : ask;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));
   const pickedFor = useRef<ApiError | undefined>(undefined);
   useLayoutEffect(() => {

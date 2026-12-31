@@ -11,13 +11,14 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerAskAnswers } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type {
   Actor,
   Artifact,
   ArtifactReview,
   ArtifactVersionText,
   Ask,
+  AskRead,
   DisplayTree,
   InboxRow,
   IssueDetails,
@@ -1274,6 +1275,49 @@ test("a pick of the version the request names follows the request: when it moves
     five.resolve();
     view.unmount();
     answerAsk.mockRestore();
+  }
+});
+
+test("a request for changes that a newer version refused names the version the card shows, also when only its thread has read the newer one", async () => {
+  const user = userEvent.setup();
+  const row = decided(specApproval());
+  const moved = requestAt(row, 5);
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ask: moved, ...moved.thread });
+  const edited = new ApiError(409, { code: "ASK_EDITED", error: "the request changed" });
+  const answerAsk = answerAskAnswers().mockRejectedValue(edited);
+  const { client, rerender, view } = renderApproval(row);
+  const named = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
+  const send = async (times: number) => {
+    await user.click(foot().getByRole("button", { name: "Send request for changes" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(times));
+  };
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await user.click(foot().getByRole("button", { name: "Request changes" }));
+    await user.type(foot().getByRole("textbox", { name: "Reason (required)" }), "Name the step.");
+    await send(1);
+    await waitFor(() =>
+      expect(client.getQueryData<AskRead>(["ask-thread", row.id])?.ask.edited_at).toBe(MOVED_AT)
+    );
+    await afterFrameAndTasks();
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+    await send(2);
+    expect(named()).toEqual([row.edited_at, row.edited_at]);
+
+    await moveSpecTo5(client, rerender, row);
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+    answerAsk.mockReturnValue(new Promise<never>(() => {}));
+    await send(3);
+    expect(answerAsk.mock.calls[2]?.[1]).toEqual({
+      expected_edited_at: MOVED_AT,
+      selected: ["Request changes"],
+      text: "Name the step.",
+    });
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
   }
 });
 
