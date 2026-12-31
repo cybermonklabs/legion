@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // Here the engine watches each test (--watch), and nobody vouches for anything. So whatever is kept is kept for what
