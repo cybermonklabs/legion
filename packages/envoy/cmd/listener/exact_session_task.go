@@ -209,7 +209,8 @@ func taskPartition(sender, recipient []string) (string, bool) {
 
 // sendTaskAsMessage delivers a task as an ordinary message from the sending session, through the
 // send route and every rule it applies, and keeps the call's answer so a check or a repeat of the
-// same call finds it.
+// same call finds it. A call whose native offer the recipient took, or could still take, is never
+// sent again as a message, and a check never sends.
 func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, request listenerwire.TaskSendRequest, project string, checkOnly bool) {
 	hash := sha256.Sum256([]byte(request.SourceSession + "\x00" + request.CallID))
 	id := hex.EncodeToString(hash[:])
@@ -232,8 +233,14 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	case err == nil && prior.Answer != "":
 		writeTaskAnswer(w, request.TargetSession, taskID, prior.Answer)
 		return
+	case err == nil && (prior.Claimed || prior.ReadOnly):
+		writeTaskTaken(w, request.TargetSession, taskID)
+		return
+	case err == nil && (checkOnly || prior.ExpiresAt > d.clk().Now().UnixNano()):
+		writeTaskUnknown(w, taskID)
+		return
 	case err == nil:
-		claim = prior
+		// The native offer expired with no claim, so the recipient never saw the task.
 	case !errors.Is(err, nats.ErrKeyNotFound):
 		writeTaskUnknown(w, taskID)
 		return
@@ -458,14 +465,19 @@ func (d *listenerDeps) waitForTaskAnswer(ctx context.Context, w http.ResponseWri
 		taken = taken || claim.Claimed || claim.ReadOnly
 	}
 	if taken {
-		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
-			Code: "task_outcome_unknown",
-			Error: "the recipient " + recipient + " took task " + taskID + " and has not answered yet; " +
-				"keep its recipient and call id when checking the outcome",
-		})
+		writeTaskTaken(w, recipient, taskID)
 		return
 	}
 	writeTaskUnknown(w, taskID)
+}
+
+// writeTaskTaken says the recipient took the task and has not answered yet.
+func writeTaskTaken(w http.ResponseWriter, recipient, taskID string) {
+	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+		Code: "task_outcome_unknown",
+		Error: "the recipient " + recipient + " took task " + taskID + " and has not answered yet; " +
+			"keep its recipient and call id when checking the outcome",
+	})
 }
 
 func taskRecipientHandler(d *listenerDeps, receipt bool) http.HandlerFunc {
