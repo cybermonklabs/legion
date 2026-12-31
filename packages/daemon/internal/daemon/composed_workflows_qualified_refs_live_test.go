@@ -1390,12 +1390,6 @@ func (q *qrefsRun) fallbackChecks() {
 			return qrefsNames([]any{answer}, ref)
 		}},
 		// The issue reads, which named issue links alone before the readers change.
-		{"v1-issue-plan-needs", "/api/v1/issues/" + x, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "plan_needs", "*", "issue"), z)
-		}},
-		{"v1-target-plan-needed-by", "/api/v1/issues/" + z, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "plan_needed_by", "*", "issue"), x)
-		}},
 		{"v2-issue-include-plan-needs", "/api/v2/issues/" + x + "?exclude=artifacts&include=plan_needs", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "plan_needs", "*", "issue"), z)
 		}},
@@ -1412,9 +1406,6 @@ func (q *qrefsRun) fallbackChecks() {
 			return qrefsKindNames(qrefsAt(answer, "tuples", "*"), "plan_needs", z)
 		}},
 		// The child reads, on H, whose child M needs N.
-		{"v1-holder-children", "/api/v1/issues/" + h, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "children", "*", "plan_needs", "*", "issue"), n)
-		}},
 		{"v2-holder-include-children", "/api/v2/issues/" + h + "?exclude=artifacts&include=children", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "children", "*", "plan_needs", "*", "issue"), n)
 		}},
@@ -1428,7 +1419,7 @@ func (q *qrefsRun) fallbackChecks() {
 	}
 	for _, read := range reads {
 		q.sub("4iv-read-"+read.name, func() {
-			if h == "" && slices.Contains([]string{"v1-holder-children", "v2-holder-include-children", "tree-children", "map"}, read.name) {
+			if h == "" && slices.Contains([]string{"v2-holder-include-children", "tree-children", "map"}, read.name) {
 				q.t.Fatalf("UNKNOWN: %s has no parent to read: 4iv-holder-parent failed", read.name)
 			}
 			q.read(read)

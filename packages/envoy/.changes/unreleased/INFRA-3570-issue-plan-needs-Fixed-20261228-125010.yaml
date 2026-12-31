@@ -1,12 +1,11 @@
 kind: Fixed
 body: >-
-  The issue reads now show each stored qualified plan need, a task of one issue's selected plan that needs another issue or a task of it.
-  Before, they read issue links alone, so a build serving with qualified-reference creation off showed no such need although the wait graph enforces it.
-  `GET /api/v1/issues/{key}` answers `plan_needs` (the needs of the issue's plan into other issues) and `plan_needed_by` (the needs of other issues' plans into it), each item `{issue, task, reference}`, and each child carries its own `plan_needs`.
-  `GET /api/v2/issues/{key}` answers `plan_needs` with `include=plan_needs`, `plan_needed_by` with `include=blocks`, and child `plan_needs` with `include=children`.
+  Dispatch v2 shows each stored qualified plan need, a task of one issue's selected plan that needs another issue or a task of it.
+  `GET /api/v2/issues/{key}` answers `plan_needs` with `include=plan_needs`, `plan_needed_by` with `include=blocks`, and child `plan_needs` with `include=children`. Each row carries `issue`, `task` and `reference`.
   `include=blocker_evidence` lists each plan-need dependent with `via: plan_needs`, its task and its reference.
   `blocked_by` and `blocks` keep their meaning: issue links alone.
   A need whose other issue the caller cannot see is left out.
+  These fields were on `GET /api/v1/issues/{key}` in 62.8.0 only. v1 no longer answers `plan_needs`, `plan_needed_by` or a child's `plan_needs`, and its `Dispatch-As-Of-Absent` header no longer names them. v2 has them.
 time: 2026-12-28T12:50:10Z
 custom:
   Issue: INFRA-3570

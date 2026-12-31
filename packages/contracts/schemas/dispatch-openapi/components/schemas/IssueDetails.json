@@ -203,18 +203,6 @@
     "plan_artifact_id": {
       "type": "string"
     },
-    "plan_needed_by": {
-      "items": {
-        "$ref": "#/components/schemas/IssuePlanNeed"
-      },
-      "type": "array"
-    },
-    "plan_needs": {
-      "items": {
-        "$ref": "#/components/schemas/IssuePlanNeed"
-      },
-      "type": "array"
-    },
     "primary_artifact_id": {
       "type": "string"
     },

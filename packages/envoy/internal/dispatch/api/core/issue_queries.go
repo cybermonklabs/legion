@@ -653,12 +653,6 @@ func SingleReadForm(values []string, key, value string) (bool, error) {
 type IssueDetail struct {
 	model.Issue
 	Blocks []string `json:"blocks,omitzero"`
-	// PlanNeeds is the issue's stored qualified plan needs into other issues and PlanNeededBy the
-	// other issues' stored qualified plan needs into it, each as model.IssuePlanNeed names them and
-	// in the order workflowstore.QualifiedNeedsOf and QualifiedNeedsInto answer them, less those
-	// whose far-end issue the caller cannot see; nil, and left out, where the read read none.
-	PlanNeeds    *[]model.IssuePlanNeed `json:"plan_needs,omitempty"`
-	PlanNeededBy *[]model.IssuePlanNeed `json:"plan_needed_by,omitempty"`
 	model.IssueRouteReach
 	model.IssueClaimLiveness
 	Progress             model.IssueProgress             `json:"progress"`
@@ -669,10 +663,23 @@ type IssueDetail struct {
 	Artifacts            []ArtifactRead                  `json:"artifacts"`
 	ArtifactCount        *int                            `json:"artifact_count,omitempty"`
 	OpenAsks             []IssueOpenAsk                  `json:"open_asks"`
-	Children             []model.IssueChild              `json:"children"`
+	Children             []IssueChild                    `json:"children"`
 	DesignGates          []IssueDesignGate               `json:"design_gates"`
 	ReferencedByCount    *int                            `json:"referenced_by_count"`
 	ComponentsReasonTree displaymodel.DisplayTree        `json:"components_reason_tree,omitempty"`
+}
+
+type IssueChild struct {
+	Key           string               `json:"key"`
+	Title         string               `json:"title"`
+	Status        string               `json:"status" closedset:"issue_status"`
+	SubtreeDone   int                  `json:"subtree_done"`
+	SubtreeTotal  int                  `json:"subtree_total"`
+	ActiveAt      time.Time            `json:"active_at"`
+	ExternalLinks []model.ExternalLink `json:"external_links"`
+	Needs         []string             `json:"needs,omitempty"`
+	Blockers      []model.IssueBlocker `json:"blockers" nullable:"false"`
+	Claim         *model.IssueClaim    `json:"claim,omitempty"`
 }
 
 type IssuePullRequest struct {
