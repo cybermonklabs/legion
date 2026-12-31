@@ -577,10 +577,12 @@ func TestTheSyncRouteRecordsARefusalOfTheNotesUnderTheServersBuild(t *testing.T)
 	}
 }
 
-// The one-source Refresh route (and the `dispatch architecture-sync --repo` command that rides
-// it): a happy import answers the updated row; a rejected model still answers 200 with the reason
-// on the row, because the HTTP call itself succeeded and the previous projection stays up; a
-// credential or branch problem is 409. It imports its own source only.
+// A sync of one source imports that source alone, sent to /api/v1's one-source route (which
+// `dispatch architecture-sync --repo` calls) or to POST /api/v2/projects/{key}/architecture-syncs
+// with that repository alone in repos. A happy import answers the updated row. A rejected model, or
+// a read that GitHub fails, still answers 200 with the reason on the row, because the HTTP call
+// itself succeeded and the previous projection stays up. A missing branch is 409 on the /api/v1
+// route alone: TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow holds /api/v2's answer.
 func TestArchitectureSourceSyncRoute(t *testing.T) {
 	t.Parallel()
 	fake := apitest.TwoSourceFake()

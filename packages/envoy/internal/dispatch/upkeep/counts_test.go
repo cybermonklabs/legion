@@ -393,6 +393,9 @@ func (f *fixture) countedWrites(t *testing.T, reimport func()) model.Issue {
 		f.request(t, http.MethodPost, "/api/v2/projects/UP/architecture-syncs", map[string]any{"repos": []string{"example/repo"}}, http.StatusOK)
 	}
 	sync()
+	if n := number(t, f, `select count(*) from components where project_key = 'UP' and title = 'Initial'`); n != 1 {
+		t.Fatal("the first architecture sync did not project its component")
+	}
 	reimport()
 	sync()
 	if n := number(t, f, `select count(*) from components where project_key = 'UP' and title = 'Reimported'`); n != 1 {
