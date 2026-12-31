@@ -259,6 +259,38 @@ func TestAMessageHasItsWriterAfterARestartWhenTheNextRowNamesIt(t *testing.T) {
 	})
 }
 
+type looksSlowly struct{ agentrun.Program }
+
+func (p looksSlowly) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+	if sought.ID == "" {
+		time.Sleep(50 * time.Millisecond)
+	}
+	return p.Program.Shows(conversation, sought)
+}
+
+func TestTwoLooksAtOnceLeaveAMessageItsWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.wrap = func(program agentrun.Program) agentrun.Program {
+			return namesRowsLater{looksSlowly{namesNoPrompt{program}}}
+		}
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			time.Sleep(420 * time.Millisecond)
+			turn.Show()
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		at := time.Now().UnixMilli()
+		v.prompt("m-81", "Use main.")
+		pass(time.Minute)
+		v.wantStates("m-81", "saved")
+		r.dies()
+		wantLines(t, r.view("watch").messages(), message("m-81", "Use main.", ana, at))
+	})
+}
+
 func TestAMessageIsSavedOnlyWhenItsRowIsOnTheDisk(t *testing.T) {
 	for what, put := range map[string]func(claims, apart string) error{
 		"a directory": func(claims, _ string) error { return os.Mkdir(claims, 0o700) },
