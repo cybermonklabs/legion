@@ -50,10 +50,11 @@ const CREATED_LINE = "Created DSP-42: Bills are sent twice → ";
 const CREATE = ["issue", "--project", "DSP", "--title", CREATED.title];
 
 let related: () => Promise<Response>;
+let title = CREATED.title;
 
 const writes = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(new Request(input, init).url);
-  if (pathname === "/api/v1/issues") return Response.json(CREATED, { status: 201 });
+  if (pathname === "/api/v1/issues") return Response.json({ ...CREATED, title }, { status: 201 });
   if (pathname === "/api/v1/projects/DSP/related") return related();
   return Response.json({ error: `unexpected POST ${pathname}` }, { status: 500 });
 });
@@ -193,6 +194,29 @@ describe("the dispatch entry", () => {
     expect(lines[2]).toStartWith("- DSP-7 [todo] Invoices go out again → ");
     expect(text.split(CREATED_LINE)).toHaveLength(2);
   });
+
+  test.each([24_900, 30_000])(
+    "a first line of over %d characters is printed once where the host's output is cut",
+    async (length) => {
+      related = async () => new Response(null, { status: 503 });
+      title = "x".repeat(length);
+      try {
+        const { code, stdout, stderr } = await runEntry(CREATE, {
+          DISPATCH_HOST: "claude",
+          CLAUDE_CODE_SESSION_ID: "ses-bin-long",
+        });
+        const text = new TextDecoder().decode(stdout);
+
+        expect(stderr).toBe("");
+        expect(code).toBe(0);
+        expect(text.split("Created DSP-42: ")).toHaveLength(2);
+        expect(text).toContain("(the full result, ");
+        expect(text.length).toBeLessThanOrEqual(25_001);
+      } finally {
+        title = CREATED.title;
+      }
+    }
+  );
 
   test("a command killed while it compares by meaning has printed the new issue's line", async () => {
     const asked = Promise.withResolvers<void>();

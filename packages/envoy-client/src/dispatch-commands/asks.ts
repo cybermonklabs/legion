@@ -28,7 +28,6 @@ import {
   asObject,
   type CommandContext,
   type DispatchToolResult,
-  defined,
   optionalBoolean,
   optionalNumber,
   optionalString,
@@ -365,17 +364,22 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const asked = waitsOnPerson(ask);
   const askedLine = `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`;
   const project = resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, "");
-  const [suggestions] = await comparedByMeaning(
+  const advice = await comparedByMeaning(
     context,
-    askedLine,
-    { project, issue: ask.issue_key, document: resolved?.artifact.id },
-    [{ suggestions: ask.advice?.suggestions, text: { text: ask.question } }]
+    {
+      line: askedLine,
+      project,
+      issue: ask.issue_key,
+      document: resolved?.artifact.id,
+      checked: { text: ask.question },
+    },
+    ask.advice
   );
-  const checkLines = relatedCheckLines(suggestions, {
+  const checkLines = relatedCheckLines(advice?.suggestions, {
     project,
     text: stringArg(args, "question"),
     linkBase,
-    answers: await previousAnswers(client, suggestions),
+    answers: await previousAnswers(client, advice?.suggestions),
   });
   const declinedLines =
     ask.issue_key === null ? [] : declinedAskLines(ask.advice, ask.issue_key, linkBase);
@@ -397,9 +401,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       details: {
         ...(await followedAskDetails(client, ask, resolved?.artifact)),
         ...(ask.under === undefined ? {} : { under: ask.under }),
-        ...(ask.advice === undefined
-          ? {}
-          : { advice: { ...ask.advice, ...defined("suggestions", suggestions) } }),
+        ...(advice === undefined ? {} : { advice }),
       },
     },
     ask

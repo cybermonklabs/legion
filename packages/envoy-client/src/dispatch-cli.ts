@@ -584,10 +584,18 @@ export async function runDispatchCli(
     command: commandName(parsed.tool),
   });
   const wholeJson = WHOLE_JSON_TOOLS.has(parsed.tool) || printsJson(parsed.args);
+  const machineReadable = wholeJson || parsed.tool === "dispatch_api";
+  // A machine-readable answer is never cut: a reader of `dispatch api` takes its standard
+  // output as one JSON value, and a cut body with a notice after it is neither the answer
+  // nor an error. Only a person's view is bounded.
+  const outputMax =
+    (host === "claude" || host === "codex") && !machineReadable
+      ? CLAUDE_OUTPUT_MAX
+      : Number.POSITIVE_INFINITY;
   const note = (line: string): void => {
     // `dispatch api` writes one machine-readable answer, so every word of ours goes to standard
     // error: a reader of its standard output must not have to tell an answer from a note.
-    if (wholeJson || parsed.tool === "dispatch_api") io.stderr(`${line}\n`);
+    if (machineReadable) io.stderr(`${line}\n`);
     else print(line);
   };
   if ("problem" in resolved) {
@@ -633,8 +641,6 @@ export async function runDispatchCli(
   }
 
   let writtenLine = "";
-  const printUnwritten = (output: string): void =>
-    print(output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output);
   let topics: Promise<readonly string[] | null> | undefined;
   const readTopics = async (): Promise<readonly string[] | null> => {
     if (session.file === undefined) return null;
@@ -687,6 +693,7 @@ export async function runDispatchCli(
       ...defined("uploadBytes", pathBytes),
       subscriptions,
       onWritten: (line) => {
+        if (line.length > outputMax / 2) return;
         print(line);
         writtenLine = `${line}\n`;
       },
@@ -762,21 +769,8 @@ export async function runDispatchCli(
       return `not written, ${messageFor(error)}`;
     }
   };
-  const machineReadable = wholeJson || parsed.tool === "dispatch_api";
   if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
-  printUnwritten(
-    fitOutput(
-      text,
-      pictures,
-      machineReadable ? [] : kept,
-      // A machine-readable answer is never cut: a reader of `dispatch api` takes its standard
-      // output as one JSON value, and a cut body with a notice after it is neither the answer
-      // nor an error. Only a person's view is bounded.
-      (host === "claude" || host === "codex") && !machineReadable
-        ? CLAUDE_OUTPUT_MAX
-        : Number.POSITIVE_INFINITY,
-      writeFull
-    )
-  );
+  const output = fitOutput(text, pictures, machineReadable ? [] : kept, outputMax, writeFull);
+  print(output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output);
   return code;
 }

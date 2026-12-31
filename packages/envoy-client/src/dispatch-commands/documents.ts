@@ -29,9 +29,9 @@ import {
   asObject,
   type CommandContext,
   type DispatchToolResult,
+  DRY_RUN_DEADLINE_MS,
   type DryRunContext,
   type DryRunVerdict,
-  defined,
   numberArg,
   optionalBoolean,
   optionalNumber,
@@ -227,31 +227,17 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
     resolved.issue?.title ??
     "";
   const appliedLine = `${applied}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`;
-  const checked = edited.advice?.decision_block_checks;
-  const blockChecks = Array.isArray(checked) ? checked : [];
-  const suggestions = await comparedByMeaning(
+  const advice = await comparedByMeaning(
     context,
-    appliedLine,
     {
+      line: appliedLine,
       project: resolved.artifact.project,
       issue: resolved.artifact.issue_key,
       document: resolved.artifact.id,
+      checked: "ask_blocks",
     },
-    blockChecks.map((check) => ({
-      suggestions: check.suggestions,
-      text: { ...defined("text", check.question) },
-    }))
+    edited.advice
   );
-  const advice =
-    edited.advice === undefined || blockChecks.length === 0
-      ? edited.advice
-      : {
-          ...edited.advice,
-          decision_block_checks: blockChecks.map((check, index) => ({
-            ...check,
-            ...defined("suggestions", suggestions[index]),
-          })),
-        };
   const checkLines = decisionBlockLines(advice, {
     project: resolved.artifact.project,
     text: editAskText,
@@ -749,7 +735,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     bytes: documentBytes,
     force,
     textClient: () => client,
-    fileClient: () => newClient(askOnceWithin()),
+    fileClient: () => newClient(askOnceWithin(DRY_RUN_DEADLINE_MS)),
   });
   const stored = await check?.();
   if (stored?.kind === "refused") throw stored.refusal;

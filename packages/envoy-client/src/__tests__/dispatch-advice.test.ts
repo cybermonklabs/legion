@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type {
+  DecisionBlockCheck,
   DocumentWriteAdvice,
   MovedApprovalRequest,
   RelatedCheckInput,
@@ -2354,14 +2355,14 @@ const editArgs = {
 };
 const onDocument = { project: "DSP", artifact: "spec" };
 
+function blockCheck(suggestions: Suggestions, place = 1): DecisionBlockCheck {
+  return { block_id: `ask-block-${place}`, question: `${question} ${place}`, suggestions };
+}
+
 function blockAdvice(...checks: Suggestions[]): WriteAdvice {
   return advice({
     decision_blocks_added: checks.length,
-    decision_block_checks: checks.map((suggestions, index) => ({
-      block_id: `ask-block-${index + 1}`,
-      question: `${question} ${index + 1}`,
-      suggestions,
-    })),
+    decision_block_checks: checks.map((suggestions, index) => blockCheck(suggestions, index + 1)),
   });
 }
 
@@ -2589,12 +2590,46 @@ describe("the check asked again by meaning", () => {
 
       const alone = await executeWrite(tool, args, first, undefined, {}, standIn(byMeaning([own])));
       expect(alone.text, tool).toContain(
+        `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n`
+      );
+      expect(alone.details.advice, tool).toEqual(first);
+
+      const nothing: Suggestions = { ...byMeaning([]), outcome: "none" };
+      const none = await executeWrite(tool, args, first, undefined, {}, standIn(nothing));
+      expect(none.text, tool).toContain(
         "\nRelated-item check searched (meaning and keywords) and found nothing.\n"
       );
-      expect(JSON.stringify(alone.details.advice), tool).toContain(
-        JSON.stringify({ outcome: "none" }).slice(1, -1)
-      );
     }
+  });
+
+  test.each<[string, unknown]>([
+    ["one entry is null", [null]],
+    ["an entry beside a readable one is null", [blockCheck(byWords), null]],
+    ["they are no list", { block_id: "ask-block-1" }],
+  ])("a saved edit is told as saved where %s in its checks", async (_, checks) => {
+    const given = { ...blockAdvice(), decision_block_checks: checks } as WriteAdvice;
+    const check = standIn(found);
+    const result = await executeWrite("dispatch_doc_edit", editArgs, given, undefined, {}, check);
+
+    expect(result.text).toStartWith(`Applied 1 ops (no new version) ${issueSuffix}\n`);
+    expect(result.text).toContain("this client could not read the ask blocks' checks (");
+    expect(result.details.advice).toEqual(given);
+    expect(result.refused).toBeUndefined();
+    expect(check.asked).toEqual([]);
+  });
+
+  test("a check that holds no suggestions is told as not made, and the one beside it is asked again", async () => {
+    const bare = { block_id: "ask-block-1", question };
+    const given = {
+      ...blockAdvice(),
+      decision_block_checks: [bare, blockCheck(byWords, 2)],
+    } as WriteAdvice;
+    const check = standIn(found);
+    const result = await executeWrite("dispatch_doc_edit", editArgs, given, undefined, {}, check);
+
+    expect(result.text).toContain("the server sent no check result");
+    expect(result.text).toContain(`\nAsk block ask-block-2:\n${meaningLines.join("\n")}\n`);
+    expect(check.asked).toEqual([{ text: `${question} 2`, exclude_issue: "DSP-42" }]);
   });
 
   test("what the create alone looked for stays under the second answer", async () => {

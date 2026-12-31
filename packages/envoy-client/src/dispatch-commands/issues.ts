@@ -203,16 +203,15 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     const issueLine = created.created
       ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
       : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`;
-    const [suggestions] = await comparedByMeaning(
+    const advice = await comparedByMeaning(
       context,
-      issueLine,
-      { project: created.project, issue: created.key },
-      [
-        {
-          suggestions: created.advice?.suggestions,
-          text: { title: created.title, ...defined("text", spec) },
-        },
-      ]
+      {
+        line: issueLine,
+        project: created.project,
+        issue: created.key,
+        checked: { title: created.title, ...defined("text", spec) },
+      },
+      created.advice
     );
     const adviceLines = await otherAdviceLines(async () => {
       const componentGuidance = await architectureGuidance(
@@ -232,7 +231,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
         issueLine,
         ...(created.created
           ? [
-              ...relatedCheckLines(suggestions, {
+              ...relatedCheckLines(advice?.suggestions, {
                 project: created.project,
                 text: title,
                 linkBase,
@@ -244,9 +243,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       ].join("\n"),
       details: {
         issue: created.key,
-        ...(created.advice === undefined
-          ? {}
-          : { advice: { ...created.advice, ...defined("suggestions", suggestions) } }),
+        ...(advice === undefined ? {} : { advice }),
       },
     };
     return withWriteRecipients(result, created);
