@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -448,5 +449,90 @@ func TestOutsideTaskTakesReadyReplacementInsteadOfObservingTheOldGrant(t *testin
 	got, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", source, slot.Key, check, ctx.Err)
 	if err != nil || got.Attempt != nextAttempt || got.TeamRun != run {
 		t.Fatalf("ready replacement returned %+v, %v", got, err)
+	}
+}
+
+// A Dispatch that does not send take_repository names no repository for a generated duty. The daemon then
+// checks no repository, reserves no Take and asks Dispatch for none, as before the field existed. Where Dispatch
+// names the repository, the daemon checks that repository and sends it as the Take's capability.
+func TestOutsideGeneratedDutyTakesOnlyTheRepositoryDispatchNames(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	team, run := seedOutsideTaskQueueTeam(t, r)
+	const source, duty, granted = "SOURCE-102", "generated/merger/1/needed", "0c6f1b7e-3d2a-4f6b-9e51-2b7a8c4d9f10"
+	var named atomic.Value
+	named.Store("")
+	takes := make(chan dispatch.TaskTake, 2)
+	queue, _ := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, false, func(w http.ResponseWriter, req *http.Request) bool {
+		switch {
+		case cutoverSnapshot(req, source):
+			slot := map[string]any{"id": duty, "key": duty, "role": "merger", "ready": true, "readiness_revision": 9, "cancelled": false}
+			if repository := named.Load().(string); repository != "" {
+				slot["take_repository"] = repository
+			}
+			writeOutsideTaskTestJSON(t, w, map[string]any{
+				"issue": source, "project": "SOURCE", "revision": 9, "repository": liveRepo, "open": true,
+				"plan": map[string]any{"id": "selected", "generation": 1, "source": "plan", "tasks": []map[string]any{
+					{"id": "needed", "role": "implementer", "needs": []string{}, "merges": true},
+				}},
+				"tasks": []any{slot}, "attempts": []any{}, "checks": []any{}, "failure_rounds": []any{},
+				"pull_requests": []any{}, "defects": []any{}, "ci_failures": []any{},
+			})
+			return true
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+source+"/tasks/"+duty+"/take":
+			var take dispatch.TaskTake
+			if err := json.NewDecoder(req.Body).Decode(&take); err != nil {
+				t.Errorf("decode the Take: %v", err)
+			}
+			takes <- take
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: duty, Attempt: granted, TeamRun: take.TeamRun})
+			return true
+		}
+		return false
+	})
+	ctx := t.Context()
+	var checked []string
+	check := func(_ context.Context, _ string, task dispatch.WorkflowTask, repo ghrepo.Repository) error {
+		checked = append(checked, task.Role+" "+repo.String())
+		return nil
+	}
+	reserved := func() int {
+		t.Helper()
+		var n int
+		if err := r.st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where issue = $1 and task_key = $2`, source, duty).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	older, err := queue.client.WorkflowSnapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(older.Tasks) != 1 || older.Tasks[0].TakeRepository != "" {
+		t.Fatalf("the older Dispatch's answer = %+v, want one generated slot and no take repository", older.Tasks)
+	}
+	if _, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", older, duty, check, ctx.Err); !errors.Is(err, store.ErrTaskCustodyChanged) {
+		t.Fatalf("the Take of a generated duty without take_repository = %v, want the custody refusal of a task the daemon cannot find", err)
+	}
+	if len(checked) != 0 || len(takes) != 0 || reserved() != 0 {
+		t.Fatalf("without take_repository the daemon checked %q, sent %d Takes and reserved %d, want none", checked, len(takes), reserved())
+	}
+
+	named.Store("acme/generated")
+	newer, err := queue.client.WorkflowSnapshot(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", newer, duty, check, ctx.Err)
+	if err != nil || grant.Attempt != granted {
+		t.Fatalf("the Take of a generated duty with take_repository = %+v, %v, want attempt %s", grant, err, granted)
+	}
+	if len(checked) != 1 || checked[0] != "merger acme/generated" {
+		t.Fatalf("the daemon checked %q, want the merger role on acme/generated", checked)
+	}
+	take := <-takes
+	if take.Capability == nil || take.Capability.Repository != "acme/generated" || take.Capability.Role != "merger" {
+		t.Fatalf("the Take's capability = %+v, want the merger role on acme/generated", take.Capability)
 	}
 }
