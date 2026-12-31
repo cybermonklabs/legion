@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
@@ -129,7 +130,9 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 		}
 	}
 	t.Run("a subagent leaves a command running", func(t *testing.T) { r.subagentLeavesACommand(t) })
+	t.Run("a stop before the first word takes the message that came into the turn", func(t *testing.T) { r.stopTakesWhatCameIn(t) })
 	t.Run("the launcher dies while jobs run", func(t *testing.T) { r.diesWithTheLauncher(t, program, command, subagent) })
+	t.Run("the launcher dies after a stop", func(t *testing.T) { r.diesAfterAStop(t, program, command) })
 }
 
 // subagentLeavesACommand lets a subagent end its turn while a command of its own runs. Claude Code tells the agent of
@@ -158,6 +161,33 @@ func (r *liveRun) subagentLeavesACommand(t *testing.T) {
 	wantHeld(t, r.rig)
 }
 
+// stopTakesWhatCameIn needs the change that the image makes in the adapter. Without it, Claude Code carries the message out
+// after the stop, and no client sees a word of that.
+func (r *liveRun) stopTakesWhatCameIn(t *testing.T) {
+	eventually(t, 2*time.Minute, "the turn of the case before did not end", func() bool { return r.daemon.last().Turn == "" })
+	v, before, file := r.join(t), len(r.daemon.ends()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
+	turn := r.liveTurn(t, "Call no tool. Write all the numbers from 1 to 300, each spelled out in English words on a line of its own.")
+	var got legionacp.SteeringResult
+	if err := json.Unmarshal(v.asks(legionacp.MethodSteering, "into the turn", []acp.ContentBlock{acp.TextBlock("Run now exactly the shell command `touch " + file + "`.")})(), &got); err != nil || got.Outcome != legionacp.OutcomeInjected {
+		t.Fatalf("the message did not go into the turn: %+v, %v", got, err)
+	}
+	answer := send(r.rig, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)
+	if words := v.saw("agent_message_chunk") + v.saw("agent_thought_chunk"); words > 0 {
+		t.Fatalf("the model wrote before the stop, which got the answer %+v", answer)
+	}
+	time.Sleep(20 * time.Second)
+	r.liveTurn(t, "Call no tool. Say the word FINCH only.")
+	eventually(t, time.Minute, "the turn after the stop did not end", func() bool { return len(r.daemon.ends()) >= before+2 })
+	time.Sleep(10 * time.Second)
+	ends := r.daemon.ends()[before:]
+	if len(ends) != 2 || ends[0].Reason != launcherwire.EndReasonStopped || ends[1].Reason != launcherwire.EndReasonCompleted {
+		t.Errorf("the turns ended %+v, want the first stopped and the second completed", ends)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the agent carried out the message that the stop took: %v", err)
+	}
+}
+
 func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command, subagent liveJob, named ...string) {
 	before := len(r.daemon.ends())
 	first, second := "sleep 300."+strconv.Itoa(os.Getpid()), "sleep 301."+strconv.Itoa(os.Getpid())
@@ -167,6 +197,21 @@ func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command
 	eventually(t, time.Minute, "the model did not leave both jobs running when its turn ended", func() bool { return runs(first) && runs(second) })
 	r.dies(t)
 	r.tellsOfTheDeath(t, program, before+2, append([]string{"These background jobs of yours still ran then."}, named...)...)
+}
+
+func (r *liveRun) diesAfterAStop(t *testing.T, program liveProgram, command liveJob) {
+	before, file := len(r.daemon.ends()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
+	first, held := "sleep 302."+strconv.Itoa(os.Getpid()), "sleep 303."+strconv.Itoa(os.Getpid())
+	turn := r.liveTurn(t, fmt.Sprintf(command.ask, first)+"Do not wait for it. Then, before you end this turn: "+fmt.Sprintf(program.waits, held)+
+		"When that call has ended, run exactly the shell command `touch "+file+"`.")
+	eventually(t, 2*time.Minute, "the model did not start both commands", func() bool { return runs(first) && runs(held) })
+	send(r.rig, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)
+	eventually(t, time.Minute, "the stopped turn did not end", func() bool { return len(r.daemon.ends()) > before })
+	r.dies(t)
+	r.tellsOfTheDeath(t, program, before+2, "Your work had been stopped on purpose.", "These background jobs of yours still ran then.")
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) || runs(held) {
+		t.Errorf("the agent went on with the stopped work: %v", err)
+	}
 }
 
 func (r *liveRun) diesAlone(t *testing.T, program liveProgram) {
