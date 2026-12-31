@@ -329,8 +329,7 @@ test("a visible run loses its conversation link when the private grant is revoke
 
     const page = await reader.newPage();
     await page.clock.install();
-    const connections: string[] = [];
-    const delivered = Promise.withResolvers<void>();
+    const feed: string[] = [];
     const staleAnswer = Promise.withResolvers<unknown>();
     const releaseStale = Promise.withResolvers<void>();
     const stepsPath = `/api/v1/issues/${issue.key}/steps`;
@@ -347,17 +346,8 @@ test("a visible run loses its conversation link when the private grant is revoke
     page.on("websocket", (socket) => {
       if (new URL(socket.url()).pathname !== "/ws/live") return;
       socket.on("framereceived", ({ payload }) => {
-        const frame = JSON.parse(String(payload)) as {
-          type: string;
-          event?: { type: string; payload: { name?: string } };
-        };
-        if (frame.type === "events_start") connections.push(frame.type);
-        if (
-          frame.event?.type === "access_group.changed" &&
-          frame.event.payload.name === "conversation-readers"
-        ) {
-          delivered.resolve();
-        }
+        const { type } = JSON.parse(String(payload)) as { type: string };
+        if (type === "events_start" || type === "ended") feed.push(type);
       });
     });
     const requests: string[] = [];
@@ -365,7 +355,7 @@ test("a visible run loses its conversation link when the private grant is revoke
       if (request.url().includes(session)) requests.push(request.url());
     });
     await page.goto("/");
-    await expect.poll(() => connections).toEqual(["events_start"]);
+    await expect.poll(() => feed).toEqual(["events_start"]);
     await page.clock.runFor(BATCH_WINDOW_MS * 2 + 1);
     await navigateInApp(page, `/issues/${issue.key}/plan?task=t2`);
     const table = page.getByRole("table", { name: "Steps of task t2" });
@@ -394,13 +384,13 @@ test("a visible run loses its conversation link when the private grant is revoke
       "select pg_notify('dispatch_access_changed', '')",
       "commit"
     );
-    await delivered.promise;
+    await expect.poll(() => feed).toEqual(["events_start", "ended", "events_start"]);
     await page.clock.runFor(BATCH_WINDOW_MS + 1);
     releaseStale.resolve();
     await (await stale).finished();
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 50);
     await refreshed;
-    expect(connections).toEqual(["events_start"]);
+    expect(feed).toEqual(["events_start", "ended", "events_start"]);
     await expect(table.getByText(name, { exact: true })).toBeVisible();
     await expect(table.getByRole("link", { name })).toHaveCount(0);
     expect(requests).toEqual([]);
@@ -614,7 +604,6 @@ test("Finished clears an idle page when its sole group grant is revoked", async 
       socket.on("framereceived", ({ payload }) => {
         const frame = JSON.parse(String(payload)) as {
           type: string;
-          replay_complete?: boolean;
           event?: { type: string; payload: { name?: string } };
         };
         if (frame.type === "events_start") signals.push(frame.type);
@@ -689,7 +678,6 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
       socket.on("framereceived", ({ payload }) => {
         const frame = JSON.parse(String(payload)) as {
           type: string;
-          replay_complete?: boolean;
           event?: { type: string; project?: string; payload: { project?: string } };
         };
         if (frame.type === "events_start") signals.push(frame.type);
@@ -731,12 +719,9 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
   }
 });
 
-// A reader who loses a project gets no event that names it: the server ends the feed, and the
-// page subscribes again to a replay that is not complete.
-function isAccessSignal(frame: { type: string; replay_complete?: boolean }): boolean {
-  return (
-    frame.type === "ended" || (frame.type === "events_start" && frame.replay_complete === false)
-  );
+// A reader who loses a project gets no event that names it: the server ends the feed.
+function isAccessSignal(frame: { type: string }): boolean {
+  return frame.type === "ended";
 }
 
 async function pinFinishedIssue(page: Page, issue: { key: string; title: string }) {
