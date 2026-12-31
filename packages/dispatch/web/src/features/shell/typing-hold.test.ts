@@ -1,19 +1,32 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
+import { beginRead, endRead, FIRST_LOAD_CAP_MS, READS_QUIET_MS } from "../../lib/read-observation";
 import { appKeymap } from "./keymap";
 import {
   DOCUMENT_PLACE,
   HELD_KEYS_LINE,
   heldKeysNow,
   holdKeysOfALostText,
+  holdThroughOwnBack,
+  keepHoldOverReload,
+  type LeftCursor,
   leaveCursor,
+  leftCursor,
   onHeldKeys,
+  onLeaving,
+  sendMade,
 } from "./typing-hold";
 
 async function settled(): Promise<void> {
   await Promise.resolve();
   jest.runOnlyPendingTimers();
 }
+
+const HERE: LeftCursor = {
+  at: undefined,
+  inView: true,
+  place: { ask: "b-1", direction: "none", end: 2, start: 2 },
+};
 
 let stop: () => void;
 let heard: string[];
@@ -41,6 +54,7 @@ afterEach(() => {
   stop();
   jest.useRealTimers();
   document.body.replaceChildren();
+  window.sessionStorage.clear();
   window.history.replaceState(null, "", "/");
 });
 
@@ -429,6 +443,7 @@ for (const [name, init] of [
     box.focus();
     write(box, "a");
     press("Enter", init);
+    sendMade();
     await settled();
     press("j");
     box.remove();
@@ -447,6 +462,160 @@ for (const [name, init] of [
     expect(press("s")).toEqual(held);
   });
 }
+
+test("an Enter with an address that the link box refuses is no send", async () => {
+  const root = editor();
+  root.focus();
+  const { address, box } = linkBox();
+  address.focus();
+  write(address, "x");
+  press("Enter");
+  address.setCustomValidity("Enter a valid link address.");
+  address.reportValidity();
+  await settled();
+  box.remove();
+  lose(root);
+  expect(press("s")).toEqual(held);
+});
+
+test("an Enter with an address that the link box takes excuses its loss", async () => {
+  const root = editor();
+  root.focus();
+  const { address, box } = linkBox();
+  address.focus();
+  write(address, "x");
+  press("Enter");
+  await settled();
+  box.remove();
+  lose(root);
+  expect(press("s")).toEqual(free);
+});
+
+test("an Enter that closes its box at once excuses the loss, and one that makes no write and leaves the box is no send", async () => {
+  const root = editor();
+  const closes = field("textarea", root);
+  closes.focus();
+  write(closes, "a");
+  press("Enter");
+  closes.remove();
+  await settled();
+  expect(press("s"), "the box that its Enter closed").toEqual(free);
+
+  const stays = field("textarea", root);
+  stays.focus();
+  write(stays, "a");
+  press("Enter", { ctrlKey: true });
+  await settled();
+  stays.remove();
+  expect(press("s"), "the box that sent nothing").toEqual(held);
+});
+
+function sendFrom(root: HTMLElement): { box: HTMLElement; refused: () => void } {
+  const box = field("textarea", root);
+  box.focus();
+  write(box, "a");
+  press("Enter", { ctrlKey: true });
+  return { box, refused: sendMade() };
+}
+
+for (const [when, refuse] of [
+  [
+    "before its box goes",
+    ({ box, refused }: ReturnType<typeof sendFrom>) => {
+      refused();
+      box.remove();
+    },
+  ],
+  [
+    "after its box has gone",
+    ({ box, refused }: ReturnType<typeof sendFrom>) => {
+      box.remove();
+      expect(leftCursor(editor()), "the page looks at the hold").toBeUndefined();
+      refused();
+    },
+  ],
+] as const) {
+  test(`an answer that is refused ${when} is no send`, async () => {
+    const sent = sendFrom(editor());
+    await settled();
+    refuse(sent);
+    await settled();
+    expect(press("s")).toEqual(held);
+  });
+}
+
+test("the first key after an answer has gone with its box acts, and a refusal after that key holds nothing", async () => {
+  const { box, refused } = sendFrom(editor());
+  await settled();
+  box.remove();
+  leftCursor(editor());
+  expect(press("s"), "the first key").toEqual(free);
+  refused();
+  expect(press("s"), "after the refusal").toEqual(free);
+});
+
+for (const [name, goOn] of [
+  ["has pressed elsewhere", () => pointAt(field("button"))],
+  ["writes in a newer field of a document", () => field("textarea", editor()).focus()],
+  ["is on another page", () => openPage("/other")],
+  ["has another document before them", (root: HTMLElement) => root.parentElement?.remove()],
+] as const) {
+  test(`a late refusal holds nothing for a person who ${name}`, async () => {
+    const root = editor();
+    const { box, refused } = sendFrom(root);
+    await settled();
+    box.remove();
+    leftCursor(root);
+    goOn(root);
+    refused();
+    await settled();
+    expect(press("s")).toEqual(free);
+  });
+}
+
+test("a late refusal takes the hold from no newer field", async () => {
+  const root = editor();
+  const { box, refused } = sendFrom(root);
+  await settled();
+  box.remove();
+  const newer = field("textarea", root);
+  newer.focus();
+  write(newer, "b");
+  newer.remove();
+  expect(press("s")).toEqual(held);
+  refused();
+  expect(press("s")).toEqual(held);
+});
+
+test("a person who scrolls away while an answer is out stays at what they read when it is refused", async () => {
+  const root = editor();
+  const { box, refused } = sendFrom(root);
+  await settled();
+  leaveCursor(root, () => HERE);
+  box.remove();
+  expect(leftCursor(root), "while the answer is out").toBeUndefined();
+  window.dispatchEvent(new Event("wheel"));
+  refused();
+  expect(leftCursor(root)).toEqual({ ...HERE, inView: false });
+});
+
+test("an Enter in a box that is only read while its answer is out excuses its loss", async () => {
+  const box = field("textarea", editor()) as HTMLTextAreaElement;
+  box.readOnly = true;
+  box.focus();
+  press("Enter", { ctrlKey: true });
+  await settled();
+  box.remove();
+  expect(press("s")).toEqual(free);
+});
+
+test("a write that the page makes by itself while an answer is out is none of its key", async () => {
+  const { box } = sendFrom(editor());
+  await settled();
+  sendMade()();
+  box.remove();
+  expect(press("s")).toEqual(free);
+});
 
 test("an Enter that breaks the line in an answer box is no send", async () => {
   const root = editor();
@@ -469,6 +638,7 @@ for (const [how, focus] of [
     box.focus();
     write(box, "a");
     press("Enter", { ctrlKey: true });
+    sendMade();
     await settled();
     const row = field("button");
     root.parentElement?.remove();
@@ -812,7 +982,7 @@ test("the first held key shows the line, a shortcut of the browser does not, and
     const root = editor("<ul><li><p>Item</p></li></ul>");
     root.focus();
     placeCaret(root.querySelector("li p")?.firstChild);
-    leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
+    leaveCursor(root, () => ({ ...HERE, at: { left: 3, top: 4 } }));
     lose(root);
     press("r", { ctrlKey: true });
     press("Shift");
@@ -855,7 +1025,7 @@ test("an answer box that went before its document did leaves no place for the li
   box.focus();
   write(box, "a");
   box.remove();
-  leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
+  leaveCursor(root, () => ({ ...HERE, at: { left: 3, top: 4 } }));
   lose(root);
   press("a");
   expect(heldKeysNow()).toEqual({ at: undefined, document: "artifact-1", question: undefined });
@@ -873,3 +1043,264 @@ test("a press on the line's own button ends nothing, so that the line is there w
   expect(heldKeysNow()).toBeDefined();
   expect(press("a")).toEqual(held);
 });
+
+test("the cursor that was left in a document waits while the hold stands, and for the copy of the document that can be seen", () => {
+  const read = () => HERE;
+  const hidden = editor();
+  hidden.closest("section")?.style.setProperty("display", "none");
+  const other = editor("<p>Another text.</p>");
+  other.closest("section")?.setAttribute(DOCUMENT_PLACE, "artifact-2");
+  const place = documentPlace();
+  const root = editor("<p>Some text.</p>", place);
+  leaveCursor(root, read);
+  root.focus();
+  for (const text of [hidden, other, root]) leaveCursor(text, read);
+  expect(leftCursor(root), "while the cursor stands in the text").toBeUndefined();
+  lose(root);
+  expect(leftCursor(editor("<p>Some text.</p>", place)), "built again in its place").toEqual(
+    read()
+  );
+  place.remove();
+  const next = editor();
+  expect(leftCursor(other), "another document").toBeUndefined();
+  expect(leftCursor(hidden), "a hidden copy").toBeUndefined();
+  expect(leftCursor(next), "a document that stands again").toEqual(read());
+
+  press("m", { ctrlKey: true });
+  press("Tab");
+  expect(leftCursor(next)).toBeUndefined();
+});
+
+function loadAgain(address = "/"): void {
+  window.dispatchEvent(new Event("pagehide"));
+  stop();
+  document.body.replaceChildren();
+  window.history.replaceState(null, "", address);
+  stop = holdKeysOfALostText();
+}
+
+test("a reload of the page's own keeps the hold and the cursor's place, and the load after it does not", () => {
+  const root = editor();
+  root.focus();
+  const unhear = onLeaving(() => leaveCursor(root, () => HERE));
+  keepHoldOverReload();
+  loadAgain();
+  unhear();
+  expect(press("a").prevented).toBe(true);
+  pointAt(document.body);
+  expect(
+    press("a").prevented,
+    "after a press on the ground of a page that has no document yet"
+  ).toBe(true);
+  expect(leftCursor(editor())).toEqual(HERE);
+  loadAgain();
+  expect(press("a")).toEqual(free);
+});
+
+test("what a person types until the page goes for its reload keeps the hold, with the cursor's last place", () => {
+  const root = editor();
+  root.focus();
+  let place = HERE.place;
+  const unhear = onLeaving(() => leaveCursor(root, () => ({ ...HERE, place })));
+  keepHoldOverReload();
+  press("a");
+  place = { ask: "b-1", direction: "forward", end: 6, start: 3 };
+  loadAgain();
+  unhear();
+  expect(press("a").prevented).toBe(true);
+  expect(leftCursor(editor())).toEqual({ ...HERE, place });
+});
+
+test("a reload keeps the question whose answer box had the cursor", () => {
+  const root = editor('<section data-dispatch-ask-block="b-1"></section>');
+  field("textarea", root.querySelector("section") ?? root).focus();
+  keepHoldOverReload();
+  loadAgain();
+  press("a");
+  expect(heldKeysNow()?.question).toBe("b-1");
+});
+
+test("a reload keeps no hold for a person who had no cursor in a document, went on, or opened another page", () => {
+  editor();
+  field("input").focus();
+  keepHoldOverReload();
+  loadAgain();
+  expect(press("a"), "no cursor in a document").toEqual(free);
+
+  editor().focus();
+  keepHoldOverReload();
+  jest.advanceTimersByTime(30_001);
+  loadAgain();
+  expect(press("a"), "long after a reload that did not come").toEqual(free);
+
+  editor().focus();
+  keepHoldOverReload();
+  pointAt(field("button"));
+  loadAgain();
+  expect(press("a"), "a press elsewhere before the page went").toEqual(free);
+
+  linkBox().address.focus();
+  keepHoldOverReload();
+  loadAgain();
+  expect(press("a"), "a field that belongs to no document").toEqual(free);
+
+  editor().focus();
+  keepHoldOverReload();
+  loadAgain("/other");
+  expect(press("a"), "another page").toEqual(free);
+});
+
+test("a shortcut of the browser before the page goes for its reload drops no hold", () => {
+  editor().focus();
+  keepHoldOverReload();
+  press("c", { ctrlKey: true });
+  loadAgain();
+  expect(press("a").prevented).toBe(true);
+});
+
+test("a press on the ground of a page that has drawn itself without the document ends the hold after a reload", () => {
+  editor().focus();
+  keepHoldOverReload();
+  loadAgain();
+  endRead(beginRead("/api/v1/whoami"), 1);
+  jest.advanceTimersByTime(READS_QUIET_MS - 1);
+  pointAt(document.body);
+  expect(press("a").prevented, "while the page may still draw it").toBe(true);
+  const read = beginRead("/api/v1/issues/CORE-1");
+  jest.advanceTimersByTime(READS_QUIET_MS);
+  pointAt(document.body);
+  expect(press("a").prevented, "while a read is out").toBe(true);
+  endRead(read, 1);
+  jest.advanceTimersByTime(READS_QUIET_MS + 500);
+  pointAt(document.body);
+  expect(press("a")).toEqual(free);
+});
+
+test("a page whose route is still a placeholder may still draw the text after a reload", () => {
+  editor().focus();
+  keepHoldOverReload();
+  loadAgain();
+  const placeholder = document.body.appendChild(document.createElement("div"));
+  placeholder.setAttribute("aria-busy", "true");
+  endRead(beginRead("/api/v1/whoami"), 1);
+  jest.advanceTimersByTime(READS_QUIET_MS + 500);
+  pointAt(document.body);
+  expect(press("a").prevented).toBe(true);
+  placeholder.remove();
+  jest.advanceTimersByTime(500);
+  pointAt(document.body);
+  expect(press("a")).toEqual(free);
+});
+
+test("a page that reads nothing after a reload, or never stops, counts as drawn in the end", () => {
+  for (const reads of [() => {}, () => void beginRead("/api/v1/issues/CORE-1")]) {
+    editor().focus();
+    keepHoldOverReload();
+    loadAgain();
+    reads();
+    jest.advanceTimersByTime(FIRST_LOAD_CAP_MS - 500);
+    pointAt(document.body);
+    expect(press("a").prevented, "before the longest time").toBe(true);
+    jest.advanceTimersByTime(1_000);
+    pointAt(document.body);
+    expect(press("a"), "after it").toEqual(free);
+  }
+});
+
+test("the page goes for its reload in the task in which Escape led out of the text, and keeps nothing", () => {
+  const root = editor();
+  root.focus();
+  press("Escape");
+  root.blur();
+  keepHoldOverReload();
+  window.dispatchEvent(new Event("pagehide"));
+  expect(window.sessionStorage.length).toBe(0);
+});
+
+for (const [name, kept] of [
+  ["no JSON", "{"],
+  ["another build's cursor", { address: "/", cursor: { kept: 1 }, document: "artifact-1" }],
+  ["no document", { address: "/" }],
+] as const) {
+  test(`a kept hold that is ${name} counts as none`, () => {
+    const value = typeof kept === "string" ? kept : JSON.stringify(kept);
+    window.sessionStorage.setItem("dispatch.typing-hold", value);
+    loadAgain();
+    expect(press("a")).toEqual(free);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+}
+
+test("a person who scrolls away while the text is gone stays at what they read when the cursor comes back", () => {
+  const root = editor();
+  root.focus();
+  leaveCursor(root, () => HERE);
+  window.dispatchEvent(new Event("wheel"));
+  expect(leftCursor(root), "while the cursor stands in the text").toBeUndefined();
+  lose(root);
+  window.dispatchEvent(new Event("wheel"));
+  expect(
+    leftCursor(editor("<p>Some text.</p>", document.querySelector("section") ?? undefined))
+  ).toEqual({
+    ...HERE,
+    inView: false,
+  });
+});
+
+function boxInTheInboxPane(place?: HTMLElement): HTMLElement {
+  const pane = document.createElement("section");
+  pane.id = "inbox-pane";
+  if (place !== undefined) pane.append(place);
+  const foot = pane.appendChild(document.createElement("div"));
+  document.body.append(pane);
+  return field("textarea", foot);
+}
+
+test("a box beside the document that the Inbox's pane draws holds the keys once it goes", async () => {
+  const box = boxInTheInboxPane(documentPlace());
+  box.focus();
+  write(box, "a");
+  expect(press("a"), "while the box stands").toEqual(free);
+  box.remove();
+  await settled();
+  expect(press("j")).toEqual(held);
+  expect(heldKeysNow()?.document).toBe("artifact-1");
+});
+
+test("a box beside the document that a press opened at a new address holds the keys once it goes", async () => {
+  const box = boxInTheInboxPane(documentPlace());
+  box.focus();
+  box.blur();
+  window.history.pushState({ idx: 2 }, "", "/?item=2");
+  pointAt(box);
+  box.focus();
+  box.remove();
+  await settled();
+  expect(press("j")).toEqual(held);
+});
+
+test("a box in a pane of the Inbox that draws no document holds nothing", async () => {
+  const box = boxInTheInboxPane();
+  box.focus();
+  write(box, "a");
+  box.remove();
+  await settled();
+  expect(press("j")).toEqual(free);
+});
+
+for (const { by, keys } of [
+  { by: "the page", keys: held },
+  { by: "the person", keys: free },
+]) {
+  test(`a step back in the history by ${by} ${keys === held ? "keeps the hold" : "excuses the loss"}`, async () => {
+    openPage("/?item=1");
+    const box = boxInTheInboxPane(documentPlace());
+    box.focus();
+    if (by === "the page") holdThroughOwnBack();
+    window.history.replaceState({ idx: 1 }, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    box.remove();
+    await settled();
+    expect(press("j")).toEqual(keys);
+  });
+}

@@ -18,7 +18,6 @@
     }
   },
   "required": [
-    "id",
     "row",
     "column",
     "header",
