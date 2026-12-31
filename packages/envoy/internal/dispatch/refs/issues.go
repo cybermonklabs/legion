@@ -80,6 +80,15 @@ func IssuesUnderSeen(viewerParam string) func(root string) string {
 	}
 }
 
+// IssueWalks are the walks over parents that viewer may take, up to the top issue and down to the issues
+// under one. viewerParam is the parameter that binds the viewer, where the viewer does not see every row.
+func IssueWalks(viewer model.Viewer, viewerParam string) (topIssue, under func(issue string) string) {
+	if access.SeesEveryRow(viewer) {
+		return TopIssueOf, IssuesUnder
+	}
+	return TopIssueSeen(viewerParam), IssuesUnderSeen(viewerParam)
+}
+
 func issuesUnder(root, andRoot, andChild string) string {
 	return `(with recursive subtree as (
    select key from issues where key = ` + root + andRoot + `

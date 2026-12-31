@@ -23,42 +23,48 @@ func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	viewer, err := s.CallerViewer(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	query := core.V2Query[ownhistory.V2Query](r)
 	filters, err := query.Filters()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reviews, total, err := s.readMyReviews(r.Context(), caller, viewer, filters, query.Limit, query.Offset)
-	if err == nil && len(reviews) == 0 && query.Offset > 0 {
-		_, total, err = s.readMyReviews(r.Context(), caller, viewer, filters, 1, 0)
-	}
+	var reviews []core.MyReviewRead
+	var total int
+	ctx := r.Context()
+	err = s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+		var viewer model.Viewer
+		if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+			return err
+		}
+		reviews, total, err = readMyReviews(ctx, tx, caller, viewer, filters, query.Limit, query.Offset)
+		if err == nil && len(reviews) == 0 && query.Offset > 0 {
+			_, total, err = readMyReviews(ctx, tx, caller, viewer, filters, 1, 0)
+		}
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range reviews {
-		core.HideReviewsUnseenParent(r.Context(), &reviews[index].ArtifactReview)
-		reviews[index].Actor = core.VisibleActor(r.Context(), reviews[index].Document.Project, reviews[index].Actor)
+		core.HideReviewsUnseenParent(ctx, &reviews[index].ArtifactReview)
+		reviews[index].Actor = core.VisibleActor(ctx, reviews[index].Document.Project, reviews[index].Actor)
 		reviews[index].Shape(reader)
 	}
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, core.NewPage(reviews, total, query.PageQuery))
 }
 
-func (s *Server) readMyReviews(ctx context.Context, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) ([]core.MyReviewRead, int, error) {
+func readMyReviews(ctx context.Context, q core.Queryer, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) ([]core.MyReviewRead, int, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	seen, under, topIssue := "", refs.IssuesUnder, refs.TopIssueOf
+	seen := ""
+	topIssue, under := refs.IssueWalks(viewer, "$4")
 	everyRow := access.SeesEveryRow(viewer)
 	if !everyRow {
 		args = append(args, access.VisibilityArgument(viewer))
-		seen, under, topIssue = " and "+access.DocumentClause("ar", "$4"), refs.IssuesUnderSeen("$4"), refs.TopIssueSeen("$4")
+		seen = " and " + access.DocumentClause("ar", "$4")
 	}
 	where := seen + filters.Where(&args, ownhistory.Columns{
 		Project: "ar.project_key", Issue: "ar.issue_key",
@@ -69,7 +75,7 @@ func (s *Server) readMyReviews(ctx context.Context, caller model.Actor, viewer m
 	if filters.ByPlace() || !everyRow {
 		ownDocument = "join artifacts ar on ar.id = review.artifact_id"
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
  with mine as materialized (
    select review.id, review.created_at
    from artifact_reviews review `+ownDocument+`
