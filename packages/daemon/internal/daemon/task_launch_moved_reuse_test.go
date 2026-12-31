@@ -46,6 +46,8 @@ import (
 // (taskTreeHold) and before it hands the task over leaves the task with the ended worker and the launch bound to
 // the process that is gone: the next passes end that launch and start the next one in the child's tree, and the
 // worker holds no task of the launch that is gone (INFRA-9239 record 33f01ad1, gap 6).
+// A launch that finds its kept worker held by a move's end (settleBeforeMove holds it) starts nothing, gives the
+// worker nothing and charges nothing, and its next pass, once the end lets the worker go, gives the worker the task.
 func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 	t.Parallel()
 	const model, otherModel, repo, agent, task, moved = "test-provider/model", "test-provider/other", "acme/widgets", "same-worker", "next", "LEGION-210"
@@ -60,9 +62,11 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		endWithin  bool
 		asks       bool
 		late       bool
+		held       bool
 		launch     uint64
 	}{
 		{name: "a kept worker, the child not moved", kept: true},
+		{name: "a kept worker that a move's end holds when the launch begins", kept: true, held: true},
 		{name: "a kept worker, the child moved before the launch", kept: true, before: true, launch: 1},
 		{name: "a kept worker, the child moved during the confirmation", kept: true, moveAt: 1, launch: 2},
 		{name: "a kept worker, the move's end tried before the confirmation returns", kept: true, moveAt: 1, stopWithin: true, launch: 2},
@@ -191,12 +195,32 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				}
 			}
 			held, prompts, earlier := m.Claim(), len(conn.Prompts()), movedTaskMark(r.rt)
+			var letGo func()
+			if row.held {
+				release, confirming := ob.launchSettle.end(worker)
+				if confirming {
+					release()
+					t.Fatal("a move's end found a launch of the kept worker under way before the launch began")
+				}
+				letGo = release
+			}
 
 			err = w.launchSelectedTask(ctx, snapshot, slot)
 			testwait.Returns(t, "the first launch to settle", m.Wait)
 			first := movedTaskStarts(r.rt, earlier)
 			t.Logf("the first launch answered %v after %d confirmations, started workers in trees %v and gave the worker %d prompts",
 				err, client.count(), movedTaskTrees(first), len(conn.Prompts())-prompts)
+			if row.held {
+				if got := len(conn.Prompts()) - prompts; err != nil || got != 0 || len(first) != 0 || len(r.rt.CallsOf("Stop")) != 0 ||
+					m.Claim().Budgets.LaunchFailures != 0 {
+					t.Errorf("with a move's end holding the kept worker the launch answered %v, gave it %d prompts, started workers in trees %v, stopped %d processes and charged %d launch failures, want <nil> and none of them",
+						err, got, movedTaskTrees(first), len(r.rt.CallsOf("Stop")), m.Claim().Budgets.LaunchFailures)
+				}
+				letGo()
+				err = w.launchSelectedTask(ctx, snapshot, slot)
+				testwait.Returns(t, "the launch after the end let the worker go to settle", m.Wait)
+				first = movedTaskStarts(r.rt, earlier)
+			}
 			if !row.before && row.moveAt == 0 {
 				testwait.Returns(t, "the kept worker to take the task", m.Wait)
 				if got := len(conn.Prompts()) - prompts; err != nil || got != 1 || len(first) != 0 || m.Claim().Tree != custodyTestIssue {
