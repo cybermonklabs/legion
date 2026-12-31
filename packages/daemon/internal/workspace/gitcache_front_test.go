@@ -609,6 +609,7 @@ func TestAPodRunnerRunsOnceWhenTheRoutedHostAnswersWithCurlsWords(t *testing.T) 
 		t.Fatal(err)
 	}
 	r := refuseTheDirectAttemptAt(t, route, "direct")
+	r.run.environ = merge(r.run.environ, []string{"GIT_ALLOW_PROTOCOL=http:https"})
 	result, err := r.run.Run(t.Context(), Command{Argv: []string{"git", "ls-remote", "https://github.com/acme/widgets"}, Dir: t.TempDir(), Timeout: time.Minute})
 	if err != nil || result.ExitCode == 0 || !strings.Contains(result.Stderr, "remote: "+said+"\n") || !strings.Contains(result.Stderr, "error: 403") {
 		t.Fatalf("Run = exit %d, stderr %q, %v; want the routed host's 403, with its message as git prints it", result.ExitCode, result.Stderr, err)
