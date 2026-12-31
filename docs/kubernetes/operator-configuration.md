@@ -133,10 +133,13 @@ each issue's pod (every role of it alike) and the image probe's.
   Each of these brings the worker back in the session the claim kept.
 
 - **The daemon's alert topic.**
-  `LEGION_ALERT_TOPIC` in the daemon's environment names a Pub/Sub topic by its full name, `projects/<project>/topics/<topic>`, and the daemon publishes each of its alerts there beside its `legion alert` log line ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) says what an alert is, what the message carries and what a malformed value does).
-  The daemon publishes as its own Google identity, through Application Default Credentials: in the cluster, the Workload Identity principal of the daemon pod's ServiceAccount, which needs `roles/pubsub.publisher` on the topic.
+  Set `LEGION_ALERT_TOPIC` to the full Google Pub/Sub topic name, `projects/<project>/topics/<topic>`, or `LEGION_ALERT_SNS_TOPIC_ARN` to the Amazon Resource Name (ARN) of a standard Amazon Simple Notification Service topic.
+  On Google Kubernetes Engine, the daemon publishes through Application Default Credentials as the Workload Identity principal of the daemon pod's Kubernetes ServiceAccount.
+  Grant that principal `roles/pubsub.publisher` on the Google topic.
+  For Amazon Simple Notification Service, grant the daemon's AWS identity `sns:Publish` on the named topic.
+  [Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) describes the message and how the daemon handles publish errors.
   The daemon never tells the controller an alert.
-  With the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before upgrading.
+  With both variables unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`).
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
   A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses.
@@ -527,8 +530,8 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, `default`'s issues normally run the project's `default_steps`, and an `owner-alone` issue is done by its owner alone, as both its implementer and its acceptance.
-  The owner of a `default` or `owner-alone` issue can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
-  `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it, the answer gives Dispatch's reason.
+  Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
+  `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it, the answer gives Dispatch's reason.
   The first step passes over an earlier plan without implementation work.
   If that would drop unmerged work, it keeps the plan instead.
   The `plan-not-taken` notice explains the choice.

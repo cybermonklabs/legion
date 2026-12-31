@@ -69,6 +69,7 @@ an issue stays without the issue's key. A session that the reader may not see is
 also where it made or changed a session group, and a session group that holds one is left out; its
 other sessions stand under their own titles. The last error of the reconcile, which can name any
 issue, is given as `The last delivery reconcile failed.` to a reader who does not see every project.
+`last_event_at` is null for that reader, because the last GitHub event can be one of such a project.
 When a reader's access changes, the next answer of an open view follows it. An open view that shows
 a pull request keeps it when an issue of such a project links it, until the view is read again.
 
@@ -194,8 +195,8 @@ While a project is private, and for a limited member at any time, an events view
 reader may not see, in the replay as well. An event needs a reader who sees its project, and also the
 project of the second issue that a child or check-result event names. An event of a conversation with
 an agent needs a reader who may read that agent's conversation. A `user_agent_state.updated` needs a
-reader who sees the agent, and the person who made the mark always gets it, in the browser or with a
-token that holds the person scope. A limited member gets a `user_state.updated` or a
+reader who sees the agent. The person who made the mark also gets it at their own sign-in, and their
+agents get it only as any other reader does. A limited member gets a `user_state.updated` or a
 `user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
 everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
 member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch
