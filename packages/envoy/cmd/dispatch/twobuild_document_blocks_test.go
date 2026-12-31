@@ -9,7 +9,117 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// The release before reads a document and a conversation whose rows are in the shorter form, as it does after a
+// rollback. It logs each answer beside this build's, first with every row whole and then with the shorter rows, and
+// fails on its own set-up alone.
+func TestTheReleaseBeforeReadsTheShorterRows(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	previous := builds.startPrevious(t, upkeepBlockIndexWake())
+	current := builds.startCurrent(t, upkeepBlockIndexWake())
+	project := uniqueProjectKey(t, "RBK")
+	current.createProject(t, project, "The rows that the release before reads")
+	issue, artifact := createDocument(t, current, project, "A document of shorter rows",
+		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
+	appendParagraph(t, current, artifact, "A block of the second version.")
+	current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		jsonBody(t, map[string]any{"body": "See dispatch://" + issue + "/spec#b-r1."}), http.StatusCreated)
+	var message struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages",
+		jsonBody(t, map[string]any{"body": "Every write keeps its order."}), http.StatusCreated), &message); err != nil || message.ID == "" {
+		t.Fatalf("read the id of the message: %q, %v", message.ID, err)
+	}
+
+	type node struct {
+		Address  string `json:"address"`
+		State    string `json:"state"`
+		Revision string `json:"revision"`
+	}
+	operations := "/api/v2/issues/" + issue + "/node-operations"
+	ask := func(p *dispatchProcess, header http.Header, op map[string]any) httpAnswer {
+		t.Helper()
+		body := map[string]any{"ops": []map[string]any{op}}
+		if header.Get("Authorization") != "" {
+			body["actor"] = map[string]string{"kind": "session", "id": "ses_rollback_reader"}
+		}
+		return p.send(t, http.MethodPost, operations, jsonBody(t, body), header)
+	}
+	operate := func(header http.Header, op map[string]any) node {
+		t.Helper()
+		answer := ask(current, header, op)
+		var wrote struct {
+			Nodes []node `json:"nodes"`
+		}
+		if err := json.Unmarshal(answer.body, &wrote); err != nil || answer.status != http.StatusOK || len(wrote.Nodes) != 1 {
+			t.Fatalf("the operation %v answers %s (%v), want one node", op, answer, err)
+		}
+		return wrote.Nodes[0]
+	}
+	propose := func(header http.Header, text string) node {
+		t.Helper()
+		return operate(header, map[string]any{"op": "create", "kind": "requirement", "text": text, "under": "dispatch://" + issue + "/message/" + message.ID})
+	}
+	person, agent := asUser(dispatchTestLogin), agentBearer()
+	reworded := propose(agent, "A requirement that a person rewords.")
+	operate(person, map[string]any{"op": "text", "node": reworded.Address, "revision": reworded.Revision, "text": "The words of a person."})
+	for _, drop := range []struct {
+		by   http.Header
+		text string
+	}{{person, "A requirement that its writer withdraws."}, {agent, "A requirement that a person rejects."}} {
+		made := propose(drop.by, drop.text)
+		if gone := operate(person, map[string]any{"op": "delete", "node": made.Address, "revision": made.Revision}); gone.State != "gone" {
+			t.Fatalf("the deleted requirement %q is %s, want gone", drop.text, gone.State)
+		}
+	}
+
+	waitForSettled(t, builds, artifact)
+	wakeTwoBuildBlockIndex(t, builds.database)
+	awaitReferencesSettled(t, builds, artifact)
+	waitForNoOwnerOwedWindows(t, builds.database)
+
+	past := "as_of=" + url.QueryEscape(databaseCutNow(t, builds.database).String())
+	document, block := url.QueryEscape("dispatch://"+issue+"/spec"), url.QueryEscape("dispatch://"+issue+"/spec#b-r1")
+	compare := func(rows string) {
+		t.Helper()
+		log := func(what string, before, now httpAnswer) {
+			verdict := "SAME"
+			if before.String() != now.String() {
+				verdict = "DIFFERS"
+			}
+			t.Logf("ROLLBACK %s, %s, %s\n  %s: %s\n  %s: %s", verdict, rows, what, builds.previousName(), before, builds.currentName(), now)
+		}
+		for _, path := range []string{
+			"/api/v1/issues/" + issue + "/artifacts/spec/blocks",
+			"/api/v1/issues/" + issue + "/artifacts/spec/blocks?" + past,
+			"/api/v1/artifacts/" + artifact + "/text?blocks=true",
+			"/api/v1/artifacts/" + artifact + "/text?blocks=true&" + past,
+			"/api/v1/references?to=" + document,
+			"/api/v1/references?to=" + block,
+			"/api/v1/references?from=" + block,
+			"/api/v2/references?to=" + document,
+			"/api/v2/references?to=" + document + "&kind=part_of",
+			"/api/v2/references?to=" + block,
+			"/api/v1/issues/" + issue,
+			"/api/v2/issues/" + issue + "/nodes",
+			"/api/v2/issues/" + issue + "/tree?view=conversation",
+		} {
+			log("GET "+path, previous.send(t, http.MethodGet, path, "", person), current.send(t, http.MethodGet, path, "", person))
+		}
+		blind := map[string]any{"op": "text", "node": reworded.Address, "text": "The words of an agent that read no revision."}
+		log("POST "+operations+", which this build refuses", ask(previous, agent, blind), ask(current, agent, blind))
+	}
+	compare("every row whole")
+	storetest.LeaveWritersToEvents(t, builds.database)
+	storetest.LeaveFirstRowsToPlacements(t, builds.database)
+	compare("the shorter rows")
+}
 
 func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	t.Parallel()
