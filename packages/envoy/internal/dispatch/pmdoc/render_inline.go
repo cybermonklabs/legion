@@ -673,6 +673,14 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	}
 
 	value := node.Text
+	if r.addresses == nil && len(context.cuts) == 0 && !context.flankFirst && !context.flankLast &&
+		!context.schemeColons && !context.wwwDots && isPlainInlineText(value) {
+		r.writeText(value)
+		position.atLineStart = false
+		position.atTextStart = false
+		position.afterMarker = false
+		return
+	}
 	context.scan = newForwardScan(value)
 	segmentStart := 0
 	lineStart, textLineStart := -1, -1
@@ -743,6 +751,25 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		position.afterMarker = false
 	}
 	r.writeText(value[segmentStart:])
+}
+
+// A leading letter rules out block markers. The restricted character set
+// leaves no delimiters, line breaks, or edge whitespace to escape.
+func isPlainInlineText(value string) bool {
+	if len(value) == 0 || !isASCIILetter(value[0]) || value[len(value)-1] == ' ' {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		if isASCIIAlphaNumeric(value[i]) {
+			continue
+		}
+		switch value[i] {
+		case ' ', '.', ',', '?', ':', ';', '\'', '"', '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func markdownLineStart(written []byte, offset int) int {
