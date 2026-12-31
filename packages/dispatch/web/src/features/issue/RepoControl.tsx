@@ -34,6 +34,7 @@ import {
 import { useDetailsRefusal } from "./HeaderDetails";
 import { pickLook } from "./issue-field-looks";
 import { useIssueRepo } from "./useIssueRepo";
+import { useKeptFailure } from "./useKeptFailure";
 
 const INHERIT = "";
 
@@ -87,6 +88,7 @@ export function repoTextControlName(
 export type RepoControlFailure = {
   readonly message: string;
   readonly retry: (() => void) | undefined;
+  readonly saving: boolean;
   readonly stopped: boolean;
 };
 
@@ -268,6 +270,10 @@ function RepositoryBox({
   const [refused, setRefused] = useState(false);
   const [opened, setOpened] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
+  const { keep, retry, saving, shown } = useKeptFailure(write);
+  const message = saving
+    ? "Saving…"
+    : (write.error ?? `Could not update the repository of ${issueKey}.`);
   const refusal = refused
     ? NOT_OWNER_NAME
     : write.failed && write.stopped === undefined
@@ -301,7 +307,7 @@ function RepositoryBox({
     setDraft(null);
     setRefused(false);
   };
-  const commit = () => {
+  const commit = (leaving: boolean) => {
     if (draft === null) {
       return;
     }
@@ -312,6 +318,7 @@ function RepositoryBox({
     }
     restore();
     if (typed !== (repo ?? "")) {
+      if (leaving) keep();
       write.submit(typed === "" ? null : typed);
       setOpened(false);
     }
@@ -418,7 +425,7 @@ function RepositoryBox({
                       focusHeld.current = false;
                       setOpened(false);
                     }
-                    commit();
+                    commit(true);
                   }}
                   onChange={(event) => {
                     setDraft(event.target.value);
@@ -430,7 +437,7 @@ function RepositoryBox({
                   onKeyDown={(event) => {
                     if (event.key !== "Enter" || inputMethodKey(event)) return;
                     event.preventDefault();
-                    commit();
+                    commit(false);
                   }}
                   onMouseDown={(event) => event.stopPropagation()}
                   onPointerDown={(event) => event.stopPropagation()}
@@ -503,19 +510,11 @@ function RepositoryBox({
           {NOT_OWNER_NAME}
         </p>
       ) : null}
-      {sayFailure === undefined && write.failed ? (
-        <QueryError
-          message={write.error ?? `Could not update the repository of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
+      {sayFailure === undefined && shown ? (
+        <QueryError message={message} onRetry={retry} retrying={write.pending} />
       ) : null}
-      {write.failed && sayFailure !== undefined
-        ? sayFailure({
-            message: write.error ?? `Could not update the repository of ${issueKey}.`,
-            retry: write.retry,
-            stopped: write.stopped !== undefined,
-          })
+      {shown && sayFailure !== undefined
+        ? sayFailure({ message, retry, saving, stopped: write.stopped !== undefined })
         : null}
     </div>
   );

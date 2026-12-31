@@ -88,6 +88,7 @@ import { SubscribedAgents } from "./SubscribedAgents";
 import { unsubscribeFailure } from "./unsubscribe-words";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
+import { useKeptFailure } from "./useKeptFailure";
 import { subscribedIssue, useUnsubscribe } from "./useUnsubscribe";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
@@ -309,8 +310,9 @@ export function IssueHeader({
     },
   });
   const saveTitle = () => {
-    drafts.requestTitleSubmit();
+    const sent = drafts.requestTitleSubmit();
     setEditingTitle(false);
+    return sent;
   };
   const cancelRouteEdit = () => {
     drafts.discardRoute();
@@ -333,6 +335,15 @@ export function IssueHeader({
     apiErrorCodeIn(updateIssue.error, titleRefusals)
       ? updateIssue.error.message
       : null;
+  const { keep: keepIssueFailure, ...issueFailure } = useKeptFailure({
+    failed:
+      updateIssue.isError &&
+      !statusPickOnly(updateIssue.variables) &&
+      !parentSaveFailed &&
+      titleRefusal === null,
+    pending: updateIssue.isPending,
+    retry: drafts.retry,
+  });
   const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
   const referencesPanelId = useId();
   const referencesListed = useReferencedByMargin(issueReference, "header");
@@ -398,7 +409,9 @@ export function IssueHeader({
                   disabled={isClosed}
                   label="Issue title"
                   maxLength={ISSUE_TITLE_MAX}
-                  onBlur={saveTitle}
+                  onBlur={() => {
+                    if (saveTitle()) keepIssueFailure();
+                  }}
                   onKeyDown={(event) => {
                     if (inputMethodKey(event)) return;
                     if (event.key === "Escape") {
@@ -770,28 +783,28 @@ export function IssueHeader({
           retrying={releaseClaim.isPending}
         />
       ) : null}
-      {updateIssue.isError && !statusPickOnly(updateIssue.variables) ? (
-        parentSaveFailed ? (
-          <p className={`mt-1 text-sm ${dangerText}`} id="issue-parent-error">
-            {parentError}
-          </p>
-        ) : titleRefusal !== null ? (
-          <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-error" role="alert">
-            {titleRefusal}
-          </p>
-        ) : (
-          <QueryError
-            message={
-              updateIssue.error instanceof SendStoppedError
+      {issueFailure.shown ? (
+        <QueryError
+          message={
+            issueFailure.saving
+              ? "Saving…"
+              : updateIssue.error instanceof SendStoppedError
                 ? stoppedWriteNote("this change to the issue", "saved", {
                     anew: "Retry sends what the field holds now as a new write.",
                   })
                 : "Could not update this issue."
-            }
-            onRetry={drafts.retry}
-            retrying={updateIssue.isPending}
-          />
-        )
+          }
+          onRetry={issueFailure.retry}
+          retrying={updateIssue.isPending}
+        />
+      ) : parentSaveFailed ? (
+        <p className={`mt-1 text-sm ${dangerText}`} id="issue-parent-error">
+          {parentError}
+        </p>
+      ) : titleRefusal !== null ? (
+        <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-error" role="alert">
+          {titleRefusal}
+        </p>
       ) : null}
       {}
       <IssueStatusNotes

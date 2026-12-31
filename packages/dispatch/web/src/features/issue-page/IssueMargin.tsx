@@ -262,6 +262,7 @@ export function IssueMarginPanel({
         failure.message
       }
       onRetry={isClosed ? undefined : failure.retry}
+      refused={failure.saving ? failure.message : undefined}
       {...repoWriteRetry}
     />
   );
@@ -285,6 +286,7 @@ export function IssueMarginPanel({
           : DUE_DATE_REFUSALS[failure.words]
       }
       onRetry={isClosed ? undefined : failure.retry}
+      refused={failure.saving ? failure.message : undefined}
       {...dueDateWriteRetry}
     />
   );

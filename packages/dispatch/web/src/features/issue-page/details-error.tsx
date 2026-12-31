@@ -56,10 +56,11 @@ export function DetailsErrorLine({
     words: { busy: RETRYING, idle: CONTROL_LABELS.retry },
   });
   const refilling = isAgentListRefilling(useLastError(error));
+  const saving = refused !== undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new failure is the answer to the press, so it ends the press's claim.
   useEffect(() => {
-    if (retried !== undefined) retried.current = false;
-  }, [failure, retried]);
+    if (retried !== undefined) retried.current = saving;
+  }, [failure, retried, saving]);
   return (
     <div className={`flex flex-wrap items-center gap-3 text-sm ${pressClearanceAround}`}>
       {refilling ? (

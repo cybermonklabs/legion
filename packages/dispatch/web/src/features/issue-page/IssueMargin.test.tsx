@@ -22,6 +22,7 @@ import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { pressRetryBesideSavingBox, SECOND_SAVES } from "../../__tests__/retry-beside-saving-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -70,6 +71,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
@@ -4418,6 +4420,69 @@ test("a refused repository's Retry hands the focus to the row's box as its line 
     restore();
   }
 });
+
+const SAVING_BOXES = [
+  {
+    box: dueDateControlName("CORE-1"),
+    field: "due_date",
+    row: PROPERTY_LABELS.due_date,
+    text: dueDateTextName(null),
+    values: ["2026-12-10", "2026-12-11"],
+  },
+  {
+    box: repoControlName("CORE-1"),
+    field: "repo",
+    row: PROPERTY_LABELS.repository,
+    text: repoTextControlName("CORE-1", { resolvedRepo: null, words: CONTROL_NAME_WORDS }),
+    values: ["acme/web", "acme/api"],
+  },
+] as const;
+
+for (const { box, field, row, text, values } of SAVING_BOXES) {
+  test.each([
+    ...SECOND_SAVES.map((second) => ["pressed", second] as const),
+    ["reached by Tab", "lands"] as const,
+    ...(field === "due_date" ? [["pressed", "is refused for good"] as const] : []),
+  ])(
+    `Retry of a refused ${field}, %s with another value in the row's box, keeps the focus while the box's save is out, and that save %s`,
+    async (reached, second) => {
+      const { getIssue, patchIssue, restore } = stubIssueApi();
+      const { queryClient, unmount } = renderDetails(() => <PendingWritesIndicator />);
+      const stopFixup = emulateChromiumFocusFixup();
+      try {
+        await screen.findByRole("button", { name: text });
+        await pressRetryBesideSavingBox(
+          {
+            answer: (input) => {
+              const landed = patchAnswer(issue, input);
+              getIssue.mockResolvedValue({ ...issue, ...landed });
+              return landed;
+            },
+            client: queryClient,
+            field,
+            line: () => detailsRow(row),
+            patch: patchIssue,
+            type: async (user, value) => {
+              const opener = screen.queryByRole("button", { name: text });
+              if (opener !== null) await user.click(opener);
+              const typed = screen.getByLabelText(box);
+              await user.click(typed);
+              await user.clear(typed);
+              await user.paste(value);
+            },
+            values,
+          },
+          second,
+          reached === "pressed" ? undefined : (user) => user.tab()
+        );
+      } finally {
+        stopFixup();
+        unmount();
+        restore();
+      }
+    }
+  );
+}
 
 test("a repository refused because the issue closed is said without Retry", async () => {
   const user = userEvent.setup();

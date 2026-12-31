@@ -5,6 +5,7 @@ import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import {
   focusBorder,
   pageHairBorder,
@@ -23,6 +24,7 @@ import { focusOnDocument } from "../shell/roving";
 import { DUE_DATE_REFUSAL_WORDS, type DueDateRefusalWords } from "./due-date-words";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { useIssueDueDate } from "./useIssueDueDate";
+import { useKeptFailure } from "./useKeptFailure";
 
 type DueDateLayoutMode = "page-details" | "today";
 
@@ -74,6 +76,7 @@ export function dueDateTextControlName(
 export type DueDateControlFailure = {
   readonly message: string;
   readonly retry: (() => void) | undefined;
+  readonly saving: boolean;
   readonly stopped: boolean;
   readonly words: DueDateRefusalWords | undefined;
 };
@@ -104,15 +107,25 @@ export function DueDateControl({
     words === undefined
       ? (write.error ?? `Could not update the due date of ${issueKey}.`)
       : DUE_DATE_REFUSAL_WORDS[words];
-  const retry = disabled || words !== undefined ? undefined : write.retry;
+  const { keep, retry, saving, shown } = useKeptFailure({
+    failed: write.failed,
+    pending: write.pending,
+    retry: disabled || words !== undefined ? undefined : write.retry,
+  });
   useDetailsRefusal(write.failed && !stopped ? message : null);
   const box = useRef<HTMLInputElement>(null);
-  const commit = () => {
+  const handsOn = useRef(false);
+  useEffect(() => {
+    handsOn.current = saving;
+  }, [saving]);
+  const retryRef = useFocusHandOff(() => box.current, handsOn);
+  const commit = (leaving: boolean) => {
     if (draft === null) return;
     setDraft(null);
     if (draft === "" && box.current?.validity.badInput === true) return;
     const next = draft === "" ? null : draft;
     if (next !== dueDate) {
+      if (leaving) keep();
       write.submit(next);
       setOpened(false);
     }
@@ -193,7 +206,7 @@ export function DueDateControl({
                   focusHeld.current = false;
                   setOpened(false);
                 }
-                commit();
+                commit(true);
               }}
               onChange={(event) => setDraft(event.target.value)}
               onFocus={() => {
@@ -203,7 +216,7 @@ export function DueDateControl({
                 if (inputMethodKey(event)) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
-                  commit();
+                  commit(false);
                 } else if (event.key === "Escape" && page === null) {
                   setDraft(null);
                 }
@@ -252,11 +265,16 @@ export function DueDateControl({
           </>
         )}
       </span>
-      {sayFailure === undefined && write.failed ? (
-        <QueryError message={message} onRetry={retry} retrying={write.pending} />
+      {sayFailure === undefined && shown ? (
+        <QueryError
+          message={saving ? "Saving…" : message}
+          onRetry={retry}
+          retryRef={retryRef}
+          retrying={write.pending}
+        />
       ) : null}
-      {write.failed && sayFailure !== undefined
-        ? sayFailure({ message, retry, stopped, words })
+      {shown && sayFailure !== undefined
+        ? sayFailure({ message: saving ? "Saving…" : message, retry, saving, stopped, words })
         : null}
     </div>
   );

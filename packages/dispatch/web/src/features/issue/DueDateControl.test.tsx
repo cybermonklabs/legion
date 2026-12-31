@@ -433,6 +433,27 @@ test("a day Dispatch refuses with DUE_DATE_INPUT puts back the day it confirmed 
   }
 });
 
+test("a day the box saves as it is left, after a refusal with no Retry, shows no line while its save is out", async () => {
+  const view = renderControl("today", { due_date: HELD });
+  view.patchIssue
+    .mockImplementationOnce(() =>
+      Promise.reject(new ApiError(400, { code: "DUE_DATE_INPUT", error: "no such day" }))
+    )
+    .mockImplementationOnce(() => Promise.withResolvers<Issue>().promise);
+  try {
+    await openBox(view.user, "today", HELD);
+    await enterDay(view.user, "2026-12-10");
+    await view.user.keyboard("{Enter}");
+    await screen.findByRole("alert");
+    await enterDay(view.user, "2026-12-11");
+    await leave(view.user);
+    await waitFor(() => expect(view.patchIssue).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a day Dispatch refuses for another reason says Dispatch's words, with a Retry that sends the same day again", async () => {
   const view = renderControl("today", { due_date: HELD });
   const reason = "the issue could not be updated";

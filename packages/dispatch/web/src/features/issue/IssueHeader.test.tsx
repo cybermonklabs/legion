@@ -25,6 +25,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { signedInClient } from "../../__tests__/reloaded-write";
+import { pressRetryBesideSavingBox, SECOND_SAVES } from "../../__tests__/retry-beside-saving-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
@@ -46,6 +47,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { dueDateControlName } from "./DueDateControl";
@@ -1904,3 +1906,70 @@ test.each([
     people.mockRestore();
   }
 });
+
+const SAVING_BOXES = [
+  {
+    field: "title",
+    type: async (user: UserEvent, value: string) => {
+      await user.click(screen.getByRole("button", { name: "Edit title" }));
+      const title = screen.getByRole("textbox", { name: "Issue title" });
+      await user.clear(title);
+      await user.paste(value);
+    },
+    values: ["The first title", "The second title"],
+  },
+  {
+    field: "due_date",
+    type: async (user: UserEvent, value: string) => {
+      const day = within(await openIssueDetails(user)).getByLabelText(
+        dueDateControlName(issue.key)
+      );
+      await user.click(day);
+      await user.clear(day);
+      await user.paste(value);
+    },
+    values: ["2026-12-10", "2026-12-11"],
+  },
+] as const;
+
+for (const { field, ...box } of SAVING_BOXES) {
+  test.each([
+    ...SECOND_SAVES.map((second) => ["pressed", second] as const),
+    ["pressed", "is refused for good"] as const,
+    ...(field === "due_date" ? [["reached by Tab", "lands"] as const] : []),
+  ])(
+    `Retry of a refused ${field}, %s with another value in the box, keeps the focus while the box's save is out, and that save %s`,
+    async (reached, second) => {
+      const client = new QueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      });
+      const patch = answerIssuePatches();
+      const view = renderHeader(
+        client,
+        <main>
+          <PendingWritesIndicator />
+          <Header state={unpinnedState} />
+        </main>
+      );
+      const stopFixup = emulateChromiumFocusFixup();
+      try {
+        await pressRetryBesideSavingBox(
+          {
+            ...box,
+            answer: (input) => patchAnswer(issue, input),
+            client,
+            field,
+            line: () => view.q.getByRole("alert"),
+            patch,
+          },
+          second,
+          reached === "pressed" ? undefined : (user) => user.tab()
+        );
+      } finally {
+        stopFixup();
+        view.unmount();
+        patch.mockRestore();
+      }
+    }
+  );
+}
