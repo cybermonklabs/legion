@@ -25,7 +25,12 @@ import (
 
 func witnessedTour(t *testing.T) *testserver.RouteTour {
 	t.Helper()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	tour := testserver.NewRouteTourServingWithGenericPlans(t, apptest.RegisterModules)
+	var mode string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `show plan_cache_mode`).Scan(&mode); err != nil || mode != "force_generic_plan" {
+		t.Fatalf("tour database plan_cache_mode = %q, want force_generic_plan: %v", mode, err)
+	}
+	t.Logf("TOUR_PLAN_MODE %s %s", t.Name(), mode)
 	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
 	return tour
 }
