@@ -141,7 +141,7 @@ func (r *WindowReconcile) Sweep(ctx context.Context, complete bool) (bool, error
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()
-	cost := windowPassCost{lane: githubapp.GraphQLBulk}
+	cost := windowPassCost{lane: githubapp.GraphQLBulk, passEnd: start.Add(windowPassTimeout)}
 	var errs []error
 	var through *windowEventsThrough
 	var stream WindowStream
@@ -204,13 +204,14 @@ func (r *WindowReconcile) Sweep(ctx context.Context, complete bool) (bool, error
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, r.readPassFiles(outer, start.Add(windowPassTimeout), files, &cost)...)
+	errs = append(errs, r.readPassFiles(outer, cost.passEnd, files, &cost)...)
 	r.logUnread(&cost)
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "repair", !complete, "complete_reads", colds,
 		"events_caught_up", caughtUp, "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
+		"mergeable_asked_again", cost.mergeableAgain, "mergeable_uncomputed", cost.mergeableLeft,
 		"files_read", cost.filesRead, "files_capped", cost.filesCapped, "files_failed", cost.filesFailed, "files_left", cost.filesLeft,
 		"files_choosing", cost.filesChoosing, "files_longest", cost.filesLongest,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())

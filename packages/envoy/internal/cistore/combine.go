@@ -48,6 +48,7 @@ func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha, status
 }
 
 func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string, own *pendingMutation) (changed bool, err error) {
+	lastBudget := s.clock.Now().Add(RecordWait - recordBudget)
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	key := Key(owner, repo, number, sha)
@@ -72,7 +73,7 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 			return outcome.changed, outcome.err
 		}
 	}
-	if err := s.awaitGap(ctx, key); err != nil {
+	if err := s.awaitGap(ctx, key, lastBudget); err != nil {
 		s.combineMu.Lock()
 		s.passLeadLocked(key, c, own)
 		s.combineMu.Unlock()
@@ -117,7 +118,7 @@ func (s *Store) handOverLocked(key string, c *keyCombiner) {
 }
 
 func (s *Store) openGap(key string, took time.Duration) {
-	if took <= 0 {
+	if s.gaps == nil || took <= 0 {
 		return
 	}
 	gap := make(chan struct{})
@@ -134,21 +135,26 @@ func (s *Store) openGap(key string, took time.Duration) {
 	})
 }
 
-func (s *Store) awaitGap(ctx context.Context, key string) error {
-	for {
-		s.combineMu.Lock()
-		gap := s.gaps[key]
-		s.combineMu.Unlock()
-		if gap == nil {
-			return ctx.Err()
-		}
-		s.waitsForGap(key)
-		select {
-		case <-gap:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+func (s *Store) awaitGap(ctx context.Context, key string, lastBudget time.Time) error {
+	s.combineMu.Lock()
+	gap := s.gaps[key]
+	s.combineMu.Unlock()
+	if end, ends := ctx.Deadline(); ends && end.Add(-recordBudget).Before(lastBudget) {
+		lastBudget = end.Add(-recordBudget)
 	}
+	left := lastBudget.Sub(s.clock.Now())
+	if gap == nil || left <= 0 {
+		return ctx.Err()
+	}
+	timer := s.clock.NewTimer(left)
+	defer timer.Stop()
+	s.waitsForGap(key)
+	select {
+	case <-gap:
+	case <-timer.C():
+	case <-ctx.Done():
+	}
+	return ctx.Err()
 }
 
 func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, mayHaveCreated bool, err error) {

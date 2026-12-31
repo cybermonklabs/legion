@@ -49,12 +49,13 @@ const recordBudget = 2 * time.Second
 const recordBackoffCap = 50 * time.Millisecond
 
 // RecordWait bounds the write of one Record or RecordSuite: the wait for a write it queues behind and
-// its own write, two budgets (update). A read through nats.go's legacy KV handle takes no context
-// and waits up to the JetStream MaxWait (10 s, Open), and a write's create or update is sent under
-// the write's context (write), so each KV call is waited for only until this wait, or the caller's
-// context, ends (kvCall): a silent bus fails the record then rather than holding it, and every
-// caller queued behind it, for the MaxWait. Within that wait a call is still waited for past its
-// write's own budget, so a server that stalls for less and then answers loses nothing.
+// its own write, two budgets (update). The wait that leaves a record to other writers after a won
+// write (awaitGap) never reaches into the second. A read through nats.go's legacy KV handle takes
+// no context and waits up to the JetStream MaxWait (10 s, Open), and a write's create or update is
+// sent under the write's context (write), so each KV call is waited for only until this wait, or
+// the caller's context, ends (kvCall): a silent bus fails the record then rather than holding it,
+// and every caller queued behind it, for the MaxWait. Within that wait a call is still waited for
+// past its write's own budget, so a server that stalls for less and then answers loses nothing.
 // A write whose create of a record may have landed then has one more such wait, which its caller's
 // end does not cut short, to take in the commit's pending job attempts (takePendingJobs): a message
 // delivered again finds the record, creates nothing and takes in none.
@@ -694,7 +695,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		return nil, err
 	}
 	s := &Store{
-		direct:         directReads{slots: make(chan struct{}, directReadsAtOnce)},
+		direct:         directReads{slots: make(chan struct{}, directReadsAtOnce), unasked: map[directQuestion]*directAsk{}},
 		combiners:      map[string]*keyCombiner{},
 		gaps:           map[string]chan struct{}{},
 		commits:        map[string]map[string]struct{}{},
@@ -808,7 +809,6 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	kv = o.bucketWrap.Apply(kv)
 	s := &Store{
 		combiners:    map[string]*keyCombiner{},
-		gaps:         map[string]chan struct{}{},
 		rewatched:    make(chan struct{}),
 		logger:       logger,
 		clock:        o.clock,
@@ -1788,10 +1788,12 @@ const mergeBotRunMarked = "merge bot run marked"
 // It finds those records in the copy while the copy follows its bucket. Otherwise, before the first
 // read completes as well, it asks the stream's leader for them (headsOfCommit): the copy can then
 // lack a record of the commit, and a delivery answered as if there were none gets a 200, which
-// GitHub never redelivers. The request has RecordWait, for directReadsAtOnce events at a time. Its
-// failure is the answered error, which the webhook route answers 503 with no envelope published, and
-// the redelivery sweep asks for the delivery again. Where the leader cannot read one record of the
-// commit, the request still gives the others, and they take the observation.
+// GitHub never redelivers. One request answers each event of the commit that waited when it was sent,
+// and directReadsAtOnce requests run at a time. An event that waits is answered from the copy once the
+// copy follows, and it waits no longer than RecordWait. The request's failure is the answered error,
+// which the webhook route answers 503 before it tells any session, and the redelivery sweep asks for
+// the delivery again. Where the leader cannot read one record of the commit, the request still gives
+// the others, and they take the observation.
 //
 // A record past its bounds refuses the observation (contracts.ErrCIRecordBound), as it refuses
 // every observation it has not seen: that is the record's own outcome, and the write goes on to

@@ -998,7 +998,7 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 	requireUnreadableOwnerMetrics(t, met, 0, 2)
 
 	before = logs.Len()
-	if _, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); !errors.Is(err, bus.ErrUnreadableSubject) {
+	if _, _, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the late-forward withdrawal mark read = %v; want bus.ErrUnreadableSubject", err)
 	}
 	requireUnreadableOwnerLine(t, logs.String()[before:], filter, "kept role lane", "role", role, "listener_role", kept.sequence)
@@ -1018,8 +1018,8 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 	if repeat, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil || !repeat.repeat || repeat.sequence != kept.sequence {
 		t.Fatalf("the healed duplicate keep = %+v, %v; want the original acknowledged copy", repeat, err)
 	}
-	if mark, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); err != nil || mark {
-		t.Fatalf("the healed ordinary kept-copy mark = %t, %v; want no withdrawal mark", mark, err)
+	if mark, reaches, err := keptMarkAt(testwait.Context(t), harness.config, role, kept.sequence); err != nil || mark || !reaches {
+		t.Fatalf("the healed ordinary kept-copy mark = %t, a copy that reaches the role %t, %v; want no withdrawal mark on such a copy", mark, reaches, err)
 	}
 	reads.Fail(bustest.SequenceRead, "", -1)
 	if _, _, err := readKeptRoleAt(testwait.Context(t), harness.client, role, kept.sequence+1); !errors.Is(err, natsgo.ErrMsgNotFound) {

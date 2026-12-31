@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -111,15 +113,12 @@ func (r *ciRepairs) bind(ctx context.Context) error {
 func (r *ciRepairs) pull(ctx context.Context) {
 	for ctx.Err() == nil {
 		messages, err := r.client.FetchCI(ctx, bus.ListenerCIRepairsDurable, ciRepairsPull, ciRepairsWait)
-		for _, msg := range messages {
-			outcome := r.fold(ctx, msg.Subject, msg.Data)
-			if r.settle(msg, outcome) {
-				metadata := &nats.MsgMetadata{
-					Sequence:     nats.SequencePair{Consumer: msg.ConsumerSeq, Stream: msg.StreamSeq},
-					NumDelivered: msg.NumDelivered,
-				}
-				eventline.NewDurableAck(bus.ListenerCIRepairsDurable, msg.Subject, metadata, outcome).Write()
+		for _, together := range foldedTogether(messages) {
+			var folding sync.WaitGroup
+			for _, msg := range together {
+				folding.Go(func() { r.take(ctx, msg) })
 			}
+			folding.Wait()
 		}
 		if err != nil {
 			if ctx.Err() == nil {
@@ -128,6 +127,60 @@ func (r *ciRepairs) pull(ctx context.Context) {
 			return
 		}
 	}
+}
+
+type repairedObject struct {
+	commit, kind, object string
+}
+
+func repairedObjectOf(msg bus.CIMessage) repairedObject {
+	var envelope contracts.Envelope
+	if json.Unmarshal(msg.Data, &envelope) != nil {
+		return repairedObject{}
+	}
+	repair, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
+	if err != nil {
+		return repairedObject{}
+	}
+	object := repair.ObjectName
+	if repair.ObjectID != 0 {
+		object = strconv.FormatInt(repair.ObjectID, 10)
+	}
+	return repairedObject{commit: repair.Repo + "@" + repair.HeadSHA, kind: repair.Kind, object: object}
+}
+
+func foldedTogether(messages []bus.CIMessage) [][]bus.CIMessage {
+	var commits []string
+	groups, earlier := map[string][][]bus.CIMessage{}, map[repairedObject]int{}
+	for _, msg := range messages {
+		of := repairedObjectOf(msg)
+		own, n := groups[of.commit], earlier[of]
+		if own == nil {
+			commits = append(commits, of.commit)
+		}
+		if n == len(own) {
+			own = append(own, nil)
+		}
+		own[n] = append(own[n], msg)
+		groups[of.commit], earlier[of] = own, n+1
+	}
+	var together [][]bus.CIMessage
+	for _, commit := range commits {
+		together = append(together, groups[commit]...)
+	}
+	return together
+}
+
+func (r *ciRepairs) take(ctx context.Context, msg bus.CIMessage) {
+	outcome := r.fold(ctx, msg.Subject, msg.Data)
+	if !r.settle(msg, outcome) {
+		return
+	}
+	metadata := &nats.MsgMetadata{
+		Sequence:     nats.SequencePair{Consumer: msg.ConsumerSeq, Stream: msg.StreamSeq},
+		NumDelivered: msg.NumDelivered,
+	}
+	eventline.NewDurableAck(bus.ListenerCIRepairsDurable, msg.Subject, metadata, outcome).Write()
 }
 
 type ciRepairMessage interface {

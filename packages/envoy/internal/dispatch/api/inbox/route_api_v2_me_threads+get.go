@@ -54,7 +54,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			NoETag: "Its as_of is the read's now(), the time of the snapshot it reads in (readMyReplies, which " +
 				"listMyThreadsV2 calls).",
 		},
-		Refusals:    core.ListRefusals(core.PositionRefusal, myThreadsPositionRefusal),
-		RefusalForm: core.RefusalProblem,
+		Refusals: core.ListRefusals(core.PositionRefusal, myThreadsPositionRefusal),
 	}
 })

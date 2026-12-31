@@ -22,6 +22,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, goingRequestMissingRefusal,
 			{Condition: apicode.GoingCancelReasonInvalid, Code: apicode.InvalidBody},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -174,6 +174,80 @@ func (s *firstWriteFails) RecordHeld(ctx context.Context, observation contracts.
 	return s.ciRepairsStore.RecordHeld(ctx, observation)
 }
 
+type oneRunFails struct {
+	ciRepairsStore
+	run uint64
+}
+
+func (s oneRunFails) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	if observation.CheckRunID == s.run {
+		return nil, errors.New("the CI bucket did not answer")
+	}
+	return s.ciRepairsStore.RecordHeld(ctx, observation)
+}
+
+type onePull struct {
+	ciRepairsClient
+	messages []bus.CIMessage
+}
+
+func (c onePull) FetchCI(context.Context, string, int, time.Duration) ([]bus.CIMessage, error) {
+	return c.messages, errors.New("the connection closed")
+}
+
+type heldFolds struct {
+	failingStore
+	started, release chan string
+}
+
+func (s *heldFolds) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	s.started <- fmt.Sprintf("run %d of %s: %s", observation.CheckRunID, observation.SHA[38:], observation.Conclusion)
+	<-s.release
+	return nil, nil
+}
+
+func TestAPullFoldsOneCommitAfterAnotherAndTheAnswersForOneObjectInOrder(t *testing.T) {
+	t.Parallel()
+	answer := func(id int64, name, sha, conclusion string) bus.CIMessage {
+		return bus.CIMessage{Subject: contracts.GithubCIRepairSubject("example-org", "example-repo"), Data: repairAnswer(t, func(in *contracts.RepairInput) {
+			in.ObjectID, in.ObjectName, in.HeadSHA = id, name, sha
+			in.Body = json.RawMessage(fmt.Sprintf(`{"id":%d,"name":"build","head_sha":%q,"status":"completed","conclusion":%q,`+
+				`"completed_at":"2026-12-20T01:04:00Z","app":{"id":15368},"check_suite":{"id":900}}`, id, sha, conclusion))
+		})}
+	}
+	pull := onePull{messages: []bus.CIMessage{
+		answer(11, "build", repairHeldCommit, "failure"),
+		answer(21, "build", repairUnheldCommit, "success"),
+		answer(12, "build", repairHeldCommit, "success"),
+		answer(11, "", repairHeldCommit, "success"),
+	}}
+	store := &heldFolds{started: make(chan string, len(pull.messages)), release: make(chan string)}
+	r := &ciRepairs{client: pull, store: store, verdictAppID: "77", logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.pull(testwait.Context(t))
+	}()
+	for i, want := range [][]string{
+		{"run 11 of c1: failure", "run 12 of c1: success"},
+		{"run 11 of c1: success"},
+		{"run 21 of c2: success"},
+	} {
+		var got []string
+		for range want {
+			got = append(got, testwait.Receive(t, "a fold to start", store.started))
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) || len(store.started) > 0 {
+			t.Fatalf("step %d folds %q and %d more side by side, want %q alone", i+1, got, len(store.started), want)
+		}
+		for range want {
+			store.release <- ""
+		}
+	}
+	testwait.Receive(t, "the pull to end", done)
+}
+
 type closingStore struct {
 	ciRepairsStore
 	client *bus.Client
@@ -267,6 +341,103 @@ func TestAColdStartsListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion
 		if st.RunsWhole || len(st.Checks) != 1 || st.Checks["build"].CheckRunID != 11 || len(st.Runs) != 0 {
 			t.Fatalf("%s: whole %v, checks %+v, runs %+v; want the incomplete run list as it was, with run 11 alone", tc.name, st.RunsWhole, st.Checks, st.Runs)
 		}
+	}
+}
+
+// A store waits after each won write of a commit's record, so answers folded one after the other take
+// that wait each, and a pull of a commit with many runs outlasts its acknowledgement wait.
+func TestTheAnswersOfOnePullForOneCommitShareItsWrites(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client := connectWebhookBus(t, uri)
+	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("open the CI store: %v", err)
+	}
+	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("the CI store's cache: %v", err)
+	}
+	held := contracts.CIObservation{
+		Owner: "example-org", Repo: "example-repo", Number: "7", SHA: repairHeldCommit,
+		AppID: contracts.GithubActionsAppID, CheckName: "build", CheckRunID: 11, SuiteID: "900",
+		Status: "completed", Conclusion: "success", StartedAt: "2026-12-20T01:00:00Z", CompletedAt: "2026-12-20T01:04:00Z", ObservedAt: "2026-12-20T01:04:00Z",
+	}
+	if _, err := store.Record(testwait.Context(t), held); err != nil {
+		t.Fatalf("record the held commit's run: %v", err)
+	}
+	testwait.Until(t, "the store to find the record by its commit", func() ([]cistore.HeldRecord, bool) {
+		records, err := store.RecordHeld(testwait.Context(t), held)
+		return records, err == nil && len(records) == 1
+	})
+	kv, err := client.JS().KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the CI bucket: %v", err)
+	}
+	stored := func() natsgo.KeyValueEntry {
+		t.Helper()
+		entry, err := kv.Get(cistore.Key(held.Owner, held.Repo, held.Number, held.SHA))
+		if err != nil {
+			t.Fatalf("read the record: %v", err)
+		}
+		return entry
+	}
+	const runs, failing, unread = 80, 40, 60
+	const suites = (ciRepairsPull - runs) / 2
+	suiteOf := func(i int) int { return 2000 + (i-runs)%suites }
+	r := &ciRepairs{client: client, store: oneRunFails{store, 1000 + failing}, verdictAppID: "77", logger: slog.New(slog.NewTextHandler(io.Discard, nil)), retry: time.Hour}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	t.Cleanup(cancel)
+	if err := r.bind(ctx); err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	for i := range ciRepairsPull {
+		data := repairAnswer(t, func(in *contracts.RepairInput) {
+			in.ObjectID = int64(1000 + i)
+			in.Body = json.RawMessage(fmt.Sprintf(`{"id":%d,"name":"job %d","head_sha":%q,"status":"completed","conclusion":"success",`+
+				`"started_at":"2026-12-20T01:00:00Z","completed_at":"2026-12-20T01:04:00Z","app":{"id":15368},"check_suite":{"id":900}}`, 1000+i, i, repairHeldCommit))
+			if i >= runs {
+				in.Kind, in.ObjectID, in.Attempt, in.Reason = contracts.GithubCheckSuite, int64(suiteOf(i)), 0, contracts.RepairOverdue
+				in.Body = json.RawMessage(fmt.Sprintf(`{"id":%d,"head_sha":%q,"status":"completed","conclusion":"success","updated_at":"2026-12-20T01:06:00Z",`+
+					`"latest_check_runs_count":%d,"app":{"id":15368}}`, suiteOf(i), repairHeldCommit, 5-(i-runs)/suites))
+			}
+		})
+		if i == unread {
+			data = []byte("{")
+		}
+		if _, err := client.JS().Publish(contracts.GithubCIRepairSubject(held.Owner, held.Repo), data); err != nil {
+			t.Fatalf("publish answer %d: %v", i, err)
+		}
+	}
+	before := stored().Revision()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.pull(ctx)
+	}()
+	testwait.Until(t, "every answer but the failed one to be acknowledged", func() (bus.CIConsumerState, bool) {
+		state, err := client.CIConsumerInfo(testwait.Context(t), bus.ListenerCIRepairsDurable)
+		return state, err == nil && state.NumPending == 0 && state.NumAckPending == 1
+	})
+	cancel()
+	testwait.Receive(t, "the pull to end", done)
+
+	entry := stored()
+	var st cistore.State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		t.Fatalf("decode the record: %v", err)
+	}
+	for i := range runs {
+		if _, kept := st.Checks[fmt.Sprintf("job %d", i)]; kept != (i != failing && i != unread) {
+			t.Errorf("the record holds the run of answer %d: %t; want each run but the ones of the failed answer %d and the unread answer %d", i, kept, failing, unread)
+		}
+	}
+	for i := range suites {
+		if id := fmt.Sprint(suiteOf(runs + i)); st.Suites[id].LatestRuns != 4 {
+			t.Errorf("suite %s counts %d runs, want the 4 of its later answer, not the 5 of its earlier one", id, st.Suites[id].LatestRuns)
+		}
+	}
+	if writes := entry.Revision() - before; writes > ciRepairsPull/10 {
+		t.Errorf("the %d answers of one pull took %d writes of their commit's record, want a few", ciRepairsPull, writes)
 	}
 }
 

@@ -597,18 +597,9 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 		starts[id] = startsOf(runs, members)
 	}
 	replaced := make([]bool, len(runs))
-	for oldID, old := range groups {
-		if !starts[oldID].told {
-			continue
-		}
-		for nextID := range groups {
-			if oldID == nextID || !starts[nextID].after(starts[oldID]) || !replaces(suites[nextID], suites[oldID]) {
-				continue
-			}
-			for _, i := range old {
-				replaced[i] = true
-			}
-			break
+	for _, id := range replacedSuites(suites, starts) {
+		for _, i := range groups[id] {
+			replaced[i] = true
 		}
 	}
 	current = make([]projectedRun, 0, len(runs))
@@ -622,9 +613,36 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 	return current, superseded
 }
 
-func replaces(next, old actionsSuite) bool {
-	return next.whole && (old.whole || old.empty) && !next.lacks && !old.lacks && next.sourced() && next.path == old.path && next.event == old.event &&
-		!old.began.IsZero() && next.began.After(old.began)
+func replacedSuites(suites map[string]actionsSuite, starts map[string]groupStarts) (replaced []string) {
+	type workflow struct{ path, event string }
+	type replacement struct{ began, latestFirst time.Time }
+	replacements := map[workflow][]replacement{}
+	for id, start := range starts {
+		if suite := suites[id]; suite.whole && !suite.lacks && suite.sourced() && start.told && start.named && !start.skips {
+			of := workflow{suite.path, suite.event}
+			replacements[of] = append(replacements[of], replacement{suite.began, start.first})
+		}
+	}
+	for _, next := range replacements {
+		slices.SortFunc(next, func(a, b replacement) int { return b.began.Compare(a.began) })
+		for i := 1; i < len(next); i++ {
+			if next[i-1].latestFirst.After(next[i].latestFirst) {
+				next[i].latestFirst = next[i-1].latestFirst
+			}
+		}
+	}
+	for id, start := range starts {
+		suite := suites[id]
+		if !start.told || !(suite.whole || suite.empty) || suite.lacks || suite.began.IsZero() {
+			continue
+		}
+		next := replacements[workflow{suite.path, suite.event}]
+		later, _ := slices.BinarySearchFunc(next, suite.began, func(run replacement, began time.Time) int { return began.Compare(run.began) })
+		if later > 0 && next[later-1].latestFirst.After(start.last) {
+			replaced = append(replaced, id)
+		}
+	}
+	return replaced
 }
 
 type groupStarts struct {
@@ -650,10 +668,6 @@ func startsOf(runs []projectedRun, members []int) groupStarts {
 		starts.named = starts.named || runs[i].undecided == nil
 	}
 	return starts
-}
-
-func (next groupStarts) after(old groupStarts) bool {
-	return next.told && old.told && next.named && !next.skips && next.first.After(old.last)
 }
 
 func startOf(run *Check) (time.Time, bool) {

@@ -1396,6 +1396,14 @@ func requireDeliveredFromTheFloor(t *testing.T, publisher *envoybustest.Client, 
 	}
 }
 
+func awaitFirstCheckAndRenewal(t *testing.T, holdClock *clocktest.Fake, start time.Time) {
+	t.Helper()
+	due := start.Add(intakeHoldRenew)
+	holdClock.AwaitArmedWhere(t, "the run loop's first check of the durable and the hold's first renewal alone to be due at "+due.Format(time.RFC3339Nano)+", the take's and the look-up's waits for that moment having ended", func(armed []time.Time) bool {
+		return len(slices.DeleteFunc(slices.Clone(armed), func(at time.Time) bool { return !at.Equal(due) })) == 2
+	})
+}
+
 func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time, failed *atomic.Int32, gaveUp func() bool) int32 {
 	t.Helper()
 	finish := start.Add(takeOverFinishWithin)
@@ -1424,7 +1432,7 @@ func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time
 			return try
 		}
 		if try == 1 {
-			holdClock.AwaitArmedCountAt(t, "the run loop's first check of the durable and the hold's first renewal", start.Add(intakeHoldRenew), 2)
+			awaitFirstCheckAndRenewal(t, holdClock, start)
 		}
 		holdClock.Set(retry)
 		at, wait = retry, min(2*wait, takeOverLastRetry)

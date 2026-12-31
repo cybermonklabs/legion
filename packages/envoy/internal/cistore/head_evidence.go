@@ -52,9 +52,6 @@ func (w *Writer) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, 
 	}
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	if err := s.awaitGap(ctx, Key(head.Owner, head.Repo, head.Number, head.SHA)); err != nil {
-		return false, errors.Join(invalid, err)
-	}
 	b := batch{pending: pending, changed: make([]bool, len(pending)), fitHeadEvidence: true}
 	err := s.write(ctx, State{Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, RunsWhole: true}, &b)
 	if b.mayHaveCreated {

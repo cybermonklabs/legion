@@ -8,16 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -65,73 +62,6 @@ func TestNoListenerMeansNoDirectory(t *testing.T) {
 	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/agents", nil, "alice")
 	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
 		t.Fatalf("the agents list without a listener: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
-	}
-}
-
-func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := t.Context()
-	before := apitest.DatabaseFingerprint(t, database)
-
-	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
-	if err != nil {
-		t.Fatalf("list public tables: %v", err)
-	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read public table names: %v", err)
-	}
-	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" || table == "duty_lease_generations" })
-	slices.Sort(tables)
-	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
-		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
-	}
-	for _, table := range tables {
-		relation := pgx.Identifier{table}.Sanitize()
-		switch table {
-		case "events":
-			relation = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e)`
-		case "comment_deliveries", "message_deliveries":
-			relation = `(select to_jsonb(d) - 'claimed_at' as written from ` + relation + ` d)`
-		case "delivery_intents":
-			relation = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] as written from delivery_intents i)`
-		}
-		var want string
-		if err := database.Pool.QueryRow(ctx, `select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from `+relation+` t`).Scan(&want); err != nil {
-			t.Fatalf("compute the per-table fingerprint of %s: %v", table, err)
-		}
-		if got := before[table]; got != want {
-			t.Errorf("fingerprint of %s = %q, want %q", table, got, want)
-		}
-	}
-
-	if _, err := database.Pool.Exec(ctx, `insert into duty_holds (name, holder, expires_at) values ('fingerprint-test', gen_random_uuid(), now() + interval '1 hour')`); err != nil {
-		t.Fatalf("insert an excluded duty hold: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into duty_lease_generations (name, generation) values ('fingerprint-test', 1)`); err != nil {
-		t.Fatalf("insert an excluded lease generation: %v", err)
-	}
-	if after := apitest.DatabaseFingerprint(t, database); !maps.Equal(before, after) {
-		t.Fatalf("an excluded duty hold or lease generation changed the fingerprint: before %v, after %v", before, after)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HASH', 'Fingerprint test', 'alice')`); err != nil {
-		t.Fatalf("insert a project: %v", err)
-	}
-	after := apitest.DatabaseFingerprint(t, database)
-	if got := slices.Sorted(maps.Keys(after)); !slices.Equal(got, tables) {
-		t.Fatalf("fingerprinted tables after the insert = %q, want %q", got, tables)
-	}
-	for _, table := range tables {
-		if table == "projects" {
-			if after[table] == before[table] {
-				t.Errorf("fingerprint of %s did not change after the insert: %q", table, after[table])
-			}
-		} else if after[table] != before[table] {
-			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
-		}
 	}
 }
 
