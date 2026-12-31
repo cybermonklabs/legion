@@ -151,7 +151,7 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 		return intake.Result{}, err
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", fact.ID, run.Wait.WaitingOn)
-	return intake.Result{}, e.wakeFromWait(ctx, tx, issue, run, text)
+	return intake.Result{Unspent: true}, e.wakeFromWait(ctx, tx, issue, run, text)
 }
 
 func (e *Engine) wakeFromWait(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run, text string) error {
