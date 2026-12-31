@@ -9847,7 +9847,7 @@ replay_mix_run() {
   [ -z "$REPLAY_WARMUP_FROM" ] || REPLAY_WINDOW_START_S=$((($(date -d "$REPLAY_WARMUP_FROM" +%s) + warmup_s) / 60 * 60 + 60))
   REPLAY_WINDOW_END_S=$((REPLAY_WINDOW_START_S + $(duration_seconds "$duration")))
   runner_start "$REPLAY_LOGIN" "$JOB_SECRETS" "replay-mix-$name" \
-    "${REPLAY_LOADGEN[@]}" -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
+    "${REPLAY_LOADGEN[@]}" -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 -live-resume \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
     "${REPLAY_CREDENTIAL_FLAGS[@]}" \
     ${REPLAY_SESSION_FLAGS[@]+"${REPLAY_SESSION_FLAGS[@]}"} \

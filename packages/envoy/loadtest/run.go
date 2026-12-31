@@ -328,7 +328,7 @@ Other environment:
 
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
 	live := fs.Int("live", -1, fmt.Sprintf("dashboard live sockets (default: max(1, round(requests × the highest -schedule factor / %d)) for synthetic steps; %d for replay; saved-mix steps use the mix)", requestsPerLive, replayDefaultLive))
-	liveResume := fs.Bool("live-resume", false, "each dashboard live socket reopens subscribing with since its last event id, after the dashboard's backoff, and its reconnects are recorded")
+	liveResume := fs.Bool("live-resume", false, "each dashboard live socket reopens subscribing with since its last event id, after the dashboard's backoff, and its reconnects are recorded; an event that the server sends again then is delivered, and one that it does not is missed")
 	liveStale := fs.Int("live-stale", 0, fmt.Sprintf("live sockets that reopen once, at the restart, with since the event %d rows below the event log's newest (needs -live-resume and -restart-at)", staleBacklog))
 	restartAt := fs.Duration("restart-at", 0, "restart Dispatch (stack.sh restart-dispatch) this long into the window; 0 restarts nothing")
 	mentionFrac := fs.Float64("mention-frac", 0, "share of comment writes that mention -mentions live sessions")
@@ -2082,7 +2082,10 @@ type dashboard struct {
 }
 
 func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboard {
-	d := &dashboard{frames: newCollector[liveFrame](1 << 14), refetch: refetchRoutes(st.cfg.routes), head: &eventHead{url: st.cfg.ep.pg}}
+	d := &dashboard{frames: newCollector[liveFrame](1 << 14), head: &eventHead{url: st.cfg.ep.pg}}
+	if st.mix == nil {
+		d.refetch = refetchRoutes(st.cfg.routes)
+	}
 	onFrame := func(f liveFrame) {
 		at := time.Unix(0, f.at)
 		if winStart, winEnd, ok := st.windowAt(at); ok && inWindow(at, winStart, winEnd.Add(st.cfg.receiptDeadline)) {
