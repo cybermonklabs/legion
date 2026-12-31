@@ -70,7 +70,7 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
+// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace, OnlyPath,
 // PathProblem, PathInstall and ListDiffers are the answer's members of the same names
 // (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
 // built before them.
@@ -105,6 +105,7 @@ type Caller struct {
 	IssueCreate     bool
 	StoredPath      string
 	StoredPathPlace *int64
+	OnlyPath        string
 	PathProblem     string
 	PathInstall     string
 	ListDiffers     string

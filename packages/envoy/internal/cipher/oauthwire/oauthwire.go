@@ -573,6 +573,9 @@ type Introspection struct {
 	// a session that never moved. Nil says that it is not known: with unknown, and from a broker built
 	// before the member.
 	StoredPathPlace *int64 `json:"envoy_stored_path_place,omitempty"`
+	// OnlyPath is legacy where no session of the stack can be on native, also while StoredPath is
+	// unknown. It is absent where one can be, and from a broker that does not say.
+	OnlyPath string `json:"envoy_only_path,omitempty"`
 	// PathProblem is why the hub gives the session's program no mail with this token now:
 	// program_too_old, not_moved, try_again or another_list, and absent where it names no reason.
 	PathProblem string `json:"envoy_path_problem,omitempty"`
