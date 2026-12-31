@@ -319,11 +319,12 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeGitHubLinkFailure(w, req, email, "read the account at /user", err)
 		return
 	}
+	storing := r.askAtCommit(work, w, req)
 	if _, _, ok := r.requireLinkPerson(w, req.WithContext(work)); !ok {
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
 		return
 	}
-	if err := connections.CompleteLink(r.askAtCommit(work, w, req), claim, user, tokens, client); err != nil {
+	if err := connections.CompleteLink(storing, claim, user, tokens, client); err != nil {
 		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
 			slog.Error("dispatch: a GitHub account link's outcome is unknown", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 			apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkOutcomeUnknown, "GitHub may have been linked. Open Settings to see whether it is connected.")

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -596,7 +596,7 @@
+ 		found, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+ 			return w.reads.GetMsg(w.cfg.Stream, seq, nats.Context(ctx))
+ 		})
+-		if err == nil && found.Sequence != seq {
++		if err == nil && found.Sequence != seq && found.Sequence == 0 {
+ 			err = fmt.Errorf("%w: the read of entry %d was answered with entry %d", bus.ErrOtherAnswer, seq, found.Sequence)
+ 		}
+ 		if !bus.LeaderReturnedNoMessage(err) {
