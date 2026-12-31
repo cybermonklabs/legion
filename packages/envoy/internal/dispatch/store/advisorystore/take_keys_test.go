@@ -376,7 +376,7 @@ func TestAKeyWaitLocksInTheOrderOfItsNumbers(t *testing.T) {
 		}, []int{2, 1, 0}},
 		{"across the owner rows", func(r timerTest, holder pgx.Tx) ([]TakeKey, []Mode, []waiterLock) {
 			keys, numbers := keysByNumber(r.t, holder, OwnerLocks(Exclusive, []string{
-				"issue:MIX-1", "issue:ORDER-1", "artifact:00000000-0000-4000-8000-000000000071",
+				"issue:MIX-1", "issue:MIX-2", "artifact:00000000-0000-4000-8000-000000000071",
 				"artifact:00000000-0000-4000-8000-000000000072", "project:MIX", "project:MIX-2",
 			}).Keys())
 			rows := make([]string, len(keys))

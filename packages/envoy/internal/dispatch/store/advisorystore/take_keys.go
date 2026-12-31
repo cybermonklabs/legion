@@ -301,6 +301,9 @@ var keyStatements = func() map[keyForm]string {
 		if row.triesShared {
 			statements[keyForm{row, sharedTry}] = tryKeysSQL("pg_try_advisory_xact_lock_shared", first, second)
 		}
+		if row == &OwnerIssue {
+			statements[keyForm{row, keyWait}] = strings.Replace(statements[keyForm{row, keyWait}], "order by ", "order by split_part(k.input, ':', 1), ", 1)
+		}
 	}
 	return statements
 }()
@@ -492,7 +495,7 @@ func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 func (a *KeyAnswer) unrun(err error) {
 	var server *pgconn.PgError
 	ended := a.part.ended(err)
-	a.unread = err != nil && ended && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed()
+	a.unread = err != nil && !ended && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed()
 	if ended {
 		a.attempt.cancel(a.state())
 		return
