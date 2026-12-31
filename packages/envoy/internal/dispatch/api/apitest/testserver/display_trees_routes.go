@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -56,9 +57,15 @@ func variantsOf(route core.ApiRouteForTest, cut string) []apitest.ReadVariant {
 	return variants
 }
 
-func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, targets []string, body any, paths []apitest.StoredTextPath, document map[string]any, cut string) int {
+func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, targets []string, body any, paths []apitest.StoredTextPath, document map[string]any, cut string, timings ...func(string, time.Time)) int {
 	t.Helper()
+	measure := func(phase string, start time.Time) {
+		if len(timings) != 0 {
+			timings[0](phase, start)
+		}
+	}
 	name := route.Method + " " + route.Pattern
+	start := time.Now()
 	for _, path := range paths {
 		if path.NoReadFills(name) {
 			continue
@@ -67,17 +74,22 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 			apitest.RequireTreeInRouteSchema(t, document, route.Method, route.Pattern, path.SchemaPath(), path.Entry.Form != apitest.TreeEventEnvelope)
 		})
 	}
+	measure("schema-assertions", start)
 	held := map[string]bool{}
 	readings := 0
 	for _, target := range targets {
 		for _, variant := range variantsOf(route, cut) {
 			at := apitest.WithQuery(target, variant.Query)
+			start := time.Now()
 			bare := w.storedTextAnswer(t, route, at, body, false)
+			measure("bare-requests", start)
 			if bare.Code != http.StatusOK {
 				t.Logf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.Name, bare.Code, apitest.CutBody(bare.Body.String()))
 				continue
 			}
+			start = time.Now()
 			carried := w.storedTextAnswer(t, route, at, body, true)
+			measure("header-requests", start)
 			if carried.Code != http.StatusOK {
 				t.Errorf("%s %s (%s) answered %d under the header and %d without it: %s",
 					route.Method, at, variant.Name, carried.Code, bare.Code, apitest.CutBody(carried.Body.String()))
@@ -86,10 +98,15 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 			readings++
 			// Each answer is decoded once and read at every path: a decode per path cost the
 			// walk about a tenth of its CPU (INFRA-9347).
+			start = time.Now()
 			carriedAnswer, bareAnswer := decodedAnswer(t, carried), decodedAnswer(t, bare)
+			measure("decode-pairs", start)
 			if name == apitest.WorkflowStoredTextRead {
+				start = time.Now()
 				requireWorkflowTreeVariant(t, bare, carried, paths)
+				measure("workflow-variant", start)
 			}
+			start = time.Now()
 			for _, path := range paths {
 				texts := readStoredTexts(t, carriedAnswer, path)
 				if len(texts) > 0 {
@@ -106,6 +123,7 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 					}
 				}
 			}
+			measure("tree-assertions", start)
 		}
 	}
 	for _, path := range paths {

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -345,14 +346,39 @@ var storedTextReads = map[string]storedTextRead{
 // that misses a record cannot hide a route.
 func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	var bodyEnded time.Time
+	spent := map[string]time.Duration{}
+	counts := map[string]int{}
+	measure := func(phase string, began time.Time) {
+		spent[phase] += time.Since(began)
+		counts[phase]++
+	}
+	t.Cleanup(func() {
+		if bodyEnded.IsZero() {
+			return
+		}
+		measure("teardown", bodyEnded)
+		measure("total", began)
+		for phase, duration := range spent {
+			t.Logf("stored-text-phase name=%s calls=%d ns=%d", phase, counts[phase], duration.Nanoseconds())
+		}
+	})
+	defer func() { bodyEnded = time.Now() }()
+	start := time.Now()
 	index := storedTextIndex(t)
+	measure("registry", start)
 
-	world := newStoredTextWorld(t)
+	world := newStoredTextWorld(t, measure)
+	start = time.Now()
 	cut := world.Cut(t)
+	measure("capture-cut", start)
 	documents := map[core.ApiVersionForTest]map[string]any{}
 	for _, version := range testserver.OpenAPIVersions {
+		start = time.Now()
 		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
 		documents[version], _ = tree.(map[string]any)
+		measure(fmt.Sprintf("openapi-%d", version), start)
 	}
 
 	routes, reads := 0, 0
@@ -379,12 +405,16 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			targets = append(targets, world.Fill(t, at))
 		}
 		t.Run(name, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
+			start := time.Now()
+			reads += world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut, measure)
+			measure("route-total", start)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
 	t.Run("workflow_question_trees", func(t *testing.T) {
+		start := time.Now()
 		requireWorkflowQuestionTrees(t, world)
+		measure("workflow-question", start)
 	})
 }
 
