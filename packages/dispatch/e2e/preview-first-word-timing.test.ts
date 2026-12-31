@@ -15,7 +15,7 @@ const login = "preview-reader";
 const cookie = `${sessionCookieName}=test-session`;
 const timingScript = join(import.meta.dir, "preview-first-word-timing.ts");
 const operations = {
-  "/api/v1/definitions": "define",
+  "/api/v2/definitions": "define",
   rewrites: "rewrite",
   "instructed-rewrites": "instructed-rewrite",
 } as const;
@@ -116,7 +116,7 @@ function timingServer({
           expect(body.project).toBe(project);
           return Response.json({ key: issue }, { status: 201 });
         }
-        if (path === "/api/v1/definitions" && request.method === "POST") {
+        if (path === "/api/v2/definitions" && request.method === "POST") {
           const body = await request.json();
           expect(body.words.length).toBeGreaterThan(0);
           expect(body.words.every((word: string) => word.trim() !== "")).toBe(true);
@@ -422,7 +422,7 @@ test("interruption keeps the Define batch that already finished", async () => {
 
 test.each([
   ["during development sign-in", "/auth/_dev/signin"],
-  ["during the first Define request", "/api/v1/definitions"],
+  ["during the first Define request", "/api/v2/definitions"],
 ] as const)("the command reports SIGTERM %s", async (_stage, path) => {
   const arrived = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
