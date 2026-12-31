@@ -1247,7 +1247,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
   const said = saidNow(model);
   return (
     <div
-      className={`flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto border-t p-3 ${borderDefault}`}
+      className="flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
       data-testid="plan-run"
       onScroll={onScroll}
       ref={viewRef}

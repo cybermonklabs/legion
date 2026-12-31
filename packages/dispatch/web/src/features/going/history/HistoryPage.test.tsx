@@ -307,6 +307,10 @@ test("a conversation reopens with its earlier turns, and Undo reverses the earli
     expect(view.textContent).toContain("2 requests");
     expect(view.textContent).toContain("Set DEMO-15 to P1");
     expect(view.textContent).toContain("Now assign it to me");
+    expect(
+      within(view).getByTestId("plan-run").className.split(/\s+/u),
+      "no rule inside the conversation's frame above its newest turn"
+    ).not.toContain("border-t");
     const earlier = document.querySelector('[data-plan-earlier="run-1"]');
     if (!(earlier instanceof HTMLElement)) throw new Error("the earlier turn is not drawn");
     await user.click(within(earlier).getByRole("button", { name: /^Undo/u }));
