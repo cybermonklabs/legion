@@ -693,6 +693,27 @@ describe("HistoryView", () => {
 });
 
 describe("HistoryView: red team fixes", () => {
+  test("a milestone with no start of its own on record draws no bar and says so", () => {
+    const history = fixture({
+      notes: {
+        ...notesFixture,
+        milestones: {
+          ...notesFixture.milestones,
+          items: notesFixture.milestones.items.map((item) =>
+            item.id === "m2" ? { ...item, startedAt: null } : item
+          ),
+        },
+      },
+    });
+    const { container } = render(<HistoryView history={history} />);
+    const chart = within(container).getByRole("figure", {
+      name: "What each issue waited on over time",
+    });
+    expect(chart.querySelector('.history-milestone[aria-label^="Parser in use"]')).toBeNull();
+    expect(chart.textContent).toContain("start not recorded");
+    expect(chart.querySelector('.history-milestone[aria-label^="Parser merged"]')).not.toBeNull();
+  });
+
   test("the legend names a wait that shows only on an issue's row, not on the whole tree's", () => {
     const history = fixture({ notes: notesFixture });
     const onAll = new Set(history.all.spans.map((span) => span.state));

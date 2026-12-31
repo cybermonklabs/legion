@@ -306,4 +306,36 @@ describe("milestonesOf", () => {
     expect(milestones.items[0]?.ref?.href).toBe(`${origin}/issues/DEMO-1/comments/c-3`);
     expect(milestones.whole[0]?.ref.href).toBe(`${origin}/issues/DEMO-1/comments/c-5`);
   });
+
+  test("a milestone starts at its own start record; the issue itself counts only for the first milestone", () => {
+    const source = { label: "file", href: `${origin}/issues/NOTES-1/artifacts/file` };
+    const item = (id: string, started_ref?: string | null) => ({
+      id,
+      name: `Milestone ${id}`,
+      status: "done",
+      started_at: "2026-01-01T00:00:00Z",
+      ...(started_ref === undefined ? {} : { started_ref }),
+      done_at: "2026-01-12T00:00:00Z",
+    });
+    const note = {
+      ...milestonesFile,
+      milestones: [
+        item("m1", "dispatch://DEMO-1"),
+        item("m2", "https://github.com/example-org/example-repo/pull/7"),
+        item("m3", "dispatch://DEMO-1/comment/c-9"),
+        item("m4", "dispatch://DEMO-1"),
+        item("m5"),
+      ],
+      promises: [],
+    };
+    expect(milestonesOf({ note, source }, origin).items.map((m) => [m.id, m.startedAt])).toEqual([
+      ["m1", "2026-01-01T00:00:00.000Z"],
+      ["m2", "2026-01-01T00:00:00.000Z"],
+      ["m3", "2026-01-01T00:00:00.000Z"],
+      // Its start on record is only the issue's creation: no start of its own.
+      ["m4", null],
+      // An older note names no start record: its start stands as the note gives it.
+      ["m5", "2026-01-01T00:00:00.000Z"],
+    ]);
+  });
 });

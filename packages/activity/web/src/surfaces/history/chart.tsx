@@ -293,12 +293,16 @@ function MilestoneRows({
               </span>
             </div>
             <div className="history-track">
-              {bar(
-                Date.parse(item.startedAt),
-                item.doneAt ? Date.parse(item.doneAt) : until,
-                first ? Date.parse(first.promisedFor) : null,
-                label,
-                { milestone: item, promises: item.promises }
+              {item.startedAt === null ? (
+                <span className="history-quiet">start not recorded</span>
+              ) : (
+                bar(
+                  Date.parse(item.startedAt),
+                  item.doneAt ? Date.parse(item.doneAt) : until,
+                  first ? Date.parse(first.promisedFor) : null,
+                  label,
+                  { milestone: item, promises: item.promises }
+                )
               )}
               {dates(item.promises, item)}
             </div>
@@ -565,7 +569,7 @@ export function Detail({ picked, history }: { picked: Picked | null; history: Hi
         <p>
           <strong>{milestone ? milestone.name : `The whole of ${history.issue.key}`}</strong>
           {milestone &&
-            `: started ${timeLabel(milestone.startedAt)}, ${milestone.doneAt ? `done ${timeLabel(milestone.doneAt)}${milestone.ref ? ` (marked done by ${doneByWords(milestone.ref.href)})` : ""}` : "not done"}.`}{" "}
+            `: ${milestone.startedAt ? `started ${timeLabel(milestone.startedAt)}` : "start not recorded"}, ${milestone.doneAt ? `done ${timeLabel(milestone.doneAt)}${milestone.ref ? ` (marked done by ${doneByWords(milestone.ref.href)})` : ""}` : "not done"}.`}{" "}
           {milestone?.ref && <Links refs={[milestone.ref]} />}
         </p>
         {promises.length === 0 ? (

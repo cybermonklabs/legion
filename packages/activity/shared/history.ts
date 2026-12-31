@@ -165,7 +165,8 @@ const milestones = z.strictObject({
       id: z.string(),
       name: z.string(),
       status: z.string(),
-      startedAt: iso,
+      /** Null when no start record of its own is on record (only the issue's creation). */
+      startedAt: iso.nullable(),
       doneAt: iso.nullable(),
       ref: ref.nullable(),
       promises: z.array(promise),

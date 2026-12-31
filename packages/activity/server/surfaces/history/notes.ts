@@ -64,6 +64,8 @@ const milestonesIn = z.object({
       name: z.string(),
       status: z.string(),
       started_at: z.string(),
+      /** The record that started it: a pull request, comment or ask, or the issue itself. */
+      started_ref: z.string().nullable().optional(),
       done_at: z.string().nullable(),
       ref: z.string().nullable().optional(),
     })
@@ -272,14 +274,19 @@ export function milestonesOf(
     item.scope === "whole" || item.milestone_id === "whole";
   const byDate = (a: { promisedFor: string }, b: { promisedFor: string }) =>
     Date.parse(a.promisedFor) - Date.parse(b.promisedFor);
+  // A milestone starts at its own start record. A start record that is the issue itself (its
+  // creation) counts only for the plan's first milestone, which the issue was opened for: a later
+  // one has no start of its own on record, so it shows no days rather than the issue's whole age.
+  const issueItself = (ref: string | null | undefined) =>
+    typeof ref === "string" && /^dispatch:\/\/[A-Z][A-Z0-9]*-\d+$/.test(ref);
   return {
     asOf: iso(note.as_of),
     source,
-    items: note.milestones.map((item) => ({
+    items: note.milestones.map((item, index) => ({
       id: item.id,
       name: item.name,
       status: item.status,
-      startedAt: iso(item.started_at),
+      startedAt: index > 0 && issueItself(item.started_ref) ? null : iso(item.started_at),
       doneAt: item.done_at === null ? null : iso(item.done_at),
       ref: item.ref ? { label: item.name, href: noteLink(item.ref, origin) } : null,
       promises: note.promises
