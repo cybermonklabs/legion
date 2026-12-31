@@ -758,6 +758,7 @@ func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source s
 	if status != http.StatusOK || json.Unmarshal(body, &taken) != nil || taken.Attempt == "" {
 		var snapshot dispatch.WorkflowSnapshot
 		dispatchCallAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+source+"/workflow", nil, &snapshot, asPerson)
+		p.scratchDump(t, strings.ToLower(source)+"-", "\""+source+"\"", strings.ToLower(tree.outside)+"-")
 		t.Fatalf("the outside team %s's architect session %s took %s's original task held = %d %s, want 200 and an attempt; Dispatch's slots of %s: %+v",
 			tree.outside, architect.Session, source, status, answerNote(body), source, snapshot.Tasks)
 	}
@@ -1767,6 +1768,44 @@ func (p *admittedParkRig) taskClaimOf(key string, role claim.Role) api.OperatorC
 	return api.OperatorClaim{}
 }
 
+func (p *admittedParkRig) scratchClaims(t *testing.T, keys ...string) {
+	for _, key := range keys {
+		for _, c := range p.rigOf(key).api.claims() {
+			if c.Issue != key {
+				continue
+			}
+			pod := ""
+			if c.Locator != nil && c.Locator.Sandbox != nil {
+				pod = c.Locator.Sandbox.PodUID
+			}
+			t.Logf("scratch claim %s role %s state %s generation %d pod %q round %q failure %q", c.Token, c.Role, c.State, c.Generation, pod, c.UpdateRound, c.LastStartFailure)
+		}
+	}
+}
+
+func (p *admittedParkRig) scratchDump(t *testing.T, keys ...string) {
+	data, err := os.ReadFile(p.daemonLog.Name())
+	if err != nil {
+		return
+	}
+	seen := map[string]int{}
+	for _, line := range strings.Split(string(data), "\n") {
+		for _, key := range keys {
+			if strings.Contains(line, key) && !strings.Contains(line, "cannot take") {
+				msg := line
+				if i := strings.Index(line, "\"level\""); i >= 0 {
+					msg = line[i:]
+				}
+				seen[msg]++
+				if seen[msg] <= 3 {
+					t.Log(line)
+				}
+				break
+			}
+		}
+	}
+}
+
 func (p *admittedParkRig) tasksRun(t *testing.T) {
 	t.Helper()
 	for _, tree := range p.trees {
@@ -1775,10 +1814,14 @@ func (p *admittedParkRig) tasksRun(t *testing.T) {
 			root, team = p.taskClaimOf(tree.root, claim.RoleImplementer), p.taskClaimOf(tree.outside, claim.RolePlanner)
 			return idleRigWorking(root) && root.Locator != nil && team.UpdateRound != ""
 		}) {
+			p.scratchClaims(t, tree.root, tree.outside)
+			p.scratchDump(t, strings.ToLower(tree.root)+"-task-", "\""+tree.root+"\"", strings.ToLower(tree.outside)+"-task-", "\""+tree.outside+"\"")
 			t.Fatalf("%s's task claim %s is %s at generation %d (last start failure %q, round %q) and runs no process after its pod's update round, or the outside team %s's own task claim %s waits for no round of its pod",
 				tree.root, root.Token, root.State, root.Generation, root.LastStartFailure, root.UpdateRound, tree.outside, team.Token)
 		}
 		if !claimHeldIn(team, supervise.StateQueued, nil) || team.Locator != nil || team.Budgets.LaunchFailures != 0 || team.LastStartFailure != "" {
+			p.scratchClaims(t, tree.root, tree.outside)
+			p.scratchDump(t, strings.ToLower(tree.outside)+"-task-", "\""+tree.outside+"\"")
 			t.Fatalf("the outside team %s's own task claim %s is %s at generation %d with %d launch failures, last start failure %q and process %+v; want it queued, uncharged, while round %s of its pod waits for the outside task processes",
 				tree.outside, team.Token, team.State, team.Generation, team.Budgets.LaunchFailures, team.LastStartFailure, team.Locator, team.UpdateRound)
 		}
