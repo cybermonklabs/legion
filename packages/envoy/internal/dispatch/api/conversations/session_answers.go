@@ -25,11 +25,11 @@ const (
 )
 
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
-	"A session that its recorded projects, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
+	"A session that its recorded projects, the projects it reached, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
 	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
-	"For any other session, answers and declines on asks with no project, comments on conversation files, and messages with no issue use no " +
-	"further check, so an agent with a personal token keeps its history: a session of a private project that nothing places there yet, " +
-	"such as one just started, is one of them. " +
+	"Every other session keeps its history for every caller, so an agent with a personal token does too, and a session of a private project that nothing places there yet, " +
+	"such as one just started, is one of them: messages with no issue use no further check, and an answer, a decline or a comment on a conversation's file " +
+	"is left out only where that conversation's session itself answers the caller as one Dispatch holds nothing for. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
 	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
 	"as one Dispatch holds nothing for; the deployment's shared token and a " +

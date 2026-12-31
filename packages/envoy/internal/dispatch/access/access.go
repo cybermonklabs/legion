@@ -480,8 +480,9 @@ func RoleClause(roleExpr, viewerParam string) string {
 // A conversation that names no party - null parties, a direct message whose node Dispatch does not
 // hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
 // project is private, as every conversation did before one could be (R9), and no viewer but the
-// server's once one is. A node of the graph store that names neither a project nor parties is
-// every reader's instead (StoreNodeClause).
+// server's once one is. A node of the graph store that names neither a project nor parties
+// passes for every reader instead (StoreNodeClause); the reads of references show one that stands on
+// another node to a reader of every project alone.
 // A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
 // census --store` before its first project turns private, and backfills the graph store where the
 // census finds one.

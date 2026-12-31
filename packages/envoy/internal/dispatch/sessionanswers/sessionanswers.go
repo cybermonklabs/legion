@@ -615,11 +615,12 @@ func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session 
 // A message that has a target, which reaches a session only through a delivery attempt to it, is
 // marked Targeted, whatever its target names and however else it reached the list, at the present
 // and at a cut alike (model.SessionAnswer.Targeted).
-// A session that a session_projects pair, a credential it used (agent_sessions) or the listener's
-// stored list places in a private project viewer does not see lists nothing, unless viewer is that
-// session; one that none of them places there keeps its list. A post on a file of such a session's
-// conversation is left out of every other session's list by the same rule. List reads in one
-// repeatable-read snapshot, so the session's place and the items are of the same moment.
+// A session that a session_projects pair, a session_reached_projects pair, a credential it used
+// (agent_sessions) or the listener's stored list places in a private project viewer does not see
+// lists nothing, unless viewer is that session; one that none of them places there keeps its list.
+// A post on a file of such a session's conversation is left out of every other session's list by
+// the same rule. List reads in one repeatable-read snapshot, so the session's place and the items
+// are of the same moment.
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
