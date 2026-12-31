@@ -1468,6 +1468,7 @@ linters:
             - "!**/internal/dispatch/push/pushstore/*.go"
             - "!**/internal/dispatch/readiness/*.go"
             - "!**/internal/dispatch/refs/*.go"
+            - "!**/internal/dispatch/refs/refsindex/*.go"
             - "!**/internal/dispatch/refs/refstest/*.go"
             - "!**/internal/dispatch/reviewer/*.go"
             - "!**/internal/dispatch/routes/*.go"

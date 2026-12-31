@@ -596,7 +596,7 @@ const EdgesTag = "/* refs.Edges */"
 // block holding an edge out of it - binds its kind's predicate only where the gate keeps it
 // (gatedKind): a document's block does, and a block of an ask, a comment or a message, which the
 // store reserves for nobody, binds none. The count binds each source's predicate whole
-// (BacklinkCounts), which the gate equals on every row a writer stores, so a count and the list
+// (QueueBacklinkCounts), which the gate equals on every row a writer stores, so a count and the list
 // behind it agree on every such row.
 //
 // Where who's viewer does not see every row (readerAccess), the statement holds each row to the
@@ -1772,7 +1772,7 @@ func loadBlockNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2
 // so that plan reads it as an unknown-length scalar-array operation rather than a constant it can
 // hash: measured on this pod over a document of 8,001 blocks, 460 ms against 90 ms with the
 // values in hand. They are also held to the documents they name (blockDocuments), which every
-// one of them is a block of: IndexBlocks writes a row's node_id as the ref_key of the row's own
+// one of them is a block of: PlanBlocks writes a row's node_id as the ref_key of the row's own
 // document, '#' and its block id (blockNodeAddress), nothing rewrites it, and no ref_key changes
 // once written. That narrows nothing, and it is there for the plan: it lets Postgres read a
 // document's own rows by the primary key, which it does where the ids are thousands of blocks of

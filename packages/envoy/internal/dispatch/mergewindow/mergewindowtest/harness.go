@@ -1352,7 +1352,7 @@ func (h *Harness) refresh() {
 // Pass runs one pass of the evaluator and answers when it says the next is due.
 func (h *Harness) Pass() time.Time {
 	h.t.Helper()
-	return h.Evaluator.Pass(h.t.Context())
+	return h.Evaluator.PassUnder(h.t.Context(), h.Evaluator.Pool, 2*time.Second)
 }
 
 // Posted is every create and patch the fake GitHub took, in order.

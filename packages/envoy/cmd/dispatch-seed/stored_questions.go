@@ -31,7 +31,7 @@ type storedQuestion struct {
 // serves the database writes them. That Dispatch can be older than this command, and its database
 // then lacks functions that this command's own write of a window calls.
 //
-// It refuses a question whose cut or whole text writes a mention (refs.WritesMention): revision 1 is
+// It refuses a question whose cut or whole text writes a mention (writesMention): revision 1 is
 // written as a first index, which deletes no block mention the cut text left and gives a new one no
 // source event, so only a question that writes none keeps the ask's edges what they would be. It
 // refuses an edited ask, whose ask.edited events hold the wording each edit replaced.
@@ -76,7 +76,7 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if edited {
 		return errors.New("the ask has been edited, and its history names the question it was opened with")
 	}
-	if refs.WritesMention(cut, seedOrigins) || refs.WritesMention(line.Question, seedOrigins) {
+	if writesMention(cut, seedOrigins) || writesMention(line.Question, seedOrigins) {
 		return errors.New("its cut or whole text writes a reference, a bare issue key or a #id")
 	}
 	ask := model.Ask{ID: line.ID, Question: line.Question}

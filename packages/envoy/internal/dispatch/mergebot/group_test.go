@@ -248,3 +248,25 @@ func TestAGroupSaysWhetherTheNamesOfEachLeftOutRowAreKnown(t *testing.T) {
 		t.Errorf("the group leaves out %+v, want %+v", got, want)
 	}
 }
+
+func githubStack(first, n int) []mergewindow.PullRequest {
+	prs := make([]mergewindow.PullRequest, n)
+	for i := range prs {
+		p := readyPull(first+i, 1)
+		p.Stack, p.StackKnown = &mergewindow.StackPlace{Number: first, Trunk: botBranch}, true
+		if i > 0 {
+			p.BaseRef = prs[i-1].HeadRef
+		}
+		prs[i] = p
+	}
+	return prs
+}
+
+func plainPulls(first, n int) []mergewindow.PullRequest {
+	prs := make([]mergewindow.PullRequest, n)
+	for i := range prs {
+		prs[i] = readyPull(first+i, 1)
+		prs[i].StackKnown = true
+	}
+	return prs
+}

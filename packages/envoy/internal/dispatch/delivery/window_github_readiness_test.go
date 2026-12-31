@@ -558,7 +558,7 @@ func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {
 		if s.GitHubReadinessCompleteAt == nil || len(s.PullRequests) != 1 || s.PullRequests[0].GitHubReadiness == nil {
 			t.Fatalf("the snapshot does not carry both readiness clocks: %+v", s)
 		}
-		e.Pass(ctx)
+		e.PassUnder(ctx, r.pool, 2*time.Second)
 		var fingerprint string
 		if err := r.pool.QueryRow(ctx, `select completed from merge_window_passes where repo = $1`, repo).Scan(&fingerprint); err != nil || fingerprint == "" {
 			t.Fatalf("the evaluator did not complete the input: %q (%v)", fingerprint, err)

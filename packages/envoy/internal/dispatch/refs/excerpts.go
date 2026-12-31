@@ -526,14 +526,6 @@ const staleExcerptsBatch = 100
 
 const staleExcerptsWalkStart = "00000000-0000-0000-0000-000000000000"
 
-type staleExcerptsSeams struct {
-	batch   int
-	locked  func(tx pgx.Tx, documents []string)
-	between func(documents []string)
-}
-
-type staleExcerptsSeamsKey struct{}
-
 type StaleExcerptsReport struct {
 	Batches      int
 	LongestBatch time.Duration
@@ -545,22 +537,16 @@ func WithStaleExcerptsReport(ctx context.Context, report *StaleExcerptsReport) c
 	return context.WithValue(ctx, staleExcerptsReportKey{}, report)
 }
 
-func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) context.Context {
-	return context.WithValue(ctx, staleExcerptsSeamsKey{}, seams)
-}
-
 func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
-	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
+	seams := staleExcerptsSeamsOf(ctx)
 	report, _ := ctx.Value(staleExcerptsReportKey{}).(*StaleExcerptsReport)
 	size := staleExcerptsBatch
-	if seams.batch > 0 {
-		size = seams.batch
-	}
+	seams.runBeforeFirstBatch(&size)
 	var owed int64
 	after := staleExcerptsWalkStart
 	for {
 		started := time.Now()
-		documents, marked, err := markStaleExcerptsBatch(ctx, pool, after, size, seams.locked)
+		documents, marked, err := markStaleExcerptsBatch(ctx, pool, after, size, seams)
 		if err != nil {
 			return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
 		}
@@ -571,9 +557,7 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 				report.LongestBatch = elapsed
 			}
 		}
-		if len(documents) > 0 && seams.between != nil {
-			seams.between(documents)
-		}
+		seams.runAfterBatch(documents)
 		if len(documents) < size {
 			return owed, nil
 		}
@@ -619,7 +603,7 @@ var markStaleDocumentStatement = `
 	)
 	select count(*) from owed`
 
-func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, locked func(pgx.Tx, []string)) ([]string, int64, error) {
+func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, seams staleExcerptsSeams) ([]string, int64, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, 0, err
@@ -650,9 +634,7 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, 0, err
 	}
-	if locked != nil {
-		locked(tx, documents)
-	}
+	seams.runAfterOwnersLocked(tx, documents)
 	var owed int64
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)

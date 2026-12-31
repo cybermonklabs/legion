@@ -113,10 +113,6 @@ func keptReaderCount(row string) string {
 		part(`'c' || (`+graphstore.BoundCredentialKeySQL(backlinkSeen)+`)::text`)
 }
 
-func keptAskCountStatement(ctx context.Context, who model.Actor, ids []string) (string, []any, error) {
-	return keptAskCountStatementWith(ctx, who, ids, keptChecks{})
-}
-
 const keptPendingReadLimit = keptCountFillList
 
 var keptPendingRead = `pending_rows as materialized (
@@ -124,11 +120,17 @@ var keptPendingRead = `pending_rows as materialized (
 	), ` + keptPendingReach(`select p.kind, p.key from pending_rows p
 			where (select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit))
 
-type keptChecks struct {
-	noMarkCheck, noPendingCheck, noStorageCheck, noDefinitionCheck bool
-}
+const keptMarkCheck = `not exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = c.target_id)`
 
-func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []string, skip keptChecks) (string, []any, error) {
+var keptStorageCheck = `c.storage = ` + keptCountStorage
+
+var keptPendingCheck = `(select count(*) from pending_rows) <= ` + strconv.Itoa(keptPendingReadLimit) + `
+			and not exists (select 1 from pending_rows p where p.kind = 'everything')
+			and not exists (select 1 from pending_reached r where r.ask = c.target_id)`
+
+func keptDefinitionCheck() string { return `c.definition = '` + keptAskCountDefinition() + `'` }
+
+func keptAskCountStatement(ctx context.Context, who model.Actor, ids []string) (string, []any, error) {
 	live, args, err := backlinkCountStatement(ctx, who, "ask", ids, AskBacklinkExclusions)
 	if err != nil {
 		return "", nil, err
@@ -144,21 +146,7 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
 			and cardinality((select missing.ids from missing)) > 0`
 	}
-	checks := []string{`c.target_kind = 'ask'`, keyed}
-	if !skip.noDefinitionCheck {
-		checks = append(checks, `c.definition = '`+keptAskCountDefinition()+`'`)
-	}
-	if !skip.noStorageCheck {
-		checks = append(checks, `c.storage = `+keptCountStorage)
-	}
-	if !skip.noMarkCheck {
-		checks = append(checks, `not exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = c.target_id)`)
-	}
-	if !skip.noPendingCheck {
-		checks = append(checks, `(select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit),
-			`not exists (select 1 from pending_rows p where p.kind = 'everything')`,
-			`not exists (select 1 from pending_reached r where r.ask = c.target_id)`)
-	}
+	checks := []string{`c.target_kind = 'ask'`, keyed, keptDefinitionCheck(), keptStorageCheck, keptMarkCheck, keptPendingCheck}
 	return `with ` + keptPendingRead + `, stored as materialized (
 		select c.target_id as id, ` + keptReaderCount("c") + ` as count
 		from backlink_counts c

@@ -1,4 +1,4 @@
-package refs
+package main
 
 import (
 	"testing"
@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// WritesMention reads every mention the grammar could resolve, resolved or not: a reference, a bare
+// writesMention reads every mention the grammar could resolve, resolved or not: a reference, a bare
 // issue key and a `#id`, and no key that runs on into a word.
 func TestWritesMentionReadsEveryMentionTheGrammarCouldResolve(t *testing.T) {
 	t.Parallel()
@@ -19,8 +19,8 @@ func TestWritesMentionReadsEveryMentionTheGrammarCouldResolve(t *testing.T) {
 		"Ship it with ACME-1":                                          true,
 		"See #b-q1 above":                                              true,
 	} {
-		if got := WritesMention(body, origins); got != writes {
-			t.Errorf("WritesMention(%q) = %v, want %v", body, got, writes)
+		if got := writesMention(body, origins); got != writes {
+			t.Errorf("writesMention(%q) = %v, want %v", body, got, writes)
 		}
 	}
 }

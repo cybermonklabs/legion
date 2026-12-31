@@ -138,8 +138,8 @@ type Locking struct {
 	WatchConn         func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
 	GiveWayTo         string
 	GiveWayKey        int64
-	watchOptions      []watchOption
-	run               *runBudget
+	lockingHooks
+	run *runBudget
 }
 
 type runBudget struct {
@@ -311,8 +311,6 @@ const LockRefusedRetryPause = 200 * time.Millisecond
 const deadlineCancelTimeout = 1 * time.Second
 
 const deadlineInterval = 100 * time.Millisecond
-
-const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
 var errNegativeRetryBudget = errors.New("a Locking's RetryBudget is zero, for LockTimeoutRetryBudget, or positive")
 
@@ -797,7 +795,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	if l.GiveWayTo != "" {
 		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo, l.GiveWayKey))
 	}
-	opts = append(opts, l.watchOptions...)
+	l.runBeforeStartWatch(&opts)
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop(err)
@@ -1181,32 +1179,13 @@ type watch struct {
 	heldBack  bool
 
 	cuttingBound func() time.Duration
-	stopDecided  func()
 	giveWay      *giveWay
+	watchHooks
 }
 
 type watchOption func(*watch)
 
-func withCuttingBound(reason string, bound func() time.Duration) watchOption {
-	if strings.TrimSpace(reason) == "" {
-		panic("pgmigrate: withCuttingBound needs the reason this test's cutting readings take its bound in place of the test's give-up")
-	}
-	return func(w *watch) { w.cuttingBound = bound }
-}
-
-func withStopDecided(decided func()) watchOption {
-	return func(w *watch) { w.stopDecided = decided }
-}
-
-const zeroDeadlineCut = "pgmigrate: a lock watch armed to cut has a zero Deadline and no stated reason, so each cutting reading would end at production's deadlineCancelTimeout: give the test's Locking (a store's through its SetLockingDeadlineForTest), or its startWatch, the test's give-up, the end testwait.GiveUpAt(t) reports, or, in pgmigrate's own tests, state the reason for another bound with withCuttingBound"
-
-const guardAndDefault = "pgmigrate: PanicOnZeroDeadlineCutsForTest and DefaultDeadlineForTest exclude each other in one binary, since the default fills every zero Deadline the guard looks for"
-
-var (
-	guardCalled, defaultCalled bool
-	zeroDeadlineCutsPanic      bool
-	defaultDeadline            clock.Deadline
-)
+var defaultDeadline clock.Deadline
 
 // DeadlineForTest is the Deadline of a test's give-up, as testwait answers it (GiveUpAt,
 // MainGiveUpAt): that end where it reports one, and otherwise the zero Deadline, which keeps
@@ -1218,19 +1197,6 @@ func DeadlineForTest(end time.Time, bounded bool) clock.Deadline {
 	return clock.DeadlineAt(end, true)
 }
 
-// PanicOnZeroDeadlineCutsForTest takes testwait.MainGiveUpAt's answer. Where the binary has a
-// deadline, startWatch then panics at a watch armed to cut with a zero Deadline and no stated
-// reason. Where it has none (bounded false, as under -timeout 0), no store has a give-up to take,
-// so the guard stays off. A test binary's TestMain calls it before any test runs, so startWatch
-// reads the switch without a lock; production never calls it.
-func PanicOnZeroDeadlineCutsForTest(_ time.Time, bounded bool) {
-	if defaultCalled {
-		panic(guardAndDefault)
-	}
-	guardCalled = true
-	zeroDeadlineCutsPanic = bounded
-}
-
 // DefaultDeadlineForTest takes testwait.MainGiveUpAt's answer and gives each Locking whose Deadline
 // is zero that end, for a test binary whose code under test builds a Locking the test cannot reach,
 // as a command's run does. Where the binary has no deadline (bounded false, as under -timeout 0 or
@@ -1238,10 +1204,7 @@ func PanicOnZeroDeadlineCutsForTest(_ time.Time, bounded bool) {
 // than none. A test binary's TestMain calls it before any test runs, so a Locking reads the default
 // without a lock; production never calls it, so a deploy's zero Deadline keeps production's bounds.
 func DefaultDeadlineForTest(end time.Time, bounded bool) {
-	if guardCalled {
-		panic(guardAndDefault)
-	}
-	defaultCalled = true
+	watchHooks{}.runBeforeDefaultDeadline()
 	defaultDeadline = DeadlineForTest(end, bounded)
 }
 
@@ -1259,9 +1222,7 @@ func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial
 	for _, opt := range opts {
 		opt(w)
 	}
-	if zeroDeadlineCutsPanic && cuts && deadline.IsZero() && w.cuttingBound == nil {
-		panic(zeroDeadlineCut)
-	}
+	w.runBeforeWatch(cuts, deadline, w.cuttingBound)
 	go w.run(ctx, readings, c, interval, dial, pid, cut, cuts, deadline)
 	return w
 }
@@ -1436,9 +1397,7 @@ func (w *watch) stop(err error) (wait *LockWait, cancelled bool, watchErr error)
 	if w.giveWay == nil && !isLockNotAvailable(err) && (!mayBeTheCutsCancel(err) || w.signalled.Load()) {
 		w.abandon()
 	}
-	if w.stopDecided != nil {
-		w.stopDecided()
-	}
+	w.runWhenStopDecided()
 	<-w.done
 	w.abandon()
 	return w.wait, w.cancelled, w.err
