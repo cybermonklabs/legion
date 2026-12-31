@@ -192,6 +192,7 @@ export function IssueHeader({
       if (reread !== undefined && input.status !== undefined) return readWithinBound(reread);
     },
   });
+  const removeLabelsOnly = isClosed && issue.status === "done";
   const labelsMutation = useKeyedWrite({
     label: () => `Labels of ${issue.key}`,
     target: () => `issue:${issue.key}`,
@@ -561,11 +562,13 @@ export function IssueHeader({
         <div className="flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-2">
           <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
             <IssueLabels
-              disabled={isClosed}
+              disabled={isClosed && !removeLabelsOnly}
               externalLinks={issue.external_links ?? []}
+              key={removeLabelsOnly ? "remove-only" : "normal"}
               labels={issue.labels ?? []}
               onSave={(labels) => labelsMutation.mutateAsync(labels)}
               project={issue.project}
+              removeOnly={removeLabelsOnly}
               saving={labelsMutation.isPending}
             />
           </div>
