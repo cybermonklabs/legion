@@ -661,7 +661,13 @@ func TestDismissAppendsOneEventPerProjectAndSession(t *testing.T) {
 	handler, database := seed.Handler, seed.Database
 	agentStates := apitest.CountEvents(t, database, "user_agent_state.updated")
 
-	if dismissed := apitest.DismissThrough(t, handler, "alice", testserver.DatabaseNow(t, database.Pool), nil); dismissed != 5 {
+	response := apitest.PostInboxDismiss(t, handler, "alice", map[string]any{
+		"dismiss_through": testserver.DatabaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("dismiss through now: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if dismissed := apitest.DecodeBody[apiMoveInbox.InboxDismissResponseForTest](t, response).Dismissed; dismissed != 5 {
 		t.Fatalf("dismissed = %d, want the four Reply threads and the Agent thread", dismissed)
 	}
 	if projects := markAllProjects(t, database); !slices.Equal(projects, []string{"OTHER", "TEST"}) {

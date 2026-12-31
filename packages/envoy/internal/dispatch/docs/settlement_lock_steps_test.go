@@ -45,7 +45,7 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 			r.ownerStep(), settlementFenceStep(), r.askNodeStep(), askerNodeStep(), r.askRowStep(),
 			{
 				name: "the ties' rows", order: docsProjectionStep, names: "the ask's node", fenced: true,
-				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
+				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowStatement,
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			},
 			r.docsEventAppendStep(),
@@ -224,7 +224,7 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 			r.docsBlockRowsAt("insert into document_blocks ("),
 			{
 				name: "the decision's tie rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
-				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
+				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowStatement,
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			},
 			r.docsEventAppendStep(),
