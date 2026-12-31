@@ -83,7 +83,8 @@ function requestingDispatch(listed?: () => Promise<undefined>) {
     if (reported !== undefined) {
       reports.push(reported);
       open.splice(0);
-      return new Response(null, { status: 204 });
+      const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+      return new Response(null, { status: 204, headers: { "Idempotency-Key": key } });
     }
     lists.push(session);
     const items = session === RECORDED_SESSION ? [...open] : [];
@@ -121,6 +122,32 @@ async function killed(host: Host): Promise<ConfirmedJournal> {
   const kept = host.journal().reopened();
   await host.kill();
   return kept;
+}
+
+async function cutOff(label: string, holds: (row: JournalRow) => boolean = () => false) {
+  const { dispatch, reports } = requestingDispatch();
+  let refuses = true;
+  const options: RecordedHostOptions = {
+    dispatch,
+    meets: (path) =>
+      refuses && path === RELEASE
+        ? Promise.resolve(new Response("{}", { status: 500 }))
+        : undefined,
+  };
+  const host = await following(label, options);
+  host.journal().hold(holds);
+  host.relay(1, NOTICE);
+  await until(
+    "the save of the removal",
+    rowProbe(() => isRemovalSaved(host))
+  );
+  await settle();
+  const restart = (kept: ConfirmedJournal): Promise<Host> => {
+    refuses = false;
+    const followedAtListener = [RECORDED_AGENT, ...FORMS];
+    return bootRecordedHost(`${label}-next`, kept, { ...options, followedAtListener });
+  };
+  return { dispatch, host, reports, restart };
 }
 
 async function listMadeBeforeTheClaim(label: string) {
@@ -237,31 +264,14 @@ describe("a person's unsubscribe", () => {
   test(
     "is saved with its unfollow, so a kill before the listener's answer does not bring the topic back",
     inRow(async () => {
-      const { dispatch, reports } = requestingDispatch();
-      let refuses = true;
-      const options: RecordedHostOptions = {
-        dispatch,
-        meets: (path) =>
-          refuses && path === RELEASE
-            ? Promise.resolve(new Response("{}", { status: 500 }))
-            : undefined,
-      };
-      const first = await following("cut-off", options);
-      first
-        .journal()
-        .hold((row) => followChangesIn([row]).length > 0 && removalsIn([row]).length === 0);
-      first.relay(1, NOTICE);
-      await until(
-        "the save of the removal",
-        rowProbe(() => isRemovalSaved(first))
+      const { dispatch, host, reports, restart } = await cutOff(
+        "cut-off",
+        (row) => followChangesIn([row]).length > 0 && removalsIn([row]).length === 0
       );
-      await settle();
-      const kept = await killed(first);
+      const kept = await killed(host);
       expect(reports).toEqual([]);
 
-      refuses = false;
-      const followedAtListener = [RECORDED_AGENT, ...FORMS];
-      const next = await bootRecordedHost("cut-off-next", kept, { ...options, followedAtListener });
+      const next = await restart(kept);
       await reported(next, reports);
       expect(next.registrations.flatMap(({ topics }) => topics)).not.toContain(TOPIC);
 
@@ -331,28 +341,9 @@ describe("a person's unsubscribe", () => {
   test(
     "that a kill cut off leaves a follow made since, in the session and at the listener",
     inRow(async () => {
-      const { dispatch, reports } = requestingDispatch();
-      let refuses = true;
-      const options: RecordedHostOptions = {
-        dispatch,
-        meets: (path) =>
-          refuses && path === RELEASE
-            ? Promise.resolve(new Response("{}", { status: 500 }))
-            : undefined,
-      };
-      const first = await following("again", options);
-      first.relay(1, NOTICE);
-      await until(
-        "the save of the removal",
-        rowProbe(() => isRemovalSaved(first))
-      );
-      await settle();
-      await first.follow(TOPIC);
-      const kept = await killed(first);
-
-      refuses = false;
-      const followedAtListener = [RECORDED_AGENT, ...FORMS];
-      const next = await bootRecordedHost("again-next", kept, { ...options, followedAtListener });
+      const { host, reports, restart } = await cutOff("again");
+      await host.follow(TOPIC);
+      const next = await restart(await killed(host));
       await until(
         "the report",
         rowProbe(() => reports.length > 0)

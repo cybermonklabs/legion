@@ -18,7 +18,7 @@ import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choic
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
-import { dismissBanner, updateBanner } from "./foot-floats";
+import { dismissBanner, serveNextBuild, updateBanner } from "./foot-floats";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -2104,10 +2104,19 @@ test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its 
 }, testInfo) => {
   const laptop = (await mintSevenNames()).find((token) => token.name === "laptop");
   if (laptop === undefined) throw new Error("the 90-day token laptop is not made");
+  const { displayTime, expiry } = await page.evaluate(() => {
+    const date = new Date();
+    const displayTime = date.setHours(12, 0, 0, 0);
+    date.setDate(date.getDate() + 6);
+    // Keep fewer than six 24-hour periods left, even when the clocks go back.
+    date.setHours(10, 0, 0, 0);
+    return { displayTime, expiry: date.toISOString() };
+  });
   await mintAsAlice({
-    expires_at: new Date(Date.now() + 6 * DAY_MS).toISOString(),
+    expires_at: expiry,
     name: "Six days left",
   });
+  await page.clock.setSystemTime(displayTime);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   await setSettingsColumn(page, 896);
@@ -2186,11 +2195,7 @@ test("while New token is open a screen reader reaches only the dialog, and Setti
 test("with New token open, Dismiss on the update notice leaves the dialog open with the focus, and Tab goes to its Label", async ({
   page,
 }) => {
-  await page.route("**/api/v1/dashboard/builds", (route) =>
-    route.fulfill({
-      json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-    })
-  );
+  await serveNextBuild(page);
   await page.goto("/settings");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(updateBanner(page)).toBeVisible();
