@@ -427,7 +427,7 @@ var currentMarkedIssues = `
 		where hash is distinct from case when is_first then coalesce(
 			(select content_hash from embedding_queue where kind = 'issue' and id = m.key),
 			(select embedded_hash from embeddings where kind = 'issue' and id = m.key)
-		) else previous end order by key, id desc
+		) else previous end order by key, id
 	), current_issues as materialized (
 		select c.key, c.has_text, c.matched, c.model, c.dead,
 			case when n.written_at is null then c.waited_since
