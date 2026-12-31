@@ -1,0 +1,205 @@
+// Package rolestoretest makes the stores of the role service on real servers, and writes into them what
+// other programs write there. Each connection that it takes may do everything.
+package rolestoretest
+
+import (
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+const projectsStream = "KV_" + bus.PrivateProjectsBucket
+
+// Buckets are the buckets that rolestore.Open wants. The stream of each has KV_ before its name.
+func Buckets() []string {
+	return []string{
+		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket, bus.RoleGroupsBucket,
+		native.PresenceBucket, bus.PrivateProjectsBucket,
+	}
+}
+
+// Configs are the streams of all stores, as the provisioning has to make them.
+func Configs() map[string]nats.StreamConfig {
+	configs := map[string]nats.StreamConfig{
+		native.RoleMailboxStream: {
+			Subjects: []string{"notifications.envoy.mailbox.role.>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, DiscardNewPerSubject: true, AllowDirect: true,
+		},
+		bus.Stream: {
+			Subjects: []string{
+				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
+				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", bus.PrivateLegionWakeSubjects(),
+			},
+			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
+		},
+	}
+	for _, bucket := range Buckets() {
+		config := nats.StreamConfig{
+			Subjects: []string{"$KV." + bucket + ".>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, AllowDirect: true,
+		}
+		switch bucket {
+		case bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket:
+			config.MaxMsgsPerSubject = rolestore.KeptValues
+		case bus.RoleOutcomesBucket:
+			config.MaxAge = rolelease.CopyAge
+		case bus.PrivateProjectsBucket:
+			config.AllowRollup = true
+		}
+		configs["KV_"+bucket] = config
+	}
+	for name, config := range configs {
+		config.Name = name
+		configs[name] = config
+	}
+	return configs
+}
+
+// Make makes one stream with a copy on each server. It gets an identity that no stream had before, as each
+// provisioning and each restore gives it.
+func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.StreamConfig) {
+	t.Helper()
+	config.Replicas = len(cluster.Servers)
+	config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	testnats.CreateStreamOn(t, conn, config)
+	testnats.AwaitStreamCopies(t, jetStream(t, conn), config.Name, config.Replicas)
+	awaitWriters(t, cluster, config)
+}
+
+// awaitWriters returns once each server passes a write to the stream on. A server that does not know of a
+// new stream yet answers a write with "no responders".
+func awaitWriters(t testing.TB, cluster *testnats.Cluster, config nats.StreamConfig) {
+	t.Helper()
+	for _, subject := range config.Subjects {
+		cluster.AwaitInterest(t, subject)
+	}
+}
+
+// Provision makes every store that rolestore.Open wants, and the stream of the notices. The groups have no
+// record and the private projects no list yet: Serve and Private write them.
+func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
+	t.Helper()
+	for _, config := range Configs() {
+		Make(t, cluster, conn, config)
+	}
+}
+
+// Lose deletes a stream and makes it again, empty.
+func Lose(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream string) {
+	t.Helper()
+	Delete(t, conn, stream)
+	Make(t, cluster, conn, Configs()[stream])
+}
+
+// SetBack puts an old copy in the place of a stream, with an identity of its own, as a restore does.
+func SetBack(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream string, old testnats.StreamSnapshot) {
+	t.Helper()
+	Delete(t, conn, stream)
+	members := make([]*nats.Conn, len(cluster.Servers))
+	for i, server := range cluster.Servers {
+		members[i] = testnats.Connect(t, server.URL())
+		defer members[i].Close()
+	}
+	if err := testnats.RestoreStream(testwait.Context(t), conn, stream, old, members...); err != nil {
+		t.Fatal(err)
+	}
+	js := jetStream(t, conn)
+	info, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info.Config.Metadata[bus.StreamIDMetadataKey] = id.New()
+	if _, err := js.UpdateStream(&info.Config); err != nil {
+		t.Fatal(err)
+	}
+	testnats.AwaitStreamCopies(t, js, stream, info.Config.Replicas)
+	awaitWriters(t, cluster, info.Config)
+}
+
+// Delete deletes a stream.
+func Delete(t testing.TB, conn *nats.Conn, stream string) {
+	t.Helper()
+	if err := jetStream(t, conn).DeleteStream(stream); err != nil {
+		t.Fatalf("delete stream %s: %v", stream, err)
+	}
+}
+
+// Put writes a record as it is, in place of the newest one.
+func Put(t testing.TB, conn *nats.Conn, bucket, key string, value []byte) {
+	t.Helper()
+	subject := "$KV." + bucket + "." + key
+	last := uint64(0)
+	switch newest, err := jetStream(t, conn).GetLastMsg("KV_"+bucket, subject); {
+	case err == nil:
+		last = newest.Sequence
+	case !errors.Is(err, nats.ErrMsgNotFound):
+		t.Fatalf("read %s: %v", subject, err)
+	}
+	write(t, conn, &nats.Msg{Subject: subject, Data: value, Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {strconv.FormatUint(last, 10)}}})
+}
+
+// Drop leaves a delete marker under the key.
+func Drop(t testing.TB, conn *nats.Conn, bucket, key string) {
+	t.Helper()
+	write(t, conn, &nats.Msg{Subject: "$KV." + bucket + "." + key, Header: nats.Header{"KV-Operation": []string{"DEL"}}})
+}
+
+func write(t testing.TB, conn *nats.Conn, record *nats.Msg) {
+	t.Helper()
+	if _, err := jetStream(t, conn).PublishMsg(record); err != nil {
+		t.Fatalf("write %s: %v", record.Subject, err)
+	}
+}
+
+func jetStream(t testing.TB, conn *nats.Conn) nats.JetStreamContext {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return js
+}
+
+// Serve writes the records of both groups.
+func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
+	t.Helper()
+	for key, group := range map[string]roles.Group{bus.RoleGroupSmall: small, bus.RoleGroupRest: rest} {
+		value, err := roles.EncodeGroup(key, group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		Put(t, conn, bus.RoleGroupsBucket, key, value)
+	}
+}
+
+// Private writes the whole list of the private projects with its marker, as Dispatch does: each value without
+// a header, and a delete marker for a project that is public again.
+func Private(t testing.TB, conn *nats.Conn, projects ...string) {
+	t.Helper()
+	prefix := "$KV." + bus.PrivateProjectsBucket + "."
+	listed, err := jetStream(t, conn).StreamInfo(projectsStream, &nats.StreamInfoRequest{SubjectsFilter: prefix + ">"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range projects {
+		write(t, conn, &nats.Msg{Subject: prefix + project, Data: []byte("private")})
+	}
+	for subject := range listed.State.Subjects {
+		if key := strings.TrimPrefix(subject, prefix); key != bus.PrivateProjectsSyncedKey && !slices.Contains(projects, key) {
+			Drop(t, conn, bus.PrivateProjectsBucket, key)
+		}
+	}
+	write(t, conn, &nats.Msg{Subject: prefix + bus.PrivateProjectsSyncedKey, Data: []byte(time.Now().UTC().Format(time.RFC3339Nano))})
+}
