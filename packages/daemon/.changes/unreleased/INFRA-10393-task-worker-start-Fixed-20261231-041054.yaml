@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A task worker retired for prompt failures while it held an operator's task starts its process again, and so does a task worker whose task is already reported when a start row asks for it, such as a production check's look.
+  Before, the retired worker and the reported worker stayed queued with their task, and no process started.
+time: 2026-12-31T04:10:54Z
+custom:
+  Issue: INFRA-10393
