@@ -66,6 +66,7 @@ import {
 import {
   drawnItems,
   holdsNoWords,
+  isAtRest,
   isLineKey,
   kindsReachable,
   kindsTyped,
@@ -320,9 +321,7 @@ function ReadersTree({
       (line) =>
         line.key !== lines.live &&
         line.stored !== undefined &&
-        line.failed === undefined &&
-        line.edit === undefined &&
-        !unsaved(line) &&
+        isAtRest(line) &&
         !lines.sending.has(line.key) &&
         tree.rows.has(storedRowId(line.stored))
     );

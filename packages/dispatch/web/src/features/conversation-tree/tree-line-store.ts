@@ -23,6 +23,7 @@ import {
   type FrozenWrite,
   goingOut,
   holdsNoWords,
+  isAtRest,
   isLineKey,
   type Line,
   type LineKind,
@@ -46,6 +47,7 @@ import {
   unsaved,
   withOpened,
   withoutLine,
+  withoutRested,
   wordsOf,
   wordsPastBoth,
 } from "./tree-lines";
@@ -244,16 +246,23 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (ended) return;
     const raw = readKept(written);
     if (raw === written) return;
-    if (raw === null) {
+    const kept = linesOfKept(raw);
+    const isOwn = (line: Line) => isAtRest(line) || flying.has(line.key) || retries.has(line.key);
+    const own = lines().filter(
+      (line) => isOwn(line) && kept.every((each) => each.key !== line.key)
+    );
+    if (raw === null && own.length === 0) {
       emptied();
       return;
     }
     written = raw;
-    show({ ...shown, lines: linesOfKept(raw) });
+    show({ ...shown, lines: [...kept, ...own] });
   };
 
   const keep = (next: readonly Line[]) => {
-    const raw = next.length === 0 ? null : JSON.stringify(next);
+    const kept = withoutRested(next);
+    const raw = kept.length === 0 ? null : JSON.stringify(kept);
+    if (raw === written) return;
     try {
       if (raw === null) window.localStorage.removeItem(entry);
       else window.localStorage.setItem(entry, raw);
@@ -381,11 +390,12 @@ function createStore(login: string, issueKey: string): HeldStore {
     commit((before) => {
       const moved = new Map<string, string>();
       for (const line of before) {
-        if (keys.includes(line.key) && line.stored !== undefined) {
+        if (keys.includes(line.key) && line.stored !== undefined && isAtRest(line)) {
           moved.set(line.key, storedRowId(line.stored));
         }
       }
-      const kept = before.filter((line) => !keys.includes(line.key));
+      if (moved.size === 0) return before;
+      const kept = before.filter((line) => !moved.has(line.key));
       return kept.map((line) => {
         const parent = line.parent === null ? null : (moved.get(line.parent) ?? line.parent);
         const after = line.after === null ? null : (moved.get(line.after) ?? line.after);

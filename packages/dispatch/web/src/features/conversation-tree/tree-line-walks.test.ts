@@ -4,9 +4,11 @@ import { QueryClient } from "@tanstack/react-query";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree } from "./assemble";
+import { keptLinesEntry } from "./kept-lines";
 import { KEY, treeNode } from "./tree-fixtures";
 import { type LinesPage, resetTreeLineStores, treeLineStore } from "./tree-line-store";
 import {
+  isAtRest,
   type Line,
   type LineKind,
   type LineWords,
@@ -432,6 +434,10 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       faults.push(
         "a note says that somebody changed the row, which holds no words the person has not seen"
       );
+    }
+    const isShared = window.localStorage.getItem(keptLinesEntry("alice", KEY)) !== null;
+    if (isShared && line !== undefined && isAtRest(line)) {
+      faults.push("a row with nothing unsaved stands in the store that every tab reads");
     }
     const isPutAway = line === undefined || !unsaved(line);
     if (changedNoted && isPutAway && step.startsWith("re") && wanted.size > 0) {
