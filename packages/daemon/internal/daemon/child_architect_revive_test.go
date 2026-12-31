@@ -316,7 +316,22 @@ func testHistoricalChildArchitectRetry(t *testing.T, settleBeforeReopen bool) {
 	if attempts := architectStartAttempts(rig); attempts != 1 {
 		t.Fatalf("the retry has %d attempts, want one attempt held by the pending suspension", attempts)
 	}
+	trace := func(label string) {
+		var next time.Time
+		var reason string
+		var attempts int
+		var ends int
+		err := rig.pool.QueryRow(rig.ctx, `select next_at, last_error, attempts from outbox where id = $1`, retry.row.ID).Scan(&next, &reason, &attempts)
+		endErr := rig.pool.QueryRow(rig.ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session' and payload->>'role' = 'architect'`, doorChild).Scan(&ends)
+		current := machine.Claim()
+		root := readIssue(t, rig.pool, doorRoot)
+		child := readIssue(t, rig.pool, doorChild)
+		t.Logf("%s retry row=%d attempts=%d fault=%q next=%v clock=%v err=%v outstanding architect ends=%d err=%v", label, retry.row.ID, attempts, reason, next, clock.Now(), err, ends, endErr)
+		t.Logf("%s claim=%s launch=%d lastStart=%d stoppedStart=%d serving=%d root=%s/%s owed=%t child=%s/%s", label, current.State, current.Generation, current.LastStartRow, current.StoppedStartRow, current.ServingGeneration, root.Status, root.Phase, root.MembersOwed, child.Status, child.Phase)
+	}
+	trace("before drain")
 	drainChildArchitectRetry(rig, clock, clock.Now().Add(time.Minute))
+	trace("after drain")
 	wantChildArchitectResume(rig, failed, called)
 }
 
