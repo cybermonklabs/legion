@@ -18,7 +18,9 @@ import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import type { EndAction } from "../run-states";
 import {
   type KeptRun,
+  notMadeSentence,
   PLAN_TICK_ATTRIBUTE,
+  READING_AGAIN,
   type RunModel,
   type RunPhase,
   type RunViewProps,
@@ -261,11 +263,13 @@ function statusOf(
         .filter(Boolean)
         .join(". ");
     case "landing":
-      return "Making the changes";
+      return plan === undefined
+        ? "Making the changes"
+        : ["Making the changes", notMadeSentence(plan.rows ?? [], plan)].filter(Boolean).join(". ");
     case "result":
       if (plan === undefined) return "";
       return local.undo === undefined
-        ? resultWords(plan)
+        ? [resultWords(plan), notMadeSentence(plan.rows ?? [], plan)].filter(Boolean).join(". ")
         : undoneWords(plan.rows ?? [], plan, local.undo);
     case "rejected":
       return "Nothing changed";
@@ -340,6 +344,9 @@ function planEnter(state: PlanState): PlanEnter {
   if (state.lost && !state.gone && !state.busy) {
     return { act: "read", hint: { enter: true, words: "to read the plan again" } };
   }
+  if (state.reading && !state.gone && !state.busy) {
+    return { act: "none", hint: { enter: false, words: state.held ?? READING_AGAIN } };
+  }
   if (!planReady(state)) return { act: "none", hint: QUIET };
   if (state.read !== "all")
     return { act: "see", hint: { enter: true, words: READ_ON[state.read] } };
@@ -349,10 +356,51 @@ function planEnter(state: PlanState): PlanEnter {
     : { act: "none", hint: QUIET };
 }
 
-interface Marks {
-  readonly bottom: boolean;
-  readonly top: boolean;
+type Focus = "approve" | "box" | "other" | "reject" | "tick" | "title";
+
+function focusOf(target: EventTarget | null, view: HTMLElement | null, box: Element | null): Focus {
+  if (!(target instanceof HTMLElement) || target === box || target === document.body) return "box";
+  if (view === null || !view.contains(target)) return "other";
+  if (target.hasAttribute(PLAN_TICK_ATTRIBUTE)) return "tick";
+  if (target.hasAttribute("data-plan-approve")) return "approve";
+  if (target.hasAttribute("data-plan-reject")) return "reject";
+  return target instanceof HTMLInputElement ? "title" : "other";
 }
+
+const BACK_TO_WORDS: BarHint = { enter: true, words: "to go back to your words" };
+
+const FINISH_TITLE: BarHint = { enter: true, words: "to finish the title" };
+
+const REJECT_HINT: BarHint = { enter: true, words: "to reject" };
+
+function focusHint(
+  focus: Focus,
+  words: boolean,
+  plan: PlanEnter | undefined,
+  rejects: boolean
+): BarHint {
+  switch (focus) {
+    case "box":
+      return words || plan === undefined ? SEND_HINT : plan.hint;
+    case "approve":
+    case "tick":
+      if (plan === undefined) return QUIET;
+      return words ? BACK_TO_WORDS : plan.hint;
+    case "title":
+      return words ? BACK_TO_WORDS : FINISH_TITLE;
+    case "reject":
+      return rejects ? REJECT_HINT : QUIET;
+    case "other":
+      return QUIET;
+  }
+}
+
+interface Span {
+  readonly from: number;
+  readonly to: number;
+}
+
+type Marks = readonly Span[];
 
 interface Reading {
   marks: Map<number, Marks>;
@@ -388,11 +436,26 @@ function rowOf(element: HTMLElement): number {
   return Number(element.getAttribute("data-plan-row"));
 }
 
-function seen(marks: Marks | undefined): boolean {
-  return marks?.top === true && marks.bottom;
+function seen(marks: Marks | undefined, height: number): boolean {
+  return marks?.some((span) => span.from <= 1 && span.to >= height - 1) === true;
 }
 
-const WHOLE: Marks = { bottom: true, top: true };
+const WHOLE: Marks = [{ from: Number.NEGATIVE_INFINITY, to: Number.POSITIVE_INFINITY }];
+
+const NONE: Marks = [];
+
+function withSpan(marks: Marks, from: number, to: number): Marks {
+  if (to <= from) return marks;
+  const apart = marks.filter((span) => span.to < from - 1 || span.from > to + 1);
+  const joined = marks.filter((span) => !apart.includes(span));
+  return [
+    ...apart,
+    {
+      from: Math.min(from, ...joined.map((span) => span.from)),
+      to: Math.max(to, ...joined.map((span) => span.to)),
+    },
+  ];
+}
 
 function fitsIn(place: PlanView, at: DOMRect): boolean {
   return at.bottom - at.top <= place.bottom - place.top + 1;
@@ -412,18 +475,20 @@ function markRows(view: HTMLElement, marks: Map<number, Marks>): Looked {
   let fresh = false;
   for (const element of place.rows) {
     const at = element.getBoundingClientRect();
-    const was = marks.get(rowOf(element));
+    const height = at.bottom - at.top;
+    const was = marks.get(rowOf(element)) ?? NONE;
     const now = fitsIn(place, at)
-      ? seen(was) || (shows(at.top) && shows(at.bottom))
+      ? seen(was, height) || (shows(at.top) && shows(at.bottom))
         ? WHOLE
-        : (was ?? { bottom: false, top: false })
-      : {
-          bottom: was?.bottom === true || shows(at.bottom),
-          top: was?.top === true || shows(at.top),
-        };
+        : was
+      : withSpan(
+          was,
+          Math.max(place.top, at.top) - at.top,
+          Math.min(place.bottom, at.bottom) - at.top
+        );
     marks.set(rowOf(element), now);
-    if (seen(now)) count += 1;
-    if (seen(now) && !seen(was)) fresh = true;
+    if (seen(now, height)) count += 1;
+    if (seen(now, height) && !seen(was, height)) fresh = true;
   }
   const read = count === place.rows.length ? "all" : count === 0 ? "none" : "some";
   return { drawn: place.key, fresh, read };
@@ -437,20 +502,24 @@ function lineOf(element: HTMLElement): number {
 function readOn(view: HTMLElement, marks: Map<number, Marks>): boolean {
   const { read } = markRows(view, marks);
   const place = planView(view);
-  const next = place?.rows.find((element) => !seen(marks.get(rowOf(element))));
+  const next = place?.rows.find((element) => {
+    const at = element.getBoundingClientRect();
+    return !seen(marks.get(rowOf(element)), at.bottom - at.top);
+  });
   if (place === undefined || next === undefined || read === "all") return false;
   const at = next.getBoundingClientRect();
   const line = lineOf(view);
   const room = place.bottom - place.top;
-  if (fitsIn(place, at) || marks.get(rowOf(next))?.top !== true) {
+  const head = marks.get(rowOf(next))?.find((span) => span.from <= 1);
+  if (fitsIn(place, at) || head === undefined) {
     const fromStart = read === "none" && place.start > place.top && place.start < at.top;
     const kept = Math.max(0, Math.min(line, room - (at.bottom - at.top)));
     view.scrollTop += fromStart ? place.start - place.top : at.top - place.top - kept;
     return true;
   }
-  const page = Math.max(room - line, line);
-  view.scrollTop +=
-    at.bottom > place.bottom ? Math.min(at.bottom - place.bottom, page) : at.bottom - place.bottom;
+  const kept = Math.max(0, Math.min(line, room - line));
+  const step = at.top + head.to - place.top - kept;
+  view.scrollTop += step > 0 ? Math.min(step, Math.max(at.bottom - place.bottom, 0)) : step;
   return true;
 }
 
@@ -476,6 +545,10 @@ export function restingModel(
     edits: live.edits,
     ended: live.ended,
     enter: live.approve,
+    enterApproves:
+      live.readable &&
+      local.busy === undefined &&
+      approveHeld(plan?.rows ?? [], live.ticks, live.edits) === undefined,
     failure: undefined,
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
@@ -604,6 +677,24 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   useEffect(() => {
     if (id !== undefined) keepDraft(id, draft);
   }, [draft, id]);
+  const [focus, setFocus] = useState<Focus>("box");
+  const runShown = shown !== undefined;
+  useEffect(() => {
+    if (!runShown) return;
+    const look = (target: EventTarget | null) =>
+      setFocus(focusOf(target, viewRef.current, input.inputRef.current));
+    const into = (event: FocusEvent) => look(event.target);
+    const away = (event: FocusEvent) => {
+      if (event.relatedTarget === null) look(null);
+    };
+    look(document.activeElement);
+    document.addEventListener("focusin", into);
+    document.addEventListener("focusout", away);
+    return () => {
+      document.removeEventListener("focusin", into);
+      document.removeEventListener("focusout", away);
+    };
+  }, [input.inputRef, runShown]);
   const planKey =
     id === undefined || plan === undefined ? undefined : `${id}:${plan.plan}:${plan.version}`;
   useLayoutEffect(() => {
@@ -1187,6 +1278,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     lostWords === undefined
       ? notKept
       : [lostWords, notKept].filter((one) => one !== undefined).join(" ");
+  const typedWords = draft.trim() !== "";
+  const onPlan = phase === "review" ? planEnter(stateOf(read, drawn)) : undefined;
+  const hint = focusHint(
+    focus,
+    typedWords,
+    onPlan,
+    shownPhase === "review" && local.busy === undefined
+  );
   const model: RunModel = {
     approve: approveDrawn,
     asker: input.login,
@@ -1198,6 +1297,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     edits: live.edits,
     ended,
     enter: enterOnPlan,
+    enterApproves:
+      !typedWords &&
+      onPlan?.act === "approve" &&
+      (focus === "box" || focus === "tick" || focus === "approve"),
     failure: shownFailure,
     hint: waits
       ? phase === "landing"
@@ -1262,10 +1365,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   return {
     head: { issue: shown.context.issue === "" ? undefined : shown.context.issue, title: asked },
     box: {
-      hint:
-        draft.trim() !== "" || phase !== "review"
-          ? SEND_HINT
-          : planEnter(stateOf(read, drawn)).hint,
+      hint,
       label: shownPhase === "question" ? "Answer, or say what to change" : "Say what to change",
       onChange: setDraft,
       placeholder: shownPhase === "question" ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,

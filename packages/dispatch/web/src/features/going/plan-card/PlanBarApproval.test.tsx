@@ -10,6 +10,7 @@ import {
   type Bar,
   box,
   flush,
+  focusOn,
   give,
   openBar,
   planFoot,
@@ -400,7 +401,7 @@ test("a second approval while the first is out is refused", async () => {
     await bar.user.click(approve);
     await flush();
     await bar.user.click(approve);
-    box().focus();
+    await focusOn(box());
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(reviewed(bar)).toHaveLength(1);
@@ -415,7 +416,7 @@ test("Approve by keyboard leaves the focus in the box once the changes are being
   bar.answers.set(`PUT ${REVIEW}`, () => changePlan(approved, { state: "approved" }));
   try {
     await planSeen(bar);
-    screen.getByRole("button", { name: "Approve 3 changes" }).focus();
+    await focusOn(screen.getByRole("button", { name: "Approve 3 changes" }));
     await bar.user.keyboard("{Enter}");
     await flush();
     await give(bar, "run-1", "plan", { plan: 1, state: "approved" });
