@@ -1094,9 +1094,13 @@ if [[ -n "$resume_plugins_from" ]]; then
   upgrade_label="pi-envoy $(jq -r .version "$work/pi-envoy-before/package.json") and claude-envoy $(jq -r .version "$claude_plugin_before/package.json") from ${before_rev:0:12} until the resume of window a, then this run's"
 fi
 replay_flag=()
+snapshot_flag=()
 for argv_source in packages/daemon/internal/claudelaunch/claudelaunch.go packages/daemon/internal/runtime/tmux/claude.go; do
   if [ -r "$tree/$argv_source" ] && grep -q -- '--replay-user-messages' "$tree/$argv_source"; then
     replay_flag=(--replay-user-messages)
+  fi
+  if [ -r "$tree/$argv_source" ] && grep -q -- '--system-prompt-snapshot' "$tree/$argv_source"; then
+    snapshot_flag=(--system-prompt-snapshot off)
   fi
 done
 use_plugins "$pi_plugin" "$claude_plugin"
@@ -1463,7 +1467,7 @@ start_cc() {
     LEGION_ISSUE="$followed_issue" ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- \
     setsid "$legion_bin" claude-bridge -- env TMPDIR="${home[cc]}/tmp" \
     "$work/bin/claude" -p --input-format stream-json --output-format stream-json \
-    --verbose "${replay_flag[@]}" --thinking-display summarized \
+    --verbose "${replay_flag[@]}" "${snapshot_flag[@]}" --thinking-display summarized \
     --permission-mode "$permission" "${runtime_args[@]}" \
     --strict-mcp-config --mcp-config "${home[cc]}/config/mcp.json" "${plugin_dirs[@]}" \
     "$flag" "${sid[cc]}" --model "$model" --append-system-prompt "$cc_note") \

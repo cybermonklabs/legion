@@ -275,13 +275,14 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 // needs it for another reason: a pause as long as a build would leave every search at a recent past
 // time refused.
 //
-// A build has MaintenanceIndexBuildApplication and holds MeaningGraphBuildsKey, and a step has
-// SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: the
-// graph pass's coordinator has the build's name, and it writes rows (markRepeatRange).
+// A build has IndexBuildApplication, or EarlierGraphBuildApplication where an earlier release sent it,
+// and holds MeaningGraphBuildsKey, and a step has
+// SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: each
+// background index build has it, and the graph pass's coordinator writes rows (markRepeatRange).
 var WritingClientBackend = ClientBackend + `
    and not exists (select from pg_catalog.pg_locks k
         where k.pid = a.pid and k.locktype = 'advisory' and k.granted
-          and (a.application_name = '` + MaintenanceIndexBuildApplication + `' and k.objsubid = 1
+          and (a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `') and k.objsubid = 1
                and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
                and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
             or a.application_name = '` + SearchIndexStepApplicationName + `'
