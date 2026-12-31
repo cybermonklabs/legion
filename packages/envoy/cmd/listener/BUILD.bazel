@@ -850,6 +850,7 @@ go_test(
         "census_records_live_test.go",
         "census_records_test.go",
         "chunked_left_out_test.go",
+        "ci_copy_epoch_proof_test.go",
         "ci_copy_epoch_test.go",
         "ci_copy_epoch_webhook_test.go",
         "ci_copy_session_test.go",
