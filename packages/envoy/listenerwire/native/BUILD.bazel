@@ -31,6 +31,7 @@ go_library(
         "leaseread.go",
         "marks.go",
         "marks_generated.go",
+        "per_session_form.go",
         "position.go",
         "presence.go",
         "publishersource.go",
