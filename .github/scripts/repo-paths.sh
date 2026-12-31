@@ -88,3 +88,4 @@ fi
 for index in "${!keys[@]}"; do
   printf '%s=%s\n' "${keys[index]}" "${values[index]}"
 done
+# Probe of the selector time in ci; this pull request does not merge.
