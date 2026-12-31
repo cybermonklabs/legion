@@ -324,6 +324,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 // owed. The retirement then drops neither older key, and graph_tuples still refuses a repeated claim.
 // Once the job has built the small key, the retirement drops both, and the small key refuses it. The
 // control is a retirement that does not wait for the replacement, which leaves a time with no key.
+// The way back drops the small key only once both older keys stand again.
 func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -367,6 +368,34 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 	}
 	claim("issue", "graph_tuples_repeat_key")
 	claim("value", "graph_tuples_repeat_key")
+
+	const down = "20261230182000_graph_tuples_repeat_key.down.sql"
+	conn := connectForTest(t, ctx, store)
+	var refused *pgconn.PgError
+	if err := runDownFile(ctx, conn, down, readMigrationText(t, down)); !errors.As(err, &refused) || refused.Code != pgerrcode.RaiseException {
+		t.Fatalf("%s with both older keys gone answered %v; want it to refuse", down, err)
+	}
+	claim("issue", "graph_tuples_repeat_key")
+	claim("value", "graph_tuples_repeat_key")
+	for _, index := range retiredIndexes {
+		if index.replacement != "graph_tuples_repeat_key" {
+			continue
+		}
+		if err := runDownFile(ctx, conn, down, readMigrationText(t, down)); !errors.As(err, &refused) {
+			t.Fatalf("%s before %s is back answered %v; want it to refuse", down, index.name, err)
+		}
+		if _, err := conn.Exec(ctx, "create unique index concurrently "+index.name+" on "+index.qualifiedTable()+" "+index.build); err != nil {
+			t.Fatalf("build %s again: %v", index.name, err)
+		}
+	}
+	if err := runDownFile(ctx, conn, down, readMigrationText(t, down)); err != nil {
+		t.Fatalf("%s with both older keys back: %v", down, err)
+	}
+	if _, _, found := indexValidity(t, store, "graph_tuples_repeat_key"); found {
+		t.Fatalf("%s left graph_tuples_repeat_key", down)
+	}
+	claim("issue", "graph_tuples_once")
+	claim("value", "graph_tuples_value_once")
 }
 
 func TestABoundedIndexRetirementUnlockEndsOnItsClock(t *testing.T) {

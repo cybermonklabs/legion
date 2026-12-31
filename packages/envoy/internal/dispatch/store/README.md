@@ -902,6 +902,7 @@ Deploy the retiring release in this order:
 4. On the primary, check that both older indexes are absent, and that `graph_tuples_repeat_key` is valid, ready and live.
 
 A rollback to a build whose writes name no conflict target needs neither index back.
+The migration's down file refuses to drop `graph_tuples_repeat_key` until both older indexes stand again, because no other index keeps a repeated fact out.
 
 ## Repacking search_items after a bm25 index build
 
