@@ -418,7 +418,7 @@ func setStagingGitHubInputs(pr *mergewindow.PullRequest, base string) {
 		})
 	}
 	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
-		Name: "private-names", Run: 4, App: actionsApp, State: "COMPLETED", Conclusion: "SUCCESS",
+		Name: "check-metadata", Run: 4, App: actionsApp, State: "COMPLETED", Conclusion: "SUCCESS",
 	})
 }
 
