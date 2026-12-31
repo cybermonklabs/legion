@@ -76,7 +76,8 @@ async function launcherOf(root: string) {
   }
 }
 
-async function codexUnderALauncher() {
+/** An agent whose daemon refuses each request at a path that ends with `refused`. */
+async function codexUnderALauncher({ refused }: { refused?: string } = {}) {
   const root = makeDirectory()
   const registered = JSON.parse(
     await readFile(
@@ -93,6 +94,8 @@ async function codexUnderALauncher() {
       if (refusal !== undefined) return refusal
       const path = new URL(request.url).pathname
       calls.push({ path, body })
+      if (refused !== undefined && path.endsWith(refused))
+        return Response.json({ error: "the claim has another agent" }, { status: 409 })
       return path.endsWith("/register")
         ? Response.json(registered)
         : new Response(null, { status: 204 })
@@ -304,6 +307,33 @@ test("an agent that cannot take its claim ends its adapter, which would start an
   expect(calls).toEqual([])
 })
 
+// If this regresses, Codex goes on with a task that the daemon has given to another agent.
+test.each(["/claims/register", "/claims/ready"])(
+  "an agent whose daemon refuses %s ends its adapter",
+  async (refused) => {
+    const { calls, launcher, start, work } = await codexUnderALauncher({ refused })
+    launcher.tell({ state: "open", conversation: THREAD, cwd: work })
+    const agent = start()
+    const connected = agent.ask(0)
+    const ended = await agent.find("the end of the adapter", (event) => "adapterEnded" in event)
+    expect(ended.adapterEnded).toBe("SIGTERM")
+    await connected
+    await processEnded((await agent.processOf("server")).pid)
+    expect(calls.at(-1)?.path).toEndWith(refused)
+    expect(agent.signalled()).toBe(false)
+  },
+)
+
+test("a turn that ended before the server looked counts as the agent's first turn", async () => {
+  const { launcher, roles, start, work } = await codexUnderALauncher()
+  const ended = { turn: "turn-1", messages: [], reason: "completed", at: "2026-12-31T12:00:00Z" }
+  launcher.tell({ state: "open", conversation: THREAD, cwd: work, ended })
+  const agent = start()
+  expect((await agent.ask(0)).error).toBeUndefined()
+  await waitFor(async () => roles.length > 1, "the agent to ask for its role", agent.output)
+  expect(roles.at(-1)).toMatchObject({ session_id: THREAD })
+})
+
 test.each([
   { ends: "after the server started", codexRuns: false },
   { ends: "before the server started", codexRuns: true },
@@ -334,6 +364,6 @@ test.each([
     expect(agent.signalled()).toBe(false)
     expect(agent.output()).toContain("LEGION_DAEMON_URL is required for Legion")
     if (!codexRuns) await processEnded(codex.pid)
-  expect(runs(codex)).toBe(codexRuns)
+    expect(runs(codex)).toBe(codexRuns)
   },
 )

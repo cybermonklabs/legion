@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -571,6 +572,109 @@ func TestACodexRunOfTheNewWayNeedsNoKeptVolumeAndGoesOnInANewPod(t *testing.T) {
 			t.Fatalf("the resume orders %+v, want the conversation %s", start.Agent, codexThread)
 		}
 		loc = next
+	}
+}
+
+func TestACodexRunOfTheNewWayWaitsForAPodWithTheConfiguredImage(t *testing.T) {
+	t.Parallel()
+	options := func(image string) func(*Options) {
+		return func(o *Options) {
+			sandboxed := o.Sandbox
+			codexSandboxOptions(o)
+			o.Sandbox, o.AgentRuns = sandboxed, orderedAgentRuns{}
+			o.Image = cmp.Or(image, o.Image)
+		}
+	}
+	g := newRig(t, nil, withOptions(options("")))
+	spec := codexAgentSpec(t)
+	g.agentPrograms = []string{shimwire.AgentProgramCodex}
+	loc := g.spawn(spec)
+	r := secondRuntime(t, g, options("ghcr.io/example/worker@sha256:"+strings.Repeat("b", 64)))()
+	spec = nextGeneration(spec, spec.Generation+1)
+	spec.ResumeSession = codexThread
+	g.launcher(spec.Claim)
+	_, err := r.Resume(g.ctx, &loc, spec)
+	var waiting *runtime.AwaitingPodRound
+	if !errors.As(err, &waiting) || waiting.Reason != "pod "+loc.Sandbox.Name+" needs the configured worker image before Codex can start" {
+		t.Errorf("the start in a pod with another image = %v, want it to wait for the pod's round", err)
+	}
+}
+
+func TestOnlyTheOldWayOfCodexNeedsAKeptVolumeInAVirtualWorkspace(t *testing.T) {
+	t.Parallel()
+	opts := codexAgentOptions(t)
+	opts.Sandbox = virtualSandbox(testVirtual())
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := launchOf(t, r, codexAgentSpec(t))
+	if l.virtual == nil {
+		t.Fatal("the launch has no virtual workspace, so this test could not see the refusal")
+	}
+	if err := l.checkIssueVolume(nil); err != nil {
+		t.Errorf("the launcher's Codex is refused: %v", err)
+	}
+	l.spec.AgentProgram = ""
+	if err := l.checkIssueVolume(nil); !errors.Is(err, errCodexVolume) {
+		t.Errorf("the bridge's Codex = %v, want %v", err, errCodexVolume)
+	}
+}
+
+// If this regresses, the first start after acp_roles names an implementer can delete the volume that holds the only
+// copy of its conversation, and then orders Codex to go on with it.
+func TestACodexConversationOfTheOldWayKeepsItsVolumeUntilTheLauncherHasIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ dropped, reset, saved, stays bool }{
+		"the volume can be used":                             {stays: true},
+		"keep_volume goes in the same step":                  {dropped: true, stays: true},
+		"an init container failed on the volume":             {reset: true, stays: true},
+		"keep_volume goes after the launcher saved a copy":   {dropped: true, saved: true},
+		"an init container failed after it saved a copy":     {reset: true, saved: true},
+		"the volume can be used after the launcher saved it": {saved: true, stays: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(codexSandboxOptions))
+			spec := codexAgentSpec(t)
+			spec.AgentProgram = ""
+			loc := g.spawn(spec)
+			held := g.sandbox(loc.Sandbox.Name)
+			if held == nil || !ownsKeptVolume(held) {
+				t.Fatal("the bridge's Sandbox keeps no volume, so this test could not see its loss")
+			}
+			if err := g.r.ReplaceIssuePod(g.ctx, spec.Issue, loc.Sandbox.PodUID, stillDue); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reset {
+				mark := "workspace-init exited 1 in pod " + loc.Sandbox.PodUID
+				if _, err := g.r.annotate(g.ctx, held, map[string]*string{volumeResetAnnotation: &mark}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := secondRuntime(t, g, func(o *Options) {
+				codexSandboxOptions(o)
+				o.Sandbox.MicroVM.KeepVolume, o.AgentRuns = !tc.dropped, orderedAgentRuns{}
+			})()
+			g.agentPrograms = []string{shimwire.AgentProgramCodex}
+			first := spec.Generation
+			spec = nextGeneration(spec, first+1)
+			spec.AgentProgram, spec.CodexHomeGeneration = shimwire.AgentProgramCodex, first
+			if tc.saved {
+				spec.ResumeSession = codexThread
+			} else {
+				spec.ResumeSessionID = codexThread
+				spec.ResumeSessionFile = "/legion/scratch/state/implementer/codex/" + string(spec.Claim) + "/1/sessions/2026/12/31/rollout-2026-12-31T00-41-25-" + codexThread + ".jsonl"
+			}
+			g.launcher(spec.Claim)
+			_, err := r.Resume(g.ctx, &loc, spec)
+			if refused := !tc.saved && (tc.dropped || tc.reset); (err != nil) != refused || refused && !strings.Contains(err.Error(), "its issue volume cannot be reused") {
+				t.Errorf("the start is answered with %v, want a refusal: %t", err, refused)
+			}
+			if now := g.sandbox(loc.Sandbox.Name); (now != nil && now.UID == held.UID) != tc.stays {
+				t.Errorf("the Sandbox that owns the volume stays: %t, want %t", !tc.stays, tc.stays)
+			}
+		})
 	}
 }
 
