@@ -946,7 +946,7 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 	if err != nil || !found {
 		return nil, err
 	}
-	facts := &copyFacts{CopyID: rec.CopyID, Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed,
+	facts := &copyFacts{CopyID: rec.judgedID(), Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed,
 		AcceptedDump: rec.Source.AcceptedDump, EventTypes: &rec.Census.EventTypes}
 	if !rec.Source.SnapshotTime.IsZero() {
 		snapshot := rec.Source.SnapshotTime
