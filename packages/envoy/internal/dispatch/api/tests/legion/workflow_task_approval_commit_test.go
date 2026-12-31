@@ -500,8 +500,8 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 // DISPATCH_FORWARD_MERGE_MANUAL_RESULTS off, the gate's reuse walks G's chain back to F and takes
 // F's fail, and the interim waiver finds that fail at F; with the setting on, the setting ends the
 // waiver of a check that CI does not run. It fails where a head that the reconcile learns keeps no
-// former head: F is then no former head, and with the setting off the waiver finds no fail and the
-// bot is ready at G.
+// former head: H and F are then no former heads, the gate at G carries no acceptance, and with the
+// setting off it waives proof although proof failed at F.
 func TestAFailAtAMergeOfMainThatTheReconcileLearnedKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 	t.Parallel()
 	for _, manualResults := range []bool{true, false} {
