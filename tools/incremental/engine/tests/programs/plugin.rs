@@ -85,6 +85,14 @@ fn slow(unit: &str) {
     ran(unit, json!({}));
 }
 
+/// `stuck` ends only once the file `go` is there.
+fn stuck(unit: &str) {
+    while unit == "stuck" && !Path::new("go").exists() {
+        sleep(Duration::from_millis(10));
+    }
+    ran(unit, json!({}));
+}
+
 /// `long` ends only when the store has a record of `quick`, or after a long time.
 fn long(unit: &str) {
     let records = || fs::read_dir("../store/records").is_ok_and(|mut records| records.next().is_some());
@@ -145,6 +153,10 @@ fn main() {
             serve(&json!(units), all_at_once);
         }
         "long" => serve(&json!([{"unit": "long"}, {"unit": "quick"}]), long),
+        "stuck" => {
+            let one = |name: &str| json!({"unit": name, "asker": "P"});
+            serve(&json!([one("a"), one("b"), one("stuck")]), stuck);
+        }
         // One unit, whose asker has the standpoint that the third argument holds.
         "standpoint" => {
             let standpoint: Value = serde_json::from_str(&arguments[2]).unwrap();

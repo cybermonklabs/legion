@@ -157,6 +157,8 @@ pub struct Today {
     pub others_run: bool,
     /// When the plug-in was last asked: what it answered may rest on what it read after then ([`World::anew_since`]).
     asked_at: Cell<Option<SystemTime>>,
+    /// Whether the plug-in is not to be asked now, so that a question that only it can answer is an error.
+    pub is_quiet: bool,
     /// The number of the looks with which it was last asked ([`Plugin::look`]).
     asked_with: Cell<Option<u64>>,
     /// What the layers did.
@@ -836,7 +838,7 @@ impl Today {
         let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone()).collect();
         let asker = asker.map(|asker| self.askers.get(asker).as_str());
         self.asked_at.set(Some(SystemTime::now()));
-        match from.plugin.as_deref_mut() {
+        match from.plugin.as_deref_mut().filter(|_| !self.is_quiet) {
             Some(plugin) => {
                 self.say_looks(from.world, plugin);
                 plugin.answer(asker, questions, values)

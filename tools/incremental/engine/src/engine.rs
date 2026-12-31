@@ -152,6 +152,10 @@ pub struct Engine<'a> {
     shared: HashMap<String, Vec<Told>>,
     /// The units that ended and have no record yet.
     ran: HashMap<String, Over>,
+    /// When the first of them ended, or a line came for one, since [`Engine::finish_ended`] looked at them last.
+    ended_since: Option<Instant>,
+    /// Those that get their record only once their request is done, as nobody can say before whether it is complete.
+    until_done: HashSet<String>,
     pending: Vec<Record>,
     pending_since: Instant,
     /// When the first of the units that wait to be written was decided.
@@ -566,6 +570,8 @@ impl<'a> Engine<'a> {
             shared: HashMap::new(),
             ran: HashMap::new(),
             pending: Vec::new(),
+            ended_since: None,
+            until_done: HashSet::new(),
             pending_since: Instant::now(),
             pending_at: None,
             vouched_in: Duration::ZERO,
@@ -3718,6 +3724,7 @@ impl<'a> Engine<'a> {
                     let told = self.told(one)?;
                     self.facts.push(told);
                 }
+                self.note_line();
             }
             Event::Stamps(stamps) => {
                 if let Some(read) = &self.read_in_run {
@@ -3732,6 +3739,7 @@ impl<'a> Engine<'a> {
                 if self.shared.insert(name.clone(), asked).is_some() {
                     return Err(Error::new(format!("two shared lists have the name {name}")));
                 }
+                self.note_line();
             }
             Event::Ran(ran) if ran.observed_by == Some(Observer::Engine) => {
                 return Err(Error::new(format!(
@@ -3762,7 +3770,9 @@ impl<'a> Engine<'a> {
     /// Takes that a unit ended.
     fn hear_end(&mut self, mut ran: Ran, mut used: Vec<Asked>) -> Result<Heard> {
         let (unit, recorded) = (ran.unit.clone(), used.len());
-        if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
+        // One that ended in a request that is still open can have its record already.
+        let has_record = |held: &Held| held.ended && self.plugin.is_some();
+        if self.ran.contains_key(&unit) || self.held.get(&unit).is_none_or(has_record) {
             return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
         }
         self.later.remove(&unit);
@@ -3888,6 +3898,10 @@ impl<'a> Engine<'a> {
             wrote.entry(unit.clone()).or_insert(first);
         }
         let own = ran.own.take().map_or_else(Own::default, |own| *own);
+        // Another one that still runs can have changed what it saw there, which only that one's line says ([`Engine::strike`]).
+        if !(own.seen.is_empty() && own.listed.is_empty()) {
+            self.until_done.insert(unit.clone());
+        }
         let raced = if matches!(ran.ended, Ended::NotRun | Ended::Again) {
             self.races.did_not_run(&unit);
             Vec::new()
@@ -3905,6 +3919,7 @@ impl<'a> Engine<'a> {
         });
         let (ended, word) = (ran.ended, ran.word.clone());
         self.ran.insert(unit.clone(), (ran, outputs, used));
+        self.note_line();
         raced.into_iter().for_each(|one| self.strike(one));
         Ok(Heard::Ended { unit, ended, word })
     }
@@ -4182,20 +4197,101 @@ impl<'a> Engine<'a> {
     /// incomplete, because nobody knows which of the two the run saw.
     /// `is_cut` says that the plug-in was ended before it had said all.
     fn finish(&mut self, units: Vec<String>, is_cut: bool) -> Result<()> {
-        let mut lists = SharedLists::new();
+        let ran = self.take_ran(units)?;
+        self.look_after(&ran)?;
+        let of_asker = self.known_of(ran.iter().map(|(ran, ..)| ran.unit.as_str()));
+        if !of_asker.is_empty() {
+            self.begin_again(ran.iter().map(|(ran, ..)| ran.unit.as_str()))?;
+            self.find_all(&of_asker)?;
+        }
+        self.make_records(ran, is_cut)?;
+        if self.write_by().is_some_and(|by| by <= Instant::now()) { self.flush().map(drop) } else { Ok(()) }
+    }
+
+    /// Notes that a line came with which a unit may have all that its record needs, though its request is still open.
+    fn note_line(&mut self) {
+        if !self.ran.is_empty() && !self.open.is_empty() {
+            self.ended_since.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// Makes the records of the units that ended in a request that is still open. A run that is killed keeps them then, and
+    /// the work for them is done while others run, not after the last one. It asks the plug-in nothing, which may not be able
+    /// to answer before it is done. So a unit waits where a line that it names is not there yet, and until its request is done
+    /// where its asker has a standpoint, where no answer that is kept says whether what was known of it is still so, and where
+    /// it looked again at what it had changed itself.
+    fn finish_ended(&mut self) -> Result<()> {
+        self.ended_since = None;
+        let of_open: HashSet<&String> = self.open.values().flatten().collect();
+        let has_all = |(unit, (ran, ..)): &(&String, &Over)| {
+            of_open.contains(unit)
+                && !self.until_done.contains(*unit)
+                && !matches!(ran.ended, Ended::NotRun | Ended::Again)
+                && self.held.get(*unit).is_some_and(|held| held.standpoint.is_none())
+                && self.has_lines_of(ran)
+        };
+        let mut units: Vec<String> = self.ran.iter().filter(has_all).map(|(unit, _)| unit.clone()).collect();
+        if units.is_empty() {
+            return Ok(());
+        }
+        units.sort_unstable();
+        let ran = self.take_ran(units)?;
+        self.look_after(&ran)?;
+        self.begin_again(ran.iter().map(|(ran, ..)| ran.unit.as_str()))?;
+        let (ran, later): (Vec<Over>, Vec<Over>) =
+            ran.into_iter().partition(|(ran, ..)| self.is_known_without_asking(&ran.unit));
+        for one in later {
+            self.until_done.insert(one.0.unit.clone());
+            self.ran.insert(one.0.unit.clone(), one);
+        }
+        let made: HashSet<&str> = ran.iter().map(|(ran, ..)| ran.unit.as_str()).collect();
+        self.open.values_mut().for_each(|units| units.retain(|unit| !made.contains(unit.as_str())));
+        self.make_records(ran, false)?;
+        // An edit from now on counts for what is decided once the request is done.
+        self.moved();
+        Ok(())
+    }
+
+    /// Whether each line is there that this one names. A shared list and a fact can come after it, as late as `done`.
+    fn has_lines_of(&self, ran: &Ran) -> bool {
+        let mut asked = ran.asked.iter().chain(ran.parts.iter().flat_map(|part| &part.asked));
+        ran.shared.iter().all(|name| self.shared.contains_key(name))
+            && asked.all(|one| !matches!(one, Asked::Fact(place) if *place >= self.facts.len()))
+    }
+
+    /// Finds again what was known of this unit before it ran. False where only the plug-in can say it.
+    fn is_known_without_asking(&mut self, unit: &str) -> bool {
+        let of_asker = self.known_of(std::iter::once(unit));
+        self.today.is_quiet = true;
+        let is_found = self.find_all(&of_asker).is_ok();
+        self.today.is_quiet = false;
+        is_found
+    }
+
+    /// Takes what these units said as they ended, without those that did not run.
+    fn take_ran(&mut self, units: Vec<String>) -> Result<Vec<Over>> {
         let mut ran = Vec::with_capacity(units.len());
         for unit in units {
+            self.until_done.remove(&unit);
             let one = self.ran.remove(&unit).ok_or_else(|| Error::new(format!("nobody said how {unit} ended")))?;
             if !matches!(one.0.ended, Ended::NotRun | Ended::Again) {
                 ran.push(one);
             }
         }
-        // All of these ended, so one look at each path serves all their records, and what is decided next.
+        Ok(ran)
+    }
+
+    /// Lets one look at each path serve the records of all these units, which ended, and what is decided next.
+    fn look_after(&self, ran: &[Over]) -> Result<()> {
         if !ran.is_empty() && self.world.shares_looks() {
             let times: Option<Vec<SystemTime>> = ran.iter().map(|(ran, ..)| self.wrote_before(ran)).collect();
             self.begin_looks_after(times.and_then(|times| times.into_iter().max()))?;
         }
-        self.ask_again(ran.iter().map(|(ran, ..)| ran.unit.as_str()))?;
+        Ok(())
+    }
+
+    fn make_records(&mut self, ran: Vec<Over>, is_cut: bool) -> Result<()> {
+        let mut lists = SharedLists::new();
         let mut seen = HashMap::new();
         for (ran, outputs, used) in ran {
             let changed = self.changed(&ran.unit, &mut seen);
@@ -4213,7 +4309,7 @@ impl<'a> Engine<'a> {
             };
             self.keep_later(record);
         }
-        if self.write_by().is_some_and(|by| by <= Instant::now()) { self.flush().map(drop) } else { Ok(()) }
+        Ok(())
     }
 
     /// A time that all that this unit made is older than, where that is known ([`Said::after`]). It left [`Engine::hear_end`]
@@ -4236,23 +4332,24 @@ impl<'a> Engine<'a> {
         notes.map(|(asker, note)| ((asker, note.question), note.answer.clone())).collect()
     }
 
-    /// Asks the plug-in again what was known of these units before they ran. A host has no plug-in to ask, and has to see to
-    /// this itself.
-    fn ask_again<'u>(&mut self, units: impl Iterator<Item = &'u str>) -> Result<()> {
+    /// What was known of these units before they ran, by who asks it: all of it is found again before their records are made. A
+    /// host has no plug-in to ask, and has to see to this itself.
+    fn known_of<'u>(&self, units: impl Iterator<Item = &'u str>) -> BTreeMap<Option<AskerNo>, Vec<QuestionNo>> {
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
-        let units: Vec<&str> = units.collect();
-        for (asker, question) in units.iter().flat_map(|unit| self.known_of_plugin(unit)).map(|(key, _)| key) {
+        for (asker, question) in units.flat_map(|unit| self.known_of_plugin(unit)).map(|(key, _)| key) {
             of_asker.entry(asker).or_default().push(question);
         }
-        if of_asker.is_empty() {
-            return Ok(());
-        }
-        self.today.begin(self.began()?, self.ended(), &self.world, &self.store.facts);
-        self.find_lists(&units);
-        self.find_all(&of_asker)
+        of_asker
     }
 
-    /// The questions among those of [`Engine::ask_again`] of which nobody can say that they are the same since this unit was
+    /// Begins to find that again.
+    fn begin_again<'u>(&mut self, units: impl Iterator<Item = &'u str>) -> Result<()> {
+        self.today.begin(self.began()?, self.ended(), &self.world, &self.store.facts);
+        self.find_lists(&units.collect::<Vec<_>>());
+        Ok(())
+    }
+
+    /// The questions among those of [`Engine::known_of`] of which nobody can say that they are the same since this unit was
     /// decided, each with what is known. What a unit of this build wrote since then at a path on which a known question rests
     /// counts as a change, because this one may have read it half made. It does not for a standpoint, which rests on what the
     /// unit needs.
@@ -4299,7 +4396,9 @@ impl<'a> Engine<'a> {
         } else {
             self.pending_since + if asks { WAITS_TO_ASK } else { WAITS }.max(self.vouched_in * WAITS_TO_VOUCH)
         };
-        (!self.pending.is_empty() && (!asks || self.can_ask())).then_some(by)
+        let ended = self.ended_since.map(|since| since + WAITS.max(self.vouched_in * WAITS_TO_VOUCH));
+        let by = (!self.pending.is_empty()).then_some(by).into_iter().chain(ended).min();
+        by.filter(|_| !asks || self.can_ask())
     }
 
     /// Makes the record of a unit that ran. `changed` has the known questions of the plug-in that are not surely the same
@@ -4641,6 +4740,7 @@ impl<'a> Engine<'a> {
     /// Writes the records that wait. True where the plug-in was asked for the answers for all before that: what it said is
     /// from after all that ended by now.
     pub fn flush(&mut self) -> Result<bool> {
+        self.finish_ended()?;
         let mut records = std::mem::take(&mut self.pending);
         let added = if self.plugin.is_some() { self.add_for_all(&mut records) } else { Ok(false) };
         self.pending = records;
