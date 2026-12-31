@@ -478,7 +478,7 @@ func dropConnections(t testing.TB, name string, server Server) {
 }
 
 func openConnections(ctx context.Context, client *telemetry.Client) error {
-	if err := client.Exec(ctx, "SYSTEM DROP CONNECTIONS CACHE"); err != nil {
+	if err := client.Exec(ctx, "SYSTEM PLANT DROP CONNECTIONS CACHE"); err != nil {
 		return err
 	}
 	open, err := client.Query(ctx, "SELECT (SELECT count() FROM system.replicated_fetches) + (SELECT sum(value) FROM system.metrics WHERE metric = 'HTTPConnectionsTotal') FORMAT TabSeparated")
