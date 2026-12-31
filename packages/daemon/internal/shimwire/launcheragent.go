@@ -86,8 +86,7 @@ type LauncherToolServer struct {
 
 // LauncherAgent is the open conversation of a run. Turn is the open turn, and is empty when none runs.
 //
-// WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
-// daemon then tells it again when a task waits, also a task whose text it read before. A launcher from
+// WantsTask says that the agent's last task request to the daemon got no may-start. A launcher from
 // before this field leaves it out, and that says the same as false: no question is open.
 //
 // EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed, which
