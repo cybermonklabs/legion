@@ -1261,10 +1261,14 @@ impl<'a, 'b> Drive<'a, 'b> {
             _ => {}
         }
         let before = self.settled.remove(&unit.unit);
-        let did = (end.did_something() && !stays).then_some(self.count);
+        // Kept once more by a result with other outputs, as an older one with another text, it gives who reads them another
+        // thing: that is a new end of it, as a run is, and an answer that rests on its outputs is asked again.
+        let made_otherwise = self.engine.made_otherwise(&unit.unit);
+        let is_otherwise = made_otherwise && matches!(end, End::Kept(_));
+        let did = (end.did_something() && !stays || is_otherwise).then_some(self.count);
         let did = did.or_else(|| before.as_ref()?.did);
         let one = match (before, end) {
-            (Some(before), End::Kept(_)) if before.end.is_good() => Settled { decided, ..before },
+            (Some(before), End::Kept(_)) if before.end.is_good() && !is_otherwise => Settled { decided, ..before },
             (_, end) => {
                 for maker in self.plan.makers(&unit.unit) {
                     if let Some(maker) = self.settled.get_mut(maker) {

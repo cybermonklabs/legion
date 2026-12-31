@@ -165,6 +165,9 @@ pub struct Engine<'a> {
     settled: HashMap<String, Settled>,
     /// Those that were settled since the last decision, which have no moment yet ([`Settled::at`]).
     settled_since: Vec<String>,
+    /// Those whose outputs an end in this run gave otherwise than the end before it, until [`crate::drive`] takes that
+    /// ([`Engine::made_otherwise`]).
+    made_otherwise: HashSet<String>,
     /// The unit that each output in the project is of.
     made: Makers,
     /// The unit that each output is of, of the units with a record that no list of this run names ([`Engine::take_gone`]).
@@ -766,6 +769,7 @@ impl<'a> Engine<'a> {
             held: HashMap::new(),
             settled: HashMap::new(),
             settled_since: Vec::new(),
+            made_otherwise: HashSet::new(),
             made: Makers::default(),
             gone: Makers::default(),
             touched: Makers::default(),
@@ -1109,6 +1113,7 @@ impl<'a> Engine<'a> {
         self.made_in_run.clear();
         self.stay.clear();
         self.told_old.clear();
+        self.made_otherwise.clear();
         self.later.clear();
         self.once_more.clear();
         self.lists.begin_run();
@@ -3998,6 +4003,7 @@ impl<'a> Engine<'a> {
         if let Some(before) = self.settled.get(unit) {
             if before.outputs != outputs {
                 self.lists.made_another();
+                self.made_otherwise.insert(unit.to_owned());
             }
             self.made.retain(|other| other != unit);
         }
@@ -4005,6 +4011,13 @@ impl<'a> Engine<'a> {
         // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
         self.settled_since.push(unit.to_owned());
         self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs, marks: OnceCell::new() })
+    }
+
+    /// Whether the last end of this unit gave it other outputs than the end before it in this run, as an older result with another
+    /// text that keeps it once more. Who read the outputs of the end before can have read another thing than is there now. Says
+    /// it once.
+    pub fn made_otherwise(&mut self, unit: &str) -> bool {
+        self.made_otherwise.remove(unit)
     }
 
     /// Notes the paths that a run of this unit wrote and that no output stands for, or at which the engine took away what another
