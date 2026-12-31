@@ -272,6 +272,8 @@ pub struct Store {
     file_device: Cell<Option<u64>>,
     /// The object that the last [`Store::restore`] found damaged, where it did, and where it is now ([`Store::set_aside`]).
     object_damaged: RefCell<Option<(PathBuf, PathBuf)>>,
+    /// What the last [`Store::restore`] put, as it wrote it ([`Store::stamps_put`]).
+    put: RefCell<Option<Vec<(PathBuf, world::Stamp)>>>,
     used: RefCell<BTreeSet<String>>,
     written_to: RefCell<Vec<PathBuf>>,
     /// What [`Store::most_runs`] found.
@@ -353,6 +355,7 @@ impl Store {
             read_before: RefCell::default(),
             file_device: Cell::default(),
             object_damaged: RefCell::default(),
+            put: RefCell::default(),
             written_to: RefCell::default(),
             used: RefCell::default(),
             runs: Cell::default(),
@@ -1372,6 +1375,7 @@ impl Store {
         by_link: bool,
     ) -> Result<std::result::Result<bool, Refused>> {
         self.object_damaged.borrow_mut().take();
+        self.put.borrow_mut().take();
         let Some(parent) = path.parent() else {
             let error = io::Error::new(ErrorKind::InvalidInput, "it has no directory");
             return Ok(Err(Refused { path: path.to_owned(), error }));
@@ -1399,6 +1403,14 @@ impl Store {
     /// it is now ([`Store::set_aside`]): something wrote to it, through another name of the file, say.
     pub fn damaged_object(&self) -> Option<(PathBuf, PathBuf)> {
         self.object_damaged.borrow_mut().take()
+    }
+
+    /// Each file, link and directory that the last [`Store::restore`] put, by its path, with the stamp that the store's own write
+    /// left on it, which it took right after that write: what is there with another stamp later is not what the store wrote. A
+    /// later look can't say that, as somebody can have written in between. `None` where nothing was put, or where something else
+    /// than the store moved what it put, right as it came to its place.
+    pub fn stamps_put(&self) -> Option<Vec<(PathBuf, world::Stamp)>> {
+        self.put.borrow_mut().take()
     }
 
     /// Reads the objects of these contents, several at once, where they were not found sound yet ([`Store::sound`]): the
@@ -1686,6 +1698,10 @@ impl Store {
         if !self.build(content, beside, by_link).map_err(named)? {
             return Ok(false);
         }
+        // Right after the store wrote it, under the name beside the output, which nobody else knows. The rename into the place
+        // moves the time of a change of what is at the top, and of nothing in it.
+        let mut built = Vec::new();
+        let is_stamped = stamps(beside.to_owned(), &mut built).is_ok();
         // Not through a link: a link that is put back replaces what is at the path, and nothing where it leads.
         let is_dir = |at: &Path| fs::symlink_metadata(at).is_ok_and(|there| there.is_dir());
         if is_dir(path) {
@@ -1698,14 +1714,23 @@ impl Store {
         } else if is_dir(beside) {
             remove_refused(path)?;
         }
-        self.rename_named(content, beside, path).map_err(|error| Refused::of(path, error))?;
+        let top = self.rename_named(content, beside, path).map_err(|error| Refused::of(path, error))?;
+        let put = |(at, stamp): (PathBuf, world::Stamp)| match at.strip_prefix(beside) {
+            Ok(below) if below.as_os_str().is_empty() => Some((path.to_owned(), top?)),
+            Ok(below) => Some((path.join(below), stamp)),
+            Err(_) => None,
+        };
+        let put: Option<Vec<_>> = built.into_iter().map(put).collect();
+        *self.put.borrow_mut() = put.filter(|_| is_stamped);
         Ok(true)
     }
 
     /// Renames what was built beside the output into its place. Where that is a name of the store's object, the rename moves
     /// the object's time of a change too: the look right before, the clock, the rename, the clock, the look after, with nothing
     /// between them, note that move as the store's own ([`Store::named`]), as for the name itself ([`Store::link_object`]).
-    fn rename_named(&self, content: &str, beside: &Path, path: &Path) -> io::Result<()> {
+    ///
+    /// Gives the stamp of what is at the place right after the rename, where the rename moved nothing else of it.
+    fn rename_named(&self, content: &str, beside: &Path, path: &Path) -> io::Result<Option<world::Stamp>> {
         let (kind, digest) = world::kind_of(content);
         let checked = self.checked.borrow().get(digest).map(|(stamp, _)| *stamp);
         let before = fs::symlink_metadata(beside).ok().map(|there| world::Stamp::of(&there));
@@ -1713,15 +1738,19 @@ impl Store {
         let from = SystemTime::now();
         fs::rename(beside, path)?;
         let to = SystemTime::now();
-        if let (true, Some(before)) = (is_object, before)
-            && let Ok(now) = fs::symlink_metadata(path)
-            && world::is_named_between(&before, &world::Stamp::of(&now), from, to)
+        let now = fs::symlink_metadata(path).ok();
+        let after = now.as_ref().map(world::Stamp::of);
+        if let (true, Some(before), Some(now), Some(after)) = (is_object, before, &now, after)
+            && world::is_named_between(&before, &after, from, to)
         {
-            let after = world::Stamp::of(&now);
             self.checked.borrow_mut().insert(digest.to_owned(), (after, now.nlink()));
             self.named.borrow_mut().push((path.to_owned(), before, after));
         }
-        Ok(())
+        // Some file systems move no time at all with a rename.
+        let is_moved = |before: world::Stamp, after: world::Stamp| {
+            before == after || world::is_named_between(&before, &after, from, to)
+        };
+        Ok(before.zip(after).filter(|(before, after)| is_moved(*before, *after)).map(|(_, after)| after))
     }
 
     /// Puts the object of a file or a program at a path as another name of it ([`crate::message::PutAnswer::Link`]):
@@ -2847,6 +2876,14 @@ pub fn output(kept: &Kept) -> Answer {
     match kept {
         Kept::Path(_, content) | Kept::Text(content) => Answer::Found(content.clone()),
     }
+}
+
+/// The stamp of this and of all that is below it.
+fn stamps(at: PathBuf, all: &mut Vec<(PathBuf, world::Stamp)>) -> io::Result<()> {
+    let there = fs::symlink_metadata(&at)?;
+    let below = if there.is_dir() { Some(fs::read_dir(&at)?) } else { None };
+    all.push((at, world::Stamp::of(&there)));
+    below.into_iter().flatten().try_for_each(|entry| stamps(entry?.path(), all))
 }
 
 #[cfg(test)]

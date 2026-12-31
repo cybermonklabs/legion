@@ -4741,7 +4741,7 @@ impl<'a> Engine<'a> {
             return Ok(given);
         }
         // One unit can write over what was put back for one before it. So this comes after all of them.
-        let changed = self.back.changed();
+        let changed = self.back.changed(|put, now| self.world.is_ours(put, now));
         for ((unit, _), (one, _)) in units.iter().zip(&mut given).filter(|(_, (one, _))| matches!(one, Ok(None))) {
             if let Some((output, at)) = changed.get(*unit) {
                 self.unsettle(HashMap::from([(*unit, before.remove(*unit).flatten())]));
@@ -4856,7 +4856,7 @@ impl<'a> Engine<'a> {
             match self.store.restore(&content, &at, dir_goes, by_link)? {
                 Ok(true) => {
                     self.world.wrote(write);
-                    back.push((name.clone(), at));
+                    back.push((name.clone(), at, self.store.stamps_put()));
                     names.push(name);
                 }
                 Ok(false) => {
@@ -4872,7 +4872,8 @@ impl<'a> Engine<'a> {
         // The names that the store made of its objects moved their times of a change, and nothing else.
         self.take_named();
         // One output can lie in another one, or at its place by another path. So this comes after all of them.
-        back.iter().for_each(|(name, at)| self.back.note(unit, name, at));
+        let wrote: Vec<_> = back.iter().flat_map(|(_, _, put)| put.iter().flatten().map(|(_, stamp)| *stamp)).collect();
+        back.into_iter().for_each(|(name, at, put)| self.back.note(unit, &name, &at, put, &wrote));
         Ok(Ok(names))
     }
 
