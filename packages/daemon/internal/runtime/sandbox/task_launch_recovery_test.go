@@ -72,6 +72,33 @@ func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.
 	}
 }
 
+// TestEachProofOfOneGenerationsEndHasAnIDOfItsOwn matters when two tasks ask at one time: the
+// launcher's connection keeps one waiter for each ID, so the first of two with one ID hears nothing.
+func TestEachProofOfOneGenerationsEndHasAnIDOfItsOwn(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	loc := g.spawn(spec)
+	scripted := g.scriptedStartLauncher(spec.Claim, spec.Generation, func(shimwire.LauncherStart) *shimwire.LauncherStartResult { return nil })
+	g.eventually("the runtime to hold the scripted launcher's first state", func() bool {
+		_, ready := g.r.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+		return ready
+	})
+	var ids [2]string
+	for i := range ids {
+		if err := g.r.StopTaskScope(g.ctx, loc, spec.Generation); err == nil {
+			t.Fatal("a launcher that gave no proof counted as one that did")
+		}
+		stop := scripted.stop(t, spec.Generation)
+		if ids[i] = stop.ID; !stop.ProveScope {
+			t.Fatalf("the stop asked for no proof: %+v", stop)
+		}
+	}
+	if ids[0] == ids[1] {
+		t.Fatalf("both stops have the ID %q", ids[0])
+	}
+}
+
 func TestSandboxReportsCheckoutMismatchOnlyForTheExactSetupExit(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

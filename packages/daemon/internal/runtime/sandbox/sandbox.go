@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -951,7 +952,7 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
 	command := r.stopFrame(generation)
-	command.ID = "prove-" + command.ID
+	command.ID = rand.Text()
 	command.ProveScope = true
 	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
 		return err
