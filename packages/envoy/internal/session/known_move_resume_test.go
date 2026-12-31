@@ -18,7 +18,7 @@ func TestAResumedMoveAdmissionWritesNothing(t *testing.T) {
 	if err != nil || !first.Moving() || !first.ClearTried() {
 		t.Fatalf("first admission: moving=%t clearTried=%t err=%v", first.Moving(), first.ClearTried(), err)
 	}
-	if _, err := known.JudgeRegistration(ctx, old.SessionID, "person:ada@example.com", nil, proof); err != nil {
+	if _, _, err := known.JudgeRegistration(ctx, old.SessionID, "person:ada@example.com", nil, proof); err != nil {
 		t.Fatalf("judge the resumed move: %v", err)
 	}
 	resumed, err := known.AdmitRegistration(ctx, old.SessionID, "person:ada@example.com", nil, nil, proof)

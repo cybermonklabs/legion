@@ -10,7 +10,7 @@ import (
 
 // A legacy agent-sessions pod registers as the shared legacy account's service principal. A
 // person's Engineering pod that resumes the same session id with no move's prior registration is
-// refused, attested or not, until an operator deletes the known-session record.
+// refused, attested or not, until an operator deletes the known-session record and the session's entry.
 func TestALegacyPodsRecordRefusesAPersonsPodUntilAnOperatorDeletesIt(t *testing.T) {
 	const legacyAccount = "system:serviceaccount:agent-sessions:agent-session"
 	rig := newRegistrationKeyRig(t)
@@ -40,6 +40,14 @@ func TestALegacyPodsRecordRefusesAPersonsPodUntilAnOperatorDeletesIt(t *testing.
 	}
 	claims := sessionAnswer(registrationKeySession, "sami@theorem.dev", pod.JKT())
 	claims.PersonPod, claims.SandboxUID = true, "019a0000-1234-7000-8000-000000000009"
+	registerForContinuity(t, rig, continuityRegistration{rig.handler, pod, "engineering-pod", claims, ""}, http.StatusServiceUnavailable)
+	entries, err := rig.deps.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the bucket of the entries: %v", err)
+	}
+	if err := entries.Delete(registrationKeySession); err != nil {
+		t.Fatalf("the operator's delete could not clear the session's entry: %v", err)
+	}
 	proof := registerForContinuity(t, rig, continuityRegistration{rig.handler, pod, "engineering-pod", claims, ""}, http.StatusOK)
 	if proof == "" {
 		t.Fatal("after the delete the person's pod got no registration proof")
