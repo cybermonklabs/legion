@@ -1114,7 +1114,7 @@ func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, me
 	}
 	switch cause := soleIssueNotificationError(err).(type) {
 	case *DispatchEventNotStoredError:
-		return cause != nil && names(cause.Issue, cause.Event, cause.Revision), nil
+		return false, nil
 	case *DispatchEventUnconfirmedError:
 		if cause == nil || !names(cause.Issue, cause.Event, cause.Revision) ||
 			c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
