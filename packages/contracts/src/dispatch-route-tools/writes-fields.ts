@@ -280,7 +280,7 @@ export const issueFieldWrites = ({
             "Remove one exact URL and keep all other links, including their kind and order. " +
               "The URL must already be linked. This uses expected_sequence or the sequence from the command's own read. " +
               "Without a valid sequence, nothing is written. On ISSUE_CHANGED, read the issue again before retrying. " +
-              "Remove a URL separately from external_links or a close. Use dispatch issue-update --remove-external-link; the catalogue refuses this field with GOING_INPUT."
+              "Remove a URL separately from external_links or a close. Use dispatch issue-update --remove-external-link; no route of the catalogue takes this field."
           )
           .optional(),
         route: z
@@ -365,7 +365,7 @@ export const issueFieldWrites = ({
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all blockers, the keys added, and the keys already present. " +
         `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers in total. ` +
-        "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself. " +
+        "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +
         "To replace a blocker, add the new one before running dispatch issue blocker remove. If the cap prevents the addition, keep the old link.",

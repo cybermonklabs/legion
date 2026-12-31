@@ -54,7 +54,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "owed"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "owed"}},
 	})
 	var created time.Time
 	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, event.ID).Scan(&created); err != nil {
@@ -136,7 +136,7 @@ func TestTheOldestUnsentAgeRisesWhileASendIsHeld(t *testing.T) {
 
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "0f3e9b3c-6a43-4d55-9d0e-2b8f1c7a5e61", IssueKey: new("T-1"), Body: "held"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f3e9b3c-6a43-4d55-9d0e-2b8f1c7a5e61", IssueKey: new("T-1"), Body: "held"}},
 	})
 	waitFor(t, "the event's send made and held unanswered", func() bool { return len(publisher.sent()) > 0 })
 	var created time.Time
@@ -210,7 +210,7 @@ func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
 
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "8d2b6f0e-3c1a-4e57-9b84-6a0f2d9c7e13", IssueKey: new("T-1"), Body: "owed"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "8d2b6f0e-3c1a-4e57-9b84-6a0f2d9c7e13", IssueKey: new("T-1"), Body: "owed"}},
 	})
 	var created time.Time
 	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, event.ID).Scan(&created); err != nil {

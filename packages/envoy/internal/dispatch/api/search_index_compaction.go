@@ -19,6 +19,7 @@ const (
 	searchIndexCompactionFailedPause = time.Minute
 	searchIndexCompactionPause       = time.Hour
 	searchIndexCompactionCuts        = 2
+	searchIndexVacuumLong            = 30 * time.Minute
 	searchIndexStepSlow              = 5 * time.Second
 )
 
@@ -26,6 +27,7 @@ const (
 	searchIndexStepLine              = "dispatch: joined segments of a search index"
 	searchIndexStepCutLine           = "dispatch: a step that joins segments of a search index was cut off; its join starts from the beginning"
 	searchIndexStepBusyLine          = "dispatch: a step that joins segments of a search index waited for a lock until its lock timeout; a later poll tries again"
+	searchIndexVacuumLongLine        = "dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items, or to several in turn; it joins none of that index's segments while it finds one there"
 	searchIndexStepFailedLine        = "dispatch: a step that joins segments of a search index failed; a later poll tries again"
 	searchIndexCompactionPausedLine  = "dispatch: the steps that join segments of a search index were cut off twice in a row; this process joins none of that index until the pause ends"
 	searchIndexCompactionReadLine    = "dispatch: reading which search indexes have segments to join failed; a later poll tries again"
@@ -62,6 +64,10 @@ type searchIndexCompactor interface {
 // the process goes on with the others. The first read of the counts after that takes it up again,
 // also inside a pass that still joins segments of the others. Where the indexes cannot even be
 // listed, the pass ends, and the next one comes later after each such pass.
+//
+// A pass leaves an index alone where a VACUUM or an ANALYZE has its lock or waits for it
+// (store.ErrSearchIndexStepBesideVacuum), and looks again at the next poll. searchIndexVacuumLong
+// after it first found one there, it says so once.
 //
 // Where steps on one index are cut off searchIndexCompactionCuts times in a row, the process leaves
 // that index for searchIndexCompactionPause and goes on with the others, since each try costs its
@@ -100,6 +106,12 @@ type searchIndexCompaction struct {
 	settled   map[string]searchIndexSettled
 	cuts      map[string]int
 	paused    map[string]time.Time
+	vacuumed  map[string]searchIndexVacuum
+}
+
+type searchIndexVacuum struct {
+	since time.Time
+	told  bool
 }
 
 type searchIndexSettled struct {
@@ -109,7 +121,7 @@ type searchIndexSettled struct {
 
 func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
 	return &searchIndexCompaction{clock: c, compactor: compactor,
-		settled: map[string]searchIndexSettled{}, cuts: map[string]int{}, paused: map[string]time.Time{}}
+		settled: map[string]searchIndexSettled{}, cuts: map[string]int{}, paused: map[string]time.Time{}, vacuumed: map[string]searchIndexVacuum{}}
 }
 
 func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
@@ -132,14 +144,20 @@ func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 				continue
 			}
 			if !owes {
+				delete(p.vacuumed, index.Index)
 				continue
 			}
 			step, err := p.compactor.CompactSearchIndex(ctx, index.Index)
+			if !errors.Is(err, store.ErrSearchIndexStepBesideVacuum) && !errors.Is(err, store.ErrSearchIndexStepHeld) {
+				delete(p.vacuumed, index.Index)
+			}
 			switch {
 			case ctx.Err() != nil:
 				return false
 			case errors.Is(err, store.ErrSearchIndexStepHeld):
 				return true
+			case errors.Is(err, store.ErrSearchIndexStepBesideVacuum):
+				p.leaveToVacuum(index.Index)
 			case errors.Is(err, store.ErrSearchIndexStepBusy):
 				slog.Info(searchIndexStepBusyLine, "index", index.Index, "took", step.Took, "error", err)
 			case errors.Is(err, store.ErrSearchIndexStepCut):
@@ -185,6 +203,18 @@ func (p *searchIndexCompaction) owesJoin(ctx context.Context, index store.Search
 		p.settled[index.Index] = searchIndexSettled{levels: index.Levels, at: now}
 	}
 	return owes, err
+}
+
+func (p *searchIndexCompaction) leaveToVacuum(index string) {
+	vacuum, known := p.vacuumed[index]
+	if !known {
+		vacuum.since = p.clock.Now()
+	}
+	if waited := p.clock.Now().Sub(vacuum.since); waited >= searchIndexVacuumLong && !vacuum.told {
+		vacuum.told = true
+		slog.Warn(searchIndexVacuumLongLine, "index", index, "for", waited)
+	}
+	p.vacuumed[index] = vacuum
 }
 
 func (p *searchIndexCompaction) failed(line, index string, err error) {

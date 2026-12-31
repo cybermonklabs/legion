@@ -11,13 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -123,50 +119,6 @@ func TestTheSearchIndexCompactionEndsWhereNoBM25IndexRanks(t *testing.T) {
 	testwait.Returns(t, "the job on a database without pg_textsearch", func() {
 		api.RunSearchIndexCompaction(ctx, &store.Store{Pool: database.Pool})
 	})
-}
-
-// A step whose process freezes between its statement and its COMMIT loses its session at the limit
-// that each session of the store has for sitting idle in a transaction, and another process's step
-// gets the lease. The join stands: the step had published it.
-//
-// Negative controls: where the pool's sessions have no such limit, or a step lifts it, the frozen
-// step keeps the lease for as long as it is frozen.
-func TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := storetest.Open(t)
-	oweJoins(t, database)
-	gate := storetest.NewStatementGate()
-	frozen := apitest.WithShortIdleBound(t, database, gate)
-	reached := false
-	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "commit" }, func(context.Context, *pgx.Conn) {
-		reached = true
-		testwait.Eventually(t, "another process's step to get the lease of the frozen one", func() bool {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(ctx)
-			took, err := duty.TryTransactionLease(ctx, tx, "search-index-compaction")
-			if err != nil {
-				t.Fatal(err)
-			}
-			return took
-		})
-	})
-	const index = "search_items_bm25"
-	step, err := frozen.CompactSearchIndex(ctx, index)
-	if !reached || !store.ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
-		t.Fatalf("the frozen step answered %+v, %v (it reached its COMMIT: %v), want its session ended for sitting idle", step, err, reached)
-	}
-	levels, err := database.SearchIndexLevels(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := slices.IndexFunc(levels, func(l store.SearchIndexLevels) bool { return l.Index == index })
-	if at < 0 || len(step.LevelsBefore) == 0 || levels[at].Levels[0] >= step.LevelsBefore[0] {
-		t.Errorf("after the frozen step the indexes read %+v, want its join of %s to stand over %v", levels, index, step.LevelsBefore)
-	}
 }
 
 type scriptedStep struct {
@@ -316,6 +268,57 @@ func TestTwoCutOffStepsInARowPauseTheirIndexAlone(t *testing.T) {
 
 	if cuts := compactionLines(records, api.SearchIndexStepCutLineForTest); len(cuts) != 3 || cuts[0]["level"] != "WARN" || cuts[0]["cut"] != "true" || cuts[0]["levels_before"] != "[8]" || cuts[0]["levels"] != "[0 1]" {
 		t.Errorf("the three cuts say %v, want a WARN line each with the levels before and after", cuts)
+	}
+}
+
+// A pass leaves an index to a VACUUM without a word and without a failure, and the index after it
+// still gets its step. After half an hour of that it says so once. An index that got a step, or owes
+// none any more, starts that time anew.
+//
+// Negative controls: a pass that counts the VACUUM as a failure ends as failed; one that keeps what it
+// noted of a VACUUM that is done says nothing of the next one.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the passes.
+func TestAPassLeavesAnIndexToAVacuum(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(time.Unix(0, 0))
+	compactor := &scriptedCompactor{t: t}
+	pass := api.NewSearchIndexCompactionForTest(fake, compactor)
+	vacuum := scriptedStep{index: "first", err: store.ErrSearchIndexStepBesideVacuum}
+	run := func(when string, lines int, owing []string, steps ...scriptedStep) {
+		t.Helper()
+		compactor.expect(owing, steps...)
+		if !api.SearchIndexCompactionRunForTest(pass, t.Context()) {
+			t.Fatalf("%s the pass failed", when)
+		}
+		compactor.requireDone(when)
+		if told := compactionLines(records, api.SearchIndexVacuumLongLineForTest); len(told) != lines {
+			t.Fatalf("%s the passes say %v, want %d such lines", when, told, lines)
+		}
+	}
+
+	run("beside a VACUUM of the first index", 0, []string{"first", "second"}, vacuum, scriptedStep{index: "second"}, vacuum)
+	fake.Advance(api.SearchIndexVacuumLongForTest - time.Second)
+	run("shortly before half an hour", 0, []string{"first"}, vacuum)
+	fake.Advance(time.Second)
+	run("after half an hour", 1, []string{"first"}, vacuum)
+	fake.Advance(time.Hour)
+	run("an hour later", 1, []string{"first"}, vacuum)
+	if told := compactionLines(records, api.SearchIndexVacuumLongLineForTest)[0]; told["level"] != "WARN" || told["index"] != "first" || told["for"] != "30m0s" {
+		t.Errorf("the line of a long VACUUM is %v, want a WARN with the index and the time", told)
+	}
+
+	run("once the VACUUM is done", 1, []string{"first"}, scriptedStep{index: "first"})
+	run("beside the next VACUUM", 1, []string{"first"}, vacuum)
+	fake.Advance(api.SearchIndexVacuumLongForTest)
+	run("half an hour later", 2, []string{"first"}, vacuum)
+	run("with nothing owed after it", 2, nil)
+	run("beside a third VACUUM", 2, []string{"first"}, vacuum)
+	fake.Advance(api.SearchIndexVacuumLongForTest)
+	run("half an hour into the third", 3, []string{"first"}, vacuum)
+	if failed := compactionLines(records, api.SearchIndexStepFailedLineForTest); len(failed) != 0 {
+		t.Errorf("the passes beside a VACUUM say %v, want no failure", failed)
 	}
 }
 

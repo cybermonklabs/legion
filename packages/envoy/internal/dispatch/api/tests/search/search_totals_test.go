@@ -65,13 +65,8 @@ func seedSextantMessagesBySQL(t *testing.T, database *store.Store, issueKey stri
 // match.
 func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, searchCountsItsMatchesUpToAThousandOnBothVersions)
-}
-
-func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options testserver.TestServerOptions) {
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
-	options.Embedder = embedder
-	handler, database, _ := testserver.NewTestServer(t, options)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
 	crowded := apitest.CreateInteractionIssue(t, handler, "CAPA", "Chart the harbour", "The harbour chart.")
 	lone := apitest.CreateInteractionIssue(t, handler, "CAPB", "Chart the estuary", "The estuary chart.")
 	seedSextantMessagesBySQL(t, database, crowded.Key, decidedSearchCountCap)
@@ -106,7 +101,7 @@ func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options tes
 				target := path + "?" + query.Encode()
 				t.Run(path+"/"+row.name+", "+mode, func(t *testing.T) {
 					got, hits, degraded := readSearchTotals(t, handler, target)
-					page := min(core.SearchDefaultLimit, row.want.reachable)
+					page := min(core.SearchDefaultLimitForTest, row.want.reachable)
 					if got != row.want || hits != page || degraded != "" {
 						t.Errorf("GET %s answered total %d, reachable %d and total_capped %t over %d hits, degraded %q; want %d, %d and %t over %d hits, not degraded",
 							target, got.total, got.reachable, got.capped, hits, degraded, row.want.total, row.want.reachable, row.want.capped, page)

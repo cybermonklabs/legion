@@ -4,13 +4,11 @@ package core
 
 import (
 	"context"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/semaphore"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,6 +34,8 @@ var MarkSnippetForTest = markSnippet
 func MeaningProjectScopeCandidateProjectFuncForTest(v meaningProjectScope) func(column string) string {
 	return v.candidateProject
 }
+
+const MeaningSearchLimitForTest = MeaningSearchLimit
 
 func MeaningSlotsRelatedWorkForTest(v *meaningSlots) *semaphore.Weighted { return v.relatedWork }
 
@@ -200,8 +200,6 @@ var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
 
 var SearchAsOfLiteralForTest = searchAsOfLiteral
 
-const SearchAsOfMessagesOfProjectForTest = searchAsOfMessagesOfProject
-
 var SearchAsOfPostFiltersForTest = searchAsOfPostFilters
 
 var SearchAsOfQueryForTest = searchAsOfQuery
@@ -260,6 +258,8 @@ type SearchBM25ParamsForTest = searchBM25Params
 
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
+func SearchBM25ParamsSeenOfForTest(v searchBM25Params) int { return v.seen }
+
 func SearchBM25ParamsViewerOfForTest(v searchBM25Params) int { return v.viewer }
 
 func SearchBM25ParamsWordsOfForTest(v searchBM25Params) int { return v.words }
@@ -306,6 +306,8 @@ func SearchBM25ReadListsForTest(v *searchBM25Read) []string { return v.lists }
 
 func SearchBM25ReadMatchedForTest(v *searchBM25Read) **int64 { return &v.matched }
 
+func SearchBM25ReadPathForTest(v *searchBM25Read) string { return v.path }
+
 const SearchBM25ReadOrderForTest = searchBM25ReadOrder
 
 var SearchBM25ReadParamsForTest = searchBM25ReadParams
@@ -325,6 +327,8 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
 const SearchCommentKindForTest = searchCommentKind
+
+const SearchComparedDistanceForTest = searchComparedDistance
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
@@ -442,6 +446,8 @@ var SearchParametersQueryReadingForTest = SearchParameters.queryReading
 
 var SearchParametersRanksFirstAtACutForTest = SearchParameters.ranksFirstAtACut
 
+var SearchParametersReadsAuthorItemsForTest = SearchParameters.readsAuthorItems
+
 var SearchParametersReadableProjectsForTest = SearchParameters.readableProjects
 
 func SearchParametersSinceForTest(v *SearchParameters) **time.Time { return &v.Since }
@@ -500,19 +506,25 @@ func SearchStatementsBm25CountSeveralUntilForTest(v *searchStatements) string {
 
 func SearchStatementsBm25CountUntilForTest(v *searchStatements) string { return v.bm25CountUntil }
 
-func SearchStatementsBm25ReadForTest(v *searchStatements) [2]string { return v.bm25Read }
+func SearchStatementsBm25ReadForTest(v *searchStatements) [searchBM25Paths]string { return v.bm25Read }
 
 func SearchStatementsBuiltinReadForTest(v *searchStatements) [2][2]string { return v.builtinRead }
 
-func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [2]bool { return v.bm25ReadNames }
+func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [searchBM25Paths]bool {
+	return v.bm25ReadNames
+}
 
-func SearchStatementsBm25ReadSeveralForTest(v *searchStatements) [2]string { return v.bm25ReadSeveral }
+func SearchStatementsBm25ReadSeveralForTest(v *searchStatements) [searchBM25Paths]string {
+	return v.bm25ReadSeveral
+}
 
-func SearchStatementsBm25ReadSeveralUntilForTest(v *searchStatements) [2]string {
+func SearchStatementsBm25ReadSeveralUntilForTest(v *searchStatements) [searchBM25Paths]string {
 	return v.bm25ReadSeveralUntil
 }
 
-func SearchStatementsBm25ReadUntilForTest(v *searchStatements) [2]string { return v.bm25ReadUntil }
+func SearchStatementsBm25ReadUntilForTest(v *searchStatements) [searchBM25Paths]string {
+	return v.bm25ReadUntil
+}
 
 var SearchStatementsByKindsForTest = &searchStatementsByKinds
 
@@ -620,10 +632,6 @@ func SearchTraceStatementForTest(v *SearchTrace) *searchStepClock { return &v.st
 
 func SearchTraceStepsForTest(v *SearchTrace) []SearchStep { return v.steps }
 
-func AppendSearchTraceStepsForTest(v *SearchTrace, steps ...SearchStep) {
-	v.steps = append(v.steps, steps...)
-}
-
 var SearchTraceTakeForTest = (*SearchTrace).take
 
 func SearchTraceTotalUSForTest(v *SearchTrace) *int64 { return &v.TotalUS }
@@ -634,7 +642,7 @@ const SearchViewerForTest = searchViewer
 
 const SearchWindowCandidatesForTest = searchWindowCandidates
 
-func SearchWindowLimitForTest() *string { return &searchWindowLimit }
+var SearchWindowLimitForTest = searchWindowLimit
 
 type ServerSearchStateFieldsForTest struct {
 	CutStatementBound      time.Duration
@@ -664,8 +672,6 @@ const (
 	SearchEmbedBudgetForTest           = searchEmbedBudget
 	SearchHeadlineSelectSQLForTest     = searchHeadlineSelectSQL
 )
-
-type CrossProjectOutcomeForTest = crossProjectOutcome
 
 type RelatedCandidateForTest = relatedCandidate
 
@@ -732,7 +738,7 @@ func RelatedStageLegForTest(v *relatedStage) *crossProjectLeg { return v.leg }
 
 func SearchTraceDegradedCauseForTest(v *SearchTrace) *string { return &v.degradedCause }
 
-func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome crossProjectOutcome) {
+func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
 	s.recordRelatedChecks(ctx, relatedCheckRecord{
 		source:      source,
 		suggestions: suggestions,
@@ -740,530 +746,34 @@ func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source sugg
 	})
 }
 
-func FillRecordReadLastForTest(v *fillRecordRead) *atomic.Int32 { return &v.last }
-
-func FillRecordReadRereadAtForTest(v *fillRecordRead) *atomic.Int64 { return &v.rereadAt }
-
-var FillRecordReadStateForTest = (*fillRecordRead).state
-
-func MeaningFilteredBudgetAllowanceForTest(v *meaningFilteredBudget) *time.Duration {
-	return &v.allowance
+type SearchExactNumberSourceFieldsForTest struct {
+	Fields []string
+	Id     string
+	Kind   string
 }
 
-func MeaningFilteredBudgetExactWindowsForTest(v *meaningFilteredBudget) *int64 {
-	return &v.exactWindows
+func NewSearchExactNumberSourceForTest(fields SearchExactNumberSourceFieldsForTest) *searchExactNumberSource {
+	return &searchExactNumberSource{fields: fields.Fields, id: fields.Id, kind: fields.Kind}
 }
 
-func MeaningFilteredBudgetPassFractionForTest(v *meaningFilteredBudget) *float64 {
-	return &v.passFraction
-}
+var ProjectSearchExactNumberSourcesForTest = projectSearchExactNumberSources
 
-func MeaningFilteredBudgetPassRowsForTest(v *meaningFilteredBudget) *int64 { return &v.passRows }
+var SearchExactNumberPageSQLForTest = searchExactNumberPageSQL
 
-func MeaningFilteredEventGraphForTest(v *meaningFilteredEvent) string { return v.graph }
+func SearchExactNumberProjectionIdsForTest(v searchExactNumberProjection) []string { return v.ids }
 
-func MeaningFilteredEventOutcomeForTest(v *meaningFilteredEvent) meaningFilteredOutcome {
-	return v.outcome
-}
+func SearchExactNumberProjectionKindsForTest(v searchExactNumberProjection) []string { return v.kinds }
 
-func MeaningFilteredEventPathForTest(v *meaningFilteredEvent) meaningFilteredPath { return v.path }
+func SearchExactNumberProjectionTextsForTest(v searchExactNumberProjection) []string { return v.texts }
 
-func MeaningFilteredEventPreparationForTest(v *meaningFilteredEvent) time.Duration {
-	return v.preparation
-}
+type SearchExactNumberSourceForTest = searchExactNumberSource
 
-func MeaningFilteredEventProjectForTest(v *meaningFilteredEvent) string { return v.project }
+var SearchExactNumberSourcesSQLForTest = searchExactNumberSourcesSQL
 
-func MeaningFilteredEventStartedForTest(v *meaningFilteredEvent) bool { return v.started }
+const SearchIssuesAloneForTest = searchIssuesAlone
 
-func MeaningItemArmFieldForTest(v *meaningItem) *meaningVectorArmKind { return v.arm }
+var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL
 
-var MeaningItemArmStatementForTest = meaningItemArm.statement
+var SearchParametersIssueKeyStatementForTest = SearchParameters.issueKeyStatement
 
-func MeaningItemColdForTest(v *meaningItem) bool { return v.cold }
-
-func MeaningItemCopiesForTest(v *meaningItem) int64 { return v.copies }
-
-func MeaningItemKindFieldForTest(v *meaningItem) meaningItemKind { return v.kind }
-
-var MeaningItemReadsForTest = (*meaningItem).reads
-
-func MeaningItemSeenColdForTest(v *meaningItemSeen) bool { return v.cold }
-
-func MeaningItemSeenConnForTest(v *meaningItemSeen) int { return v.conn }
-
-func MeaningItemSeenFilteredForTest(v *meaningItemSeen) meaningFilteredPath { return v.filtered }
-
-func MeaningItemSeenGraphForTest(v *meaningItemSeen) string { return v.graph }
-
-func MeaningItemSeenKindForTest(v *meaningItemSeen) meaningItemKind { return v.kind }
-
-func MeaningItemSeenProjectsForTest(v *meaningItemSeen) []string { return v.projects }
-
-func MeaningItemSeenRoleForTest(v *meaningItemSeen) meaningRole { return v.role }
-
-func MeaningItemSeenShareForTest(v *meaningItemSeen) time.Duration { return v.share }
-
-func MeaningItemStatementSqlForTest(v *meaningItemStatement) string { return v.sql }
-
-func MeaningItemStatementUnreadForTest(v *meaningItemStatement) []int { return v.unread }
-
-var MeaningPrewarmPassSessionForTest = (*meaningPrewarmPass).session
-
-func MeaningQueueArmsFieldForTest(v *meaningQueue) []*meaningVectorArmKind { return v.arms }
-
-var MeaningQueueBuildForTest = (*meaningQueue).build
-
-func MeaningQueueCancelsForTest(v *meaningQueue) *[]context.CancelFunc { return &v.cancels }
-
-func MeaningQueueChangedForTest(v *meaningQueue) **sync.Cond { return &v.changed }
-
-var MeaningQueueDegradedForTest = (*meaningQueue).degraded
-
-func MeaningQueueHelpersHeldForTest(v *meaningQueue) *atomic.Int64 { return &v.helpersHeld }
-
-var MeaningQueueItemArgumentsForTest = (*meaningQueue).itemArguments
-
-var MeaningQueueJoinForTest = (*meaningQueue).join
-
-var MeaningQueueMergeForTest = (*meaningQueue).merge
-
-func MeaningQueueMuForTest(v *meaningQueue) *sync.Mutex { return &v.mu }
-
-var MeaningQueueOpenHelperForTest = (*meaningQueue).openHelper
-
-var MeaningQueueRecordColdDropsForTest = (*meaningQueue).recordColdDrops
-
-var MeaningQueueRecordForTest = (*meaningQueue).record
-
-var MeaningQueueRecordHelpersForTest = (*meaningQueue).recordHelpers
-
-var MeaningQueueRecordRoundsForTest = (*meaningQueue).recordRounds
-
-var MeaningQueueRunItemForTest = (*meaningQueue).runItem
-
-func MeaningQueueRunningForTest(v *meaningQueue) *int { return &v.running }
-
-var MeaningQueueSetVectorForTest = (*meaningQueue).setVector
-
-var MeaningQueueSettleForTest = (*meaningQueue).settle
-
-func MeaningQueueSharedForTest(v *meaningQueue) []*meaningItem { return v.shared }
-
-func MeaningQueueStartedForTest(v *meaningQueue) *time.Time { return &v.started }
-
-var MeaningQueueStatementForTest = (*meaningQueue).statement
-
-var MeaningQueueStopForTest = (*meaningQueue).stop
-
-var MeaningQueueTimingHoldForTest = (*meaningQueue).timingHold
-
-func MeaningQueueWaitForTest(v *meaningQueue) *sync.WaitGroup { return &v.wait }
-
-var MeaningQueueWalkDepthForTest = (*meaningQueue).walkDepth
-
-var MeaningQueueWalkSearchForTest = (*meaningQueue).walkSearch
-
-func MeaningSessionReadBlocksForTest(v *meaningSessionRead) int64 { return v.blocks }
-
-func MeaningSessionReadProbeBytesForTest(v *meaningSessionRead) int64 { return v.probeBytes }
-
-func MeaningSessionReadReadBytesForTest(v *meaningSessionRead) int64 { return v.readBytes }
-
-func MeaningSessionReadReadTimeForTest(v *meaningSessionRead) time.Duration { return v.readTime }
-
-func MeaningSessionReadReadsUnavailableForTest(v *meaningSessionRead) error {
-	return v.readsUnavailable
-}
-
-func MeaningSessionReadSessionForTest(v *meaningSessionRead) int { return v.session }
-
-func MeaningSessionReadWindowsForTest(v *meaningSessionRead) int64 { return v.windows }
-
-func MeaningVectorArmKindGraphForTest(v *meaningVectorArmKind) store.MeaningGraphKind { return v.graph }
-
-func MeaningVectorArmKindKindForTest(v *meaningVectorArmKind) string { return v.kind }
-
-func MeaningVectorArmKindNameForTest(v *meaningVectorArmKind) string { return v.name }
-
-var MeaningVectorParamsNextForTest = meaningVectorParams.next
-
-func MeaningVectorResidencyClockForTest(v *MeaningVectorResidency) *clock.Clock { return &v.clock }
-
-func MeaningVectorResidencyPassBudgetForTest(v *MeaningVectorResidency) *int64 { return &v.passBudget }
-
-var MeaningVectorResidencyPassForTest = (*MeaningVectorResidency).pass
-
-func MeaningVectorResidencyPrewarmForTest(v *MeaningVectorResidency) *MeaningVectorPrewarm {
-	return &v.prewarm
-}
-
-type LostMeaningTransactionFieldsForTest struct {
-	Err error
-}
-
-func NewLostMeaningTransactionForTest(f LostMeaningTransactionFieldsForTest) *lostMeaningTransaction {
-	return &lostMeaningTransaction{err: f.Err}
-}
-
-type MeaningConnStateFieldsForTest struct {
-	Role meaningRole
-}
-
-func NewMeaningConnStateForTest(f MeaningConnStateFieldsForTest) *meaningConnState {
-	return &meaningConnState{role: f.Role}
-}
-
-type MeaningFilteredBudgetFieldsForTest struct {
-	Allowance    time.Duration
-	PassFraction float64
-	PassRows     int64
-	ExactWindows int64
-}
-
-func NewMeaningFilteredBudgetForTest(f MeaningFilteredBudgetFieldsForTest) *meaningFilteredBudget {
-	return &meaningFilteredBudget{allowance: f.Allowance, passFraction: f.PassFraction, passRows: f.PassRows, exactWindows: f.ExactWindows}
-}
-
-type MeaningItemFieldsForTest struct {
-	Kind    meaningItemKind
-	Arm     *meaningVectorArmKind
-	Project string
-	Copies  int64
-	Cold    bool
-}
-
-func NewMeaningItemForTest(f MeaningItemFieldsForTest) *meaningItem {
-	return &meaningItem{kind: f.Kind, arm: f.Arm, project: f.Project, copies: f.Copies, cold: f.Cold}
-}
-
-type MeaningItemAnswerFieldsForTest struct {
-	Flag bool
-	Rows string
-	Held bool
-}
-
-func NewMeaningItemAnswerForTest(f MeaningItemAnswerFieldsForTest) *meaningItemAnswer {
-	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held}
-}
-
-type MeaningItemArmFieldsForTest struct {
-	Arm       *meaningVectorArmKind
-	Opener    string
-	Window    searchWindow
-	Seen      int
-	Cut       string
-	Projected string
-}
-
-func NewMeaningItemArmForTest(f MeaningItemArmFieldsForTest) *meaningItemArm {
-	return &meaningItemArm{arm: f.Arm, opener: f.Opener, window: f.Window, seen: f.Seen, cut: f.Cut, projected: f.Projected}
-}
-
-type MeaningPrewarmPassFieldsForTest struct {
-	Budget int64
-	Queue  []meaningPrewarmWork
-}
-
-func NewMeaningPrewarmPassForTest(f MeaningPrewarmPassFieldsForTest) *meaningPrewarmPass {
-	return &meaningPrewarmPass{budget: f.Budget, queue: f.Queue}
-}
-
-type MeaningPrewarmWorkFieldsForTest struct {
-	Relation *meaningRelationWork
-}
-
-func NewMeaningPrewarmWorkForTest(f MeaningPrewarmWorkFieldsForTest) *meaningPrewarmWork {
-	return &meaningPrewarmWork{relation: f.Relation}
-}
-
-type MeaningQueueFieldsForTest struct {
-	S *Server
-}
-
-func NewMeaningQueueForTest(f MeaningQueueFieldsForTest) *meaningQueue {
-	return &meaningQueue{s: f.S}
-}
-
-type MeaningRelationWorkFieldsForTest struct {
-	MeaningPrewarmRelation store.MeaningPrewarmRelation
-	Open                   map[int64]bool
-}
-
-func NewMeaningRelationWorkForTest(f MeaningRelationWorkFieldsForTest) *meaningRelationWork {
-	return &meaningRelationWork{MeaningPrewarmRelation: f.MeaningPrewarmRelation, open: f.Open}
-}
-
-type MeaningSettingFieldsForTest struct {
-	Name    string
-	Value   string
-	Restore string
-}
-
-func NewMeaningSettingForTest(f MeaningSettingFieldsForTest) *meaningSetting {
-	return &meaningSetting{name: f.Name, value: f.Value, restore: f.Restore}
-}
-
-type MeaningSliceFieldsForTest struct {
-	Arm     *meaningVectorArmKind
-	Project string
-	Reach   store.MeaningReach
-}
-
-func NewMeaningSliceForTest(f MeaningSliceFieldsForTest) *meaningSlice {
-	return &meaningSlice{arm: f.Arm, project: f.Project, reach: f.Reach}
-}
-
-type MeaningVectorArmKindFieldsForTest struct {
-	Name                string
-	Kind                string
-	Selection           string
-	Live                func(credential string) string
-	Readable            string
-	Filters             func(window searchWindow) string
-	Projection          string
-	ExactWhenUnwalkable bool
-	ExactWhenShort      bool
-	AtCut               func(cut string, credential string) string
-	Graph               store.MeaningGraphKind
-}
-
-func NewMeaningVectorArmKindForTest(f MeaningVectorArmKindFieldsForTest) *meaningVectorArmKind {
-	return &meaningVectorArmKind{name: f.Name, kind: f.Kind, selection: f.Selection, live: f.Live, readable: f.Readable, filters: f.Filters, projection: f.Projection, exactWhenUnwalkable: f.ExactWhenUnwalkable, exactWhenShort: f.ExactWhenShort, atCut: f.AtCut, graph: f.Graph}
-}
-
-type MeaningVectorParamsFieldsForTest struct {
-	First int
-}
-
-func NewMeaningVectorParamsForTest(f MeaningVectorParamsFieldsForTest) *meaningVectorParams {
-	return &meaningVectorParams{first: f.First}
-}
-
-type RelatedMeaningSlotFieldsForTest struct {
-	Slots meaningSlots
-}
-
-func NewRelatedMeaningSlotForTest(f RelatedMeaningSlotFieldsForTest) *relatedMeaningSlot {
-	return &relatedMeaningSlot{slots: f.Slots}
-}
-
-var QueryEmbeddingCollectForTest = (*queryEmbedding).collect
-
-var QueryEmbeddingVectorForForTest = (*queryEmbedding).vectorFor
-
-var RelatedMeaningSlotTakeForTest = (*relatedMeaningSlot).take
-
-func SearchMeaningFormsMeaningEveryForTest(v *searchMeaningForms) string { return v.meaningEvery }
-
-func SearchMeaningFormsMeaningScopedForTest(v *searchMeaningForms) string { return v.meaningScoped }
-
-var SearchParametersBoundClockForTest = SearchParameters.boundClock
-
-func SearchStatementsBoundForTest(v *searchStatements) *searchMeaningForms { return v.bound }
-
-func SearchStatementsSearchMeaningFormsForTest(v *searchStatements) *searchMeaningForms {
-	return &v.searchMeaningForms
-}
-
-func SearchTraceIdForTest(v *SearchTrace) string { return v.id }
-
-var SearchTraceNoteDegradedForTest = (*SearchTrace).noteDegraded
-
-var ServerMeaningGraphKindOfForTest = (*Server).meaningGraphKindOf
-
-var ServerMeaningVectorArmsFillForTest = (*Server).meaningVectorArmsFill
-
-var ServerMeaningVectorsFillOnForTest = (*Server).meaningVectorsFillOn
-
-var ServerNewMeaningQueueForTest = (*Server).newMeaningQueue
-
-var ServerSearchFallbackAllowanceForTest = (*Server).searchFallbackAllowance
-
-var ServerStartQueryEmbeddingForTest = (*Server).startQueryEmbedding
-
-var AnswersByKeywordsForTest = answersByKeywords
-
-var CrossProjectDropReasonForTest = crossProjectDropReason
-
-var ErrMeaningSlotWaitForTest = errMeaningSlotWait
-
-const FillDoneForTest = fillDone
-
-const FillNotDoneForTest = fillNotDone
-
-type FillRecordReadForTest = fillRecordRead
-
-const FillRecordRereadForTest = fillRecordReread
-
-type FillStateForTest = fillState
-
-const FillUnreadForTest = fillUnread
-
-var MeaningArmColumnNamesForTest = meaningArmColumnNames
-
-var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
-
-const MeaningArmsExportSQLForTest = meaningArmsExportSQL
-
-const MeaningArmsLockWaitForTest = meaningArmsLockWait
-
-var MeaningArmsUnreadSQLForTest = meaningArmsUnreadSQL
-
-const MeaningCandidatesItemForTest = meaningCandidatesItem
-
-const MeaningCodeItemForTest = meaningCodeItem
-
-const MeaningColdBudgetForTest = meaningColdBudget
-
-const MeaningConn0ForTest = meaningConn0
-
-const MeaningExactItemForTest = meaningExactItem
-
-type MeaningFilteredBudgetForTest = meaningFilteredBudget
-
-var MeaningFilteredBudgetsForTest = meaningFilteredBudgets
-
-const MeaningFilteredCodeForTest = meaningFilteredCode
-
-const MeaningFilteredCommentAllowanceForTest = meaningFilteredCommentAllowance
-
-const MeaningFilteredCommentPassFractionForTest = meaningFilteredCommentPassFraction
-
-const MeaningFilteredCompleteForTest = meaningFilteredComplete
-
-const MeaningFilteredDocumentAllowanceForTest = meaningFilteredDocumentAllowance
-
-const MeaningFilteredDocumentPassFractionForTest = meaningFilteredDocumentPassFraction
-
-type MeaningFilteredEventForTest = meaningFilteredEvent
-
-const MeaningFilteredFallbackForTest = meaningFilteredFallback
-
-const MeaningFilteredFirstSearchForTest = meaningFilteredFirstSearch
-
-const MeaningFilteredIndexesMissingForTest = meaningFilteredIndexesMissing
-
-type MeaningFilteredOutcomeForTest = meaningFilteredOutcome
-
-const MeaningFilteredPassForTest = meaningFilteredPass
-
-type MeaningFilteredPathForTest = meaningFilteredPath
-
-const MeaningFilteredRowBoundForTest = meaningFilteredRowBound
-
-const MeaningFilteredTimedOutForTest = meaningFilteredTimedOut
-
-const MeaningFilteredWalkForTest = meaningFilteredWalk
-
-const MeaningFirstHelperForTest = meaningFirstHelper
-
-var MeaningGraphCurrentSQLForTest = meaningGraphCurrentSQL
-
-var MeaningGraphKindForTest = meaningGraphKind
-
-type MeaningItemForTest = meaningItem
-
-type MeaningItemKindForTest = meaningItemKind
-
-var MeaningItemMarkerForTest = meaningItemMarker
-
-const MeaningItemReleaseForTest = meaningItemRelease
-
-const MeaningItemSavepointForTest = meaningItemSavepoint
-
-type MeaningItemSeenForTest = meaningItemSeen
-
-const MeaningOtherHelperForTest = meaningOtherHelper
-
-var MeaningPageBindingsForTest = meaningPageBindings
-
-const MeaningPassItemForTest = meaningPassItem
-
-type MeaningPrewarmWorkForTest = meaningPrewarmWork
-
-var MeaningQueueArmsForTest = meaningQueueArms
-
-type MeaningQueueForTest = meaningQueue
-
-const MeaningQueueHelpersForTest = meaningQueueHelpers
-
-type MeaningRoleForTest = meaningRole
-
-type MeaningRowForTest = meaningRow
-
-type MeaningSettingForTest = meaningSetting
-
-const MeaningShareReserveForTest = meaningShareReserve
-
-const MeaningShortItemForTest = meaningShortItem
-
-type MeaningSliceForTest = meaningSlice
-
-type MeaningVectorArmKindForTest = meaningVectorArmKind
-
-func MeaningVectorArmKindsForTest() *[]*meaningVectorArmKind { return &meaningVectorArmKinds }
-
-var MeaningVectorAskArmForTest = meaningVectorAskArm
-
-func MeaningVectorDocumentArmForTest() *meaningVectorArmKind { return &meaningVectorDocumentArm }
-
-var MeaningVectorFormArmsForTest = meaningVectorFormArms
-
-const MeaningVectorGraphsGateForTest = meaningVectorGraphsGate
-
-var MeaningVectorIssueArmForTest = meaningVectorIssueArm
-
-const MeaningVectorLocksSQLForTest = meaningVectorLocksSQL
-
-var MeaningVectorMessageArmForTest = meaningVectorMessageArm
-
-const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
-
-var MeaningVectorReachedForTest = meaningVectorReached
-
-var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
-
-const MeaningVectorRowsBatchForTest = meaningVectorRowsBatch
-
-const MeaningWalkItemForTest = meaningWalkItem
-
-var MeaningWalkVectorForTest = meaningWalkVector
-
-var RelatedKeywordsOnlyNoteForTest = relatedKeywordsOnlyNote
-
-type RelatedMeaningSlotForTest = relatedMeaningSlot
-
-type SearchColdDropsForTest = searchColdDrops
-
-type SearchHelpersForTest = searchHelpers
-
-var SearchMeaningUnreadBoundForTest = searchMeaningUnreadBound
-
-var SearchOutcomeForTest = searchOutcome
-
-var SearchParamsUnreadForTest = searchParamsUnread
-
-const SearchShapeVectorsForTest = searchShapeVectors
-
-const SearchStepColdDroppedForTest = searchStepColdDropped
-
-const SearchStepCountForTest = searchStepCount
-
-const SearchStepFilteredPassForTest = searchStepFilteredPass
-
-const SearchStepHelpersForTest = searchStepHelpers
-
-const SearchStepPageForTest = searchStepPage
-
-const SearchStepRound1ForTest = searchStepRound1
-
-const SearchStepRound2ForTest = searchStepRound2
-
-const SearchStepSlowestExactForTest = searchStepSlowestExact
-
-const SearchStepSlowestWalkForTest = searchStepSlowestWalk
-
-type SearchWindowForTest = searchWindow
-
-var DuplicateLatestDocumentVectorSQLForTest = duplicateLatestDocumentVectorSQL
+func SearchStatementsExactNumberForTest(v *searchStatements) *searchStatements { return v.exactNumber }

@@ -3,7 +3,6 @@ import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
-  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
@@ -1899,30 +1898,6 @@ test("shows hits with a notice while the search indexes are still being built", 
   }
 });
 
-test("shows hits with a notice when meaning search left part of its search out", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue({
-    ...searchAnswer(results),
-    degraded: SEARCH_DEGRADED_MEANING_PARTIAL,
-  });
-  const view = renderPalette();
-
-  try {
-    await searchFor(user, "astrolabe");
-    const line = await screen.findByTestId("search-degraded");
-
-    expect(line.textContent).toBe(
-      "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
-    );
-    expect(line.textContent).not.toContain("not running");
-    expect(screen.getAllByRole("option")).toHaveLength(3);
-  } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
 async function openFilters(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ }));
 }
@@ -2545,6 +2520,7 @@ async function askAfterAPause(answerCard: boolean) {
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_change: false,
     model_configured: false,
   });
   const view = renderPalette({ queryClient: signedInClient() });
@@ -2583,6 +2559,7 @@ async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): P
   if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_change: false,
     model_configured: false,
   });
   try {
@@ -2595,6 +2572,7 @@ async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): P
 
 interface EnterAfterMeaning {
   readonly activeDescendant: string | null;
+  readonly drawnHighlight: boolean;
   readonly route: string | null;
   readonly selected: string | null;
 }
@@ -2615,6 +2593,7 @@ function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<EnterAfter
         activeDescendant: screen
           .getByRole("combobox", { name: "Search" })
           .getAttribute("aria-activedescendant"),
+        drawnHighlight: option.querySelector(":scope > div.pointer-events-none") !== null,
         selected: option.getAttribute("aria-selected"),
       };
       await user.keyboard("{Enter}");
@@ -2630,6 +2609,7 @@ function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<EnterAfter
 test("with the answer card preview off, a hit that only the meaning search finds after an empty keyword answer is not highlighted, as on main", async () => {
   expect(await enterAfterAnEmptyKeywordAnswer(false)).toEqual({
     activeDescendant: null,
+    drawnHighlight: false,
     route: "/",
     selected: "false",
   });
@@ -2638,6 +2618,7 @@ test("with the answer card preview off, a hit that only the meaning search finds
 test("with the answer card preview on, a hit that only the meaning search finds after an empty keyword answer takes the highlight and Enter opens it", async () => {
   expect(await enterAfterAnEmptyKeywordAnswer(true)).toEqual({
     activeDescendant: optionId(issueHit("LEGION-3")),
+    drawnHighlight: true,
     route: "/issues/LEGION-3",
     selected: "true",
   });

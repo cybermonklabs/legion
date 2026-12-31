@@ -18,10 +18,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,7 +37,7 @@ type HubRig struct {
 	Database *store.Store
 	Deps     core.Deps
 	Hub      *core.DeliveryHubForTest
-	Relay    *core.EventStreamRelayForTest
+	Relay    *events.EventStreamRelay
 	hubStore *store.Store
 	Clock    *FakeHubClock
 
@@ -158,7 +160,7 @@ func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	rig.Stop = func() {
 		cancel()
 		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", core.DeliveryHubWaitFuncForTest(rig.Hub))
-		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", core.EventStreamRelayWaitFuncForTest(rig.Relay))
+		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.Relay.Wait)
 	}
 	testcleanup.Add(t, rig.Stop)
 	return rig
@@ -316,8 +318,12 @@ func (r *HubRig) IntakeOwes() string {
 		return "a catch-up of the change log"
 	case len(core.HubGenerationConnectedForTest(generation)) > 0:
 		return "the catch-up a connected listener is owed"
+	case len(core.HubGenerationWakeFreshnessForTest(generation)) > 0:
+		return "a read of the freshness row"
 	case r.Count(0, seeded) == 0:
 		return "the relay's feed, whose apply marks every view dirty"
+	case len(api.ServerAccessWakeForTest(api.DeliveryHubServerForTest(r.Hub))) > 0, r.Count(0, NoteIs("access check begin")) > r.Count(0, NoteIs("access checked")):
+		return "the check of the Legion views' subscribers that an access change woke"
 	}
 	return ""
 }
@@ -498,10 +504,10 @@ func (c *FakeLiveConn) EventDelta(t *testing.T, database *store.Store, sub strin
 	return delta
 }
 
-func (c *FakeLiveConn) Refusal(t *testing.T, sub, code string) core.LiveError {
+func (c *FakeLiveConn) Refusal(t *testing.T, sub, code string) dispatchwire.LiveError {
 	t.Helper()
 	frame := c.Next(t, code+" for "+sub)
-	refusal, ok := frame.(core.LiveError)
+	refusal, ok := frame.(dispatchwire.LiveError)
 	if !ok || refusal.Sub != sub || refusal.Code != code {
 		raw, _ := json.Marshal(frame)
 		t.Fatalf("frame = %s, want %s for %s", raw, code, sub)
@@ -552,8 +558,11 @@ func LivePipelineView(at *time.Time) core.DeliveryLiveView {
 
 func SubscribeFrame(sub string, view core.DeliveryLiveView) core.DeliverySubscriptionForTest {
 	frame := core.DeliverySubscriptionForTest{Sub: sub, View: view}
-	if view.Kind == core.LegionBoardViewForTest && view.Project != nil {
+	switch {
+	case view.Kind == core.LegionBoardViewForTest && view.Project != nil:
 		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
+	case view.Kind == core.LegionIssueViewForTest:
+		frame.Caller = model.BrowserActor("alice")
 	}
 	return frame
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -258,6 +257,8 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 	}
 }
 
+const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)`
+
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a
 // transaction whose start it cannot read. Its parameter is the privilege on public.events that
@@ -280,12 +281,6 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 // a session that only has the name counts, and so does a step until it has the lease. A row whose
 // name this role cannot read counts too.
 //
-// A meaning graph build is no writer either, and a search at a past time would be refused for the
-// hours that one can run: its connection only builds an index, or drops the leftover of an earlier
-// build, and writes no row of a table (graphPass.launch). A backend is one where it has
-// MaintenanceIndexBuildApplication and also holds MeaningGraphBuildsKey, which each build holds in
-// shared mode. The pass's coordinator and the search index build have the name alone, and count.
-//
 // The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
 // and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
@@ -296,10 +291,7 @@ with writers as materialized (
        select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
      held as materialized (
        select l.pid, bool_or(l.locktype = 'virtualxid') as in_transaction,
-              bool_or(` + duty.LeaseHeldCondition("l", QuoteLiteral(searchIndexCompactionLease)) + `) as step_lease,
-              bool_or(l.locktype = 'advisory' and l.granted and l.objsubid = 1
-                      and l.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
-                      and l.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid) as graph_build_key
+              bool_or(` + duty.LeaseHeldCondition("l", QuoteLiteral(searchIndexCompactionLease)) + `) as step_lease
          from pg_locks l where l.locktype in ('virtualxid', 'advisory') group by l.pid)
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
        coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and h.in_transaction), false)
@@ -307,9 +299,8 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
   left join pg_roles u on u.oid = a.usesysid
   left join held h on h.pid = a.pid
  where a.datname = current_database() and a.pid <> pg_backend_pid()
-   and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
+   and ` + ClientBackend + `
    and (a.application_name is distinct from '` + SearchIndexStepApplicationName + `' or h.step_lease is not true)
-   and (a.application_name is distinct from '` + MaintenanceIndexBuildApplication + `' or h.graph_build_key is not true)
    and case when u.oid is null then true
             when u.rolsuper then true
             else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))

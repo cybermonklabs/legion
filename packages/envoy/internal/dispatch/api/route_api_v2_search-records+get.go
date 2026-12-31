@@ -36,48 +36,24 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none; null where its meaning half did not fall back). A search canceled " +
 			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
-			"mark of the page it found: embedder_unavailable, meaning_timeout, indexes_building or meaning_partial, kept where a " +
+			"mark of the page it found: embedder_unavailable, meaning_timeout or indexes_building, kept where a " +
 			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
-			"beside meaning_partial, graph_missing, graph_cold, reach_failed, graph_held or filter_budget, the first in that order " +
-			"where its meaning half met several; beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
+			"beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
 			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
-			"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (wide, " +
+			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
 			strconv.Itoa(core.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
-			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
+			"kind is missing, author, read from the items of the author the search names for each kind of which at most " +
+			strconv.Itoa(contracts.SearchKindDepth) + " match, and as narrow for any other, or builtin, matched in the text index over " +
+			"every kind and ordered by how many of the " +
 			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
 			"pg_textsearch; absent where the read failed before it chose one, and in a record an older build " +
 			"stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +
 			"model service, in the order they began, as deployment, us, outcome, taken, idle_us, and headers " +
 			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
-			"record an older build stored); a cold_dropped step, its outcome timed_out, holds dropped {count, sample}, " +
-			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
-			strconv.Itoa(core.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
-			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +
-			"held the process's extended-budget place, holds path besides (document or comment), its us the pass's " +
-			"time, and its outcome ok (a complete count), row_bound (it read past its row bound), timed_out (its " +
-			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live). " +
-			"Each search also holds statement_count (its separate capped keyword count at the present), " +
-			"statement_page (the page query and the reads that draw its hits), and, where a meaning search joins a vector queue, " +
-			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
-			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
-			"and by counted codes included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
-			"These times use us, microseconds. Both slowest steps always appear for a joined queue, zero where none ran, " +
-			"with no kind, project or item count. They hold full item wall times, including settings and any rollback, not sums over connections, " +
-			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
-			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
-			"which stays the whole time less bm25_read and embed_wait. Add neither the parts nor the maxima to statement. " +
-			"A count within a page query is not timed separately. A keyword-only or built-in search has the same count and page steps, " +
-			"but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
-			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
-			"A meaning search with a vector queue also holds statement_helpers, stored once its helper connections are given back: its " +
-			"helpers {asked, opened} are how many helper connections it asked the pool for and how many opened a transaction, and its us " +
-			"is the sum of the time those that opened were held, which can pass the search's own time. It is there when the search fails " +
-			"too, and names no kind and no project. statement_round_1 leaves out what the helpers do before the join. " +
-			"Completed steps are appended as they end, except embed, whose place is reserved at its start; total_us, " +
-			"embed_us (the time " +
+			"record an older build stored); total_us, embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
 			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
 			"is how long it then waited for the embedding), " +
@@ -94,7 +70,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
 			"caller who sees every project; a record that names none only to a caller that is not a restricted " +
-			"member. A limited member reads only its own records, those of its person (a browser, a personal token, " +
+			"member; and the record of a search of issues that answered a key directly (shape " + core.SearchShapeIssueKey +
+			") only to a caller who may see a project the key can name and " +
+			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
+			"beside the projects the search named, each project the key can name that projects does not list; " +
+			"these are not projects the record leaves out. A limited member reads only its own records, those of its person (a browser, a personal token, " +
 			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
 			"records and reads a session's records where the viewer may see the session; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +
@@ -116,10 +96,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  (&server{Server: s}).listSearchRecords,
 		Resource: "search-records", Kind: core.KindLogForAPI, Key: "{id}", Position: searchedAtPosition,
-		TimeFields: []string{"searched_at"},
-		Query:      searchRecordsQuery{},
-		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
-		List:       searchRecordsList,
-		Refusals:   core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
+		TimeFields:  []string{"searched_at"},
+		Query:       searchRecordsQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
+		List:        searchRecordsList,
+		Refusals:    core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

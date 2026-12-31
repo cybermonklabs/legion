@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -48,11 +49,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&server{Server: s}).askRoutes().PutStateV2(w, r, core.V2BodyArm(r))
 		},
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"answered":  askroutes.AnswerAskStateInput{},
-			"resolved":  askroutes.ResolveAskStateInput{},
-			"retracted": askroutes.ResolveAskStateInput{},
-			"declined":  askroutes.DeclineAskStateInput{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"answered":  reflect.TypeFor[askroutes.AnswerAskStateInput](),
+			"resolved":  reflect.TypeFor[askroutes.ResolveAskStateInput](),
+			"retracted": reflect.TypeFor[askroutes.ResolveAskStateInput](),
+			"declined":  reflect.TypeFor[askroutes.DeclineAskStateInput](),
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.AskWriteV2{},
@@ -61,9 +62,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Authorities: []core.AuthorityRuleForAPI{askAnsweredAuthority, askDeclinedAuthority},
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
-		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
-			core.ValuePastBoundRefusal, askBlockMissingRefusal,
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
+			core.ValuePastBoundRefusal, askBlockMissingRefusal, core.DocumentPastSizeBoundRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
 			apicode.Refusal{Condition: apicode.AskResolvedBefore, Code: apicode.AskResolved},
@@ -78,7 +79,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
 			core.ReasonMissingRefusal,
 			core.SpecFormBrokenRefusal,
-		),
-		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
+			apicode.Refusal{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
+		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -70,7 +70,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		ran = append(ran, migration.DownName)
 		if applied != nil {
 			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
-		} else if diff := dbcompare.SchemaDiff(pgmigrate.WithoutComments(before), pgmigrate.WithoutComments(schemaDump(t, databaseURL))); diff != "" {
+		} else if diff := dbcompare.SchemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
 			failures = append(failures, fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
@@ -542,7 +542,7 @@ func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 	var modes []downRunMode
 	var waiting []string
 	for _, migration := range migrations[1:] {
-		if deferredIndexVersion(migration.Version) {
+		if _, ok := indexBuildOf(migration); ok {
 			waiting = append(waiting, migration.DownName)
 		}
 		mode, err := downRunModeOf(migration.DownName, migration.Down)
@@ -554,7 +554,7 @@ func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 	if want := []downRunMode{downInOneTransaction, downOutsideATransaction, downOwnTransaction, downOutsideATransaction}; !slices.Equal(modes, want) {
 		t.Fatalf("the crafted down files run as %v, want %v", modes, want)
 	}
-	if want := []string{"20261221100612_w.down.sql"}; !slices.Equal(waiting, want) {
+	if want := []string{"0003_i.down.sql", "20261221100612_w.down.sql"}; !slices.Equal(waiting, want) {
 		t.Fatalf("the crafted files whose index build waits are %v, want %v", waiting, want)
 	}
 	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql"}, {"0004_c.down.sql", "20261221100612_w.down.sql"}}

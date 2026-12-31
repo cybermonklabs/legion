@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
 
 // The PUT sets and changes a project's default, answering {project, assignee} each time, and
@@ -211,6 +212,9 @@ func TestPutProjectDefaultAssigneeNamesTheMovedLogins(t *testing.T) {
 	if want := []string{"alice", "bob"}; !slices.Equal(namedLogins(t), want) {
 		t.Fatalf("the move's thread_logins = %#v, want %#v", namedLogins(t), want)
 	}
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"settings.project_default_assignee.updated-writer.json", map[string]any{
+		"project": "CORE", "assignee": "bob", "thread_logins": []string{"alice", "bob"},
+	})
 	apitest.PutDefaultAssignee(t, handler, "CORE", "bob")
 	if want := []string{"bob"}; !slices.Equal(namedLogins(t), want) {
 		t.Fatalf("a write naming the person already named has thread_logins %#v, want %#v",

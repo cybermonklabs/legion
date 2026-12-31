@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -182,10 +183,10 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 		t.Fatalf("read with a token the client did not mint: %v", err)
 	}
 	core, graphql, _, _ := client.OwnCalls(7)
-	if fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
-		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[other:1]", core, graphql)
+	if fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[UNKNOWN:1]" {
+		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[UNKNOWN:1]", core, graphql)
 	}
-	if core, graphql := counter.Own("7"); fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
+	if core, graphql := counter.Own("7"); fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[UNKNOWN:1]" {
 		t.Errorf("the Counter holds core %v and GraphQL %v for installation 7, want what OwnCalls answers", core, graphql)
 	}
 }
@@ -471,6 +472,42 @@ func TestAPermissionThatIsNoStringFailsNoDecode(t *testing.T) {
 	}
 	if installed, err := client.Installed(context.Background(), "acme", "widgets"); err != nil || !installed {
 		t.Errorf("Installed = %t, %v; want true", installed, err)
+	}
+}
+
+func TestAGrantEncodesOnlyThePermissionsWhoseAccessIsAString(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ permissions, want string }{
+		{`{"some_future_permission":"admin","contents":"read","blank":"","flag":true,"level":2,"limits":{"rate":5},"hosts":["a"],"issues":null,"gone":null}`, `{"blank":"","contents":"read","some_future_permission":"admin"}`},
+		{`{"flag":true,"gone":null}`, `{}`},
+		{`{}`, `{}`},
+		{`null`, `{}`},
+	} {
+		var payload installationPayload
+		if err := json.Unmarshal([]byte(`{"id":7,"permissions":`+row.permissions+`}`), &payload); err != nil {
+			t.Fatalf("decode the grant %s: %v", row.permissions, err)
+		}
+		if got, err := json.Marshal(payload.installation().Granted); err != nil || string(got) != row.want {
+			t.Errorf("the grant %s encodes as %s, %v; want exactly %s", row.permissions, got, err, row.want)
+		}
+	}
+}
+
+func TestAGrantThatDoesNotDecodeKeepsItsErrorText(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, permissions, want string }{
+		{"a grant that is no object", `"read"`, "decode installation: json: cannot unmarshal string into Go value of type auth.AppPerms"},
+		{"a permission the client reads that is no string", `{"contents":5}`, "decode installation: json: cannot unmarshal number into Go struct field AppPerms.contents of type string"},
+		{"another permission at a number past float64", `{"contents":"read","some_future_level":1e999}`, "decode installation: json: cannot unmarshal number 1e999 into Go struct field .some_future_level of type float64"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"id":7,"permissions":%s}`, row.permissions)
+			})
+			if installed, err := client.Installed(t.Context(), "acme", "widgets"); installed || err == nil || err.Error() != row.want {
+				t.Fatalf("Installed = %t, %v; want the error %s", installed, err, row.want)
+			}
+		})
 	}
 }
 

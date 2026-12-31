@@ -362,7 +362,7 @@ index 347278e..db6bb18 100644
          // a lookup that never settles would stall the dial loop, so it gets
          // the same timeout as a dial
          const dnsTimer = (0, util_ts_1.timeout)(this.options.timeout);
-@@ -661,6 +670,10 @@ class ProtocolHandler {
+@@ -669,6 +678,10 @@ class ProtocolHandler {
                  dnsTimer,
              ]);
          }

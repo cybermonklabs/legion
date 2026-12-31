@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -99,7 +101,7 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 				openedBefore[ask] = apitest.AskEventCount(t, f.Database, ask, "ask.opened")
 				recordsBefore[ask] = testserver.ReadBlockAsk(t, f.Handler, ask)
 			}
-			if inbox := apitest.InboxAskIDs(t, f.Handler); !apitest.ContainsAll(inbox, f.Open()) {
+			if inbox := apitest.InboxAskIDs(t, f.Handler); !containsAll(inbox, f.Open()) {
 				t.Fatalf("inbox before the close = %v, want every open ask %v", inbox, f.Open())
 			}
 
@@ -227,7 +229,7 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 			}
 			apitest.RequireLiveText(t, f.Handler, f.Spec, `#close-decision state="open"`)
 			apitest.RequireLiveText(t, f.Handler, f.Copy, `#close-decision state="open" copied_from="`+f.BlockAsk+`"`)
-			if inbox := apitest.InboxAskIDs(t, f.Handler); !apitest.ContainsAll(inbox, f.Open()) {
+			if inbox := apitest.InboxAskIDs(t, f.Handler); !containsAll(inbox, f.Open()) {
 				t.Fatalf("inbox after the reopen = %v, want every restored ask %v", inbox, f.Open())
 			}
 			if err := f.Documents.SettleIssueDocuments(ctx, f.Issue); err != nil {
@@ -588,7 +590,7 @@ type peerInsertDocs struct {
 	once   sync.Once
 }
 
-func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
 	err := d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
 	if err == nil && !stripUnindexed && d.insert != nil {
 		d.once.Do(d.insert)
@@ -676,6 +678,15 @@ func TestEachCloseAndReopenWithdrawsAndRestoresOnce(t *testing.T) {
 	}
 }
 
+func containsAll(have, want []string) bool {
+	for _, value := range want {
+		if !slices.Contains(have, value) {
+			return false
+		}
+	}
+	return true
+}
+
 func requireLiveTree(t *testing.T, documents *docs.Service, document string, parts ...string) {
 	t.Helper()
 	if live := apitest.LiveTree(t, documents, document); !apitest.Contains(parts...)(live) {
@@ -738,7 +749,7 @@ type countedAskStateWrites struct {
 	writes atomic.Int32
 }
 
-func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
 	c.writes.Add(1)
 	return c.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
 }

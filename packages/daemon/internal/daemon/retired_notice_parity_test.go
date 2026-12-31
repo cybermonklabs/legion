@@ -47,10 +47,7 @@ func overNoticeOutcome(t *testing.T, keep bool) overNoticeResult {
 	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
 		project: "legion", now: func() time.Time { return now }}
 	notice := record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: "approved the head"}
-	report := laneReport{"evt-exception", "delivery_failed", architectTopic(t, "LEGION-1"), "phase-finished on LEGION-2", notice, "legion-outbox:78", "ses_arch"}
-	if err := runner.rehold(ctx, report.envelope(t)); err != nil {
-		t.Fatal(err)
-	}
+	answerUnconfirmed(t, runner, 78, "LEGION-2", notice, "ses_arch")
 	queued := queuedNotices(t, pool)
 	copied := notice
 	copied.Resends, copied.ResendOf = 1, 78
