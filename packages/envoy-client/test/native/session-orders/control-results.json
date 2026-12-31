@@ -24,6 +24,10 @@
     {
       "id": "182",
       "test": "an end of the mark that no write has begun waits behind that save"
+    },
+    {
+      "id": "274",
+      "test": "rule 11: list_too_large to an older try of a replaced list ends its newer try too, so the sign-in goes at once"
     }
   ],
   "cases": [
@@ -2066,6 +2070,38 @@
       "status": "found",
       "statement": "silence: the host hears that its receipts stand still, and none has for two minutes",
       "order": "another program ends a topic → a message gets a second number → receipt is answered with a lower place → the rights shrink → time passes"
+    },
+    {
+      "id": "273",
+      "depth": 4,
+      "start": "idle",
+      "status": "found",
+      "statement": "calls: a list that only calls removals saved goes again before its pause",
+      "order": "the service takes a topic off → heartbeat is answered → list is stored behind a removal → list is stored behind a removal"
+    },
+    {
+      "id": "275",
+      "depth": 4,
+      "start": "idle",
+      "status": "found",
+      "statement": "follows: a heartbeat-confirmed list was lost, and the host saved no gap",
+      "order": "heartbeat is answered → the newest list in both are restored → the old stay ends, and the session moves on its path"
+    },
+    {
+      "id": "276",
+      "depth": 5,
+      "start": "a program whose saved list no store has any more",
+      "status": "found",
+      "statement": "follows: a whole list on a known base takes a new follow along",
+      "order": "list is answered late, and its topics have to wait → list gets its late answer → list is answered, and its topics have to wait → the host follows the name of its subagent → list finds no list"
+    },
+    {
+      "id": "277",
+      "depth": 6,
+      "start": "a program whose saved list no store has any more",
+      "status": "found",
+      "statement": "follows: a whole list leaves out a follow that waits for its answer",
+      "order": "list is answered late, and its topics have to wait → list gets its late answer → list is answered, and its topics have to wait → the host follows the name of its subagent → the host follows its topic once more → list finds no list"
     }
   ]
 }

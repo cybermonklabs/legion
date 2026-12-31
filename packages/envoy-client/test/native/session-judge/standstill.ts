@@ -42,7 +42,7 @@ export function moves(stands: Stands, key: string, isOut: boolean, now: number):
 /** @internal Whether this answer to a read has brought mail: it counts and shows a copy that no answer has shown before, it comes
  * further than any page before, or nothing is owed to the reads any more, and the read of a recovery is owed until its page. A
  * refusal brings none, and neither does an empty page. A copy that the library may have forgotten since may be new to it, a new gap
- * is given like a message and is none, a page that leads back to a mailbox may come no further than an earlier one there, and one of a
+ * is given like a message and is none, a page that comes further than its read has named can end at a number from an earlier connection, one that leads back to a mailbox may come no further than an earlier one there, and one of a
  * read from the start may only say how far that mailbox goes. */
 function brings(
   before: Facts,
@@ -64,9 +64,11 @@ function brings(
   const isBack =
     after.store !== before.store && after.reached <= (after.heardBefore.get(after.store) ?? -1n);
   const asked = before.open.get(call)?.request;
-  const isFromStart = asked?.verb === "mail" && !asked.request.after.has(SESSION);
+  const from = asked?.verb === "mail" ? asked.request.after.get(SESSION) : undefined;
+  const isFromStart = asked?.verb === "mail" && from === undefined;
+  const isRisen = from !== undefined && (own?.through.get(SESSION)?.seq ?? 0n) > from;
   if (isFurther && !isBack && !isFromStart) return "yes";
-  return isFurther || hasNewGap || known.some((one) => one?.confirmed === "over")
+  return isFurther || isRisen || hasNewGap || known.some((one) => one?.confirmed === "over")
     ? "perhaps"
     : "no";
 }

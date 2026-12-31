@@ -57,7 +57,8 @@ function isOtherWriting(
 const isMade = ({ id, topic }: TopicChange): boolean => id.endsWith(`/${topic}`);
 
 /** @internal The service looks for a loss of a topic only where a whole list names it. So one on a known base names each follow
- * that waits and that the service had before, and a new follow goes in a call of its own. */
+ * that waits and that the service had before, also where the host has followed the topic again since, and a new follow goes in a
+ * call of its own. */
 function wholeFaults(
   facts: Facts,
   { add, base, came_by, last_write }: Exclude<ListRequest, { readonly end: true }>,
@@ -74,12 +75,16 @@ function wholeFaults(
     faults.push("follows: a list for another stay goes out before the host has named its topics");
   if (expected.length > 0) return faults;
   for (const word of new Map(host.changes.map((one) => [one.topic, one])).values()) {
-    const { id, kind, topic, wasFollowed } = word;
+    const { id, kind, topic } = word;
+    const words = host.changes.filter((one) => one.topic === topic);
+    const isKnown = words
+      .slice(words.findLastIndex((one) => one.kind === "unfollow") + 1)
+      .some((one) => one.wasFollowed || isMade(one));
     const isDue = removals.due.some((one) => one.topic === topic);
     if (kind === "unfollow" || refusals.settled.has(id) || isDue) continue;
-    if ((wasFollowed || isMade(word)) && !add.includes(topic))
+    if (isKnown && !add.includes(topic))
       faults.push("follows: a whole list leaves out a follow that waits for its answer");
-    if (!wasFollowed && !isMade(word) && add.includes(topic) && !host.topics.includes(topic))
+    if (!isKnown && add.includes(topic) && !host.topics.includes(topic))
       faults.push("follows: a whole list on a known base takes a new follow along");
   }
   return faults;
