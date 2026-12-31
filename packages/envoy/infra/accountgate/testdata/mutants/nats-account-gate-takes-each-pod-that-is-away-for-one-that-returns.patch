@@ -1,0 +1,14 @@
+# nats-account-gate-takes-each-pod-that-is-away-for-one-that-returns: a server without a pod counts as one that comes back with the template of now, whatever the roll.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareLeavesTheProofsWhileAPodIsAway
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -79,7 +79,7 @@
+ 		if err != nil && !apierrors.IsNotFound(err) {
+ 			return nil, fmt.Errorf("the pod %s/%s: %w", hub.Namespace, name, kubeclient.WithoutAddress(err))
+ 		}
+-		away, gets := err != nil, getsTemplate(hub, i)
++		away, gets := err != nil, err != nil || getsTemplate(hub, i)
+ 		has := !away && pod.Labels[appsv1.ControllerRevisionHashLabelKey] == hub.Status.UpdateRevision
+ 		if !has || !gets {
+ 			lacking = append(lacking, server{name: name, held: i < g.request.RollPartition, gets: gets, onlyIfDue: has || away && gets})
