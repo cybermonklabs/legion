@@ -25,6 +25,7 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/api
 	internal/cipher/oauth
 	internal/cipher/projectaccess
+	internal/dispatch/access
 	internal/ciphertoken
 	internal/cipherclient
 	natscred
@@ -62,6 +63,7 @@ own in each run, under a deadline of its own: AIRLOCK_MUTANT_RUN_TIMEOUT, whole 
 minutes above 30s (90s by default). A requests-*.patch and a nats-session-path-*.patch,
 nats-session-list-*.patch, nats-cut-*.patch or nats-daemon-projects-*.patch need the Postgres
 BROKER_TEST_DATABASE_URL names; without one it is not run, reported UNKNOWN, and the run exits 3.
+A test of Dispatch uses the Postgres DISPATCH_TEST_DATABASE_URL names, or that one where it names none.
 
 A proxy-*.patch header can instead name the one run its defect is in: `# fails in: http/1.1`
 or `# fails in: h2`. Say in the header why only that run is affected. Each named test must
@@ -73,7 +75,7 @@ A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayou
 natslayout/verify, natscensus, natsproof, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, scripts/testdata/revocation-probe, infra/core,
+internal/cipher/projectaccess, internal/dispatch/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, scripts/testdata/revocation-probe, infra/core,
 infra/gcp, infra/barrierread, infra/census or infra/hubfile.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
@@ -126,6 +128,10 @@ does not take, a --part whose sort of the mutant names fails or gives another nu
 with no name given, two patches of one name in the directories it reads, naming both.
 EOF
 }
+
+if [[ -n "${BROKER_TEST_DATABASE_URL:-}" ]]; then
+	export DISPATCH_TEST_DATABASE_URL="${DISPATCH_TEST_DATABASE_URL:-$BROKER_TEST_DATABASE_URL}"
+fi
 
 SKIP_DATABASE_MUTANTS=false
 APPLY_ONLY=false

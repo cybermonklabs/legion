@@ -111,8 +111,7 @@ func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (SignInS
 	return SignInState{}, ErrSignInSubjectChanged
 }
 
-const endSignInTokensSQL = `update oauth_access_tokens set active = false
-	where active and (request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`
+var endSignInTokensSQL = oauthstore.EndTokensSQL(`(request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`)
 
 func (s *Store) PersonSignIns(ctx context.Context, person string) ([]PersonSignIn, error) {
 	rows, err := s.Pool.Query(ctx, `select id::text, person, thumbprint, machine_account, created_at, last_used_at, approve

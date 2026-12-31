@@ -641,7 +641,7 @@ func main() {
 		var cut *connectionCut
 		if cfg.NATS.ServerNames != nil {
 			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEnded
-			cut, err = newConnectionCut(cfg.NATS, login, endsPool, registry)
+			cut, err = newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
 			fatal(err)
 			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
 		} else {

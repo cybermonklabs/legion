@@ -258,6 +258,7 @@ type cutStand struct {
 	mailSeed  string
 	db        *pgxpool.Pool
 	moves     atomic.Int64
+	login     time.Duration
 }
 
 // newCutStand has the hub keep a session for its ten minutes, so nothing but a cut ends a connection.
@@ -277,6 +278,13 @@ func newCutStand(t *testing.T, machines ...string) *cutStand {
 
 func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
 	t.Helper()
+	s := newStoppedCutStand(t, build, machines...)
+	s.startCutting(t, []string{offersNative}, []string{offersNative})
+	return s
+}
+
+func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
+	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	mailSeed, mailKey := testnats.User(t)
 	routes := startForwarder(t)
@@ -292,7 +300,10 @@ func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cut
 	google, github := oidctest.New(t), oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	github.PublishKey(t, "github-key")
-	s := &cutStand{hubs: hubs, door: startHubDoor(t, hubs), routes: routes, google: google, googleKey: googleKey}
+	s := &cutStand{hubs: hubs, door: startHubDoor(t, hubs), routes: routes, google: google, googleKey: googleKey, login: 10 * time.Minute}
+	if slices.Equal(build.Flags, frozenBuild().Flags) {
+		s.login = frozenLogin
+	}
 	s.pathStand = newPathStandAt(t, databaseURL, build, keys, s.door.url)
 	db, err := testpool.NewPool(t.Context(), databaseURL)
 	if err != nil {
@@ -310,7 +321,6 @@ func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cut
 	s.env = append(append(s.env, googleExchangeEnv(t, databaseURL, s.cluster, github, google, longAccessSeconds)...), services,
 		"BROKER_NATS_GOOGLE_AUDIENCE="+cutGoogle, "BROKER_NATS_SERVER_NAMES=n1,n2,n3",
 		natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")))
-	s.startCutting(t, []string{offersNative}, []string{offersNative})
 	t.Logf("each client is nats.go %s", nats.Version)
 	return s
 }
@@ -373,10 +383,10 @@ func (s *cutStand) requireStays(t *testing.T, conn *nats.Conn, signedIn time.Tim
 	if err == nil {
 		return
 	}
-	if took := time.Since(signedIn); took >= frozenLogin {
-		t.Fatalf("UNKNOWN: the new connection of %s was looked at %s after it signed in, when its own login is over", whose, took)
+	if took := time.Since(signedIn); took >= s.login {
+		t.Fatalf("UNKNOWN: the connection of %s was looked at %s after it signed in, when its own login is over", whose, took)
 	}
-	t.Errorf("the new connection of %s ended with the old one: %v (%v)", whose, err, conn.LastError())
+	t.Errorf("the connection of %s ended with another one: %v (%v)", whose, err, conn.LastError())
 }
 
 func onEachTransport(t *testing.T, hub *testnats.HubProcess, run func(t *testing.T, transport, url string)) {
