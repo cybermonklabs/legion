@@ -32,12 +32,12 @@ func (s *Server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, a
 	if err != nil {
 		return nil, err
 	}
+	if written.RowsAffected() == 0 {
+		return nil, nil
+	}
 	project, err := s.LoadProject(ctx, tx, key)
 	if err != nil {
 		return nil, err
-	}
-	if written.RowsAffected() == 0 {
-		return nil, nil
 	}
 	event, err := s.AppendEvent(ctx, tx, model.ProjectUpdated.New(model.Event{ProjectKey: &project.Key}, actor, model.ProjectUpdatedEventPayload{Project: project}))
 	if err != nil {

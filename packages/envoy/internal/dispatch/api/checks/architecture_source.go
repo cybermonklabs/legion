@@ -96,10 +96,6 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		core.WriteError(w, r, apicode.SourceInput, "branch is required")
 		return
 	}
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	stored, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 and repo = $2`, key, owner+"/"+name)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

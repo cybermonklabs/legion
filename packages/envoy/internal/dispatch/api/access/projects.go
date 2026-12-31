@@ -20,17 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var projectListSelect = `
+var projectListQuery = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
 			p.created_at, ` + store.ProjectRankRevisionColumn + ` as rank_revision
-		from projects p` + projectOpenAsksJoin + store.ProjectRankRevisionJoin
-
-const projectListOrder = `
+		from projects p` + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
+		where ` + access.ProjectClause("p.key", "$1") + `
 		order by p.key
 	`
-
-var projectListQuery = projectListSelect + `
-		where ` + access.ProjectClause("p.key", "$1") + projectListOrder
 
 var projectOpenAsksJoin = `
 		left join (
