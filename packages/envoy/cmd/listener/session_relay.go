@@ -2685,7 +2685,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			return readyFrame{}, false
 		case frameGiveBack:
 			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
-				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
+				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, a message to a role of a private project that the session still holds, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
 					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 			}
 			return readyFrame{}, false
@@ -2958,7 +2958,9 @@ func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, stream
 		return verdict, taken
 	}
 	if afterTakeover {
-		verdict = m.withholds(sessionID, streamID, msg, checked)
+		if verdict = m.withholds(sessionID, streamID, msg, checked); verdict.unnamedRole {
+			verdict = frameGivesBack()
+		}
 	}
 	return verdict, roleFrameResult{}
 }
