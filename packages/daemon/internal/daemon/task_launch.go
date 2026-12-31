@@ -1399,8 +1399,12 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 			if prior.Number >= saved.Launch {
 				continue
 			}
-			if prior.Placement != nil && prior.EndResult != report.CheckoutMismatch {
-				b.Repository, b.Revision = prior.Placement.Repository, prior.Placement.Revision
+			if p := prior.Placement; p != nil {
+				branchIssue, task, legacyKey := claim.BranchTask(p.PlaceKey)
+				importedWorktree := p.Workspace == "worktree" && legacyKey && branchIssue == snapshot.Issue && task != ""
+				if prior.EndResult != report.CheckoutMismatch || importedWorktree {
+					b.Repository, b.Revision = p.Repository, p.Revision
+				}
 			}
 			break
 		}
@@ -1424,7 +1428,7 @@ func taskLaunchAttestedRevision(snapshot dispatch.WorkflowSnapshot, attempt disp
 			continue
 		}
 		source, found := taskAttemptOf(snapshot, input.Attempt)
-		if !found || source.Report == nil || source.Report.Commit == "" {
+		if !found || source.Report == nil {
 			continue
 		}
 		repo := cmp.Or(source.Definition.Repository, issueRepository)
@@ -1436,7 +1440,7 @@ func taskLaunchAttestedRevision(snapshot dispatch.WorkflowSnapshot, attempt disp
 		}
 		id := cmp.Or(taskIDs[source.TaskKey], source.Task, source.Definition.ID, source.TaskKey)
 		revisions[id] = source.Report.Commit
-		if firstTask == "" || id < firstTask {
+		if source.Report.Commit != "" && (firstTask == "" || id < firstTask) {
 			firstTask = id
 		}
 	}
@@ -1451,6 +1455,9 @@ func taskLaunchAttestedRevision(snapshot dispatch.WorkflowSnapshot, attempt disp
 			}
 		}
 		for id, revision := range revisions {
+			if revision == "" {
+				continue
+			}
 			seen := make(map[string]bool)
 			reached := 0
 			var visit func(string)
@@ -1459,7 +1466,7 @@ func taskLaunchAttestedRevision(snapshot dispatch.WorkflowSnapshot, attempt disp
 					return
 				}
 				seen[task] = true
-				if revisions[task] != "" {
+				if _, attested := revisions[task]; attested {
 					reached++
 				}
 				for _, need := range needs[task] {

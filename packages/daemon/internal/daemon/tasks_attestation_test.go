@@ -48,6 +48,7 @@ func TestAttestationLaunchUsesTheJoinedRevisionForEveryAttemptOrder(t *testing.T
 		joinNeeds []string
 		attests   []string
 		otherRepo string
+		noBCommit bool
 		want      string
 	}{
 		{name: "direct", role: "tester", joinNeeds: []string{"a", "b"}, attests: []string{"a", "b", "j"}, want: headJ},
@@ -55,6 +56,7 @@ func TestAttestationLaunchUsesTheJoinedRevisionForEveryAttemptOrder(t *testing.T
 		{name: "qualified need of a transferred task", role: "reviewer", joinNeeds: []string{"a", localB}, attests: []string{"a", "b", "j"}, want: headJ},
 		{name: "other repository", role: "tester", joinNeeds: []string{"a"}, attests: []string{"a", "b", "j"}, otherRepo: "acme/other", want: headJ},
 		{name: "existing plan without a join", role: "tester", attests: []string{"a", "b"}, want: headA},
+		{name: "independent input without a commit", role: "tester", joinNeeds: []string{"a"}, attests: []string{"a", "b", "j"}, noBCommit: true, want: headA},
 		{name: "single input", role: "reviewer", attests: []string{"b"}, want: headB},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,6 +77,11 @@ func TestAttestationLaunchUsesTheJoinedRevisionForEveryAttemptOrder(t *testing.T
 			heads := map[byte]string{'a': headA, 'b': headB, 'j': headJ}
 			if tc.otherRepo != "" {
 				heads['b'] = headOther
+			}
+			if tc.noBCommit {
+				b.Role = "reviewer"
+				tasks['b'] = b
+				heads['b'] = ""
 			}
 			for _, order := range []string{"abj", "ajb", "baj", "bja", "jab", "jba"} {
 				t.Run(order, func(t *testing.T) {
@@ -131,6 +138,12 @@ func TestAttestationRelaunchKeepsTheAttemptPlacement(t *testing.T) {
 	attempt.Launches[0].EndResult = report.CheckoutMismatch
 	if got := bind(); got != joined {
 		t.Errorf("replacement after a checkout mismatch starts at %q, want %q", got, joined)
+	}
+	snapshot.Issue = "LEG-1"
+	attempt.Launches[0].Placement.Workspace = "worktree"
+	attempt.Launches[0].Placement.PlaceKey = claim.TaskBranch(snapshot.Issue, "check")
+	if got := bind(); got != retained {
+		t.Errorf("replacement in an imported worktree starts at %q, want retained revision %q", got, retained)
 	}
 }
 
