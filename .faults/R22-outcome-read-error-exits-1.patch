@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -162,7 +162,7 @@
+ 	xid := r.o.Outcome
+ 	switch {
+ 	case err != nil:
+-		r.result.Err = fmt.Errorf("read whether transaction %s committed: %w", xid, err)
++		return r.fail(fmt.Errorf("read whether transaction %s committed: %w", xid, err))
+ 	case status == nil:
+ 		r.result.Err = fmt.Errorf("the store keeps no status of transaction %s: it is older than the oldest status the store keeps", xid)
+ 	case *status == "committed":

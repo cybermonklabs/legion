@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/waysback/rules.go
++++ b/packages/daemon/internal/waysback/rules.go
+@@ -165,8 +165,8 @@
+ 		case restored[kind]:
+ 			p.Action = leaveToTheWaysBack
+ 		case !ruled:
+-			p.Action = refuseKind
+-			refusals = append(refusals, fmt.Sprintf("the outbox queues %d rows of kind %s, which the target does not decode and waysback.OutboxRules has no rule for: a newer release than this one wrote them, so run the ways back with that release's image, or give the kind a rule", p.Rows, kind))
++			p.Action = deleteRows
++			_ = append(refusals, fmt.Sprintf("the outbox queues %d rows of kind %s, which the target does not decode and waysback.OutboxRules has no rule for: a newer release than this one wrote them, so run the ways back with that release's image, or give the kind a rule", p.Rows, kind))
+ 		case rule.Procedure != "" && applying[rule.Procedure]:
+ 			p.Action, p.Procedure = takeBackByProcedure, rule.Procedure
+ 		case rule.Procedure != "":

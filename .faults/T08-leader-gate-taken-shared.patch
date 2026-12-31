@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/platform/pg/daemons.go
++++ b/packages/daemon/internal/platform/pg/daemons.go
+@@ -201,7 +201,7 @@
+ 	for _, lock := range locks {
+ 		var took bool
+ 		if lock.objsubid == 2 {
+-			err = t.tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1::int4, $2::int4)`, lock.pair[0], lock.pair[1]).Scan(&took)
++			err = t.tx.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared($1::int4, $2::int4)`, lock.pair[0], lock.pair[1]).Scan(&took)
+ 		} else {
+ 			err = t.tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1::bigint)`, lock.key).Scan(&took)
+ 		}

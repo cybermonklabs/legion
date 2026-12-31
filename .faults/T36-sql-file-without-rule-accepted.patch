@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -299,7 +299,7 @@
+ 	}
+ 	for _, name := range names {
+ 		if !strings.HasSuffix(name, "_way_back.sql") {
+-			if _, ok := NotRollbackSQL[name]; !ok {
++			if _, ok := NotRollbackSQL[name]; !ok && false {
+ 				r.refuse("packages/daemon/internal/store/%s has no rule of the runner: it is neither a procedure of waysback.Features nor a file waysback.NotRollbackSQL names", name)
+ 			}
+ 			continue

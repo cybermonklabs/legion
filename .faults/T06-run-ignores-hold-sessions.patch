@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/platform/pg/daemons.go
++++ b/packages/daemon/internal/platform/pg/daemons.go
+@@ -189,7 +189,8 @@
+ // starting or writing until the transaction ends. It returns each other session named as a daemon's
+ // hold, and the holder of each lock it could not take.
+ func (t *MigrationTx) HoldDaemonsOff(ctx context.Context, projects []string) ([]DaemonHolder, error) {
+-	holders, err := holdSessions(ctx, t.tx)
++	_, err := holdSessions(ctx, t.tx)
++	var holders holderList
+ 	if err != nil {
+ 		return nil, err
+ 	}

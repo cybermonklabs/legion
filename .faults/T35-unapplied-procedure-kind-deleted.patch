@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/waysback/rules.go
++++ b/packages/daemon/internal/waysback/rules.go
+@@ -170,8 +170,8 @@
+ 		case rule.Procedure != "" && applying[rule.Procedure]:
+ 			p.Action, p.Procedure = takeBackByProcedure, rule.Procedure
+ 		case rule.Procedure != "":
+-			p.Action = refuseKind
+-			refusals = append(refusals, fmt.Sprintf("the outbox queues %d rows of kind %s, which the target does not decode, and its rule takes them back with %s, which does not apply to this target: the target's manifest says it holds that procedure's feature", p.Rows, kind, rule.Procedure))
++			p.Action = deleteRows
++			_ = append(refusals, fmt.Sprintf("the outbox queues %d rows of kind %s, which the target does not decode, and its rule takes them back with %s, which does not apply to this target: the target's manifest says it holds that procedure's feature", p.Rows, kind, rule.Procedure))
+ 		default:
+ 			p.Action = deleteRows
+ 		}

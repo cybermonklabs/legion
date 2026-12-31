@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/build.go
++++ b/packages/daemon/internal/waysback/build.go
+@@ -221,7 +221,7 @@
+ 	if entry == "" {
+ 		return false, nil
+ 	}
+-	if fields := strings.Fields(entry); len(fields) < 2 || fields[1] != "blob" {
++	if fields := strings.Fields(entry); len(fields) < 2 {
+ 		return false, fmt.Errorf("%s at %s is no file git can show (%q)", path, revision, entry)
+ 	}
+ 	return true, nil

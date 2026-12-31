@@ -1,0 +1,11 @@
+--- a/.github/scripts/release-check-daemon-rollback.sh
++++ b/.github/scripts/release-check-daemon-rollback.sh
+@@ -44,7 +44,7 @@
+   previous_object=$(git show-ref --verify --hash -- "$previous_ref")
+   previous=$(git rev-parse --verify "$previous_object^{commit}")
+ fi
+-if ! git merge-base --is-ancestor "$previous" "$candidate"; then
++if [[ ! $previous_release =~ ^[0-9a-f]{40}$ ]] && ! git merge-base --is-ancestor "$previous" "$candidate"; then
+   if [[ $previous_release =~ ^[0-9a-f]{40}$ ]]; then
+     echo "Image commit $candidate does not contain the previous daemon release $previous_release." >&2
+   else

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -558,7 +558,7 @@
+ 	if _, err := tx.Exec(ctx, `savepoint ways_back_ledger`); err != nil {
+ 		return false, err
+ 	}
+-	_, err = tx.Exec(ctx, `lock table schema_version in access exclusive mode nowait`)
++	_, err = tx.Exec(ctx, `lock table schema_version in exclusive mode nowait`)
+ 	var pgErr *pgconn.PgError
+ 	switch {
+ 	case err == nil:

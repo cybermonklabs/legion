@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/select.go
++++ b/packages/daemon/internal/waysback/select.go
+@@ -62,7 +62,7 @@
+ 	var steps []step
+ 	selected := map[int]bool{}
+ 	for _, r := range ordered {
+-		if held[r.Version] {
++		if held[r.Version] || r.Version == 20261230195906 {
+ 			continue
+ 		}
+ 		m, ok := byVersion[r.Version]

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -199,7 +199,7 @@
+ 		_, _ = fmt.Fprintf(r.out, "error: --outcome %q is no transaction ID: give the number that the run printed\n", r.o.Outcome)
+ 		return ExitUsage
+ 	}
+-	if !outcome {
++	if true {
+ 		r.newer = r.o.Migrations
+ 		if r.newer == nil {
+ 			all, err := migrations.All()

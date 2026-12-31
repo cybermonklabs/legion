@@ -1,0 +1,14 @@
+--- a/.github/scripts/release-check-daemon-rollback.sh
++++ b/.github/scripts/release-check-daemon-rollback.sh
+@@ -35,10 +35,7 @@
+ fi
+ if [[ $previous_release =~ ^[0-9a-f]{40}$ ]]; then
+   previous_ref=$previous_release
+-  if ! previous=$(git rev-parse --verify --quiet --end-of-options "$previous_release^{commit}"); then
+-    echo "The previous daemon release $previous_release is not a commit of this checkout." >&2
+-    exit 1
+-  fi
++  previous=$previous_release
+ else
+   previous_ref=refs/tags/legion-v$previous_release
+   previous_object=$(git show-ref --verify --hash -- "$previous_ref")

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/sql.go
++++ b/packages/daemon/internal/waysback/sql.go
+@@ -387,7 +387,7 @@
+ 
+ var (
+ 	restoring = regexp.MustCompile(`\brestor\w*`)
+-	restored  = regexp.MustCompile(`\b(backups?|dumps?|database|clone|point-in-time)\b`)
++	restored  = regexp.MustCompile(`\b(dumps?|database|clone|point-in-time)\b`)
+ )
+ 
+ // asksForRestore returns the sentence of a migration's header that asks for the database to be

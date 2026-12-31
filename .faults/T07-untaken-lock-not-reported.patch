@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/platform/pg/daemons.go
++++ b/packages/daemon/internal/platform/pg/daemons.go
+@@ -208,9 +208,7 @@
+ 		if err != nil {
+ 			return nil, fmt.Errorf("take the %s lock of %q: %w", lock.lock, lock.project, err)
+ 		}
+-		if !took {
+-			refused = append(refused, lock)
+-		}
++		_ = took
+ 	}
+ 	if len(refused) == 0 {
+ 		return holders, nil

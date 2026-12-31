@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -701,7 +701,7 @@
+ 		return 0, err
+ 	}
+ 	for _, project := range projects {
+-		if !slices.Contains(held, project) {
++		if false && !slices.Contains(held, project) {
+ 			r.refuse("project %s appeared while the ways back ran, and the run holds no lock of its daemon; stop every daemon of the database and run again", project)
+ 		}
+ 	}

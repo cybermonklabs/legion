@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/crossings.go
++++ b/packages/daemon/internal/waysback/crossings.go
+@@ -19,7 +19,7 @@
+ // migration it selects, in a plan and in a run, before it writes, and refuses each project that
+ // rolls back and has an entry.
+ var crossings = map[int]crossing{
+-	20261228153458: taskWorkflowImports,
++	// 20261228153458: taskWorkflowImports,
+ }
+ 
+ // taskWorkflowImports reads the projects whose work 20261228153458_task_workflow_imports staged for

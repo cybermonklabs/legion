@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/select.go
++++ b/packages/daemon/internal/waysback/select.go
+@@ -48,7 +48,7 @@
+ 	held := make(map[int]bool, len(target))
+ 	for _, version := range target {
+ 		held[version] = true
+-		if _, ok := byVersion[version]; !ok {
++		if _, ok := byVersion[version]; !ok && false {
+ 			refusals = append(refusals, fmt.Sprintf("the target holds migration %d, which this release does not hold: run the ways back with the image of a release that holds every migration of the target", version))
+ 		}
+ 	}

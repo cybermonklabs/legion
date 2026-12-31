@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -170,7 +170,7 @@
+ 		return ExitDone
+ 	case *status == "aborted":
+ 		_, _ = fmt.Fprintf(r.out, "transaction %s did not commit: the store holds no write of the run\n", xid)
+-		return ExitError
++		return ExitDone
+ 	default:
+ 		_, _ = fmt.Fprintf(r.out, "transaction %s is still in progress: run legiond ways-back --outcome %s again once its session has ended\n", xid, xid)
+ 		return ExitOutcomeUnknown

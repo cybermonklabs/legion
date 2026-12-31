@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/build.go
++++ b/packages/daemon/internal/waysback/build.go
+@@ -54,7 +54,7 @@
+ 	if err != nil {
+ 		return Manifest{}, fmt.Errorf("read the repository at %s: %w", repository, err)
+ 	}
+-	if strings.TrimSpace(shallow) == "true" {
++	if strings.TrimSpace(shallow) == "yes" {
+ 		return Manifest{}, fmt.Errorf("the repository at %s is a shallow clone, whose cut history cannot say which feature commits the target holds: fetch its whole history (git fetch --unshallow)", repository)
+ 	}
+ 	revision, err := g.run("rev-parse", "--verify", "--end-of-options", target+"^{commit}")

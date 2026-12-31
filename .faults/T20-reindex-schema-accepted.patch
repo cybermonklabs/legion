@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/sql.go
++++ b/packages/daemon/internal/waysback/sql.go
+@@ -274,7 +274,7 @@
+ 		switch {
+ 		case concurrent || len(rest) > 1 && rest[1] == "concurrently":
+ 			return "REINDEX CONCURRENTLY"
+-		case len(rest) > 0 && (rest[0] == "schema" || rest[0] == "database" || rest[0] == "system"):
++		case len(rest) > 0 && (rest[0] == "database" || rest[0] == "system"):
+ 			return "REINDEX " + strings.ToUpper(rest[0])
+ 		}
+ 	case w[0] == "cluster":

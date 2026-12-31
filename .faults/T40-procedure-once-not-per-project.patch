@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -629,7 +629,7 @@
+ 		return code, err
+ 	}
+ 	for _, p := range r.procedures {
+-		for _, key := range keys {
++		for _, key := range keys[:min(1, len(keys))] {
+ 			r.at(fmt.Sprintf("%s for %s", p.file, key))
+ 			for _, sql := range forProject(p.statements, key) {
+ 				if _, err := tx.ExecStatement(ctx, sql); err != nil {

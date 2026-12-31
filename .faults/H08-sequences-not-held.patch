@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/sequences.go
++++ b/packages/daemon/internal/waysback/sequences.go
+@@ -58,7 +58,7 @@
+ // were, and holds the lock of that ALTER until it ends, so no other session draws from the sequence
+ // while the run can still roll back.
+ func (r *runner) holdSequences(ctx context.Context, tx *pg.MigrationTx) (int, error) {
+-	if len(r.sequences) == 0 {
++	if true {
+ 		return ExitDone, nil
+ 	}
+ 	r.at("the runner")

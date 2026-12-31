@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/sql.go
++++ b/packages/daemon/internal/waysback/sql.go
+@@ -214,7 +214,7 @@
+ 		return ""
+ 	}
+ 	switch w[0] {
+-	case "begin", "commit", "end", "rollback", "abort", "savepoint", "release":
++	case "begin", "commit", "end", "rollback", "abort":
+ 		return strings.ToUpper(w[0])
+ 	case "start", "prepare", "set":
+ 		if len(w) > 1 && w[1] == "transaction" {

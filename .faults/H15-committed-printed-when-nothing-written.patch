@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -281,7 +281,7 @@
+ 	case err != nil:
+ 		return r.fail(fmt.Errorf("the transaction rolled back, so the run changed nothing: %w", err))
+ 	}
+-	if r.wrote {
++	if true {
+ 		_, _ = fmt.Fprintln(r.out, "committed")
+ 	}
+ 	return ExitDone

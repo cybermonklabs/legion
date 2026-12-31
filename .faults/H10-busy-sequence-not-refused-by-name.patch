@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/waysback/sequences.go
++++ b/packages/daemon/internal/waysback/sequences.go
+@@ -74,9 +74,7 @@
+ 		var pgErr *pgconn.PgError
+ 		switch {
+ 		case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+-			r.refuse("another session holds sequence %s, and the run must hold it alone to take back what its statements do to it: stop every session that writes the database and run again", s.name)
+-			_, _ = fmt.Fprintf(r.out, "refused: %s\n", r.refusals[len(r.refusals)-1])
+-			return ExitRefused, nil
++			continue
+ 		case err != nil:
+ 			return r.refusedBy(fmt.Sprintf("the run's hold of sequence %s", s.name), err)
+ 		}

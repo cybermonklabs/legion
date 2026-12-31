@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -582,7 +582,7 @@
+ 				limit 1), format('virtual transaction %s', l.virtualtransaction)) end
+ 		from pg_locks l
+ 		left join pg_stat_activity a on a.pid = l.pid
+-		where l.locktype = 'relation' and l.relation = 'schema_version'::regclass and l.granted
++		where l.locktype = 'relation' and l.relation = 'schema_version'::regclass
+ 			and l.database = (select oid from pg_database where datname = current_database())
+ 			and l.pid is distinct from pg_backend_pid()
+ 		order by 1`)
