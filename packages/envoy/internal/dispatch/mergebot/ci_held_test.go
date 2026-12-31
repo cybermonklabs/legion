@@ -20,8 +20,6 @@ import (
 
 const ciHeldCause = "CI messages were lost until 08:00Z. Dispatch is reading this commit again from GitHub. No push is needed."
 
-const checksUnreadBound = 30 * time.Minute
-
 func holdEveryHeadsChecks(r *stagingRig) (lift func()) {
 	return holdChecksOf(r)
 }
@@ -179,7 +177,7 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 		if r.first(t).Pushes[0].CompletedAt.IsZero() {
 			t.Fatal("the bot did not record the completion of the staging's run")
 		}
-		ageStagingRunEnd(t, r.p, started.ID, checksUnreadBound-time.Minute)
+		ageStagingRunEnd(t, r.p, started.ID, mergebot.StagingChecksUnreadBound-time.Minute)
 		r.step(t)
 		requireStagingWaits(t, "a minute before the bound for unread checks", r.p, r.first(t), started, r.all(t))
 		r.g.jobsErr = errors.New("GitHub did not answer the read of the run's jobs")
@@ -208,7 +206,7 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 		holdEveryHeadsChecks(r)
 		r.g.jobs[100] = greenStagingJobs()
 		r.step(t)
-		ageStagingRunEnd(t, r.p, started.ID, checksUnreadBound-time.Minute)
+		ageStagingRunEnd(t, r.p, started.ID, mergebot.StagingChecksUnreadBound-time.Minute)
 		r.step(t)
 		requireStagingWaits(t, "a minute before the bound for unread checks", r.p, r.first(t), started, r.all(t))
 		r.g.jobsErr = errors.New("GitHub does not answer the reads of the run's jobs")
@@ -530,7 +528,7 @@ func TestTheMergeBotKeepsAPassedRunWhileTheMergeWindowReadsNoHeadsChecks(t *test
 	if got.Pushes[0].Run != 100 || got.Pushes[0].CompletedAt.IsZero() {
 		t.Fatalf("the bot did not record the completion of run 100: %+v", got.Pushes)
 	}
-	ageStagingRunEnd(t, w.h.Store.Pool, started.ID, checksUnreadBound-time.Minute)
+	ageStagingRunEnd(t, w.h.Store.Pool, started.ID, mergebot.StagingChecksUnreadBound-time.Minute)
 	w.h.Pass()
 	w.bot.Step(t.Context())
 	mergebot.StagingStepForTest(t.Context(), w.bot, repo)
@@ -602,11 +600,11 @@ func TestAMemberWhoseChecksTheWindowHasNotReadLeavesAfterTheBound(t *testing.T) 
 		r.g.jobs[100] = greenStagingJobs()
 		r.step(t)
 		requireStagingWaits(t, "the run passed while the window has not read #2's checks", r.p, r.first(t), started, r.all(t))
-		ageStagingRunEnd(t, r.p, started.ID, checksUnreadBound-time.Minute)
+		ageStagingRunEnd(t, r.p, started.ID, mergebot.StagingChecksUnreadBound-time.Minute)
 		r.step(t)
 		requireStagingWaits(t, "a minute before the bound for unread checks", r.p, r.first(t), started, r.all(t))
 
-		ageStagingRunEnd(t, r.p, started.ID, checksUnreadBound+time.Minute)
+		ageStagingRunEnd(t, r.p, started.ID, mergebot.StagingChecksUnreadBound+time.Minute)
 		r.step(t)
 		ended, found, err := r.s.Staging(t.Context(), stagingRepo, started.ID)
 		left := departures(t, r, started.ID)
@@ -648,11 +646,11 @@ func TestAMemberWhoseChecksTheWindowHasNotReadLeavesAfterTheBound(t *testing.T) 
 		r.recordGroup(t)
 		r.step(t)
 		requireLandingWaits(t, r, g, passed, "the first step while the window has not read the checks of #2 and #3")
-		ageStagingRunEnd(t, r.p, passed.ID, checksUnreadBound-time.Minute)
+		ageStagingRunEnd(t, r.p, passed.ID, mergebot.StagingChecksUnreadBound-time.Minute)
 		r.step(t)
 		requireLandingWaits(t, r, g, passed, "a minute before the bound for unread checks")
 
-		ageStagingRunEnd(t, r.p, passed.ID, checksUnreadBound+time.Minute)
+		ageStagingRunEnd(t, r.p, passed.ID, mergebot.StagingChecksUnreadBound+time.Minute)
 		r.step(t)
 		ended, found, err := r.s.Staging(t.Context(), stagingRepo, passed.ID)
 		left := departures(t, r, passed.ID)
@@ -711,8 +709,8 @@ func judgeTwoAt(kind mergewindow.VerdictKind, line string) func(*stagingRig) {
 // A member whose checks the window has not read leaves at the run's conclusion at once where a
 // fact that no read of the checks can change keeps it from being ready: a failed issue fact that
 // does not rest on CI (failed_verification, failed_check_beside_one_on_ci), a design gate that is
-// not open, or the window's own hold of the member at its head (window_holds,
-// conflicts_with_base).
+// not open, or the window's hold of the member at its head by a ready pull request of higher rank
+// (window_holds).
 func TestAMemberWithUnreadChecksAndAFailedIssueFactLeavesAtOnce(t *testing.T) {
 	t.Parallel()
 	failing := func(results mergebot.IssueResults) func(*testing.T, *stagingRig) {
@@ -733,8 +731,6 @@ func TestAMemberWithUnreadChecksAndAFailedIssueFactLeavesAtOnce(t *testing.T) {
 			linkGate(t, r, gateCase{"closed", true, true, new(false)}, 2)
 		}, nil},
 		{"window_holds", string(mergebot.LeftOutHeld), nil, judgeTwoAt(mergewindow.Held, "#2 is held by #1.")},
-		{"conflicts_with_base", "no merge window admission at this head", nil,
-			judgeTwoAt(mergewindow.ConflictsWithBase, "#2 conflicts with main: GitHub holds it until main is merged into it, and the window judges it then.")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
