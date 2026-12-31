@@ -36,7 +36,10 @@ Run each command from `packages/envoy`, unless it names another directory.
 
 - See [The Dispatch server](ARCHITECTURE.md#the-dispatch-server) for listener reads, event locks and credential-bearing responses.
 
-- No check asks these questions about a change to the Dispatch server, and a wrong answer gives no caller an error.
+- Put a new text about one part of the Dispatch server beside that part's code, and a runbook on the documentation site (`docs/site`).
+  `cmd/dispatch/README.md` says how to build, run and test the server.
+
+- No check asks these questions about a change to the Dispatch server or to `natsgrant`, and a wrong answer gives no caller an error.
   Ask each one of a change that adds what it names:
 
   - An insert into `events`: does it go through `events.Broker.QueueAppendWithLogins` (`internal/dispatch/events/broker.go`)?
@@ -118,3 +121,14 @@ Run each command from `packages/envoy`, unless it names another directory.
 
   - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
     Compare the removal of a document (`internal/dispatch/api/documents/artifact_removal.go`).
+
+  - A database function that reads the text of a document's version: does it call `public.artifact_version_text`?
+    A direct read of `artifact_versions.markdown` gives null for a version that is stored as a difference (`ARCHITECTURE.md`, "Invariants").
+
+  - A migration that switches off Squawk's rule `ban-drop-constraint` for a statement: which rows does the database take now that it refused before, and is that meant?
+
+  - A new kind of access grant in `natsgrant`: is it in the map that `natsgrant.Grants` returns (`natsgrant/grants.go`)?
+    Otherwise the tests that judge every grant leave it out.
+
+  - A new function that fetches a GitHub token (`internal/dispatch/githubapp`): which repositories and which rights does the token get, and does the caller need all of them?
+    Compare `RepositoryContentsToken` (`internal/dispatch/githubapp/contents_token.go`).
