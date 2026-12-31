@@ -394,11 +394,7 @@ func (h *Hold) renew(ctx context.Context) {
 		case <-renewals.C():
 		}
 		sent := renewals.Took()
-		end := sent.Add(h.opts.Renew)
-		if lost := h.Deadline(); lost.Before(end) {
-			end = lost
-		}
-		bounded, cancel := h.opts.Clock.WithDeadline(ctx, end)
+		bounded, cancel := h.opts.Clock.WithDeadline(ctx, h.Deadline())
 		tag, err := h.db.Exec(bounded, renewHold, h.name, h.holder, h.opts.TTL.Seconds())
 		cancel()
 		switch {
