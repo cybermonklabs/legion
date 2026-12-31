@@ -18,7 +18,7 @@ func TestAQuestionBlocksCacheAnswersNoScanFromBeforeAWaitingTypesInstall(t *test
 	cache := NewQuestionBlocksCache()
 	const markdown = ":::ask{#q1}\nShip it?\n:::\n"
 	held := markdown
-	if blocks, err := cache.versionBlocks("doc", 1, 1, &held, true, nil); err != nil || len(blocks) != 1 {
+	if blocks, err := cache.versionBlocks("doc", 1, 1, &held, true, nil, 0); err != nil || len(blocks) != 1 {
 		t.Fatalf("the scan of the version found %d question blocks (%v), want the ask", len(blocks), err)
 	}
 	if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
@@ -27,7 +27,7 @@ func TestAQuestionBlocksCacheAnswersNoScanFromBeforeAWaitingTypesInstall(t *test
 	if fresh := pmdoc.QuestionBlocks(markdown); len(fresh) != 0 {
 		t.Fatalf("a fresh scan under the installed schema finds %d question blocks, want none", len(fresh))
 	}
-	if _, _, cached := cache.snapshot("doc", pmdoc.ServedSchema()); len(cached) != 0 {
+	if _, _, cached, _ := cache.snapshot("doc", pmdoc.ServedSchema()); len(cached) != 0 {
 		t.Errorf("after the install the cache answers %d versions' question blocks it scanned under the previous schema, want none", len(cached))
 	}
 }
@@ -40,9 +40,9 @@ func TestAScanThatAnInstallOvertookReplacesNoScanUnderTheInstalledSchema(t *test
 		t.Fatalf("install the schema in which poll and not ask waits: %v", err)
 	}
 	cache := NewQuestionBlocksCache()
-	cache.keep("doc", 1, 1, pmdoc.ServedSchema(), nil)
-	cache.keep("doc", 1, 1, earlier, []pmdoc.QuestionBlock{{ID: "q1"}})
-	if _, _, held := cache.snapshot("doc", pmdoc.ServedSchema()); len(held) != 1 || len(held[1].blocks) != 0 {
+	cache.keep("doc", 1, 1, pmdoc.ServedSchema(), nil, 0)
+	cache.keep("doc", 1, 1, earlier, []pmdoc.QuestionBlock{{ID: "q1"}}, 0)
+	if _, _, held, _ := cache.snapshot("doc", pmdoc.ServedSchema()); len(held) != 1 || len(held[1].blocks) != 0 {
 		t.Errorf("after a late scan under the earlier schema the cache answers %+v, want the installed schema's empty scan", held)
 	}
 }

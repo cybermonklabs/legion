@@ -614,6 +614,9 @@ type Machine struct {
 	owedEvents            []owedEvent
 	ranTask               string
 	completedTask         string
+	passedTask            string
+	endUnreported         bool
+	endWakes              bool
 	workAdvance           WorkAdvance
 	leaving               *leavingSession
 	restoredDoubt         restoredDoubt
@@ -752,6 +755,9 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c, doubtEventRestart)
+	if p := c.Pending; c.State == StateIdle && p != nil && p.Relaunch() && p.Ran {
+		m.endUnreported = true
+	}
 	if c.WakePlace != nil && deps.WakePace.Pacer != nil {
 		var err error
 		m.keptPlace, err = deps.WakePace.Pacer.Restore(*c.WakePlace)
@@ -1789,6 +1795,12 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
+// Decided returns once the decision the machine is in, if any, has ended.
+func (m *Machine) Decided() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+}
+
 // SendReportReturn tells only the session still working under the report's process launch.
 func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
 	if !m.mu.TryLock() {
@@ -1954,6 +1966,7 @@ func (m *Machine) unlock() {
 		m.settleRefusal(m.worker())
 	}
 	m.armWindowEnd()
+	m.armPauseOwedRetry()
 	m.armRestoredResult()
 	m.endRefreshLane()
 	m.endPodPark()
@@ -2213,6 +2226,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		return m.fenceRequest("exit", ev.Generation, ev.Session)
 	case PodUpdateSignalled:
 		return m.fenceRequest("ready_for_update", ev.Generation, ev.Session)
+	case NewTriesSpent:
+		if ev.Generation != m.claim.Generation {
+			m.dropStale("NewTriesSpent", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
+			return false, nil
+		}
 	case CompactEnded:
 		if !m.ownsCompaction(ev.Generation) {
 			if lost := m.lostCompaction; lost != nil && lost.generation == ev.Generation {
@@ -2784,6 +2802,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 		m.claim.ProjectReleaseStopped = releaseStopped
 		return "", m.tryUnwritten(starting, l, err)
 	}
+	m.pauseOwed = 0
 	if m.launchWritten != nil {
 		close(m.launchWritten)
 		m.launchWritten = nil
@@ -4559,6 +4578,8 @@ func claimOf(ev Event) claim.Token {
 	case PodSessionTaken:
 		return ev.Claim
 	case SessionConflict:
+		return ev.Claim
+	case NewTriesSpent:
 		return ev.Claim
 	}
 	return ""

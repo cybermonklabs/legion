@@ -28,21 +28,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+func migrationOptions() []store.OpenOption {
+	return []store.OpenOption{store.WithIndexBuildBudget(store.SmallIndexBuildBudget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real()})}
+}
+
 func storeOpenOptions(boot bootConfig) []store.OpenOption {
-	opts := []store.OpenOption{store.WithIndexBuildBudget(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget))}
-	if boot.LargeTableBytes > 0 {
-		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
-	}
-	if boot.ExtraMigrations != "" {
-		opts = append(opts, store.WithExtraMigrations(os.DirFS(boot.ExtraMigrations)))
-	}
-	if len(boot.RetiredIndexes) > 0 {
-		opts = append(opts, store.WithRetiredIndexes(boot.RetiredIndexes...))
-	}
-	return opts
+	return append(migrationOptions(), boot.storeOptions()...)
 }
 
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {

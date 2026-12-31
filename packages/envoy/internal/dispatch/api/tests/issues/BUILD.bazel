@@ -126,6 +126,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
@@ -163,7 +164,7 @@ test_parts(
         "alone_test",
         "cut_bounds_test",
         "dispatch_cli_test",
+        "issue_list_scale_test",
         "issue_list_stream_test",
-        "norace_test",
     ],
 )
