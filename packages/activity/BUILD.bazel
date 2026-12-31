@@ -32,6 +32,15 @@ _MARKER_TESTS = [
 
 _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 
+# The tests in no list above and in no surface run by folder, so each run takes at most about half
+# its 60 s limit on CI's runner and a new file joins the run of its folder: each folder's in
+# bun_test_<lane>, and the rest in bun_test.
+_FOLDER_LANES = {
+    "model": "server/model/",
+    "sources": "server/sources/",
+    "web": "web/",
+}
+
 _TEST_PATTERNS = [
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -79,13 +88,40 @@ _COLLIDING_SURFACE_LANES = [
         "bun_test_service",
         "bun_test_warming",
         "bun_test_markers",
-    ] or any([
+        "bun_test_source_names",
+    ] + ["bun_test_" + lane for lane in _FOLDER_LANES] or any([
         other < name and other_target == target
         for other, other_target in _SURFACE_TEST_TARGETS.items()
     ])
 ]
 
-_TESTS = glob(
+# A surface's tests run in parts by the same limit: its web tests in bun_test_<surface>_web, each
+# family of its server tests named here (the files whose names start with the family) in
+# bun_test_<surface>_<family>, and its other server tests in bun_test_<surface>.
+_SURFACE_FAMILIES = {
+    "ask": ["routes"],
+    "experiment": ["merge"],
+}
+
+_SURFACE_PARTS = {
+    path: "web" if path.startswith("web/") else ([
+        family
+        for family in _SURFACE_FAMILIES.get(name, [])
+        if path.startswith("server/surfaces/" + name + "/" + family)
+    ] + [""])[0]
+    for name, paths in _SURFACE_TESTS.items()
+    for path in paths
+}
+
+_SURFACE_LANES = {
+    name: {
+        part: [path for path in paths if _SURFACE_PARTS[path] == part]
+        for part in [""] + _SURFACE_FAMILIES.get(name, []) + ["web"]
+    }
+    for name, paths in _SURFACE_TESTS.items()
+}
+
+_UNLISTED_TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
     exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _MARKER_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
@@ -93,8 +129,19 @@ _TESTS = glob(
 
 _UNASSIGNED_SURFACE_TESTS = [
     path
-    for path in _TESTS
+    for path in _UNLISTED_TESTS
     if any([path.startswith(folder + "/") for folder in _SURFACE_FOLDERS])
+]
+
+_FOLDER_TESTS = {
+    lane: [path for path in _UNLISTED_TESTS if path.startswith(folder)]
+    for lane, folder in _FOLDER_LANES.items()
+}
+
+_TESTS = [
+    path
+    for path in _UNLISTED_TESTS
+    if not any([path.startswith(folder) for folder in _FOLDER_LANES.values()])
 ]
 
 _SOURCES = [
@@ -169,6 +216,11 @@ _TYPECHECK_DATA = _APP + glob(
     allow_empty = True,
 ) + ["playwright.config.ts"]
 
+_UNLISTED_DATA = _TEST_DATA + _PERF_SCRIPTS + _OTHER_FILES + [
+    "e2e/scenario.ts",
+    "scripts/prepare-comparison-calibration.ts",
+]
+
 bun_test(
     name = "bun_test",
     size = "small",
@@ -176,11 +228,19 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _TEST_DATA + _PERF_SCRIPTS + _OTHER_FILES + [
-        "e2e/scenario.ts",
-        "scripts/prepare-comparison-calibration.ts",
-    ],
+    data = _UNLISTED_DATA,
 )
+
+[
+    bun_test(
+        name = "bun_test_" + lane,
+        size = "small",
+        srcs = paths,
+        data = _UNLISTED_DATA,
+    )
+    for lane, paths in _FOLDER_TESTS.items()
+    if paths
+]
 
 bun_test(
     name = "bun_test_pool",
@@ -233,13 +293,15 @@ bun_test(
 
 [
     bun_test(
-        name = "bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target,
+        name = ("bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target) + ("_" + part if part else ""),
         size = "small",
-        srcs = _SURFACE_TESTS[name],
+        srcs = paths,
         bun_args = ["--isolate"] if name == "timeline" else [],
         data = _TEST_DATA,
     )
     for name, target in _SURFACE_TEST_TARGETS.items()
+    for part, paths in _SURFACE_LANES[name].items()
+    if paths
 ]
 
 bun_script_test(
