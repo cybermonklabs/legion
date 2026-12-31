@@ -192,6 +192,63 @@ func TestSessionCacheAuditReportsRenameFailureWithoutPaths(t *testing.T) {
 }
 
 //nolint:paralleltest // the cache fixture uses HTTPClient.
+func TestSessionCacheAuditFailedUnlinkCannotResurrectRefusedToken(t *testing.T) {
+	requireSessionCacheOS(t)
+	broker, trades := cacheAuditBroker(t, nil)
+	cfg := cacheAuditConfig(t, sessionPodEnv(t, broker))
+	var logged bytes.Buffer
+	cfg.Log = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	rejected := cacheAuditRequest(t, cfg)
+	path := onlySessionEntry(t, cfg.Getenv("XDG_RUNTIME_DIR"))
+	dir := filepath.Dir(path)
+	probe := filepath.Join(dir, "unlink-probe")
+	writeTradeFixture(t, probe, []byte("probe"))
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal("make the cache directory read-only")
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Error("restore cache directory permissions")
+		}
+	})
+	if err := os.Remove(probe); !os.IsPermission(err) {
+		t.Skip("the filesystem did not refuse unlink in a read-only directory")
+	}
+	c, err := NewSessionCredential(cfg)
+	if err != nil {
+		t.Fatal("construct session credential")
+	}
+	rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		_ = r.Body.Close()
+		if r.Header.Get("Authorization") != rejected {
+			t.Error("the refusing service did not receive the seeded cached token")
+		}
+		return &http.Response{
+			StatusCode: 401, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"code":"BROKER_TOKEN_NOT_ACTIVE"}`)),
+		}, nil
+	}))
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, cfg.Origin, io.NopCloser(strings.NewReader("single send")))
+	if err != nil {
+		t.Fatal("construct single-send request")
+	}
+	if resp, err := rt.RoundTrip(r); err != nil || resp.StatusCode != 401 {
+		t.Fatal("the origin did not return its original refusal")
+	} else {
+		_ = resp.Body.Close()
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("the valid cache fixture did not survive the failed unlink")
+	}
+	if fresh := cacheAuditRequest(t, cfg); fresh == rejected || len(trades) != 2 {
+		t.Errorf("another credential made %d trades in total after unlink failed, want two and a fresh token", len(trades))
+	}
+	if !strings.Contains(strings.ToLower(logged.String()), "remove") || strings.Contains(logged.String(), dir) {
+		t.Error("the cache did not log its failed remove without exposing the path")
+	}
+}
+
+//nolint:paralleltest // the cache fixture uses HTTPClient.
 func TestSessionCacheAuditPersistsNoUpstreamSettings(t *testing.T) {
 	requireSessionCacheOS(t)
 	broker, _ := cacheAuditBroker(t, nil)
