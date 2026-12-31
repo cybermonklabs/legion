@@ -9,6 +9,7 @@ import {
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
+import { everyRow } from "../web/src/api/every-row";
 import {
   type Answer,
   type Body,
@@ -426,9 +427,9 @@ export function putProjectDefaultRepository(
   repo: string | null,
   options: ApiOptions = {}
 ) {
-  return put(
-    "/api/v1/projects/{key}/default-repository",
-    { body: { repo }, params: { key: project } },
+  return patch(
+    "/api/v2/projects/{key}",
+    { body: { default_repository: repo }, params: { key: project } },
     options
   );
 }
@@ -743,23 +744,15 @@ export async function uploadAgentPicture(sessionID: string, name: string): Promi
   return uploaded.artifact.slug;
 }
 
-async function everyRow<Row>(
-  readPage: (page: { limit: number; offset: number }) => Promise<{
-    items: readonly Row[] | null;
-    total: number;
-  }>
-): Promise<Row[]> {
-  const rows: Row[] = [];
-  for (;;) {
-    const { items, total } = await readPage({ limit: 200, offset: rows.length });
-    rows.push(...(items ?? []));
-    if (rows.length >= total || (items ?? []).length === 0) return rows;
-  }
-}
+const DOCUMENT_ROWS_PAGE = 200;
 
 export function listIssueArtifacts(issue: string, options: ApiOptions = {}): Promise<ArtifactV2[]> {
-  return everyRow((query) =>
-    get("/api/v2/issues/{key}/artifacts", { params: { key: issue }, query }, options)
+  return everyRow((offset) =>
+    get(
+      "/api/v2/issues/{key}/artifacts",
+      { params: { key: issue }, query: { limit: DOCUMENT_ROWS_PAGE, offset } },
+      options
+    )
   );
 }
 
@@ -767,10 +760,10 @@ export function listProjectArtifacts(
   project: string,
   options: ApiOptions = {}
 ): Promise<ArtifactV2[]> {
-  return everyRow((query) =>
+  return everyRow((offset) =>
     get(
       "/api/v2/projects/{key}/artifacts",
-      { params: { key: project }, query: { ...query, issue: "none" } },
+      { params: { key: project }, query: { issue: "none", limit: DOCUMENT_ROWS_PAGE, offset } },
       options
     )
   );
@@ -812,8 +805,12 @@ export function createArtifactComment(
 }
 
 export function listArtifactComments(artifactID: string, options: ApiOptions = {}) {
-  return everyRow((query) =>
-    get("/api/v2/artifacts/{id}/comments", { params: { id: artifactID }, query }, options)
+  return everyRow((offset) =>
+    get(
+      "/api/v2/artifacts/{id}/comments",
+      { params: { id: artifactID }, query: { limit: DOCUMENT_ROWS_PAGE, offset } },
+      options
+    )
   );
 }
 
@@ -862,18 +859,18 @@ export function rewriteAskWithInstructions(
   );
 }
 
-export function defineWords(input: Body<"/api/v1/definitions", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/definitions", { body: input }, options);
+export function defineWords(input: Body<"/api/v2/definitions", "post">, options: ApiOptions = {}) {
+  return post("/api/v2/definitions", { body: input }, options);
 }
 
 export function getDefinition(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/definitions/{id}", { params: { id } }, options);
+  return get("/api/v2/definitions/{id}", { params: { id } }, options);
 }
 
 export function openModelDraft(subject: "definition" | "rewrite", id: string, options: ApiOptions) {
   const pattern: PathsOf<"get"> =
     subject === "definition"
-      ? "/api/v1/definitions/{id}/stream"
+      ? "/api/v2/definitions/{id}/stream"
       : "/api/v1/asks/{id}/rewrites/stream";
   return requestResponse(routeUrl(pattern, { id }), "GET", undefined, {
     ...options,
@@ -992,10 +989,10 @@ export function getAsk(id: string, options: ApiOptions = {}) {
 }
 
 export function listMyDefinitions(
-  query: Query<"/api/v1/me/definitions", "get"> = {},
+  query: Query<"/api/v2/me/definitions", "get"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/me/definitions", { query }, options);
+  return get("/api/v2/me/definitions", { query }, options);
 }
 
 export function getReaderWords(
@@ -1096,10 +1093,10 @@ export function getArtifact(id: string, options: ApiOptions = {}) {
 }
 
 export function listArtifactVersions(id: string, options: ApiOptions = {}): Promise<Version[]> {
-  return everyRow((query) =>
+  return everyRow((offset) =>
     get(
       "/api/v2/artifacts/{id}/versions",
-      { params: { id }, query: { ...query, sort: "number" } },
+      { params: { id }, query: { limit: DOCUMENT_ROWS_PAGE, offset, sort: "number" } },
       options
     )
   );
@@ -1438,7 +1435,7 @@ export function putArchitectureSource(
   options: ApiOptions = {}
 ) {
   return put(
-    "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
     { body: { branch: input.branch }, params: { key: project, ...repoParams(input.repo) } },
     options
   );
@@ -1446,26 +1443,40 @@ export function putArchitectureSource(
 
 export function putProjectDefaultAssignee(
   project: string,
-  input: Body<"/api/v1/projects/{key}/default-assignee", "put">,
+  { assignee }: { assignee: string },
   options: ApiOptions = {}
 ) {
-  return put(
-    "/api/v1/projects/{key}/default-assignee",
-    { body: input, params: { key: project } },
+  return patch(
+    "/api/v2/projects/{key}",
+    { body: { default_assignee: assignee }, params: { key: project } },
     options
   );
 }
 
-export function listProjectDefaultAssignees(options: ApiOptions = {}) {
-  return get("/api/v1/settings/project-default-assignees", {}, options);
+export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
+  const rows = await everyRow((offset) =>
+    get(
+      "/api/v2/projects",
+      { query: { include: ["default_assignee"], limit: 200, offset } },
+      options
+    )
+  );
+  return rows.map((row) => ({ assignee: row.default_assignee, project: row.key }));
 }
 
-export function syncArchitectureSource(project: string, repo: string, options: ApiOptions = {}) {
-  return post(
-    "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
-    { params: { key: project, ...repoParams(repo) } },
+export async function syncArchitectureSource(
+  project: string,
+  repo: string,
+  options: ApiOptions = {}
+) {
+  const { items } = await post(
+    "/api/v2/projects/{key}/architecture-syncs",
+    { body: { repos: [repo] }, params: { key: project } },
     options
   );
+  const source = items?.[0];
+  if (source === undefined) throw new Error(`the sync of ${repo} for ${project} named no source`);
+  return source;
 }
 
 export function getArchitecture(project: string, options: ApiOptions = {}) {

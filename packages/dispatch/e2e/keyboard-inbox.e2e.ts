@@ -40,7 +40,7 @@ import {
 } from "./keyed-writes";
 import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 function snoozeRequest(page: Page, askId: string) {
@@ -778,6 +778,50 @@ for (const { width, origin } of heldReadCases) {
   });
 }
 
+async function drawnDigits(card: Locator): Promise<string[]> {
+  return card.locator("label:has(input[type='radio'])").evaluateAll((rows) =>
+    rows.flatMap((row) =>
+      [row, ...row.querySelectorAll("*")].flatMap((element) => {
+        const own = [...element.childNodes]
+          .filter((node) => node.nodeType === Node.TEXT_NODE)
+          .map((node) => node.textContent ?? "")
+          .join("");
+        const drawn = [
+          own,
+          ...["::before", "::after", "::marker"].map((at) =>
+            getComputedStyle(element, at).content.replace(/^"(.*)"$/u, "$1")
+          ),
+        ];
+        return drawn
+          .map((text) => text.trim())
+          .filter((text) => /^[0-9]$/u.test(text))
+          .map(
+            (digit) =>
+              `${element.tagName.toLowerCase()} draws ${digit} beside ${(row.textContent ?? "").trim()}`
+          );
+      })
+    )
+  );
+}
+
+async function expectKeysNamedNotDrawn(card: Locator, at: string): Promise<void> {
+  await expect(
+    card.locator("label:has(input[type='radio'])"),
+    `${at}: the option rows`
+  ).toHaveCount(10);
+  expect(await drawnDigits(card), `${at}: a digit drawn beside an option`).toEqual([]);
+  for (let digit = 1; digit <= 9; digit += 1) {
+    await expect(
+      card.getByRole("radio", { exact: true, name: `Window ${digit}` }),
+      `${at}: the key of Window ${digit}`
+    ).toHaveAttribute("aria-keyshortcuts", String(digit));
+  }
+  await expect(
+    card.getByRole("radio", { exact: true, name: "Other" }),
+    `${at}: the key of Other`
+  ).toHaveAttribute("aria-keyshortcuts", "0");
+}
+
 // SLOW(>=2s): index a real decision block, then exercise the same options in all Inbox layouts.
 test("k-other-key: nine picks the ninth option and zero picks Other and focuses its draft", async ({
   page,
@@ -813,19 +857,8 @@ test("k-other-key: nine picks the ninth option and zero picks Other and focuses 
       const answer = card.locator("[data-ask-answer]");
       await expect(card.getByRole("radio", { name: "Window 9" })).toBeChecked();
       await expect(other).not.toBeChecked();
-      await expect(card.locator("label:has(input[type=radio]) kbd")).toHaveText([
-        "1",
-        "2",
-        "3",
-        "4",
-        "5",
-        "6",
-        "7",
-        "8",
-        "9",
-        "0",
-      ]);
-      await expect(card.locator("label:has(input[type=radio]) kbd").last()).toBeVisible();
+      await expect(other).toBeVisible();
+      await expectKeysNamedNotDrawn(card, `${width} px`);
 
       if (width < 1024) {
         await page.goto("/");

@@ -1335,6 +1335,84 @@ test("an answer that failed for another reason offers a Retry that sends it agai
   }
 });
 
+const PROJECT_CLOSED =
+  "This account may not change this item, because an owner of the project closed it to edits.";
+
+test("a refused answer says Dispatch's own reason, with Retry, and keeps the pick and the note", async () => {
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: PROJECT_CLOSED })
+  );
+  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    await user.click(await view.findByRole("radio", { name: "Ship" }));
+    await user.click(view.getByLabelText("Your answer"));
+    await user.paste("After the audit.");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+
+    const alert = await view.findByRole("alert");
+    expect(alert).toHaveTextContent(PROJECT_CLOSED);
+    expect(alert).not.toHaveTextContent("Could not save your answer.");
+    expect(view.getByRole("radio", { name: "Ship" })).toBeChecked();
+    expect(view.getByLabelText("Your answer")).toHaveValue("After the audit.");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls[1]?.slice(0, 2)).toEqual(answerAsk.mock.calls[0]?.slice(0, 2));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused question back says Dispatch's own reason, with Retry, and keeps its words", async () => {
+  const user = userEvent.setup();
+  const createComment = answerIssueComments().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: PROJECT_CLOSED })
+  );
+  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    await user.click(await view.findByLabelText("Ask a question back"));
+    await user.paste("Which region?");
+    await user.click(view.getByRole("button", { name: "Ask back" }));
+
+    const alert = await view.findByRole("alert");
+    expect(alert).toHaveTextContent(PROJECT_CLOSED);
+    expect(alert).not.toHaveTextContent("Could not send your clarification.");
+    expect(view.getByLabelText("Ask a question back")).toHaveValue("Which region?");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused reply to a settled question says Dispatch's own reason, with Retry, and keeps its words", async () => {
+  const user = userEvent.setup();
+  const createComment = answerIssueComments().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: PROJECT_CLOSED })
+  );
+  const input = answered(ask({ options: [{ label: "Ship" }] }), ["Ship"]);
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    await user.click(await view.findByRole("textbox", { name: "Reply" }));
+    await user.paste("Raise it");
+    await user.click(view.getByRole("button", { name: "Reply" }));
+
+    const alert = await view.findByRole("alert");
+    expect(alert).toHaveTextContent(PROJECT_CLOSED);
+    expect(alert).not.toHaveTextContent("Could not post your reply.");
+    expect(view.getByRole("textbox", { name: "Reply" })).toHaveValue("Raise it");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an approval-kind ask names the reason Request changes needs, focuses its field, and says why Answer is dead", async () => {
   const user = userEvent.setup();
   const submitted: AnswerAskInput[] = [];
