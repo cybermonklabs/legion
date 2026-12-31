@@ -51,7 +51,7 @@ test.each([
   [
     "kept for a role nobody holds",
     { state: "queued" },
-    `Kept for ${TARGET}: the role's next session gets it if one takes the role within one hour`,
+    `Queued for ${TARGET}. No live session is its holder. The listener defers the message for its next holder, for one hour.`,
   ],
   ["failed", { error: "no holder for role", state: "failed" }, "Failed: no holder for role"],
   [
