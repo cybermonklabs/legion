@@ -137,7 +137,7 @@ func TestSourceRuleTakesTheSenderOfEachCopyFromItsExactKey(t *testing.T) {
 
 type oneStoredMessage struct{ stored bus.StoredMessage }
 
-func (r oneStoredMessage) NextStoredMessage(context.Context, string, uint64) (bus.StoredMessage, error) {
+func (r oneStoredMessage) StoredMessageAt(context.Context, string, uint64) (bus.StoredMessage, error) {
 	return r.stored, nil
 }
 
