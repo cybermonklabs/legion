@@ -70,6 +70,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
   An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
   A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
+  Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
   Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.
@@ -113,6 +114,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
+- Each durable consumer of the daemon has at most one open pull, and none while a message is in hand, so the hub delivers it one message at a time: the time a message has to be acknowledged starts at its delivery.
+  The NATS client forgets an open pull, without ending it, when its connection breaks or it misses the hub's heartbeats.
+  So `consumeOwn` (`internal/intake/consume.go`) ends the reading there, once the message in hand is handled, and begins a new one on an inbox of its own; the hub drops a pull whose inbox nobody hears.
+  Before each new reading it asks the hub for the consumer: the client asks by itself only after two unanswered pulls of one reading, and a reading here ends after the first.
+  The reader ends with an error when the hub says that the consumer or its stream is gone, or when its connection is closed; it asks again after every other answer, such as a starting hub's refusal, and after none.
+
 - The intake runs without the notification stream's own metadata, so its NATS user needs no right to read it.
   It does not look for messages that the stream lost.
   Instead the daemon reads the current Dispatch roster at each start, at each NATS connect and whenever it makes a missing Dispatch consumer again, without waiting for a read of the stream.
@@ -132,6 +139,21 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where the held work's target is not of the consumers that run, the hold poll reads one new target for all of it, which can include events stored since.
   A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
   A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
+
+- The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy, the daemon's NATS grant and its `consumer_names`.
+  One wake can stand on two of them with one event id, and it acts once by that id.
+  The two readers of the project's own wakes keep their fixed names in both naming modes, and they start at the beginning of their subject when they are new or lost.
+  They never start at the daemon's recorded place, since a newer wake that was applied moves that place past an older one that waits for its retry.
+  So these readers read old wakes again.
+  Whether a wake still has work is read before the project barrier: a marked wake, one that a discarded give-up of this project holds, and one for a session that no claim of the project holds end there, so an old wake holds up no other fact.
+  That read writes nothing, and a run of wakes that end there writes its place at most once a second, because each write waits for the disk and a new wake waits behind them all.
+  A discard writes no mark, because a replay of the discarded give-up by its id must still apply, so the transaction that applies a wake reads the discard again under the barrier.
+  A replay by the id of any copy's give-up applies the wake; a replay of a consumer's give-ups follows the discard of another copy and closes its own record as discarded.
+  A wake whose early read or place write fails is delivered again, as one whose handler failed.
+  The first delivery of a wake that is already marked is taken for the other copy, so it is acknowledged alone: the copy that applied asks for the reload of a kept role wake's issue, also when it is delivered again.
+  A reader that was lost before that reload was made delivers the same copy as a first delivery too, and then the daemon's next start, which reloads every open issue, makes up for it.
+  A wake for a session that no claim of the project holds stays unmarked, so that the daemon of another project on the same database can apply it.
+  A role names its project, so a role wake is always marked, also while the role has no agent; without the mark, a reader that starts again could start the agent that came later.
 
 - Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
@@ -241,10 +263,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A reason that Dispatch refuses for good is the exception: the architect's `message-refused` notice tells it.
   A close reason waits until Dispatch confirms the close, then takes the close row's id and creation time, so two runs that finish one close find the same post.
   Such a reason replaces a row that another run still holds, because that run can end without queuing the reason.
-  A close request that a step, a second `close_root` or a move of the issue drops can no longer close the issue, so a person who takes the issue back is not overruled.
+  Before each request, and before a run ends without asking, the daemon reads the newest close request Dispatch holds for the issue: where it is this row's own and it closed the issue, the reason is posted and nothing is asked, even after a person moved the issue again.
+  A run of a close request that a step, a second `close_root` or a move of the issue dropped before it started asks for no close, so a person who takes the issue back is not overruled; a run that is already past its check of the lease can still close the issue.
   Its row stays only to look: under the same id, it posts its reason where that request had closed the issue before its answer was lost, and otherwise it ends.
   That row is due at once, because the issue's later status rows wait behind it.
   A dropped close request without a reason is deleted.
+  A close that comes due while a run holds the issue's request gets a second request beside it, since Dispatch can have refused the held one already and answers a repeated request with its first answer.
+  Every end of the held request but a refusal removes that second one, so it never closes an issue that a person took back after the first close.
   One function normalizes the complete marker-bearing text for both canonical measurement and transport; the durable payload keeps its raw line endings.
   Dispatch's notice receiver owns escaping party addresses and appending bounded artifact-refusal data before the ordinary comment transaction.
   The public `dispatchbody` package exposes that same interpretation for new-reason acceptance; queued rows are not re-admitted by a newer daemon.
@@ -446,7 +471,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A reviewer posts its own GitHub review; the daemon posts none.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
-  The task brief names the working copy and the exact checkout it should use.
+  Dispatch confirms the placement of a task before its worker starts.
+  On tmux a separate placement opens the task's working copy at the confirmed revision on its first launch.
+  Later launches in that copy preserve its revision, files and unpushed work.
+  The worker starts in the selected copy and `LEGION_WORKSPACE` continues to name the issue's working copy for commands that act on it.
+  If tmux cannot open the selected copy it returns the checkout mismatch to Dispatch without starting a pane.
   In a virtual pod, secondary tasks' working copies live on the issue volume and the issue's working copy uses the virtual path.
   The daemon's delivery of a task changes no working copy.
   Before delivery, a launch can provision the issue's working copy: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.

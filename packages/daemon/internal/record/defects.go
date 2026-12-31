@@ -156,23 +156,6 @@ func (s *Postgres) ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, iss
 	return nil
 }
 
-func (s *Postgres) OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
-	rows, err := tx.Query(ctx, `select distinct issue from defects where issue = any($1) and kind = $2 and role = $3 and `+openDefect,
-		keys, string(DefectKindRequest), string(RequesterPerson))
-	if err != nil {
-		return nil, fmt.Errorf("read which of %d issues hold an open request of a person: %w", len(keys), err)
-	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which of %d issues hold an open request of a person: %w", len(keys), err)
-	}
-	open := make(map[string]bool, len(issues))
-	for _, issue := range issues {
-		open[issue] = true
-	}
-	return open, nil
-}
-
 func (s *Postgres) Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
 	return queryDefects(ctx, tx, fmt.Sprintf("read the defects of %s", issue),
 		"select "+defectColumns+" from defects where issue = $1 order by id", issue)
