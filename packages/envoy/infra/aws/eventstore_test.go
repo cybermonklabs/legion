@@ -211,7 +211,9 @@ func TestEventStoreKeepsItsNetworkInterfaceAndDataVolumeWhenItsInstanceIsReplace
 	instance := inputsOf(t, children, "example-store-instance")
 	require.Contains(t, children["example-store-instance"].RPC.GetIgnoreChanges(), "userDataBase64")
 	require.True(t, children["example-store-instance"].RPC.GetDeleteBeforeReplace())
-	require.Equal(t, map[string]any{"networkInterfaceId": "example-store-eni-id", "deleteOnTermination": false}, instance["primaryNetworkInterface"])
+	primary := instance["primaryNetworkInterface"].(map[string]any)
+	require.Equal(t, "example-store-eni-id", primary["networkInterfaceId"])
+	require.NotContains(t, primary, "deleteOnTermination", "the AWS provider computes the primary interface's deletion flag")
 	require.Equal(t, map[string]any{
 		"deviceName": "/dev/sdf", "instanceId": "example-store-instance-id", "volumeId": storeVolumeID, "stopInstanceBeforeDetaching": true,
 	}, inputsOf(t, children, "example-store-data-attachment"))
