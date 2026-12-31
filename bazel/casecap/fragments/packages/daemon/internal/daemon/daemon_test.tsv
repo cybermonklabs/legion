@@ -258,7 +258,6 @@
 ["TestAPhaseEndedMessageReachesTheClaimItNames"]	120
 ["TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder"]	120
 ["TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce"]	120
-["TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot"]	120
 ["TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends"]	120
 ["TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns"]	120
 ["TestAPlanRecordIsWrittenUnderItsIssueAndItsID"]	120
@@ -461,7 +460,6 @@
 ["TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce"]	120
 ["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
 ["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]	120
-["TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames"]	120
 ["TestAWorkerStartRunsOnItsLaneWithoutASweep"]	120
 ["TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns"]	120
 ["TestAWorkflowMoveWithAReasonPostsItBeforeItMovesTheIssue"]	120
@@ -868,7 +866,6 @@
 ["TestTheDaemonsToolsArePastItsLauncherDirectory"]	120
 ["TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfterItsRecord"]	120
 ["TestTheEarlierCloneReadPassesEachEntryAPaneLeftOfItsOwn"]	120
-["TestTheFactoryGivesTheRuntimeAReaderOfOriginWithTheImplementLease"]	120
 ["TestTheFailedClaimFactNamesTheFailure"]	120
 ["TestTheFirstRateReadingStartsWithoutLiveRepositories"]	120
 ["TestTheGateIsToldTheOperatorsSpendAttributesAlone"]	120
@@ -931,10 +928,7 @@
 ["TestTheReadysQueueOfTheRolePublicationKeepsOneRowAnIssue"]	120
 ["TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHolds"]	120
 ["TestTheRefresherCountsUnderItsOwnKind"]	120
-["TestTheReleaseAsksAndWaitsForEachAgentOfOneRole"]	120
 ["TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDeliveryWaitsForIt"]	120
-["TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue"]	120
-["TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges"]	120
 ["TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy"]	120
 ["TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt"]	120
 ["TestTheRepositoryCacheReachesTheSandboxRuntime"]	120

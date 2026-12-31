@@ -442,12 +442,9 @@
 ["TestAWorkBackHookPromptsOnlyTheRolesOfItsTasksLine"]	300
 ["TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts"]	300
 ["TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises"]	300
-["TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf"]	300
 ["TestAWorkerDiedWithNoFailureRecordNamesAnEvictionOnce"]	300
-["TestAWorkerDiedWithNoFailureRecordNamesTheLastObservedDeath"]	300
 ["TestAWorkerDiedsReasonCarriesNoLineTheRoleWrote"]	300
 ["TestAWorkerDiedsReasonCarriesTheSentenceOnOneBoundedLine"]	300
-["TestAWorkerDiedsReasonCutsALongDeathLineAtTheBound"]	300
 ["TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters"]	300
 ["TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons"]	300
 ["TestAWorkerFailingAtEveryStartStopsAtTheLaunchFailureLimit"]	300
