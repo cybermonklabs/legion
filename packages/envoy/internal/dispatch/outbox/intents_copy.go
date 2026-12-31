@@ -104,8 +104,7 @@ func decideUndecidedCopy(ctx context.Context, deps Deps, commentID string, event
 		if model.DeliveryTaken(read.state) {
 			return true, nil
 		}
-		pending = pending || read.state == model.DeliveryStatePending && read.stands && !read.abandoned &&
-			mayReachSession(ctx, deps, read, sessionID)
+		pending = pending || read.state == model.DeliveryStatePending && read.stands && !read.abandoned
 	}
 	if pending {
 		return false, errIntentCopyWaits
