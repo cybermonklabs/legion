@@ -99,12 +99,14 @@ import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard, type AskCardHead } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft } from "./answer-drafts";
 import { type FirstRead, firstRead, firstReadOfItem } from "./first-read";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
-import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
+import { PaneCardColumn } from "./pane-card-column";
+import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { PANE_SCROLLER_SELECTOR } from "./pane-selectors";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { replyDraft } from "./reply-drafts";
@@ -915,6 +917,7 @@ function AskThreadBody({
           }
           ask={document === undefined ? read.data.ask : { ...read.data.ask, document }}
           frame={frame}
+          headFrame={AskCardHeadFrame}
           head={head ?? issueHead}
           initialThread={read.data}
           key={read.data.ask.id}

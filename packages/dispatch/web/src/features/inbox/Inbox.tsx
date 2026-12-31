@@ -134,6 +134,7 @@ import {
 } from "../writes/write-store";
 import { requestAwaitsDecision, useRequestDocuments } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { AskOwnerLink } from "./AskOwnerLink";
 import { AskShortRow } from "./AskShortRow";
 import { AskAssignWritesContext, AskAssignWritesProvider } from "./AssignToMe";
@@ -593,6 +594,7 @@ const InboxCardRow = memo(function InboxCardRow({
             )
           }
           ask={ask}
+          headFrame={AskCardHeadFrame}
           head={{
             actions: {
               assigns: true,
