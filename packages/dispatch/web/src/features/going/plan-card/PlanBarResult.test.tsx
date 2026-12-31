@@ -465,3 +465,55 @@ test("a run whose plan is hidden now but whose changes can be undone says so, an
     bar.restore();
   }
 });
+
+const statusBack = { field: "status", message: "reversed", ok: true };
+
+const issueStays = {
+  beside: true,
+  field: "issue",
+  message: "the issue it made stays, closed; Undo does not delete an issue",
+  ok: false,
+};
+
+test("an Undo that took back each field of a change reads Undone, with what stays beside it under the row", async () => {
+  const bar = openBar();
+  try {
+    await undoWith(
+      bar,
+      { lines: [{ fields: [statusBack, issueStays], plan: 1, row: 0 }], run: "run-1" },
+      [{ ...planRow(0), state: "done" }]
+    );
+    expect(planFoot().textContent).toBe("Undone");
+    expect(planRowElement(0).getAttribute("data-plan-mark")).toBe("undone");
+    expect(planRowElement(0).textContent).toContain(
+      "Issue stays: the issue it made stays, closed; Undo does not delete an issue."
+    );
+    expect(planRowElement(0).textContent).not.toContain("Status undone.");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an Undo under a hidden plan that took back each field of a change reads Undone", async () => {
+  const bar = openBar();
+  bar.answers.set(`PUT ${REVERSAL}`, () => ({
+    lines: [{ fields: [statusBack, issueStays], plan: 1, row: 0 }],
+    run: "run-1",
+  }));
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), plan: undefined, state: "done", undoable: true });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reversals: [{ fields: [statusBack, issueStays], plan: 1, row: 0 }],
+      undoable: false,
+    });
+    await bar.user.click(within(runView()).getByRole("button", { name: "Undo" }));
+    await flush();
+    expect(runView().textContent).not.toContain("Nothing undone");
+    expect(runView().textContent).toContain("Undone");
+  } finally {
+    bar.restore();
+  }
+});
