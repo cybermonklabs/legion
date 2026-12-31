@@ -3,10 +3,14 @@ package server
 import (
 	"bytes"
 	"cmp"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -64,6 +69,30 @@ func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 	}
 	want = append(want, SendsMetric+`{caller_kind="unknown",outcome="error",reason="foreign_reply"} 0`)
 	require.ElementsMatch(t, want, got)
+}
+
+var update = flag.Bool("update", false, "write testdata/served-series.txt from what the service serves now")
+
+// The alert rules of packages/envoy/alerts may name only a series of this list.
+func TestTheRoleServiceServesEverySeriesOfItsList(t *testing.T) {
+	t.Parallel()
+	base, _ := startServer(t, "nats://"+testport.Refused(t))
+	awaitReady(t, base, http.StatusServiceUnavailable)
+	var served []string
+	for line := range strings.Lines(scrape(t, base)) {
+		if strings.HasPrefix(line, "# TYPE ") {
+			served = append(served, line)
+		}
+	}
+	slices.Sort(served)
+	file := filepath.Join("testdata", "served-series.txt")
+	if *update {
+		require.NoError(t, os.WriteFile(file, []byte(strings.Join(served, "")), 0o644))
+		return
+	}
+	listed, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, string(listed), strings.Join(served, ""), "go test ./internal/roleservice/server/ -run '^%s$' -update writes %s again", t.Name(), file)
 }
 
 func TestEachSendIsCountedByItsCallersKindAndTheReasonThatTheServiceDecided(t *testing.T) {
