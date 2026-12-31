@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -799,7 +800,7 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
 	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, issueWild), http.StatusOK, "the INFRA session's registration of every issue's events")
 
-	offset.Store(int64(privateProjectsStale + time.Minute))
+	offset.Store(int64(documentedStaleBound + time.Minute))
 	waiting, waitingSeq := rig.storeEvent(t, privEvent)
 	marker, markerSeq := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
@@ -1244,4 +1245,111 @@ func judgedFrame(t *testing.T, relays *sessionRelays, session string, msg bus.Se
 	t.Helper()
 	verdict, _ := relays.judgeCheckedFrame(t.Context(), session, "", msg, checkedStoredFrame(t, msg.Subject, msg.Data), framePasses(), nil)
 	return verdict
+}
+
+func TestAListenerThatTakesOverAfterThePrivateListIsLostRelaysNoFrameTheOneBeforeItHeldBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range privateListLosses {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			before := newPrivateRigWith(t, privateRigOptions{nakDelay: 20 * time.Millisecond})
+			standIn := startSessionStandIn(t, before.url, privIntruder, answerDone)
+			requireStatus(t, before.subscribe(t, before.namedToken(privIntruder, "INFRA"), privIntruder, issueWild), http.StatusOK, "the INFRA session's registration of every issue's events")
+			first, firstSeq := before.storeEvent(t, infraEvent)
+			standIn.noneBefore(t, first)
+			awaitAcked(t, before.consumers, privIntruder, firstSeq)
+
+			row.lose(t, before)
+			before.private.refresh(t.Context())
+			if projects, ok := before.private.current(); ok {
+				t.Fatalf("UNKNOWN: the first listener still acts on %v as the private projects once the list is lost, so the row tests nothing", projects)
+			}
+			held, heldSeq := before.storeEvent(t, privEvent)
+			heldFrame := bus.SessionMessage{Subject: privEvent, Data: marshalListenerEnvelope(t, held)}
+			testwait.Until(t, "the first listener to give PRIV's frame back", func() (*natsgo.ConsumerInfo, bool) {
+				info := consumerInfo(t, before, privIntruder)
+				return info, info.AckFloor.Stream == firstSeq && info.Delivered.Stream >= heldSeq && info.NumRedelivered >= 1
+			})
+			before.relays.setOwned(false)
+			if !before.relays.runs.wait(testwait.Context(t)) {
+				t.Fatal("the first listener's relays still ran at the test's deadline after its term ended")
+			}
+			if verdict := before.relays.privateWithholds(privIntruder, heldFrame); verdict.action != frameGiveBack {
+				t.Fatalf("UNKNOWN: the first listener judges PRIV's frame {action %d, reason %q}, not a give-back, so the row tests nothing", verdict.action, verdict.reason)
+			}
+
+			after := newPrivateRigWith(t, privateRigOptions{url: before.url, noBucket: true, nakDelay: 20 * time.Millisecond})
+			after.relays.setOwned(false)
+			if !after.relays.runs.wait(testwait.Context(t)) {
+				t.Fatal("the second listener's relays still ran at the test's deadline before it took the session over")
+			}
+			after.private.refresh(t.Context())
+			if verdict := after.relays.privateWithholds(privIntruder, heldFrame); verdict.action != frameGiveBack {
+				t.Errorf("the listener that started after the list was lost judges PRIV's frame {action %d, reason %q}, want it given back as the first listener does", verdict.action, verdict.reason)
+			}
+			naks := observeNaks(t, before.url, privIntruder, before, after)
+			after.relays.setOwned(true)
+			for judged := false; !judged; {
+				select {
+				case frame := <-standIn.frames:
+					t.Fatalf("the listener that took over sent the session %s at seq %d, a frame of PRIV that the first listener held back", frame.item.EventID, frame.seq)
+				case seq := <-naks:
+					judged = seq == heldSeq
+				case <-time.After(listenerWaitBound(t)):
+					t.Fatalf("UNKNOWN: the listener that took over neither gave back nor sent PRIV's frame within %s", listenerWaitBound(t))
+				}
+			}
+			marker, _ := after.storeEvent(t, infraEvent)
+			standIn.noneBefore(t, marker)
+
+			row.restore(t, before.harness.client.JS(), "PRIV")
+			after.read(t)
+			if projects, _ := after.private.current(); !slices.Contains(projects, "PRIV") {
+				t.Fatalf("UNKNOWN: the listener that took over reads %v as the private projects, want PRIV among them", projects)
+			}
+			testwait.Until(t, "the listener that took over to withhold PRIV's frame", func() (int64, bool) {
+				got := after.withheld(t, withheldPrivateProject)
+				return got, got == 1
+			})
+			last, _ := after.storeEvent(t, infraEvent)
+			standIn.noneBefore(t, last)
+		})
+	}
+}
+
+func observeNaks(t *testing.T, url, sessionID string, listeners ...*privateRig) <-chan uint64 {
+	t.Helper()
+	for _, listener := range listeners {
+		if err := listener.harness.client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatalf("flush a listener's acknowledgements: %v", err)
+		}
+	}
+	consumer, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("no session consumer name for %s", sessionID)
+	}
+	prefix := "$JS.ACK." + bus.Stream + "." + consumer + "."
+	naks := make(chan uint64, 256)
+	observer := testnats.Connect(t, url)
+	if _, err := observer.Subscribe(prefix+">", func(msg *natsgo.Msg) {
+		if !bytes.HasPrefix(msg.Data, []byte("-NAK")) {
+			return
+		}
+		fields := strings.Split(strings.TrimPrefix(msg.Subject, prefix), ".")
+		if len(fields) < 2 {
+			return
+		}
+		if seq, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
+			select {
+			case naks <- seq:
+			default:
+			}
+		}
+	}); err != nil {
+		t.Fatalf("subscribe to the acknowledgements of %s: %v", consumer, err)
+	}
+	if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the acknowledgement observer: %v", err)
+	}
+	return naks
 }

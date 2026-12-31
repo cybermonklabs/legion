@@ -1,0 +1,28 @@
+kind: Fixed
+body: |-
+  Shared listeners that read the private-project bucket return `503 private_projects_unknown`
+  with `Retry-After: 1` for requests that need the list while the bucket is missing or has no
+  `synced` marker, including on the first read after startup. While the list is unknown, a
+  frame or a message that names a project the session's own token does not name waits, and the
+  session gets it once the list stands; Slack messages wait too. A registration that reaches
+  renewal still renews the holding process's role claims, and a failed list read frees no claim.
+  A registration that needs the list to check a stated holder epoch or a stored role lane renews
+  first and is then answered `503`. The listener that records the renewal failure refuses a
+  same-session soft claim from another process while that failure is within the live window.
+  Each listener has its own record of renewal failures. A finished list that names no private
+  project stands as any other list does: through failed reads while the stream's leader says
+  that nothing was written, and for 30 seconds after its last such word.
+  Upgrade note: a new installation or a lost bucket answers 503 for what needs the list until
+  the bucket exists and holds a finished list again: a restore brings the bucket back, or a
+  rerun of the provisioning Job's `envoy-infra topology apply` makes it again and Dispatch then
+  writes the list. Dispatch does not make a missing bucket. Roll out in this order:
+  `envoy-infra topology apply`, then Dispatch's first sync, then the listeners. `/readyz` does
+  not wait for the list, so a rollout in another order gives ready pods that answer `503
+  private_projects_unknown` to project requests and hold back the frames and mail that need the
+  list. This replaces what earlier entries say about a missing or unsynced bucket: before its
+  first synced listing a listener no longer reads one as listing no private project, with
+  `ENVOY_STREAMS_OPERATOR_MADE` set or not. The gauge `envoy_private_projects_absent` stays for
+  dashboards that still read it and always reads 0.
+time: 2026-12-27T21:08:39Z
+custom:
+    Issue: pr15094

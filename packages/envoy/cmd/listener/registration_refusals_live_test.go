@@ -954,7 +954,7 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 			private.deps.registrationRefusals = refusals
 			const sessionID = "ses_refused_private_unread"
 			recorder := private.subscribe(t, private.namedToken(sessionID, "INFRA"), sessionID, privTopic)
-			requireRecorded(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder, http.StatusServiceUnavailable, `"reason":"`+privateProjectsUnknown+`"`)
+			requireRecorded(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder, http.StatusServiceUnavailable, `"reason":"`+wantUnknownReason+`"`)
 			rows.requireCode(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder.Body.String())
 		})
 		return oneRefusal(refusedPrivateProjectsUnknown)

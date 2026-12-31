@@ -470,9 +470,9 @@ func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 	t.Parallel()
 	rules := newRulesBothWays(t, "ses_pre_upgrade")
 	list := newPrivateProjects(nil, logging.New("test"))
-	list.recordAbsent(errPrivateProjectsUnsynced, list.now())
-	if _, readable := list.current(); !readable || list.present() {
-		t.Fatal("UNKNOWN: the list is not one that was read and is not synced")
+	list.failed(errPrivateProjectsUnsynced)
+	if _, readable := list.current(); readable || list.present() {
+		t.Fatal("UNKNOWN: the list is one a listener may act on, not one whose bucket holds no finished list")
 	}
 	unsynced := &sessionRelays{sessions: rules.sessions, private: list}
 	if verdict := unsynced.expiryVerdict(rules.sessionID, session.ExpiryAccessFacts{}); verdict.action != frameGiveBack {

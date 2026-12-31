@@ -373,7 +373,7 @@ Nothing delivers a mention it stores to a session until the intake processor run
 
 A session gets a mention only while the listener holds the list of private projects that Dispatch writes, since a
 Slack message names no project. Until that list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.
-So a listener without Dispatch gives no session a mention, and `envoy_private_projects_absent` reads 1 there.
+So a listener without Dispatch gives no session a mention, and `envoy_private_projects_unknown` reads 1 there.
 The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an

@@ -120,8 +120,8 @@ const (
 	// public or cancels its switch, never because the database does not call the project private.
 	// The topology provisioner creates the bucket and Dispatch alone writes its keys. It is not a
 	// copied bucket (CopiedBuckets) and no static listener grant reaches it (ListenerBuckets). The
-	// auth service grants its calls to Dispatch and the listeners. Before a listener first sees a
-	// synced listing, a missing or unsynced bucket is absent; thereafter either is a failed read.
+	// auth service grants its calls to Dispatch and the listeners. A listener reads a missing or
+	// unsynced bucket as a failed read, from its first read on.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
 	// RoleSuccessionBucket its succession records. No program of this module opens either; the
