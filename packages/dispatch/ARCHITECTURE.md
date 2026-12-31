@@ -89,6 +89,7 @@ Each concern goes through one module (paths under `web/src/`):
   What an act of the person led to excuses a loss, never the time at which it came: the focus moved on while the field still took keys, the person went to another page, or an answer was sent and nothing was written after it.
   Escape and Tab excuse alone what happens to the cursor in the same task, since they can lead out of a text.
   The router gives a page that a person opens a new number in `history.state` and lets a page that corrects its own address keep the old one, which tells the two apart also where a link opens only after a read, so code that writes the address itself passes `history.state` on.
+  A page that goes back in the history by itself says so first (`holdThroughOwnBack`), as the Inbox in one column does when somebody else answers the open question, since that step looks like the person's own Back.
   The hold lasts until the cursor stands in a document's text that takes keys, or the person presses Control+M and then Tab, opens another page or presses the pointer outside the document.
   A press into the document ends it only once its text takes keys, also where the text is gone and the press lands where it stood, or on a button or a link, which takes the focus.
   A focus set by script on a control or in another field ends nothing.

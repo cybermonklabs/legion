@@ -54,7 +54,7 @@ import {
 } from "./editor";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
-import { inboxPane, readingViewOf, selectedRow, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, readingView, selectedRow, selectRow } from "./inbox-pane";
 import { INBOX, seedInbox } from "./inbox-reading-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { gotoIssue, phase } from "./issue-page";
@@ -63,7 +63,8 @@ import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { hasReadingPane } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -670,6 +671,21 @@ test("the first key after the person sent a reply and its document has gone acts
 });
 
 const LEDGER = "The mirror replays the ledger.";
+const DISMISSES_AND_DECLINES = "2 days, enjoy";
+
+async function sendAReplyThatActsAsKeys(page: Page): Promise<void> {
+  await page.keyboard.type(DISMISSES_AND_DECLINES);
+  await page.keyboard.press("Control+Enter");
+}
+
+async function expectUntouched(asks: readonly string[], root?: string): Promise<void> {
+  for (const id of asks) expect((await getAsk(id)).ask.state).toBe("open");
+  if (root === undefined) return;
+  const dismissed = await sql(
+    `select count(*) from user_threads where thread_id = ${sqlLiteral(root)} and dismissed_at is not null`
+  );
+  expect(Number(dismissed), "the people who dismissed the thread").toBe(0);
+}
 
 async function seedAThreadBetweenQuestions() {
   await createProject({ key: "CORE", name: "Core" });
@@ -692,7 +708,7 @@ async function seedAThreadBetweenQuestions() {
   });
   await createArtifactComment(artifact.id, { body: "One hour.", reply_to: root.id }, asSession());
   await question("After", 3);
-  return { artifactId: artifact.id, asks, key, thread: replyRowId(root.id) };
+  return { artifactId: artifact.id, asks, key, root: root.id, thread: replyRowId(root.id) };
 }
 
 async function replyInThePane(page: Page, thread: string): Promise<Locator> {
@@ -708,18 +724,16 @@ async function replyInThePane(page: Page, thread: string): Promise<Locator> {
 
 async function actsOnNothingInTheInbox(
   page: Page,
-  { asks, key, thread }: { asks: readonly string[]; key: string; thread: string }
+  {
+    asks,
+    key,
+    root,
+    thread,
+  }: { asks: readonly string[]; key: string; root: string; thread: string }
 ): Promise<void> {
-  await changesNothing(page, key, async () => {
-    await page.keyboard.type("just 1 hour, not 2");
-    await page.keyboard.press("Control+Enter");
-  });
-  if (hasReadingPane(page)) {
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", thread);
-  } else {
-    await expect(readingViewOf(page, thread)).toBeVisible();
-  }
-  for (const id of asks) expect((await getAsk(id)).ask.state).toBe("open");
+  await changesNothing(page, key, () => sendAReplyThatActsAsKeys(page));
+  await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", thread);
+  await expectUntouched(asks, root);
 }
 
 for (const width of [1440, 390]) {
@@ -739,18 +753,18 @@ for (const width of [1440, 390]) {
       transport.hold();
       await switchTheSchema(transport);
       await expect(block).toHaveCount(0);
-      await page.keyboard.type("just 1 hour");
-      await expect(box).toHaveValue("It is just 1 hour");
+      await page.keyboard.type(DISMISSES_AND_DECLINES);
+      await expect(box).toHaveValue(`It is ${DISMISSES_AND_DECLINES}`);
       await transport.release();
       await expect(block.getByText("One hour.")).toBeVisible();
       await expect(box).toBeFocused();
-      await page.keyboard.type(", not 2");
+      await page.keyboard.type(" it");
       await expect(heldLine(page)).toHaveCount(0);
       await page.keyboard.press("Control+Enter");
       await expect
         .poll(async () => (await listArtifactComments(seeded.artifactId)).map(({ body }) => body))
-        .toContain("It is just 1 hour, not 2");
-      for (const id of seeded.asks) expect((await getAsk(id)).ask.state).toBe("open");
+        .toContain(`It is ${DISMISSES_AND_DECLINES} it`);
+      await expectUntouched(seeded.asks, seeded.root);
     } finally {
       await alice.close();
     }
@@ -809,11 +823,11 @@ test("a reply in the reading pane that went as the connection closed and was ref
     await expect(box).toHaveValue(/^It is ?$/u);
     await expect(box).toBeEditable();
     await expect(box).toBeFocused();
-    await page.keyboard.type("just 1 hour, not 2");
-    await expect(box).toHaveValue(/^It is ?just 1 hour, not 2$/u);
+    await page.keyboard.type(DISMISSES_AND_DECLINES);
+    await expect(box).toHaveValue(new RegExp(`^It is ?${DISMISSES_AND_DECLINES}$`, "u"));
     await expect(heldLine(page)).toHaveCount(0);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.thread);
-    for (const id of seeded.asks) expect((await getAsk(id)).ask.state).toBe("open");
+    await expectUntouched(seeded.asks, seeded.root);
   } finally {
     await alice.close();
   }
@@ -842,13 +856,55 @@ test("an answer typed on and sent after somebody else answered the question of t
       { login: "bob" }
     );
     await expect(box).toHaveCount(0);
+    await changesNothing(page, decisionIssueKey, () => sendAReplyThatActsAsKeys(page));
+    await expectUntouched([documentAskId, plainAskId]);
+    await expect(heldLine(page)).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the Inbox is seeded, and a question's document is opened twice in one column.
+test("in one column the keys act after the person's own Back from the answer box, and not after somebody else's answer led the page back", async ({
+  browser,
+}) => {
+  const { decisionAskId, decisionIssueKey } = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
+    await page.goto(INBOX);
+    await expect(inboxList(page)).toBeVisible();
+    const box = inboxPane(page).locator("[data-held-foot] [data-ask-answer]");
+    const create = page.getByRole("dialog", { name: "Create issue" });
+    const openTheBox = async () => {
+      await selectRow(page, decisionAskId);
+      await expect(inboxPane(page).locator("[data-document-drawn]")).toHaveCount(1);
+      await box.click();
+      await expect(box).toBeFocused();
+    };
+
+    await openTheBox();
+    await page.goBack();
+    await expect(readingView(page)).toHaveCount(0);
+    await page.keyboard.press("c");
+    await expect(create).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(create).toHaveCount(0);
+
+    await openTheBox();
+    const asked = (await getAsk(decisionAskId)).ask.options;
+    await answerAsk(
+      decisionAskId,
+      { expected_edited_at: null, selected: [asked?.[0]?.label ?? ""] },
+      { login: "bob" }
+    );
+    await expect(readingView(page)).toHaveCount(0);
+    await expect(inboxList(page)).toBeVisible();
     await changesNothing(page, decisionIssueKey, async () => {
-      await page.keyboard.type("just 1 hour, not 2");
-      await page.keyboard.press("Control+Enter");
+      await page.keyboard.press("j");
+      await page.keyboard.press("c");
     });
-    for (const id of [documentAskId, plainAskId]) {
-      expect((await getAsk(id)).ask.state).toBe("open");
-    }
     await expect(heldLine(page)).toHaveCount(1);
   } finally {
     await alice.close();

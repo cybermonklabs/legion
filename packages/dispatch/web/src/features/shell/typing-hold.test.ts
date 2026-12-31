@@ -7,6 +7,7 @@ import {
   HELD_KEYS_LINE,
   heldKeysNow,
   holdKeysOfALostText,
+  holdThroughOwnBack,
   keepHoldOverReload,
   type LeftCursor,
   leaveCursor,
@@ -1286,3 +1287,20 @@ test("a box in a pane of the Inbox that draws no document holds nothing", async 
   await settled();
   expect(press("j")).toEqual(free);
 });
+
+for (const { by, keys } of [
+  { by: "the page", keys: held },
+  { by: "the person", keys: free },
+]) {
+  test(`a step back in the history by ${by} ${keys === held ? "keeps the hold" : "excuses the loss"}`, async () => {
+    openPage("/?item=1");
+    const box = boxInTheInboxPane(documentPlace());
+    box.focus();
+    if (by === "the page") holdThroughOwnBack();
+    window.history.replaceState({ idx: 1 }, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    box.remove();
+    await settled();
+    expect(press("j")).toEqual(keys);
+  });
+}

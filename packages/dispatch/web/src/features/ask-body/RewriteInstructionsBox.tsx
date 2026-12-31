@@ -20,6 +20,7 @@ import {
   surfaceMutedBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { held } from "../shell/typing-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
 export const INSTRUCTIONS_MAX = 2_000;
@@ -58,7 +59,7 @@ export function RewriteInstructionsBox({
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
-    if (node === null) return;
+    if (node === null || held()) return;
     node.focus();
     if (openedSelected.current) node.select();
     else node.setSelectionRange(node.value.length, node.value.length);

@@ -453,6 +453,13 @@ export function onLeaving(leave: () => void): () => void {
   };
 }
 
+export function holdThroughOwnBack(): void {
+  const stepped = (): void => {
+    if (typing !== undefined) pages.set(typing.text, pageNow());
+  };
+  window.addEventListener("popstate", stepped, { capture: true, once: true });
+}
+
 export function keepHoldOverReload(): void {
   forgetOwnReload();
   ownReload = setTimeout(forgetOwnReload, RELOAD_COMES_WITHIN_MS);

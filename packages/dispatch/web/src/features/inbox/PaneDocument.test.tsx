@@ -6,15 +6,24 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { onFakeClock } from "../../__tests__/fake-clock";
+import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
-import { answerIssueComments } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
-import { issueDocumentAsksQuery } from "../../api/queries";
-import type { Artifact, CommentRead, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import { answerThreadReads } from "../../__tests__/send-answers";
+import { api } from "../../api/client";
+import { issueDocumentAsksQuery, myRepliesOwnerQuery } from "../../api/queries";
+import type {
+  Artifact,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  MyReplyThreadRow,
+} from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { commentQuery } from "../refs/reference-target";
 import { holdKeysOfALostText } from "../shell/typing-hold";
 import {
   installInboxApiMocks,
@@ -198,6 +207,7 @@ function renderPane(
   );
   const view = render(tree(thread));
   return {
+    client,
     rerender: (row: MyReplyThreadRow) => view.rerender(tree(row)),
     runtime: fake,
     view,
@@ -250,8 +260,7 @@ test("bringing the mark into view moves no focus", async () => {
 });
 
 const ANCHORED_REPLY = "Three is enough.";
-
-let hosts = 0;
+const LATER = "2026-10-12T01:00:00Z";
 
 function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
   return async (root, options) => {
@@ -273,8 +282,7 @@ function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
     });
     root.innerHTML = DRAWN_DOCUMENT;
     root.append(slot);
-    hosts += 1;
-    anchoredBlock?.onHostChange({ blockId: "budget", key: hosts, slot });
+    anchoredBlock?.onHostChange({ blockId: "budget", slot });
     return handle;
   };
 }
@@ -475,26 +483,47 @@ test("another thread that is opened while the document is away has its own box a
   }
 });
 
-test("a reply that went as its document closed and was refused is back in its box with the cursor", async () => {
-  const stop = holdKeysOfALostText();
-  const answer = Promise.withResolvers<never>();
-  answerIssueComments().mockReturnValue(answer.promise);
-  const { box, runtime, user, view } = await writeAReply(drawAnchoredBlock);
+test("a reply that arrives while the document is away is read once its thread is back in view", async () => {
+  const viewport = installIntersectionObserver();
+  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const { client, returnsAs, runtime, view } = await writeAReply(drawAnchoredBlock);
   try {
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    act(() => {
+      client.setQueryData(myRepliesOwnerQuery({ issue: "CORE-1" }).queryKey, {
+        as_of: LATER,
+        limit: 0,
+        offset: 0,
+        rows: [issueThread()],
+        total: 1,
+      });
+    });
     await act(async () => runtime.refuse());
-    await act(async () =>
-      answer.reject(
-        new ApiError(400, { code: "INVALID_ARGUMENT", error: "The write was refused." })
-      )
-    );
-    await waitFor(() => expect(box).toHaveValue("Three is"));
-    expect(document.activeElement).toBe(box);
-    await user.keyboard(" enough");
-    expect(box).toHaveValue("Three is enough");
+    const { comment, replies } = anchoredRead();
+    const late = {
+      ...(replies[0] as Comment),
+      body: "Make it four.",
+      created_at: LATER,
+      id: "comment-3",
+    };
+    act(() => {
+      client.setQueryData(commentQuery("comment-1").queryKey, {
+        comment,
+        replies: [...replies, late],
+      });
+    });
+    await returnsAs(2);
+    const newest = screen
+      .getByTestId("anchored-slot")
+      .querySelector('[data-inbox-thread-turn="comment-3"]');
+    const watched = newest?.parentElement;
+    if (watched == null) throw new Error("the late reply is not drawn");
+    await onFakeClock(() => dwellOn(viewport, watched));
+    expect(mark.mock.calls.map(([thread, body]) => [thread, body])).toEqual([
+      ["comment-1", { read_through: LATER }],
+    ]);
   } finally {
     view.unmount();
-    stop();
+    viewport.restore();
   }
 });
 
