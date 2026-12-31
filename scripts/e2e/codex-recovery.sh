@@ -607,7 +607,7 @@ def census_after_stop(read, work, scope, captures, accepted, authorization, clea
     deadline = time.monotonic() + settle
     observed_history = extend_event_history(captures[-1][-1], cleanup_history["events"], 0, "stopped")
     workflow_statuses = {int(revision): status for revision, status in cleanup_history["statuses"].items()
-                         if int(revision) >= authorization["last_seq"]}
+                         if int(revision) >= authorization["last_seq"] or status in STOPPED}
 
     def read_workflow(label):
         workflow = read(workflow_path)
@@ -1033,6 +1033,7 @@ def remember_cleanup_history(work, *, issue=None, page=None, after=0):
         pending = path.with_suffix(f".{uuid4().hex}.tmp")
         durable_json(pending, history)
         os.replace(pending, path)
+    return history
 
 
 def check_cleanup_stop_history(read, work, identity, fence, latest, turn, deadline, checked_stop=None):
@@ -1048,6 +1049,7 @@ def check_cleanup_stop_history(read, work, identity, fence, latest, turn, deadli
         page = read_cleanup_observation(read, f"{path}/events?after={after}&limit=200", unconfirmed, deadline)
         verify_event_page(page, key, "cleanup retry", after)
         require(page, f"incomplete cleanup retry event history for {key}")
+        history = remember_cleanup_history(work, page=page, after=after)
         for event in page:
             if event["type"] == "issue.reopened":
                 raise CleanupReopened(reopened)
@@ -1060,13 +1062,13 @@ def check_cleanup_stop_history(read, work, identity, fence, latest, turn, deadli
                     if not stopped_at:
                         stopped_at = event["seq"]
                         (work / f"cleanup-stop-event-{turn}.json").write_text(json.dumps(event), encoding="utf-8")
-            if event["seq"] == latest["last_seq"] and latest["status"] in STOPPED:
+            observed_status = history["statuses"].get(str(event["seq"]))
+            if observed_status in STOPPED:
                 require(stopped_at, f"missing native stop event for {key}")
-            if event["seq"] == latest["last_seq"] and stopped_at and latest["status"] != stopped_status:
-                if latest["status"] in PENDING_STOP and stopped_at < event["seq"]:
+            if observed_status is not None and stopped_at and observed_status != stopped_status:
+                if observed_status in PENDING_STOP and stopped_at < event["seq"]:
                     raise CleanupReopened(reopened)
                 raise CleanupContradiction("native issue reply contradicts its stop history")
-        remember_cleanup_history(work, page=page, after=after)
         after = page[-1]["seq"]
         if after > latest["last_seq"]:
             latest = read_cleanup_observation(read, path, f"cleanup could not confirm native issue state for {key}",
@@ -1107,6 +1109,10 @@ def authorize_cleanup(request, phase, payload):
             require(latest["last_seq"] == sequence, "owned issue advanced while verifying its stop fence")
             durable_json(journal, dict(issue=identity["key"], sequence=sequence, kind=kind))
             return
+        if phase == "before-refs" and observed["status"] not in STOPPED:
+            remember_cleanup_history(work, issue=observed)
+            if checked_stop is not None or confirmation.exists():
+                raise CleanupReopened(f"owned issue {identity['key']} reopened after its confirmed stop")
         require(phase == "before-refs" and observed["status"] in STOPPED,
                 "cleanup ref authorization requires a stopped issue")
         if not confirmation.exists():

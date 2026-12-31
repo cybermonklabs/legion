@@ -931,8 +931,9 @@ async function main() {
           if (recoveryHook) validateIssue(target, candidate, run);
         };
         const checkRefAuthorization = async (hook: string, observed: Wire): Promise<Wire> => {
-          requireStopped(observed);
+          validateIssue(target, observed, run);
           const output = await runRecoveryHook(hook, "before-refs", { issue: observed });
+          requireStopped(observed);
           let verified: Wire;
           try {
             verified = parsed<Wire>(output);
@@ -986,6 +987,8 @@ async function main() {
             ]);
           }
           stopped = await api(path);
+          if (recoveryHook && !stoppedStatuses.includes(stopped.status))
+            await checkRefAuthorization(recoveryHook, stopped);
           requireStopped(stopped);
         }
         await discover(target, dir, run);

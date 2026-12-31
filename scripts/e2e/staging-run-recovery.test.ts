@@ -453,10 +453,11 @@ test("cleanup without a hook keeps the original stop, read, and write sequence",
   expectReceipt(rig.receipt, "backlog", [7]);
 });
 
-test("a reopen after closing the pull request prevents branch deletion and a receipt", () => {
+test("gives the hook an owned reopen after closing the pull request and leaves the branch", () => {
   const rig = fixture({ reopenDuringRefRead: true });
   const result = rig.cleanup("--recovery-hook", rig.hook);
-  const calls = rig.calls().map(({ name }) => name);
+  const observations = rig.calls();
+  const calls = observations.map(({ name }) => name);
   expect(calls.filter((name) => name === "github:close-pull")).toHaveLength(1);
   expect(calls.slice(calls.indexOf("github:close-pull"))).toEqual([
     "github:close-pull",
@@ -464,7 +465,11 @@ test("a reopen after closing the pull request prevents branch deletion and a rec
     "fixture:reopened",
     "github:read-ref",
     "dispatch:issue",
+    "before-refs",
   ]);
+  expect(observations.at(-1)?.payload).toEqual({
+    issue: { ...finalStoppedIssue, status: "todo", last_seq: 13 },
+  });
   expect(existsSync(rig.receipt)).toBe(false);
   expect(result.code).toBe(2);
 });
