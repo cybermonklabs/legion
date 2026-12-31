@@ -466,7 +466,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	testserver.AwaitIntentsSettled(t, database, messageID)
 	var backedOff int
 	if err := database.Pool.QueryRow(t.Context(), `
-		select attempt_count from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
+		select attempt_count from delivery_intents where post_kind = 'comment' and post_id = $1 and attempt = 1
 	`, messageID).Scan(&backedOff); err != nil || backedOff != 0 {
 		t.Fatalf("%d tries of the deleted message backed off (%v), want none: its one try is its last", backedOff, err)
 	}

@@ -107,6 +107,15 @@ var PostWriters = []postWriter{
 		rig.Answered(t, "the thread's follow", rig.Alice(t, http.MethodPut, "/api/v1/comments/"+comment+"/followers/s-beta", nil))
 		rig.Answered(t, "the thread's unfollow", rig.Alice(t, http.MethodDelete, "/api/v1/comments/"+comment+"/followers/s-beta", nil))
 	}},
+	{http.MethodPut, "/api/v2/comments/{id}/followers/{session_id}", func(t *testing.T, rig *ReleaseOneRig) {
+		comment := rig.Comment(t, "")
+		rig.Answered(t, "the thread's follow", rig.Alice(t, http.MethodPut, "/api/v2/comments/"+comment+"/followers/s-beta", nil))
+	}},
+	{http.MethodDelete, "/api/v2/comments/{id}/followers/{session_id}", func(t *testing.T, rig *ReleaseOneRig) {
+		comment := rig.Comment(t, "")
+		rig.Answered(t, "the thread's follow", rig.Alice(t, http.MethodPut, "/api/v2/comments/"+comment+"/followers/s-beta", nil))
+		rig.Answered(t, "the thread's unfollow", rig.Alice(t, http.MethodDelete, "/api/v2/comments/"+comment+"/followers/s-beta", nil))
+	}},
 	{http.MethodPost, "/api/v1/comments/{id}/reply", func(t *testing.T, rig *ReleaseOneRig) {
 		comment := rig.Comment(t, "session:s-alpha")
 		rig.Sent(t, comment)

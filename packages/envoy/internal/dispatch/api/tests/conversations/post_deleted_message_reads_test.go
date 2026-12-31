@@ -30,7 +30,7 @@ func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testi
 
 	thread := postCopies{kind: "comment", id: message, by: "alice", posts: 1, quotes: 1, edited: true}
 	node := postCopies{kind: "message", id: message, by: "alice", posts: 1, edited: true}
-	threadAndNode := postCopies{kind: "message", id: message, by: "alice", posts: 2, quotes: 1, edited: true}
+	threadAndNode := postCopies{kind: "comment", id: message, by: "alice", posts: 2, quotes: 1, edited: true}
 	rows := []struct {
 		read, path string
 		post       postCopies

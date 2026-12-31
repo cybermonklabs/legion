@@ -984,7 +984,9 @@ export async function startCodexSession(
     return {
       label,
       sid,
-      prompt: (message) => codex("queue", "--thread", sid, `--message=${message}`),
+      prompt: async (message) => {
+        terminal.write(`\u001b[200~${message}\u001b[201~\r`);
+      },
     };
   } catch (error) {
     throw new Error(
