@@ -202,6 +202,10 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 	stillPending := wrongToken == nil && errors.As(wrongRedeemed, &pending) && pending.ErrorCode == "authorization_pending"
 	_, statErr := os.Stat(standLoginPath(wrongHome))
 	before := traffic.read()
+	if planted, plantErr := cipherclient.HTTPClient().PostForm(brokerURL+"/v1/oauth/token", url.Values{"grant_type": {refreshGrantType}}); plantErr == nil {
+		planted.Body.Close()
+	}
+	step("control: one Go-client token post in the wrong-code arm")
 	status, _, err := send(wrongHome)
 	wrongSent := traffic.read().since(before)
 	wrongStored, wrongDelivered := stored(), recipient.Frames()
