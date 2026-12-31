@@ -38,9 +38,10 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
+  `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
-  The alert of "Stop turn" and the alert of a file's upload read it through `endedWithoutVerdict` too.
+  The alert of "Stop turn", the alert of a file's upload and the row of a broadcast read it through `endedWithoutVerdict` too.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
   The alerts of other features go by the last answer and by whether the reader stopped the write.
   A list that unsubscribes or unfollows its agents draws the press from the stored write (`useListedWrite`), not from the press of its own page, so its alert and its held buttons go by the same outcome as the row in Pending changes, also after a reload and after a Retry in either place.
@@ -61,6 +62,14 @@ Each concern goes through one module (paths under `web/src/`):
 - The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
+
+- The frame of `ModalForm`, `ConfirmDialog` and `NameVersionDialog`: `features/shell/AppDialog.tsx`.
+  The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.
+  A dialog that opens before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` until it closes, so no letter typed in it is lost.
+  `components/EarlyList.tsx` does the same for a list.
+
+- Parts of a page that stay mounted while they are hidden, as the tabs of an issue do: `features/shell/KeptPanel.tsx` hides them, since a dialog stands at the end of the page and not in the part that opened it.
+  It tells the dialogs of its part, which leave the screen with it, keep their typed words and come back with it; a dialog of a part that is only `hidden` stays on the screen.
 
 - Choosing a person: a button or field whose work is to choose a person draws `components/PeoplePicker.tsx`, so every page offers the same list, shows an address in whole, and takes no person's address in a field of its own.
   An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
@@ -126,6 +135,8 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
+- Words selected in a list whose rows move: `components/KeptSelection.tsx`, around the Agents page's list and the Conversation's turns, so a row that moves takes no words from the reader's selection; words whose row is folded now, or with other words between their ends, are not selected again, nor are any once the focus has moved.
+
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, or until those reads have an answer where that is later; a refusal that is Dispatch's verdict, except of an issue's priority (`issue-field-writes.ts`), or a control held with nothing to do, keeps no press live.
   A keyed write ends with its callbacks, and its press lasts until Dispatch has answered the reads that they start: each read that its `onSuccess`, `onSettled` or `reread` starts before its first `await`, and its `onError` where the write may have been made (`notingReads` in `api/query-client.ts`).
@@ -138,11 +149,17 @@ Each concern goes through one module (paths under `web/src/`):
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   Before the agent workspace's generic pane fallback (`features/agent-view/workspace-focus.ts`) answers a lost control, `resolveHeldControlLoss` (`components/focus-place.ts`) resolves that exact loss through the active press's saved place and site owners; explicit workspace structural and resize hand-offs retain priority, and a pending claim defers to the site's request-settlement handler instead of starting a workspace fallback.
-  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the two places that the next item names.
+  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the three places that the next item names.
   A repeated Enter or Space that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is a repeat of a key that the page never saw go down, and a repeat that belongs to an input method passes.
+
+- A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
+  For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
+  Its button is not held meanwhile, unlike a control that cannot act: a press more than 24 px away works at once.
+  The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
   In the issue page's facts, the focus on a failed action's line goes to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`).
+  On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
 
 ## Layout
 

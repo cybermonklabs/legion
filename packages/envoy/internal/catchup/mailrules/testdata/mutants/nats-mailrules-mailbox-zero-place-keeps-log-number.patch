@@ -1,0 +1,13 @@
+# nats-mailrules-mailbox-zero-place-keeps-log-number: a reset copy place retains a log sequence.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMailboxRecoveryCutsEveryCopyField
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -107,6 +107,6 @@
+ 	place.Seq = min(place.Seq, through)
+-	if place.Seq == 0 {
++	if false {
+ 		place.LogSeq = 0
+ 	}
+ 	return place
+ }
