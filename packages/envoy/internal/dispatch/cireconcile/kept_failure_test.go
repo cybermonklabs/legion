@@ -2,6 +2,7 @@ package cireconcile
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -177,6 +178,53 @@ func TestAReadEndsTheWaitForAWorkflowWithNoJobWhoseEndWasLost(t *testing.T) {
 			sum, _, published := h.rerunSettlement(settlements, 6*time.Minute)
 			if want := (cirecord.RunCounts{Passed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
 				t.Fatalf("published %t, counting %+v; want %+v once the read brought the end of the workflow with no job", published, sum.RunCounts, want)
+			}
+		})
+	}
+}
+
+func TestAReadThatFailsOnceStillBringsTheStartThatAnEventPastItsBoundWaitsFor(t *testing.T) {
+	t.Parallel()
+	const replaced = 125
+	for _, verify := range []bool{true, false} {
+		t.Run(fmt.Sprintf("verification %t", verify), func(t *testing.T) {
+			t.Parallel()
+			at := func(i, minute int) string {
+				return time.Date(2026, 11, 4, 0, 10*i+minute, 0, 0, time.UTC).Format(time.RFC3339)
+			}
+			workflows := make([]listedWorkflow, replaced+1)
+			for i := range workflows {
+				job := rerunJob{name: strings.Repeat(`"`, 2048), id: int64(1000 + i), conclusion: "success", started: at(i, 1), ended: at(i, 5)}
+				if i == replaced {
+					job.conclusion = "failure"
+				}
+				workflows[i] = listedWorkflow{run: int64(rerunRun + i), suite: int64(rerunSuite + i), path: rerunWorkflow,
+					attempt: rerunAttempt{number: 1, started: at(i, 0), ended: at(i, 6), jobs: []rerunJob{job}}}
+			}
+			h := newHarnessBeforeTheListener(t, verdictAppID)
+			h.verify = verify
+			h.startListener()
+			h.pass()
+			h.listHead()
+			settlements := h.subscribe()
+			h.workflowsListed(workflows[:replaced]...)
+			h.workflowDelivered(workflows[0])
+			h.askWholeRead(fakePull{number: 7, sha: headSHA})
+			h.pass()
+			if sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn); !published || *sum.RunCounts != (cirecord.RunCounts{Passed: 1}) {
+				t.Fatalf("published %t, counting %+v; want the newest of %d runs of one name", published, sum.RunCounts, replaced)
+			}
+
+			workflows[replaced].attempt = workflows[replaced].attempt.withoutRun()
+			h.workflowsListed(workflows...)
+			h.workflowDelivered(workflows[replaced])
+			h.github.failNext(workflowRunsPath)
+			sum, _, published := h.rerunSettlement(settlements, time.Hour)
+			if want := (cirecord.RunCounts{Failed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want || len(sum.SupersededRunIDs) != replaced {
+				t.Fatalf("published %t, counting %+v with %d runs replaced; want %+v with %d replaced once a read brought the start", published, sum.RunCounts, len(sum.SupersededRunIDs), want, replaced)
+			}
+			if refused := strings.Count(h.loopLogs.String(), "checks settlement refused"); refused != 1 {
+				t.Fatalf("the listener refused the event %d times, want once while the start was missing", refused)
 			}
 		})
 	}

@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { bearerCredential } from "../bearer";
 import { WRITE_ROUTES, writeRoute } from "../dispatch-commands/api";
@@ -12,13 +11,56 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
   acceptCommentDelivery:
     "the plugins' take of a person's direct post as their user's turn (pi-shared's accept-user-turn.ts)",
-  nameArtifactVersion: "no caller outside DispatchClient's own tests",
+  reportUnsubscribeRequest:
+    "the plugins' report that a session follows a topic no longer (src/host/removals.ts)",
   reportWorkflowRun: "the Legion phase tool reports a task's bound launch, not a handoff CLI write",
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
 
-const SOURCES_SYNC = "/api/v1/projects/DSP/architecture-sources/sync";
+const UNSENT_V1_PROJECT_WRITES = [
+  ["/api/v1/projects", "/api/v1/projects", "project"],
+  [
+    "/api/v1/projects/CORE/architecture-sources/sync",
+    "/api/v1/projects/{key}/architecture-sources/sync",
+    "architecture-sync",
+  ],
+  [
+    "/api/v1/projects/CORE/architecture-source/sync",
+    "/api/v1/projects/{key}/architecture-source/sync",
+    "architecture-sync",
+  ],
+  [
+    "/api/v1/projects/CORE/architecture-sources/acme/repo/sync",
+    "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
+    "architecture-sync",
+  ],
+] as const;
+
+const OLDER_FORMS: ReadonlySet<string> = new Set([
+  "POST /api/v1/artifacts/{id}/asks",
+  "POST /api/v1/artifacts/{id}/comments",
+  "POST /api/v1/agents/{session}/artifacts",
+  "PATCH /api/v1/artifacts/{id}",
+  "POST /api/v1/artifacts/{id}/plan-reviews",
+  "POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+  "POST /api/v1/issues/{key}/lenses",
+  "POST /api/v1/issues/{key}/artifacts",
+  "POST /api/v1/projects/{key}/artifacts",
+  "DELETE /api/v1/artifacts/{id}",
+  "POST /api/v1/artifacts/{id}/restores",
+  "POST /api/v1/markdown/round-trip",
+  "POST /api/v1/markdown/file-round-trip",
+]);
+
+const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
+  "POST /api/v1/issues/{key}/asks": "POST /api/v2/issues/{key}/asks",
+  "PATCH /api/v1/asks/{id}": "PATCH /api/v2/asks/{id}",
+  "POST /api/v1/asks/{id}/resolve": "PUT /api/v2/asks/{id}/state",
+  "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
+  "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
+  "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
+};
 
 // If this test fails because it is brittle, delete it.
 test("every write DispatchClient sends has a row in dispatch api's table", async () => {
@@ -34,16 +76,6 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
       const method = init?.method ?? "GET";
       if (method === "GET") return Response.json({});
       writes.push({ method, path: pathname });
-      if (method === "POST" && pathname === SOURCES_SYNC) {
-        return Response.json(
-          {
-            code: "NOT_FOUND",
-            error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${SOURCES_SYNC}`,
-            hint: "GET /api/v1 lists every route",
-          },
-          { status: 404 }
-        );
-      }
       return Response.json({});
     }) as typeof fetch;
     const client = new DispatchClient(
@@ -65,11 +97,49 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     }
   }
   expect(rowless).toEqual([]);
-  expect([...reached].sort()).toEqual(
+  for (const [old, successor] of Object.entries(SUCCEEDED_ON_V2)) {
+    expect({ old, sent: reached.has(old), successorSent: reached.has(successor) }).toEqual({
+      old,
+      sent: false,
+      successorSent: true,
+    });
+  }
+  const unsent = UNSENT_V1_PROJECT_WRITES.map(([, pattern]) => `POST ${pattern}`);
+  expect([...reached, ...unsent, ...Object.keys(SUCCEEDED_ON_V2)].sort()).toEqual(
     WRITE_ROUTES.filter((row) => !row.commands.includes("config"))
       .map((row) => `${row.method} ${row.pattern}`)
+      .filter((row) => !OLDER_FORMS.has(row))
       .sort()
   );
+});
+
+test("a change of an ask's state offers both commands that make one", () => {
+  expect(writeRoute("PUT", "/api/v2/asks/ask-1/state")?.commands).toEqual([
+    "answer",
+    "resolve-ask",
+  ]);
+});
+
+test("a write of a document names one command under /api/v1 and /api/v2", () => {
+  for (const [method, old, moved] of [
+    ["POST", "/api/v1/artifacts/doc-1/asks", "/api/v2/artifacts/doc-1/asks"],
+    ["POST", "/api/v1/artifacts/doc-1/comments", "/api/v2/artifacts/doc-1/comments"],
+    ["POST", "/api/v1/agents/ses-1/artifacts", "/api/v2/agents/ses-1/artifacts"],
+    ["PATCH", "/api/v1/artifacts/doc-1", "/api/v2/artifacts/doc-1"],
+    ["POST", "/api/v1/artifacts/doc-1/plan-reviews", "/api/v2/artifacts/doc-1/plan-reviews"],
+    ["POST", "/api/v1/artifacts/doc-1/versions/2/reviews", "/api/v2/artifacts/doc-1/reviews"],
+    ["POST", "/api/v1/issues/CORE-1/lenses", "/api/v2/issues/CORE-1/lenses"],
+    ["POST", "/api/v1/issues/CORE-1/artifacts", "/api/v2/issues/CORE-1/artifacts"],
+    ["POST", "/api/v1/projects/CORE/artifacts", "/api/v2/projects/CORE/artifacts"],
+    ["DELETE", "/api/v1/artifacts/doc-1", "/api/v2/artifacts/doc-1"],
+    ["POST", "/api/v1/artifacts/doc-1/restores", "/api/v2/artifacts/doc-1/restores"],
+    ["POST", "/api/v1/markdown/round-trip", "/api/v2/markdown-round-trips"],
+    ["POST", "/api/v1/markdown/file-round-trip", "/api/v2/markdown-file-round-trips"],
+  ] as const) {
+    const commands = writeRoute(method, old)?.commands;
+    expect(commands).toBeDefined();
+    expect(writeRoute(method, moved)?.commands).toEqual(commands);
+  }
 });
 
 test("the shared conversation write route offers both authoring commands", () => {
@@ -78,6 +148,13 @@ test("the shared conversation write route offers both authoring commands", () =>
     "check",
   ]);
 });
+
+test.each(UNSENT_V1_PROJECT_WRITES)(
+  "the old project write %s still names its command",
+  (path, pattern, command) => {
+    expect(writeRoute("POST", path)).toEqual({ method: "POST", pattern, commands: [command] });
+  }
+);
 
 test("settings write routes name dispatch config", () => {
   expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
@@ -137,9 +214,6 @@ test("config writes are rows in the shared route table", () => {
     ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["PUT", "/api/v2/settings/delivery", "/api/v2/settings/delivery"],
-    ["PUT", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
-    ["DELETE", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
-    ["PUT", "/api/v1/settings/delivery", "/api/v1/settings/delivery"],
   ] as const;
   for (const [method, path, pattern] of rows) {
     const row = { method, pattern, commands: ["config"] };

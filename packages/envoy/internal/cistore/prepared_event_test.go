@@ -253,9 +253,9 @@ func TestAVerifiedEventPastItsBoundIsNeitherPreparedNorTriedAgain(t *testing.T) 
 	waitHeadCached(t, func(cached State) bool { return cached.Checks["merge-window"].URL == run.URL }, h.s)
 
 	h.pass()
-	full, _ := recordRunsStored(t, h.s)
-	if h.pub.count() != 0 || !full.Overflowed {
-		t.Fatalf("the head published %d settlements and its record is full %t, want none and a full record", h.pub.count(), full.Overflowed)
+	if st, _ := recordRunsStored(t, h.s); h.pub.count() != 0 || st.RefusedHash != st.Hash() || st.Claim != nil || st.Overflowed {
+		t.Fatalf("the head published %d settlements, its record refused %q under the claim %+v and overflowed %t; want none, the snapshot %s refused, no claim and no overflow",
+			h.pub.count(), st.RefusedHash, st.Claim, st.Overflowed, st.Hash())
 	}
 	if _, err := h.s.kv().GetFromLeader(t.Context(), settlementPublicationPrefix+h.claimed.Claim.ID); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("the settlement past its bound was prepared: %v", err)

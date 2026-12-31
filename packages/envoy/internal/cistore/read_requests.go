@@ -121,7 +121,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
 	switch {
 	case r.rerun && young:
 		first = r.LastEventAt + z.debounce.Milliseconds()
-	case r.waiting || r.owesMembership && (young || !r.rerunsAlone):
+	case r.waiting || r.owesFacts || r.owesMembership && (young || !r.rerunsAlone):
 	default:
 		delete(z.reads, key)
 		return

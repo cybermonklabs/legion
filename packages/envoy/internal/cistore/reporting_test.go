@@ -844,53 +844,61 @@ func TestDistinctRunReportingSurvivesStoreReopen(t *testing.T) {
 func TestDistinctRunOverflowRefusesRatherThanTruncates(t *testing.T) {
 	t.Parallel()
 	r, h := newMissedRig(t), missedHead(95)
+	const passed = 140
 	name := strings.Repeat(`"`, 2048)
-	runAt := func(i int) contracts.CIObservation {
-		run := actionsRun(h, name, uint64(100+i), "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
-		if i == 0 {
-			run.Conclusion = "failure"
+	run := repeatedRunAt(h, 0, "success")
+	run.suite.SuiteLatestRuns = passed + 1
+	if _, err := r.store.update(t.Context(), h.owner, h.repo, h.number, h.sha, "", r.store.marked(byWebhook, func(st *State) bool {
+		for i := range passed {
+			job := run.ended
+			job.CheckRunID, job.Conclusion = uint64(2000+i), "success"
+			r.store.applyCheckRun(st, job)
 		}
-		return run
+		r.store.applyStatus(st, h.status("ci/held", "failure", "2026-11-19T15:30:00Z"))
+		applySuiteEvent(st, run.end)
+		applied, _ := r.store.applySuite(st, run.suite)
+		return applied
+	})); err != nil {
+		t.Fatalf("record %d runs of one name at once: %v", passed, err)
 	}
-	var first []contracts.CIObservation
-	for i := range 100 {
-		first = append(first, runAt(i))
+	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if size, err := settlementSize(before); err != nil || size <= maxSettlementBytes || SettlementReady(before) {
+		t.Fatalf("one run short, the event has %d bytes (%v) and the head is ready %t; want more than %d bytes and not ready, or this case tests nothing", size, err, SettlementReady(before), maxSettlementBytes)
 	}
-	recordAtOnce(t, r.store, h, first)
-	recorded, stored, event := len(first), 0, 0
-	for ; event <= maxSettlementBytes && recorded < 400; recorded++ {
-		if err := record(r.store, runAt(recorded)); err != nil {
-			t.Fatalf("record run %d of an event of %d bytes: %v", recorded, event, err)
-		}
-		next := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-		r.store.applyCheckRun(&next, runAt(recorded+1))
-		raw, err := encodeRecord(&next)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if stored = len(raw); stored > maxRecordBytes {
-			t.Fatalf("with run %d the record is %d bytes, past its own bound before its event is", recorded+1, stored)
-		}
-		if event, err = settlementSize(next); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wantStoredPacked(t, r.store, h, true)
-	t.Logf("run %d takes the event to %d bytes, past its %d-byte bound, and the packed record to %d of %d", recorded, event, maxSettlementBytes, stored, maxRecordBytes)
 
-	past := checkRunBody(t, h, name, uint64(100+recorded), 15368, 501, fmt.Sprintf("https://github.com/%s/%s/runs/%d", h.owner, h.repo, 100+recorded), "2026-11-19T15:35:00Z")
-	if code := postCheckRun(t, r.store, past); code != http.StatusOK {
-		t.Fatalf("the delivery whose event is past its bound was answered %d, want 200", code)
+	last := checkRunBody(t, h, name, run.ended.CheckRunID, 15368, 5000, run.ended.URL, run.ended.CompletedAt)
+	if code := postCheckRun(t, r.store, last); code != http.StatusOK {
+		t.Fatalf("the delivery that makes the head ready was answered %d, want 200", code)
 	}
-	if err := record(r.store, runAt(recorded)); !errors.Is(err, contracts.ErrCIRecordBound) {
-		t.Fatalf("after %d same-name runs the refusal is %v, want the record's bound named", recorded, err)
+	st := r.wantRefused(h, 1, "with an event past its bound")
+	if held, _ := st.listed(checkRunID(run.ended.CheckRunID)); held.Conclusion != "success" || st.runCount() < passed+1 || st.Statuses["ci/held"].State != "failure" {
+		t.Fatalf("the record holds %d runs, the last one as %+v and the status as %+v; want every run and the failed status", st.runCount(), held, st.Statuses["ci/held"])
 	}
-	st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if !st.Overflowed || len(st.Runs[name])+1 != recorded {
-		t.Fatalf("overflow truncated or forgot accepted runs: held %d, accepted %d, overflowed %t", len(st.Runs[name])+1, recorded, st.Overflowed)
+
+	r.record(appRun(h, "later", 9998, "failure"), appRun(h, "last", 9999, "success"))
+	if st = r.wantRefused(h, 2, "after two later runs"); st.Checks["later"].Conclusion != "failure" || st.Checks["last"].Conclusion != "success" {
+		t.Fatalf("the record holds the later runs as %+v and %+v, want a failure and a success", st.Checks["later"], st.Checks["last"])
 	}
-	if got := r.settle(h); got != 0 {
-		t.Fatalf("overflowed structured list published %d settlements, want none", got)
+	head := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	changed, err := (&Writer{store: r.store}).RecordHeadEvidence(t.Context(), head,
+		[]contracts.CIObservation{suiteObservation(h, "600", "57789", "completed", "success", "2026-11-19T15:40:00Z")}, []contracts.StatusObservation{h.status("ci/read", "failure", "2026-11-19T15:40:00Z")})
+	if err != nil || !changed {
+		t.Fatalf("a read's suite and status changed the record %t (%v), want both recorded", changed, err)
+	}
+	st = r.wantRefused(h, 3, "after a read")
+	if _, held := st.Suites["600"]; !held || st.Statuses["ci/read"].State != "failure" || st.Statuses["ci/held"].State != "failure" {
+		t.Fatalf("the record holds the read's suite %t and the statuses %+v, want the suite and both failures", held, st.Statuses)
+	}
+
+	r.put(h, func(st *State) { st.RefusedHash = "" })
+	r.wantRefused(h, 4, "after an earlier listener's write, which drops what it does not know,")
+	r.fake.Advance(heldBound)
+	r.wantRefused(h, 4, "ten minutes later")
+	if held := r.heldLines(); len(held) != 1 || held[0]["event_refused"] != true || held[0]["overflowed"] != false {
+		t.Fatalf("the listener logged the held head as %v, want one line that names the refused event", held)
+	}
+	if _, asked := readRequestOf(t, r.store, h); asked {
+		t.Fatal("the listener asks for a read of a head that lacks nothing")
 	}
 }
 
@@ -2749,32 +2757,6 @@ func TestALateRunHoldsOnlyWhereNothingReplacedIt(t *testing.T) {
 	}
 }
 
-func TestAnEventPastItsBoundIsRefusedWhereNoWriteMeasuredIt(t *testing.T) {
-	t.Parallel()
-	r, h := newMissedRig(t), missedHead(97)
-	r.record(appRun(h, "seed", 100, "success"))
-	awaitRowAtStored(t, r.store, h)
-	r.put(h, func(st *State) {
-		for i := range 90 {
-			check := st.Checks["seed"]
-			check.Name, check.CheckRunID = fmt.Sprintf("%s%03d", strings.Repeat(`"`, 900), i), checkRunID(1000+i)
-			st.Checks[check.Name] = check
-		}
-	})
-	claimed := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if size, err := settlementSize(claimed); err != nil || size <= maxSettlementBytes || size >= 1<<20 {
-		t.Fatalf("the event has %d bytes (%v), want more than its bound of %d and less than NATS takes, or this case tests nothing", size, err, maxSettlementBytes)
-	}
-	claimed.Claim = &SettlementClaim{Hash: strings.Repeat("0", 64), Generation: claimed.Generation, ClaimedAt: r.fake.Now().UnixMilli()}
-	if raw, err := encodeRecord(&claimed); err != nil || len(raw) > maxRecordBytes {
-		t.Fatalf("the claimed record has %d bytes (%v), want at most %d, or the claim is refused before the event", len(raw), err, maxRecordBytes)
-	}
-	got := r.settle(h)
-	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); got != 0 || !st.Overflowed || !strings.Contains(r.logs.String(), "checks settlement refused") {
-		t.Fatalf("the head published %d settlements and is stopped %t, want none, the record stopped and the refusal logged", got, st.Overflowed)
-	}
-}
-
 type refusingPublisher struct {
 	Publisher
 	refusing func()
@@ -2808,8 +2790,8 @@ func TestARefusedSettlementStopsOnlyTheRecordItReported(t *testing.T) {
 				awaitRowAtStored(t, r.store, h)
 			}
 			st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			if st.Overflowed == changes || (r.pub.count() > 0) != changes {
-				t.Fatalf("after a refusal the record is stopped %t with %d settlements, want it stopped only where nothing changed", st.Overflowed, r.pub.count())
+			if (st.RefusedHash == st.Hash()) == changes || st.Overflowed || (r.pub.count() > 0) != changes {
+				t.Fatalf("after a refusal the record stops at %q of %s, overflowed %t, with %d settlements; want it stopped only where nothing changed", st.RefusedHash, st.Hash(), st.Overflowed, r.pub.count())
 			}
 			if changes && listedRuns(r.settled())[103].Conclusion != "failure" {
 				t.Fatalf("the changed record settled with runs %+v, want failed run 103", r.settled().CheckRunDetails)

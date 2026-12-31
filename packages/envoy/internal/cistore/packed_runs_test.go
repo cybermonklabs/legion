@@ -735,7 +735,7 @@ func TestARecordThatLostItsRunsSettlesNothingUntilAListing(t *testing.T) {
 	}
 	wantStoredPacked(t, r.store, seed, true)
 	want := getState(t, r.store, seed.owner, seed.repo, seed.number, seed.sha)
-	data, err := packRuns(want.Runs)
+	data, _, err := packRuns(want.Runs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,7 +844,8 @@ func TestARecordThatLostItsRunsSettlesNothingUntilAListing(t *testing.T) {
 			if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), st.head(), listing); err != nil {
 				t.Fatalf("list the head: %v", err)
 			}
-			sum := r.wantSettled(h, published+1, RunCounts{Passed: len(packJobs) + 1}, "after a listing of the head")
+			r.record(appRun(h, "last", 901, "success"))
+			sum := r.wantSettled(h, published+1, RunCounts{Passed: len(packJobs) + 2}, "after a listing of the head")
 			if want := (workflowRuns - 1) * len(packJobs); len(sum.SupersededRunIDs) != want {
 				t.Fatalf("after a listing the settlement names %d replaced runs, want %d", len(sum.SupersededRunIDs), want)
 			}
@@ -957,6 +958,75 @@ func TestALargeHeadsRecordFitsPackedAndComesBackWhole(t *testing.T) {
 	}
 }
 
+// An earlier build could settle a packed record that never held each run, once it fits plain again, so the next write of
+// the store that packed it keeps the suite that holds that build back.
+func TestARecordPackedBeforeItHeldEachRunStaysMarkedWhenItFitsPlain(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	h := missedHead(4990)
+	putRecord(t, s, h, func(st *State) { st.RunsWhole = false })
+	var short []contracts.CIObservation
+	workflowRuns := make([]int, 45)
+	for i := range workflowRuns {
+		workflowRuns[i] = i
+		runs, _, _ := packSuite(h, i)
+		for j := range runs {
+			runs[j].URL = packURL(h, i, j, 0)
+		}
+		short = append(short, runs...)
+	}
+	recordPackSuite(t, s, h, workflowRuns...)
+	wantStoredPacked(t, s, h, true)
+	recordAtOnce(t, s, h, short)
+	wantStoredPacked(t, s, h, false)
+	if _, marked := storedWire(t, s, h)["suites"].(map[string]any)[packedSuiteID]; !marked {
+		t.Fatal("the record lets an earlier listener settle what it holds, though it never held each run")
+	}
+}
+
+// A string with a byte that is no UTF-8 decodes to another string than the write held. In a packed record a replaced run is
+// only in the compressed list, so the stored bytes do not show it, and the next write must decode the record.
+func TestAWriteAfterAPackedRecordWithAnInvalidByteDecodesTheStoredRecord(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	h := head{owner: "example-org", repo: "example-repo", number: "91", sha: strings.Repeat("9", 40)}
+	workflowRuns := make([]int, 48)
+	for i := range workflowRuns {
+		workflowRuns[i] = i
+	}
+	recordPackSuite(t, s, h, workflowRuns...)
+	unit := func(id uint64, url, at string) contracts.CIObservation {
+		return contracts.CIObservation{
+			Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+			CheckName: "unit", CheckRunID: id, URL: url, Status: "completed", Conclusion: "success", ObservedAt: at,
+		}
+	}
+	replaced, current := unit(2_000_000, "https://example-host/checks/\xff", packAt(50, 1)), unit(2_000_001, "https://example-host/checks/unit", packAt(50, 2))
+	if _, err := s.recordRuns(t.Context(), []contracts.CIObservation{replaced, current}); err != nil {
+		t.Fatalf("record two runs of one check: %v", err)
+	}
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(h.owner, h.repo, h.number, h.sha))
+	if err != nil {
+		t.Fatalf("read the stored record: %v", err)
+	}
+	if !bytes.Contains(entry.Value(), []byte(`"packed_runs":{"whole"`)) || bytes.Contains(entry.Value(), utf8Replacement) {
+		t.Fatalf("the stored record of %d bytes is plain or shows the replaced byte, so this test proves nothing of the compressed list", len(entry.Value()))
+	}
+	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "vet", "2000002", "https://example-host/checks/vet", "completed", "success", ""); err != nil {
+		t.Fatalf("record the next run: %v", err)
+	}
+	runs := getState(t, s, h.owner, h.repo, h.number, h.sha).Runs["unit"]
+	if !slices.ContainsFunc(runs, func(run Check) bool {
+		return run.CheckRunID == checkRunID(replaced.CheckRunID) && run.URL == "https://example-host/checks/\uFFFD"
+	}) {
+		t.Fatalf("the record holds the runs %+v of the check, want the replaced one with U+FFFD in its link", runs)
+	}
+}
+
 // A record whose run list no packing brings within its bound is refused openly, and keeps the runs
 // it held.
 func TestARunListThatPackingCannotFitIsRefused(t *testing.T) {
@@ -965,7 +1035,7 @@ func TestARunListThatPackingCannotFitIsRefused(t *testing.T) {
 	for i := range 2600 {
 		st.Runs["test"] = append(st.Runs["test"], Check{CheckRunID: checkRunID(i + 1), URL: strings.Repeat("x", 1700), Status: "completed"})
 	}
-	if _, err := sealRecord("past the cap", &st, false, "", 0); !errors.Is(err, bus.ErrTooLarge) {
+	if _, _, err := sealRecord("past the cap", &st, false, "", 0); !errors.Is(err, bus.ErrTooLarge) {
 		t.Fatalf("a run list past what a read unpacks answered %v, want a size refusal", err)
 	}
 

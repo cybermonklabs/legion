@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A hook prompt, a phase-ended message or a kept prompt to an agent of a task no longer ends for its age alone.
+  The daemon tests the hour of such a message on the answer to its send. A refusal or a role that nobody holds ends it then, and so does a claim that records a session it does not hold, to which the daemon sends nothing. No answer, an error of the listener that refuses nothing or an answer that cannot be read does not.
+  So a message waits through an outage of the listener that is longer than an hour, and after a change of `role_service` its age ends it only once the new side has answered.
+  Where the Envoy listener has decided nothing about a message that is past its hour, the alert `role_send_overdue` opens, one for all such messages.
+  Such a message is no longer sent once the work that it is about has ended: the issue left the workflow, its root closed or a stop reached it, a new run or a next change started, the role finished a run of its step that started after the hook fired, or the parent no longer waits on its children.
+  The log lines of a phase-ended message and of a kept prompt that end undelivered now also say `its last send was refused` or `the work it is about has ended`. Where an attempt got no decision, they and the comment of a hook prompt say that nobody knows whether the message was delivered.
+time: 2026-12-30T07:30:00Z
+custom:
+  Issue: INFRA-8526

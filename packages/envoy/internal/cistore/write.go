@@ -95,7 +95,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 			return st, nil
 		}
-		st, err := stored()
+		st, err := s.storedState(key, entry, rev, stored)
 		if err != nil {
 			return err
 		}
@@ -108,7 +108,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return fmt.Errorf("%w: %w: head %s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, key)
 		}
 		checks = len(st.Checks)
-		buf, err := s.sealChanged(key, &st, rev != 0, before)
+		buf, written, err := s.sealChanged(key, &st, rev != 0, before)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if b.fitHeadEvidence {
@@ -126,7 +126,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				bounded.warn(s.logger, identity)
 				return bounded.refused
 			}
-			buf = bounded.buf
+			buf, written = bounded.buf, bounded.state
 		} else if err != nil {
 			return err
 		}
@@ -140,7 +140,8 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		s.beforeSwap(key)
 		sent := ctx.Err() == nil
-		_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
+		var revision uint64
+		revision, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -150,6 +151,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		b.mayHaveCreated = b.mayHaveCreated || rev == 0 && sent && !refusedForGood
 		switch {
 		case err == nil:
+			if written != nil {
+				s.written.wrote(key, revision, buf, *written, s.verdictApp)
+			} else {
+				s.written.forget(key)
+			}
 			b.written = true
 			bounded.warn(s.logger, identity)
 			return bounded.refused
@@ -168,31 +174,47 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	}
 }
 
+// storedState is the record the write read, entry at revision rev, as stored decodes it. Where the
+// store's own last write of key put entry (writtenRecords), it is the state that write encoded.
+func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, stored func() (State, error)) (State, error) {
+	if rev == 0 {
+		return stored()
+	}
+	st, held := s.written.take(key, rev, entry.Value())
+	if !held {
+		return stored()
+	}
+	if checkWritten != nil {
+		checkWritten(key, st, func() (any, error) { return stored() })
+	}
+	return st, nil
+}
+
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
 	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
 	defer cancel()
 	return bus.Reconnected(waitCtx, lost)
 }
 
-func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
+// sealRecord also answers st where the store may keep it as the record's decoded state, and nil where it may not (State.encode).
+func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, *State, error) {
 	if existing && st.Hash() != hash {
 		st.unverify()
 		if st.Generation == generation {
 			bumpGeneration(st)
 		}
 	}
-	buf, err := encodeRecord(st)
+	buf, exact, err := st.encode()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	settlement, err := settlementSize(*st)
-	if err != nil {
-		return nil, err
+	if err := recordRefusal(key, len(buf)); err != nil {
+		return nil, nil, err
 	}
-	if err := boundsRefusal(key, len(buf), settlement); err != nil {
-		return nil, err
+	if !exact {
+		return buf, nil, nil
 	}
-	return buf, nil
+	return buf, st, nil
 }
 
 type recordEvidence struct {
@@ -257,7 +279,7 @@ func (s *Store) replacementsMoved(st State, before, after []checkRunID) bool {
 	return len(missing(after, before)) > 0 || len(s.unmerged(st, missing(before, after))) > 0
 }
 
-func (s *Store) sealChanged(key string, st *State, existing bool, before recordEvidence) ([]byte, error) {
+func (s *Store) sealChanged(key string, st *State, existing bool, before recordEvidence) ([]byte, *State, error) {
 	s.rearmChangedReport(st, before)
 	return sealRecord(key, st, existing, before.hash, before.generation)
 }
@@ -289,6 +311,7 @@ type evidenceRefusal struct {
 
 type boundWrite struct {
 	buf              []byte
+	state            *State // the state buf encodes, where the path that sealed buf reports it
 	refused          error
 	evidenceRefusals []evidenceRefusal
 	refusedStatuses  []string
@@ -339,7 +362,9 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		if !b.apply(&st, false, existing) {
 			return nil, nil
 		}
-		return s.sealChanged(key, &st, existing, before)
+		buf, written, err := s.sealChanged(key, &st, existing, before)
+		bounded.state = written
+		return buf, err
 	}
 	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
 		buf, err := fit(false)
@@ -395,12 +420,12 @@ func encodeOverflowed(st *State) ([]byte, error) {
 	return encodeRecord(st)
 }
 
-func boundsRefusal(key string, record, settlement int) error {
+func recordRefusal(key string, record int) error {
 	if record > maxRecordBytes {
 		return fmt.Errorf("%w: head %s's record would be %d bytes, past its %d-byte bound",
 			bus.ErrTooLarge, key, record, maxRecordBytes)
 	}
-	return settlementRefusal(key, settlement)
+	return nil
 }
 
 func settlementRefusal(key string, settlement int) error {
@@ -409,14 +434,6 @@ func settlementRefusal(key string, settlement int) error {
 			bus.ErrTooLarge, key, settlement, maxSettlementBytes)
 	}
 	return nil
-}
-
-func settlementSize(st State) (int, error) {
-	env, err := settlementEnvelope(st, time.Now().UnixMilli())
-	if err != nil {
-		return 0, err
-	}
-	return envelopeSize(env)
 }
 
 func envelopeSize(env contracts.Envelope) (int, error) {

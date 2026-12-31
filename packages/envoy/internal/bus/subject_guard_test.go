@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -58,7 +59,11 @@ func makeUnopenable(t *testing.T, block string) {
 	if err := os.Chmod(block, 0); err != nil {
 		t.Fatalf("take the permissions off %s: %v", block, err)
 	}
-	t.Cleanup(func() { restorePermissions(t, block) })
+	t.Cleanup(func() {
+		if _, err := os.Stat(block); !errors.Is(err, os.ErrNotExist) {
+			restorePermissions(t, block)
+		}
+	})
 	if f, err := os.Open(block); err == nil {
 		f.Close()
 		t.Fatalf("%s still opens with no permissions: a process that may read any file cannot make the server's open fail so", block)
@@ -408,6 +413,27 @@ func TestExpectEmptyGuardAnswersKeyExistsWhenAWriteRacesTheThirdRead(t *testing.
 		t.Fatalf("the subject's last sequence is %d, want %d, the racing write's", got, raced)
 	}
 	requests.requireSent(t, stream, "STREAM.INFO", "STREAM.MSG.GET", "STREAM.INFO", "STREAM.MSG.GET")
+}
+
+func TestExpectEmptyGuardAnswersAnotherNotFoundAsItIs(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_guard_stream_left"
+	stream, subject := "KV_"+bucket, "$KV."+bucket+".k1"
+	js, kv, api := lonelyBucket(t, bucket)
+	put(t, kv, "k1")
+	registry := metrics.New()
+	requests := &hookedRequests{conn: api.Requests.(*nats.Conn), after: map[int]func() error{
+		1: func() error { return js.DeleteStream(stream) },
+	}}
+	api = JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
+	_, err := ReadSubject(testwait.Context(t), api, stream, subject, guardWriter)
+	if !errors.Is(err, jetstream.ErrStreamNotFound) || errors.Is(err, ErrUnreadableSubject) {
+		t.Errorf("ReadSubject of a stream that left before its message was read = %v, want jetstream.ErrStreamNotFound", err)
+	}
+	if got := unreadableCount(t, registry, stream, guardWriter); got != 0 {
+		t.Errorf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 0", stream, guardWriter, got)
+	}
+	requests.requireSent(t, stream, "STREAM.INFO", "STREAM.MSG.GET")
 }
 
 type hookedRequests struct {

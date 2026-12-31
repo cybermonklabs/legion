@@ -124,7 +124,7 @@ func knownFailure(st State, runs []projectedRun) bool {
 
 func publishable(st State, verdictApp string) bool {
 	runs := observedRuns(st, currentRuns(st))
-	return readyWithRuns(st, runs) && len(membershipGaps(st, runs, verdictApp)) == 0
+	return readyWithRuns(st, runs) && len(membershipGaps(st, runs, verdictApp)) == 0 && (st.RefusedHash == "" || st.RefusedHash != st.Hash())
 }
 
 type completion int
