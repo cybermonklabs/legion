@@ -211,7 +211,8 @@ func (tour *hiddenTour) agent(name, person string, scope string, projects []stri
 
 func (tour *hiddenTour) stepsOwn(name, person string, as testserver.TourCaller, change func(string) string) (testserver.TourCaller, bool) {
 	answer, told := tour.BrokerAnswer(as.Token)
-	if !told || as.Broker == nil || strings.Contains(answer.Scope, ciphertoken.ScopeLegionStatus) {
+	writesByItsListAlone := answer.ProjectScope == ciphertoken.ProjectScopeResults || strings.Contains(answer.Scope, ciphertoken.ScopeLegionStatus)
+	if !told || as.Broker == nil || writesByItsListAlone {
 		return testserver.TourCaller{}, false
 	}
 	answer.Person, answer.Session, answer.Projects = person, change(answer.Session), slices.Clone(answer.Projects)
