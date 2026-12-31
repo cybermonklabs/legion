@@ -156,7 +156,7 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 			from written
 			cross join lateral (
 				select g.source_event from graph_nodes g
-				where g.kind = written.kind and g.id = written.id
+				where g.kind = written.kind and g.id = written.id and written.position <> 1
 				offset 0
 			) prior
 		),
