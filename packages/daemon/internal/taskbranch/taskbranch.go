@@ -46,30 +46,37 @@ func ProducesWork(task dispatch.WorkflowTask) bool {
 	return task.Role == "implementer" || task.Role == "joiner" || task.Type == "implementation" || task.Type == "joining"
 }
 
-// Choose names the branch of attempt, in this order: the branch its confirmed placement names (a
-// task imported from the daemon's step engine), the head branch of the pull request its placement
-// assigns, the head branch of the open pull request an earlier attempt of the task reported, the
-// first branch recorded for a launch of the task in this plan, the branch an earlier imported
-// launch of the task was placed on, and last the branch its id gives. The id of the task decides
-// the last one, so two tasks get the same branches in either start order.
+// Choose names the branch of attempt, in this order: the branch its confirmed placement or an
+// earlier launch of the task was placed on (a task imported from the daemon's step engine, whose
+// branch that engine gave), the head branch of the pull request its placement assigns, the head
+// branch of the open pull request an earlier attempt of the task reported, the first branch
+// recorded for a launch of the task in this plan, and last the branch its id gives. The id of the
+// task decides the last one, so two tasks get the same branches in either start order.
 func Choose(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement, launches []Launch) Choice {
 	issue := snapshot.Issue
 	if issueBranch(issue, placement.PlaceKey) {
 		return Choice{Branch: placement.PlaceKey}
 	}
-	if placement.PullRequest != 0 {
-		return Choice{Pull: &report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}}
-	}
 	ours := map[string]bool{attempt.ID: true}
-	var earlier []dispatch.WorkflowAttempt
+	task := []dispatch.WorkflowAttempt{attempt}
 	for _, other := range snapshot.Attempts {
 		if other.ID != attempt.ID && other.TaskKey == attempt.TaskKey && other.PlanID == attempt.PlanID {
-			earlier = append(earlier, other)
+			task = append(task, other)
 			ours[other.ID] = true
 		}
 	}
-	for i := len(earlier) - 1; i >= 0; i-- {
-		if r := earlier[i].Report; r != nil && r.PullRequest != nil && r.PullRequest.MergeCommit == "" {
+	for _, other := range task {
+		for _, prior := range other.Launches {
+			if prior.Placement != nil && issueBranch(issue, prior.Placement.PlaceKey) {
+				return Choice{Branch: prior.Placement.PlaceKey}
+			}
+		}
+	}
+	if placement.PullRequest != 0 {
+		return Choice{Pull: &report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}}
+	}
+	for i := len(task) - 1; i >= 1; i-- {
+		if r := task[i].Report; r != nil && r.PullRequest != nil && r.PullRequest.MergeCommit == "" {
 			return Choice{Pull: &report.ResultPullRequest{Repository: r.PullRequest.Repository, Number: r.PullRequest.Number}}
 		}
 	}
@@ -81,13 +88,6 @@ func Choose(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt
 		if ours[l.Attempt] && l.Branch != nil && *l.Branch != "" {
 			c.Branch = *l.Branch
 			return c
-		}
-	}
-	for _, other := range earlier {
-		for _, prior := range other.Launches {
-			if prior.Placement != nil && issueBranch(issue, prior.Placement.PlaceKey) {
-				return Choice{Branch: prior.Placement.PlaceKey}
-			}
 		}
 	}
 	var generation int64

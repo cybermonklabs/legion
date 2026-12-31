@@ -1,0 +1,81 @@
+package store
+
+import (
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
+)
+
+const taskLaunchBranchVersion = 20261231044700
+
+func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	ctx := t.Context()
+	migrateThrough(t, st, taskLaunchBranchVersion-1)
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	start := func(task string, session bool) SavedTaskLaunch {
+		t.Helper()
+		take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := uuid.NewString()
+		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if session {
+			if err := st.RecordTaskSession(ctx, saved, worker.Session); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return saved
+	}
+	ran, unstarted := start("ran", true), start("unstarted", false)
+	if applied := migrateThrough(t, st, taskLaunchBranchVersion); applied != 1 {
+		t.Fatalf("the migration up applied %d migrations, want one", applied)
+	}
+	after := start("after", true)
+	read := func(saved SavedTaskLaunch) taskbranch.Launch {
+		t.Helper()
+		got, err := st.TaskLaunchBranches(ctx, saved.Issue, saved.Task)
+		if err != nil || len(got) != 1 || got[0].Attempt != saved.Attempt {
+			t.Fatalf("the launches of task %s = %+v, %v, want its one launch", saved.Task, got, err)
+		}
+		return got[0]
+	}
+	for _, tc := range []struct {
+		saved  SavedTaskLaunch
+		before bool
+	}{{ran, true}, {unstarted, false}, {after, false}} {
+		if got := read(tc.saved); got.Branch != nil || got.RanBefore != tc.before {
+			t.Errorf("task %s reads %+v, want no branch and ran before the upgrade = %t", tc.saved.Task, got, tc.before)
+		}
+	}
+	if err := st.RecordTaskLaunchBranch(ctx, after, "legion/LEGION-209.after"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskLaunchBranch(ctx, after, "legion/LEGION-209.renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(after); got.Branch == nil || *got.Branch != "legion/LEGION-209.after" {
+		t.Errorf("after two records the launch reads %+v, want the first branch legion/LEGION-209.after", got)
+	}
+	if err := st.RecordTaskLaunchBranch(ctx, ran, "legion/LEGION-209.ran"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(ran); got.Branch == nil || *got.Branch != "legion/LEGION-209.ran" || !got.RanBefore {
+		t.Errorf("the launch from before the upgrade reads %+v after its branch was recorded, want the branch and the mark", got)
+	}
+}
