@@ -330,31 +330,23 @@ func (facts descriptorFacts) identity() (ProcessIdentity, error) {
 	return identity, nil
 }
 
-// namespacePIDs reads a process's PIDs from this process's PID namespace inward.
+// namespacePIDs reads a live process's PIDs, from this process's PID namespace inward, through a PID
+// descriptor of its own. It uses the same descriptor facts as IdentifyProcess, so it needs no
+// per-process /proc status field.
 func namespacePIDs(pid int) ([]int, error) {
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open process %d: %w", pid, err)
+	}
+	defer unix.Close(fd)
+	identity, err := identifyDescriptor(fd)
 	if err != nil {
 		return nil, err
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		value, ok := strings.CutPrefix(line, "NSpid:")
-		if !ok {
-			continue
-		}
-		var pids []int
-		for _, text := range strings.Fields(value) {
-			nested, err := strconv.Atoi(text)
-			if err != nil || nested <= 0 {
-				return nil, fmt.Errorf("namespace PIDs %q: %w", value, ErrInvalidMessage)
-			}
-			pids = append(pids, nested)
-		}
-		if len(pids) == 0 || pids[0] != pid {
-			return nil, fmt.Errorf("namespace PIDs %q do not start at %d: %w", value, pid, ErrInvalidMessage)
-		}
-		return pids, nil
+	if identity.PID != pid {
+		return nil, fmt.Errorf("process %d descriptor names PID %d: %w", pid, identity.PID, ErrInvalidMessage)
 	}
-	return nil, fmt.Errorf("process %d has no namespace PIDs: %w", pid, ErrInvalidMessage)
+	return identity.NamespacePIDs, nil
 }
 
 // parentPID reads a process's parent from this process's /proc.
