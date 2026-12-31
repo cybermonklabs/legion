@@ -192,6 +192,7 @@ export class Bench {
         this.notices.push({ role, notice });
         let of = "";
         if (notice.kind === "lost") of = ` to ${notice.holder ?? "nobody known"}`;
+        if (notice.kind === "pending" && notice.holder !== undefined) of = ` with ${notice.holder}`;
         if (notice.kind === "newer") of = ` ${notice.format}`;
         this.said.push(`${role.role} ${notice.kind}${of}`);
       },

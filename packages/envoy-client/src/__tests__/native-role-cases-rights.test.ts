@@ -143,7 +143,7 @@ describe("rights", () => {
     const line = `role reviewer of ACME( \\(epoch \\d+\\))?`;
     const waited = "a page of its mail since \\S+";
     expect(bench.logged).toEqual([
-      expect.stringMatching(new RegExp(`^error: ${line} waits for ${waited}$`)),
+      expect.stringMatching(new RegExp(`^warn: ${line} waits for ${waited}$`)),
     ]);
     isPage = true;
     await bench.run(2 * MINUTE);

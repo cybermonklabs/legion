@@ -1806,14 +1806,19 @@ describe("the lease's independent facts", () => {
     rig.mail.crash();
   });
 
-  test("C9: the host hears its hold is lost while a newer wish waits, and that wish goes on", async () => {
+  test("C9: the host hears its hold is lost to a session that has lapsed while a newer wish waits, and that wish goes on", async () => {
     const rig = new Rig().holds(1);
     rig.mail.want(REVIEWER);
     rig.answer("claim", { result: "unavailable", retry_after_ms: 30 * MINUTE });
     await rig.wait(90 * SECOND);
     rig.answer("read", {
       result: "lease",
-      holder: { ...ME, session: "s2", client_instance_id: "p2" },
+      holder: {
+        ...ME,
+        session: "s2",
+        client_instance_id: "p2",
+        holder_state: "unresponsive",
+      },
       holder_epoch: 8n,
     });
     expect(rig.since()).toContain("reviewer lost");

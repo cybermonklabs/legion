@@ -12,12 +12,14 @@ const LOOKS_MS = 12 * 60_000;
 const LONGEST_PAUSE_MS = 60_000;
 const YOUNG_MS = 10_000;
 const FIRST_PENDING_MS = 5_000;
+const LOOK_COUNTS_MS = 5_000;
 const LONGEST_PENDING_MS = 60_000;
 const PENDING_MARGIN_MS = 1_000;
 const OURS = "ours";
 const NOBODY = "nobody";
 const LOST_LEASES = "nobody since the leases were lost";
 const UNKNOWN = "unknown";
+const UNNAMED = "a session without a name";
 
 export interface Word {
   kind: "want" | "take" | RoleReleaseMode;
@@ -36,10 +38,24 @@ export interface Told {
   readonly holder: string | undefined;
 }
 
-interface Knowledge {
+export interface Knowledge {
   readonly epoch: bigint;
   readonly who: string;
   readonly named: bigint;
+  readonly keeps: boolean;
+}
+
+export interface Answered {
+  readonly isRefusal: boolean;
+  readonly isOfWord: boolean;
+  readonly wasOpen: boolean;
+  readonly saysWho: boolean;
+  readonly isOurs: boolean;
+  readonly name: string | undefined;
+  readonly epoch: bigint | undefined;
+  readonly isOfProcess: boolean;
+  readonly isHandedBack: boolean;
+  settled(): void;
 }
 
 interface Free {
@@ -91,10 +107,12 @@ export class RoleJudge {
   lastRead = 0;
   spoke = 0;
   refusedBy = 0;
-  newest: Knowledge = { epoch: 0n, who: NOBODY, named: 0n };
+  newest: Knowledge = { epoch: 0n, who: NOBODY, named: 0n, keeps: false };
   doubtedAt: number | undefined;
   againAt = Number.NEGATIVE_INFINITY;
   isLossOpen = false;
+  givingBack: string | undefined;
+  contested: { readonly at: number; readonly call: number } | undefined;
   isRestoredLate = false;
   isRestoredAfterLooks = false;
   mayAskOwn = false;
@@ -136,7 +154,7 @@ export class RoleJudge {
     return this.word !== undefined && !this.isWish;
   }
 
-  get #isBlind(): boolean {
+  get isBlind(): boolean {
     return this.word?.kind === "take" && this.word.seen === undefined;
   }
 
@@ -144,12 +162,26 @@ export class RoleJudge {
     return this.leftOver !== undefined && !this.leftOver.isLate;
   }
 
-  get #isWaiting(): boolean {
-    const isLost = this.told?.kind === "lost" && this.word?.isEnded;
-    return this.isWish && !isLost && !this.isRefused && this.#isHeldBack;
+  get isOver(): boolean {
+    return this.told?.kind === "lost" && this.word?.isEnded === true;
   }
 
-  get #isReleasing(): boolean {
+  get isWanted(): boolean {
+    return this.isWish && !this.isOver && !this.isRefused;
+  }
+
+  get knowsOurs(): boolean {
+    return this.newest.who === OURS;
+  }
+
+  #isWaiting(now: number): boolean {
+    if (!this.isWanted) return false;
+    const isOpen = this.word?.isEnded === false || !this.knowsOurs;
+    const waits = this.isNamed("claim", now) || (this.isReleasing && this.isNamed("release", now));
+    return this.#isHeldBack || (isOpen && waits);
+  }
+
+  get isReleasing(): boolean {
     const late = this.leftOver?.isLate ? this.leftOver.epoch : undefined;
     const isOpen = (release: Flight) => !release.isSettled && epochOf(release) !== late;
     return this.#isHeldBack || this.#calls.of("release").some(isOpen);
@@ -166,6 +198,10 @@ export class RoleJudge {
     );
   }
 
+  #isFree(now: number): boolean {
+    return this.#service.isFree(now, this.wasOurs ? undefined : this.previous);
+  }
+
   rests(verb: Verb, until: number): void {
     this.named.set(verb, Math.max(this.named.get(verb) ?? 0, until));
   }
@@ -176,16 +212,18 @@ export class RoleJudge {
 
   says(kind: Word["kind"], seen: bigint | undefined, now: number, previous?: string): void {
     this.previous = previous ?? this.previous;
-    const { isAllowed, isFree } = this.#service;
-    const canWin = seen !== undefined || isFree;
+    const { isAllowed } = this.#service;
+    const canWin = seen !== undefined || this.#isFree(now);
     this.words += 1;
     this.moves += 1;
+    const isAsking = kind === "want" || kind === "take";
+    this.isLossOpen &&= isAsking && this.told?.kind !== "lost";
     this.told = undefined;
     this.free = undefined;
     this.askedInVain = undefined;
     this.isLeftAlone = false;
     this.isNameOwed = false;
-    this.isLossOpen = false;
+    this.contested = undefined;
     this.letGoAt = undefined;
     const isOwn = this.newest.who === OURS && this.newest.epoch === seen;
     this.word = {
@@ -199,7 +237,7 @@ export class RoleJudge {
       looks: 0,
       freeEpoch: undefined,
     };
-    if (kind === "want" || kind === "take") return;
+    if (isAsking) return;
     this.mode = kind;
     this.handedOver = { mode: kind, word: this.words };
     this.isPending = false;
@@ -231,12 +269,12 @@ export class RoleJudge {
         this.askedInVain = undefined;
         if (this.word !== undefined) this.word.looks += 1;
         const isOfRole = this.isHeard || this.question !== undefined;
-        const isOfWish = this.#isBlind && !this.word?.isEnded;
+        const isOfWish = this.isBlind && !this.word?.isEnded;
         const isRepeat = this.lastRead > 0 && !this.isReadAnswered;
         this.isReadAnswered = false;
         const isOther = !isOfRole && !isOfWish && !isRepeat && !this.mayAskOwn;
         this.mayAskOwn = false;
-        if (this.hasLookedLast && isOther && !this.#isWaiting) {
+        if (this.hasLookedLast && isOther && !this.#isWaiting(now)) {
           this.fail("the looks go on after one that went out after the 12 minutes is answered");
         }
         if (this.look?.at === now && this.look.moves === this.moves) {
@@ -314,6 +352,7 @@ export class RoleJudge {
       this.fail("a claim goes while a release is on its way that would then free the role");
     }
     if (word !== undefined) word.claims += 1;
+    this.contested = undefined;
     this.hasLookedLast = false;
     this.isRestoredLate = false;
     this.isRestoredAfterLooks = false;
@@ -337,6 +376,12 @@ export class RoleJudge {
       if (isOfHold && this.isOwed && !this.isNamed("receipt", now) && now < by) {
         this.fail("the role is released before a handled message has its receipt");
       }
+      const isOpen = this.isWithHost && !this.isRefused && this.endedAt === undefined;
+      const { epoch } = ours ?? {};
+      const isFirst = this.#calls.of("release").filter((one) => epochOf(one) === epoch).length < 2;
+      if (isOfHold && isOpen && isFirst && now < by) {
+        this.fail("the role is released while the host still has a message of it");
+      }
       return;
     }
     if (isOfLeftOver) return;
@@ -356,7 +401,7 @@ export class RoleJudge {
     }
   }
 
-  answered(flight: Flight, answer: RoleAnswer, now: number): { settled(): void } {
+  answered(flight: Flight, answer: RoleAnswer, now: number): Answered {
     const { word, told, words, reads, newest } = this;
     const wasOpen = word?.isEnded === false;
     const { verb } = flight.request;
@@ -408,6 +453,8 @@ export class RoleJudge {
     const isOtherNow = saysWho && newest.who === OURS && own !== newest.epoch;
     if (endsHold || isOtherNow) this.over.add(newest.epoch);
     if (verb === "claim") this.claimOwedAt = undefined;
+    const isAwaited = told?.kind === "pending" && nameOf(whoIn(answer)).session !== undefined;
+    if (isAwaited && this.claimOwedAt !== undefined) this.claimOwedAt = now;
     const isOfLeftOver = verb === "release" && epoch === this.leftOver?.epoch;
     if (verb === "read") {
       const isDefinite = answer.result !== "unavailable";
@@ -432,9 +479,10 @@ export class RoleJudge {
     }
     if (isLastTry && saysWho) this.refusedBy = this.#calls.all.length;
     if ((answer.result === "superseded" && verb !== "release") || endsHold) this.isLossOpen = true;
+    if (answer.result === "superseded") this.mayAskOwn = true;
     if (saysWho) {
       const epoch = about < newest.epoch ? newest.epoch : about;
-      this.newest = { epoch, who: whoIn(answer), named: about };
+      this.newest = { epoch, who: whoIn(answer), named: about, keeps: this.#keeps(flight, answer) };
     } else if (endsHold) this.newest = { ...newest, who: UNKNOWN };
     else if (endsEpoch) this.#epochEnds(answer, epoch, isOfLeftOver);
     const { leftOver } = this;
@@ -463,6 +511,8 @@ export class RoleJudge {
       if (this.isOfOther && this.isHandled) this.isPassedOn = true;
     }
     this.wasOurs ||= own !== undefined || (verb === "read" && !!holder && isMine(holder));
+    const isGivingBack = isLastTry && saysWho && holder?.isLive && holder.handedBack;
+    this.givingBack = isGivingBack && wasOpen && isOther ? holder.session : undefined;
     const isFree = verb === "read" && isOfHolder && whoIn(answer) === NOBODY;
     const freeEpoch = "holder_epoch" in answer ? answer.holder_epoch : undefined;
     this.free = isFree && isOfWord ? { at: now, epoch: freeEpoch } : undefined;
@@ -478,21 +528,40 @@ export class RoleJudge {
       const isForced = word?.kind === "take" && !word.isEnded;
       const isPaused = now - this.againAt < LONGEST_PAUSE_MS;
       if (!isForced) this.doubtedAt ??= isPaused ? now + LONGEST_PAUSE_MS : now;
-      else if (this.#isBlind && isOfWord && !isFree) word.kind = "want";
+      else if (this.isBlind && isOfWord && !isFree) word.kind = "want";
     }
-    if (word !== undefined && this.isWish && !word.isEnded) {
+    const isCrossed =
+      isLastTry && isOfWord && !saysWho && then.epoch < newest.epoch && isAnother(newest.who);
+    const isOfProcess = [whoIn(answer), newest.who].some((who) => nameOf(who).session === ME.session);
+    if (isCrossed && isOfProcess && whoIn(answer) !== newest.who && word?.isEnded === false) {
+      this.contested = { at: now, call: this.#calls.all.length };
+    } else if (word !== undefined && this.isWish && !word.isEnded) {
       const isOfTry = !isEarlierTry && !isOwnName && !isLeftOver;
       const isClaimOfWish = verb === "claim" && isOfWord && isOfTry;
-      const isReleasing = this.#calls.of("release").some(({ isSettled }) => !isSettled);
+      const isReleasing = this.#calls
+        .of("release")
+        .some((release) => !release.isSettled && epochOf(release) === own);
       const isFound = verb === "read" && isOfWord && saysWho && own !== undefined && !isReleasing;
-      const isNews = isOfWord || whoIn(answer) !== newest.who;
-      const isTakenFirst = this.#isBlind && saysWho && isNews && isAnother(this.newest.who);
-      if (isTakenFirst && !isOfWord) word.mustWin = false;
-      word.isLeftToKnown ||= isClaimOfWish || isTakenFirst || (word.kind === "take" && isFound);
+      const isShown = verb === "read" && isOfWord && saysWho && isAnother(this.newest.who);
+      const isBeyond = word.seen === undefined || this.newest.named > word.seen;
+      const isTaken = isShown && isBeyond && (this.isBlind || this.isNamed("claim", now));
+      const { contested } = this;
+      const isDecided = verb === "read" && contested !== undefined && flight.id > contested.call;
+      if (isDecided) this.contested = undefined;
+      word.isLeftToKnown ||= isClaimOfWish || isTaken || isFound || isDecided;
       this.#weighs(word);
     }
     const { claims } = word ?? { claims: 0 };
     return {
+      isRefusal,
+      isOfWord,
+      wasOpen,
+      saysWho,
+      isOurs: saysWho && own !== undefined,
+      name: nameOf(whoIn(answer)).session,
+      epoch: "holder_epoch" in answer ? answer.holder_epoch : undefined,
+      isOfProcess: holder?.session === ME.session,
+      isHandedBack: holder?.handedBack === true && holder.isLive,
       settled: () => {
         if (this.words !== words || this.endedAt !== undefined || !this.isWish) return;
         if (isPassed && this.reads === reads && !this.isNamed("read", now)) {
@@ -517,7 +586,7 @@ export class RoleJudge {
         if (isLost && (this.told?.kind !== "lost" || this.told.holder !== session)) {
           this.fail("a wish ends with another session, and the host does not hear its name");
         }
-        const isOpen = this.#isBlind && isOfWord && word?.isEnded === false;
+        const isOpen = this.isBlind && isOfWord && word?.isEnded === false;
         const isFree = freeEpoch !== undefined || this.newest.who === NOBODY;
         const isFound = isOpen && this.free?.at === now && isFree;
         if (isFound && word.claims === claims && this.#canClaim(now)) {
@@ -528,7 +597,7 @@ export class RoleJudge {
           this.askedInVain = then;
         }
         const { askedInVain } = this;
-        const isStill = this.#isBlind && this.word?.isEnded === false && word?.claims === claims;
+        const isStill = this.isBlind && this.word?.isEnded === false && word?.claims === claims;
         const isStirred = askedInVain !== undefined && hasLearned(this.newest, askedInVain);
         if (isStill && isStirred && this.#canClaim(now) && !this.isNamed("read", now)) {
           this.fail("a look waits, though the library has learned something since the last one");
@@ -537,9 +606,19 @@ export class RoleJudge {
     };
   }
 
+  #keeps({ request }: Flight, answer: RoleAnswer): boolean {
+    const holder = holderIn(answer);
+    const isSoft = request.verb === "claim" && request.request.mode === "soft";
+    if (isSoft) return !(holder?.isLive && holder.handedBack);
+    if (holder === undefined) return false;
+    const isLast = !this.wasOurs && holder.session === this.previous;
+    const goesOn = isLast && holder.process === ME.process;
+    return holder.isLive && !holder.handedBack && !goesOn;
+  }
+
   #canClaim(now: number): boolean {
     const isFree = this.#calls.busyUntil() <= now && !this.isNamed("claim", now);
-    return isFree && !this.#isReleasing && this.upAt <= now;
+    return isFree && !this.isReleasing && this.upAt <= now;
   }
 
   #epochEnds(answer: RoleAnswer, epoch: bigint | undefined, isOfLeftOver: boolean): void {
@@ -552,11 +631,13 @@ export class RoleJudge {
 
   #weighs(word: Word): void {
     if (!word.isLeftToKnown) return;
-    const { who } = this.newest;
+    const { who, keeps } = this.newest;
     const isAsked = who === UNKNOWN;
     if (isAsked && this.told?.kind !== "lost") return;
     word.isLeftToKnown = false;
-    if (who === NOBODY || who === LOST_LEASES) word.kind = "want";
+    const isOfProcess = nameOf(who).session === ME.session;
+    const isOpen = isAnother(who) ? !keeps && !isOfProcess : who !== OURS && who !== UNKNOWN;
+    if (isOpen) word.kind = "want";
     else word.isEnded = true;
     if (word.isEnded && this.told?.kind === "lost") this.claimOwedAt = undefined;
   }
@@ -579,7 +660,7 @@ export class RoleJudge {
     }
     if (notice.kind === "silent" || notice.kind === "answers" || notice.kind === "newer") return;
     const { kind } = notice;
-    const holder = kind === "lost" ? notice.holder : undefined;
+    const holder = kind === "lost" || kind === "pending" ? notice.holder : undefined;
     if (!this.isWish) this.fail(`the host hears ${kind} after its release`);
     if (kind === "held" && this.told?.kind === "held") {
       this.fail("the host hears held twice for one wish");
@@ -604,7 +685,7 @@ export class RoleJudge {
     this.told = { kind, holder };
     if (kind === "held") {
       this.isLossOpen = false;
-      if (word !== undefined) word.mustWin = this.#service.isFree;
+      if (word !== undefined) word.mustWin = this.#isFree(now);
     }
     if (kind !== "lost" || word === undefined) return;
     if (holder === undefined && this.isLossOpen) word.mustWin = false;
@@ -620,7 +701,8 @@ export class RoleJudge {
     if (kind === "held" && who !== OURS) {
       this.fail("the host hears held for a role that the library does not know as its own");
     }
-    if (kind === "pending" && !isProcess) {
+    const isGivingBack = holder !== undefined && holder === this.givingBack;
+    if (kind === "pending" && !isGivingBack && (!isProcess || holder !== undefined)) {
       this.fail("the host hears pending, and no process of its session is known to have the role");
     }
     if (kind !== "lost") return;
@@ -654,7 +736,7 @@ export class RoleJudge {
     const { believed } = this;
     const isGoing = this.isLetGo && believed !== undefined && !this.over.has(believed);
     const waitsForMail = isGoing || this.isWithHost;
-    const isInTime = now - this.claimedAt < LOOKS_MS || this.#isWaiting;
+    const isInTime = now - this.claimedAt < LOOKS_MS || this.#isWaiting(now);
     return this.word !== undefined && isInTime && isFree && !waitsForMail;
   }
 
@@ -665,7 +747,12 @@ export class RoleJudge {
   }
 
   passes(now: number, next: number): void {
-    const { word } = this;
+    const { word, contested } = this;
+    if (contested !== undefined && word !== undefined && contested.at + LOOK_COUNTS_MS <= next) {
+      this.contested = undefined;
+      word.isLeftToKnown = true;
+      this.#weighs(word);
+    }
     if (this.endedAt !== undefined || word === undefined) return;
     const busy = this.#calls.busyUntil();
     const named = (verb: Verb) => this.named.get(verb) ?? 0;
@@ -690,16 +777,16 @@ export class RoleJudge {
       }
     }
     if (this.isWish) {
-      const isReleasing = this.#isReleasing;
+      const isReleasing = this.isReleasing;
       const from = Math.max(
         word.at,
         busy,
         this.upAt,
         named("claim"),
         this.isRefused ? named("release") + 1_000 : 0,
-        this.#isBlind ? named("read") : 0
+        this.isBlind ? named("read") : 0
       );
-      const calls = word.claims + (this.#isBlind ? word.looks : 0);
+      const calls = word.claims + (this.isBlind ? word.looks : 0);
       const isWaiting = !word.isEnded && calls === 0 && !isReleasing;
       if (isWaiting && from + CLAIM_WITHIN_MS < next) {
         this.fail("the host's wish waits, and no call goes for it");
@@ -708,7 +795,8 @@ export class RoleJudge {
       const wait = Math.min(FIRST_PENDING_MS * 2 ** (this.pendingWaits - 1), LONGEST_PENDING_MS);
       const waited = (pendingAt ?? 0) + wait + PENDING_MARGIN_MS;
       const first = Math.max(waited, busy, this.upAt, named("claim"));
-      if (pendingAt !== undefined && word.isEnded && first < next) {
+      const isPaused = word.isEnded || this.told?.holder !== undefined;
+      if (pendingAt !== undefined && isPaused && first < next) {
         this.fail("the first claim of a pending role waits too long");
       }
       const isUnsaid = claimOwedAt !== undefined && this.silentAt < claimOwedAt;
@@ -763,9 +851,9 @@ export class RoleJudge {
     this.isRestoredAfterLooks = this.hasLookedLast;
   }
 
-  rested(): void {
+  rested(now: number): void {
     const { word, told } = this;
-    const { hold, ours, isAllowed, isEarlierProcessLive, hasMessage } = this.#service;
+    const { ours, isAllowed, hasMessage } = this.#service;
     const isHeld = ours !== undefined && !ours.handedBack;
     const isAllowedAgain = this.isWish && told?.kind === "not-allowed" && isAllowed;
     if (isHeld && this.isRestoredLate && !isAllowedAgain) return;
@@ -785,12 +873,15 @@ export class RoleJudge {
       return;
     }
     const heard = told?.kind ?? "nothing";
-    const isOfSession = hold !== undefined && hold.session === ME.session && ours === undefined;
-    const isOfProcess = isOfSession && isEarlierProcessLive;
-    if (isAllowed && hold !== undefined && hold.session !== ME.session && heard !== "lost") {
+    const hold = this.#service.holdAt(now);
+    const isKept = hold !== undefined && !this.#isFree(now);
+    const isOfProcess = isKept && hold.session === ME.session;
+    if (isAllowed && isKept && !isOfProcess && heard !== "lost") {
       this.fail(`another session has the role, and the host last heard ${heard}`);
     } else if (isAllowed && isOfProcess && heard !== "pending" && heard !== "lost") {
       this.fail(`another process of the session has the role, and the host last heard ${heard}`);
+    } else if (isAllowed && !isKept && heard !== "lost") {
+      this.fail("nobody keeps the role from the session, and it does not hold it");
     }
     if (word.mustWin && isAllowed) this.fail("nobody came between, and the session has no role");
     else if (!word.isEnded) this.fail("the host's wish is still open, and nothing goes for it");
@@ -833,7 +924,7 @@ function hasLearned({ epoch, who }: Knowledge, then: Knowledge): boolean {
 }
 
 function nameOf(who: string): { readonly session?: string } {
-  const [session] = isAnother(who) ? who.split("/") : [];
+  const [session] = isAnother(who) && who !== UNNAMED ? who.split("/") : [];
   return session === undefined ? {} : { session };
 }
 
@@ -845,19 +936,24 @@ function ownEpochIn(answer: RoleAnswer): bigint | undefined {
 function whoIn(answer: RoleAnswer): string {
   if (answer.result === "held") return OURS;
   const holder = holderIn(answer);
-  if (holder === undefined) return NOBODY;
+  if (holder === undefined) return answer.result === "refused" ? UNNAMED : NOBODY;
   if (isMine(holder)) return holder.handedBack ? NOBODY : OURS;
   return `${holder.session}/${holder.process}`;
 }
 
-function holderIn(
-  answer: RoleAnswer
-): { session: string; process: string; handedBack: boolean } | undefined {
+interface Holder {
+  readonly session: string;
+  readonly process: string;
+  readonly isLive: boolean;
+  readonly handedBack: boolean;
+}
+
+function holderIn(answer: RoleAnswer): Holder | undefined {
   const holder =
     answer.result === "lease" || (answer.result === "refused" && answer.reason === "held_by_other")
       ? answer.holder
       : undefined;
   if (!holder) return undefined;
   const { session, client_instance_id: process, handed_back: handedBack } = holder;
-  return { session, process, handedBack };
+  return { session, process, isLive: holder.holder_state === "live", handedBack };
 }

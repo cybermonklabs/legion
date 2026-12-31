@@ -16,6 +16,7 @@ export interface Flight {
   isSettled: boolean;
   isPutOff: boolean;
   served: RoleAnswer | undefined;
+  servedAt?: number;
 }
 
 const HOLDING: readonly Verb[] = ["claim", "read", "release"];

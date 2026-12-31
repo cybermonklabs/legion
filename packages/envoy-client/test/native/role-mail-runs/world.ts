@@ -841,8 +841,11 @@ class World {
         lease.rights = rights;
         return { result: "held", holder_epoch: lease.epoch };
       }
-      const byForce = claims === "hard" && (ifEpoch === undefined || ifEpoch === lease.epoch);
-      if (!same && !last && this.#lives(lease) && !byForce) {
+      const wins =
+        claims === "hard"
+          ? ifEpoch === undefined || ifEpoch === lease.epoch
+          : last || !this.#lives(lease);
+      if (!same && !wins) {
         return { result: "refused", reason: "held_by_other", holder: holderOf(lease) };
       }
       if (lease.session === OTHER_SESSION && ifEpoch === undefined && lease.at > role.forcedAt) {
