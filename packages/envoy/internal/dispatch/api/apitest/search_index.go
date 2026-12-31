@@ -244,6 +244,10 @@ func nearCopyPlanWordSQL(k string) string {
 	return "('wq' || chr(97 + (" + k + ") % 26) || chr(97 + (" + k + ") / 26) || 'x')"
 }
 
+// SeedNearCopyPlanCorpus leaves empty what the triggers it turns off fill: the embeddings, the search
+// coverage and the question revisions among them. A plan test that reads one of those tables has to
+// fill it itself. Five of the triggers go with store/kepttriggers/drop.sql; the migration that drops
+// them takes them out of the list here.
 func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, issues int) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions", "search_items"} {

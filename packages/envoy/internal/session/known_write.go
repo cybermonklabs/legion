@@ -32,6 +32,7 @@ type knownWrite struct {
 	registration SessionEntry
 	record       KnownSession
 	replaces     string
+	pending      *pendingRegistrationMove
 	admission    *Admission
 	scope        *KnownScope
 	moveSeen     bool
@@ -58,7 +59,7 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSes
 		return next, true
 	case w.kind == knownUnadmitted:
 		next = held.record
-		next.unrecordPrincipal(w.replaces)
+		next.unrecordPrincipal(w.replaces, w.pending)
 		return next, true
 	case !held.found:
 		return KnownSession{}, false
@@ -164,6 +165,7 @@ type knownHeld struct {
 	kv           bus.KeyValue
 	epoch        uint64
 	record       KnownSession
+	storedID     string
 	found        bool
 	damaged      bool
 	unknown      map[string]json.RawMessage
@@ -219,7 +221,7 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 			held.record = KnownSession{}
 			return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 		}
-		held.record.SessionID = sessionID
+		held.storedID, held.record.SessionID = held.record.SessionID, sessionID
 		held.found, held.damaged, held.unreadAt = true, true, revision
 		held.origin = knownSourceOrigin(stored, held.unknown, revision)
 		return held, fmt.Errorf("read it whole: %w", err)
@@ -232,14 +234,14 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 	if err != nil {
 		held.damaged, held.unreadAt = true, revision
 		if layout.Chunked() && held.decodeHead(knownHeld{}, head) == nil {
-			held.record.SessionID, held.found = sessionID, true
+			held.storedID, held.record.SessionID, held.found = held.record.SessionID, sessionID, true
 		} else {
 			held.record = KnownSession{}
 		}
 		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 	}
 	record.keepUnknownHolder(head)
-	record.SessionID = sessionID
+	held.storedID, record.SessionID = record.SessionID, sessionID
 	held.record, held.found, held.full, held.unknown, held.layout, held.revision = record, true, true, unknown, layout, revision
 	held.origin = knownSourceOrigin(stored, unknown, revision)
 	return held, nil

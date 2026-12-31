@@ -1,0 +1,5 @@
+kind: Fixed
+body: When the connection to Dispatch drops while the Agents section of an issue's Threads tab shows only handoffs, for example after a search, the section says that it loads until they are read again. It no longer says for a moment that nothing matches.
+time: 2026-12-31T23:01:52Z
+custom:
+  Issue: INFRA-9221
