@@ -80,7 +80,7 @@ This package has no `AGENTS.md`.
   The line on a loss is saved before it shows, so what follows it for that role waits until it has shown.
   A role that is lost, refused or given up ends its silence without a further line.
   After a loss that names no holder the agent also reads that the session holds the role again.
-  If it is claimed again while the library still counts it as silent, its 90 seconds begin with the new claim.
+  Once it is claimed again, only a silence that begins after that claim is told.
 
 - Transport selection (`src/host/transport-path.ts`): a session gives each connection path-filtered broker token functions.
   A token reaches a connection only when its answer selects that path, with authority on native.
@@ -1061,8 +1061,9 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   The library's notices do not name a claim, and the answer to a release can end a silence after the role was claimed again.
   So after a new claim the end of a silence that was told is shown only once the role is held.
 
-- For each role the library tells `silent` and `answers` in turn, and never the same one twice.
-  It tells no new `silent` where a role is claimed again during the same silence.
+- For each role the library tells `silent` and `answers` in turn, except at a new claim of a role that was given up or lost.
+  There it drops a silence that stands and tells no `answers` for it, since its two minutes begin anew with the claim.
+  So the host keeps no `silent` of a role that was given up, and `claimRole` forgets the one of a role that was lost or refused.
 
 ## Decisions
 
