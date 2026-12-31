@@ -512,6 +512,30 @@ alias(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
+# keep
+go_test_part(
+    name = "composed_blocker_delivery_cutover_test",
+    size = "medium",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestComposedBlockerDeliveryCutover"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 240,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = ["postgres_dispatch"],
+    shared = True,
+    tools = [
+        "bun",
+        "git",
+        "jj",
+        "tmux",
+    ],
+)
+
 daemon_test_parts(_DAEMON_TEST_ENV)
 
 composed_workflow_test_parts(_DAEMON_TEST_ENV, _DAEMON_TEST_DATA)
