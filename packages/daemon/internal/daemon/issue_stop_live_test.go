@@ -83,6 +83,12 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	t.Parallel()
 	natsURL := workflowNATS(t)
 	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
+	t.Cleanup(func() {
+		r57LogDaemon(t, r)
+		if t.Failed() {
+			r57LogUnsettledCycle(r)
+		}
+	})
 	root := r.key
 	if status, body := r.registerPlan(r.document("plan.md", implementedThenReviewed(root)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
@@ -92,11 +98,12 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	if first := taskPhaseOf(t, implementer.take()); first != phase.Implementing {
 		t.Fatalf("%s's gate opened and its first task runs in %s, want %s", root, first, phase.Implementing)
 	}
+	r57Task(r, root, "initial launch")
 	child, childArchitect := r.childAtWork(root, "A child at work under the root")
 	grandchild, grandchildArchitect := r.childAtWork(child, "A grandchild at work under the child")
 	agents := []*stepClaimant{implementer, childArchitect, grandchildArchitect}
 
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	r57Move(r, root, "backlog")
 
 	for _, agent := range agents {
 		testwait.Eventually(t, "the release of "+string(agent.token), func() bool {
@@ -110,9 +117,10 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 		api.GrantRequest{SessionID: implementer.session, Secret: implementer.secret, Tree: implementer.tree, Issue: implementer.issue}, false); status != http.StatusForbidden {
 		t.Fatalf("the stopped implementer's late report asked for a grant and got %d %s, want 403: an ended launch reports nothing", status, body)
 	}
+	r57Task(r, root, "after Backlog, before daemon shutdown")
 
 	r.d.stop()
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
+	r57Move(r, root, "todo")
 	r.reboot()
 	testwait.Eventually(t, "the re-admission of "+root, func() bool {
 		got, ok := r.d.state().Issues[root]
@@ -162,6 +170,8 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	}
 	r.openTaskGate()
 	r.taskLaunchOf(root, claim.RoleImplementer, 0)
+	r57Task(r, root, "after offline Todo and its implementer launch")
+	r57CountLaunches(r, root, 0, 1)
 	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
 		t.Fatalf("%s after its architect registered its gate again stands at done, want its own work running while its stopped child is open", root)
 	}
