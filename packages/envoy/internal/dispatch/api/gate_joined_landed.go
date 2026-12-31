@@ -139,7 +139,7 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 			from workflow_task_carried_heads c
 			join workflow_run_reports r on r.id = c.receipt_id and r.issue_key = c.issue_key
 			join workflow_task_attempts a on a.id = r.run_id and a.issue_key = c.issue_key
-			where c.issue_key = $1 and c.joined_scopes is not null and (not c.joined_withdrawn or c.carry_kept)
+			where c.issue_key = $1 and (c.joined_scopes is not null or c.carry_kept) and (not c.joined_withdrawn or c.carry_kept)
 			  and c.landed_sha is null and a.task_key = any($2::text[])
 		)
 		update workflow_task_carried_heads c
@@ -286,7 +286,8 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 
 // withdrawJoinedCarry withdraws the joined approval of source's receipt at pull's head and base, and
 // the carry of every receipt there: a check failed, or a step the approval rested on no longer
-// passes. A carry that withdrawJoinedApprovalKeepingCarry kept is withdrawn too.
+// passes. A carry that withdrawJoinedApprovalKeepingCarry kept holds no joined scopes, so it stays, as
+// a carry that the gate recorded while a check waited does.
 func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, base string, source *workflowstore.TaskAttempt) error {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
@@ -308,23 +309,23 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
 }
 
-// withdrawJoinedApprovalKeepingCarry withdraws the joined approval of the receipt at head and base,
-// where one was recorded, and keeps the carry of that receipt (carry_kept). It is for a head the
+// withdrawJoinedApprovalKeepingCarry ends the joined approval of the receipt at head and base, where
+// one was recorded, and keeps the carry of that receipt in the form that the gate records while a
+// check waits before any approval: no joined scopes, not withdrawn, carry_kept. It is for a head the
 // producer did not report, where only checks that CI does not run and that hold no result there
 // fail (awaitsManualResults): R41 asks their decider for a new result or a carry, and the merger,
 // the decider when it made the merge, needs the kept carry to get its task
-// (forwardMergeAwaitsDecisions). The caller has proved the carry again in the same transaction
+// (forwardMergeAwaitsDecisions). A merge in that state delivers the work through the carry, as a
+// merge before any approval does. The caller has proved the carry again in the same transaction
 // (recordTaskCarry). It answers whether a row changed.
 func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
-		set joined_withdrawn = c.joined_withdrawn or c.joined_scopes is not null, carry_kept = true,
-		    joined_approvals = case when c.joined_scopes is null then c.joined_approvals
-		                            else end_joined_approval(c.joined_approvals, statement_timestamp()) end
+		set joined_scopes = null, joined_withdrawn = false, carry_kept = true,
+		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
 		  and c.base_sha = $5 and c.head_sha = $6 and c.receipt_id = $7::uuid and c.landed_sha is null
-		  and (c.joined_scopes is not null and (not c.joined_withdrawn or not c.carry_kept)
-		       or c.joined_scopes is null and not c.joined_withdrawn and not c.carry_kept)`,
+		  and (c.joined_scopes is not null or not c.joined_withdrawn and not c.carry_kept)`,
 		issue, repo, number, baseRef, base, head, receipt)
 	return err == nil && changed.RowsAffected() != 0, err
 }

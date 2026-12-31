@@ -337,11 +337,12 @@ func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull)
 // receipt carries to this head (carriedReceipts) and either recorded the source's joined approval
 // there or kept its carry while such checks wait (keptReceipts), a scoped check with no CI case and
 // no result here does not hold the merger, also after a handoff or a restart: the merger gets its
-// task and can record the decision. The protected write still waits, because the gate fails that
-// check at this head and records no joined approval until every check passed. The gate keeps a
-// carry only with the setting on; with it off, the rule needs the joined approval (R27). A
-// recorded failure, a CI check that did not pass, and a scope not yet published for this head
-// still hold the merger.
+// task and can record the decision. The gate fails that check at this head and records no joined
+// approval until every check passed, so the protected write waits, except where the merge bot's
+// interim waiver lets through a check that names no branch and holds no result (NoBranchNoResult).
+// The gate keeps a carry only with the setting on; with it off, the rule needs the joined approval
+// (R27). A recorded failure, a CI check that did not pass, and a scope not yet published for this
+// head still hold the merger.
 func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
 	facts := w.pullFacts(pull)
 	if source.Report == nil || pull.Head == source.Report.Commit || !slices.Contains(facts.carriedReceipts, source.Report.ID) ||
